@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""Automated acceptance test for the Grand Tour of MNIST flagship blueprint instrument.
+
+Drives the hidden Caliper App through ``caliper-mcp`` on canonical
+``python/caliper/examples/mnist.py`` (unmodified) with
+``examples/grand_tour/grand_tour.blueprint.toml`` and its workspace UI pieces:
+
+1. Copies ``examples/grand_tour/`` blueprint + pieces and canonical ``mnist.py``
+   into an isolated workspace and opens ``grand_tour.blueprint.toml``.
+2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` and waits
+   until probe frames populate ``StepHistory``, then pauses the run.
+3. Scrubs ``cursor.set`` across multiple historical probe steps and selects
+   digit ``259`` via ``state.set("selected_digit", 259)``.
+4. Verifies both UI panels (``class_projection`` and ``digit_inspector``) report
+   ``state == "ready"`` and ``error is None``, verifies ``review.status`` and
+   zero UI-piece / foreign approval cards, and verifies ``capture_frame``
+   produces non-blank RGBA pixels.
+
+Usage:
+    python tests/acceptance/grand_tour_instrument.py [<capture_dir>]
+        [--app <caliper>] [--mcp <caliper-mcp>] [--python <python>]
+        [--data-dir <mnist_cache>] [--work <work_dir>] [--limit-s 240] [--ctest]
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+if str(ROOT / "python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "python"))
+
+from caliper._env_gen import (  # noqa: E402
+    CALIPER_AGENT_OFFLINE,
+    CALIPER_API,
+    CALIPER_AUTOLAUNCH,
+    CALIPER_DATA_DIR,
+    CALIPER_EXIT_AFTER,
+    CALIPER_HIDDEN,
+    CALIPER_INSTRUMENT_PATH,
+    CALIPER_MNIST_DATA_DIR,
+    CALIPER_RUN_PYTHON,
+    CALIPER_TEST_APPROVALS,
+    CALIPER_USER_INSTRUMENTS_DIR,
+    CALIPER_WINDOW_SIZE,
+    CALIPER_WORKSPACE,
+)
+
+TRAIN_SCRIPT = ROOT / "python" / "caliper" / "examples" / "mnist.py"
+EXAMPLE_DIR = ROOT / "examples" / "grand_tour"
+DEFAULT_DATA_DIR = Path(
+    os.environ.get(CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
+).expanduser()
+
+PLACES = {"caliper": "caliper", "caliper-mcp": "src/builder/mcp/caliper-mcp"}
+META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "grand-tour-acceptance", "version": "1"},
+}
+MCP_CARDS = {
+    "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
+    "piece_update", "state_create", "state_set", "panel_create", "panel_patch",
+    "program_create", "source_add", "layout_place", "layout_set", "control_create",
+    "control_patch", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
+    "program_remove", "panel_remove", "instrument_save",
+}
+
+
+class Skip(Exception):
+    pass
+
+
+class Fail(Exception):
+    pass
+
+
+def find_built(name: str) -> str | None:
+    rel = PLACES[name]
+    for folder in ("cmake-build-release", "cmake-build-debug", "build"):
+        p = ROOT / folder / rel
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
+def stop_proc(p: subprocess.Popen | None) -> None:
+    if p is None or p.poll() is not None:
+        return
+    p.terminate()
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=5)
+
+
+def pids_of(script: Path) -> set[int]:
+    out = subprocess.run(["ps", "-Ao", "pid=,args="], capture_output=True, text=True).stdout
+    target = str(script.resolve())
+    found: set[int] = set()
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and target in parts[1]:
+            found.add(int(parts[0]))
+    return found
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def inspect_png_rgba(png_bytes: bytes) -> tuple[int, int, int, int]:
+    """Validate PNG bytes and return (width, height, color_type, distinct_byte_values)."""
+    if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        raise Fail("capture_frame did not return valid PNG bytes")
+    pos, idat, hdr = 8, [], None
+    while pos < len(png_bytes):
+        n, tag = struct.unpack(">I4s", png_bytes[pos:pos + 8])
+        if tag == b"IHDR":
+            hdr = struct.unpack(">IIBBBBB", png_bytes[pos + 8:pos + 21])
+        elif tag == b"IDAT":
+            idat.append(png_bytes[pos + 8:pos + 8 + n])
+        pos += 12 + n
+    if hdr is None:
+        raise Fail("captured PNG lacks IHDR")
+    w, h, depth, ctype, _, _, interlace = hdr
+    if depth != 8 or ctype not in (2, 6) or interlace:
+        raise Fail(f"unsupported PNG header: {hdr}")
+    bpp = 3 if ctype == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(b"".join(idat))
+    if len(raw) != h * (stride + 1):
+        raise Fail(f"unexpected decompressed PNG size: {len(raw)} vs {h * (stride + 1)}")
+    sample = raw[:: max(1, len(raw) // 65536)]
+    distinct = len(set(sample))
+    return w, h, ctype, distinct
+
+
+class McpClient:
+    def __init__(self, argv: list[str], env: dict[str, str]):
+        self.p = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, env=env,
+        )
+        self.n = 0
+
+    def request(self, method: str, params: dict) -> dict:
+        self.n += 1
+        body = dict(params, _meta=META)
+        assert self.p.stdin is not None and self.p.stdout is not None
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": body}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise Fail("caliper-mcp closed its output")
+            msg = json.loads(line)
+            if msg.get("id") == self.n and "method" not in msg:
+                return msg
+
+    def call(self, tool: str, arguments: dict) -> dict:
+        r = self.request("tools/call", {"name": tool, "arguments": arguments})
+        if "result" not in r:
+            raise Fail(f"{tool}: {r}")
+        return r["result"]
+
+
+class AgentSession:
+    def __init__(self, mcp: McpClient, approvals: Path, transcript):
+        self.mcp = mcp
+        self.approvals = approvals
+        self.transcript = transcript
+        self.cursor = 0
+
+    def call_raw(self, tool: str, args: dict | None = None, *, allow_error: bool = False) -> dict:
+        args = args or {}
+        if tool in MCP_CARDS:
+            with open(self.approvals, "a", encoding="utf-8") as f:
+                f.write(f"approve {tool.replace('_', '.', 1)} mcp\n")
+        r = self.mcp.call(tool, args)
+        self.transcript.write(json.dumps({"tool": tool, "args": args, "error": bool(r.get("isError"))}) + "\n")
+        self.transcript.flush()
+        if r.get("isError") and not allow_error:
+            if "program.compiler_unavailable" in json.dumps(r):
+                raise Skip("build has no WGSL compiler library (CALIPER_WGSL_FROM_SOURCE=ON)")
+            raise Fail(f"{tool} failed: {json.dumps(r)[:900]}")
+        return r
+
+    def call(self, tool: str, args: dict | None = None, *, allow_error: bool = False) -> dict:
+        r = self.call_raw(tool, args, allow_error=allow_error)
+        return r.get("structuredContent", {}) if not r.get("isError") else r
+
+    def pace(self, seconds: float = 0.2) -> None:
+        b = self.call("events_wait", {"cursor": self.cursor, "timeout_s": seconds})
+        self.cursor = b.get("cursor", self.cursor)
+
+    def until(self, what: str, pred, limit: float = 90.0):
+        end = time.monotonic() + limit
+        while True:
+            val = pred()
+            if val:
+                return val
+            if time.monotonic() > end:
+                raise Fail(f"{what}: timed out after {limit:.0f} s")
+            self.pace(0.2)
+
+    def runs(self) -> dict[str, dict]:
+        return {r["id"]: r for r in self.call("run_list", {}).get("runs", [])}
+
+    def run_step(self, run_id: str) -> int:
+        return int(self.call("run_state", {"run": run_id}).get("step") or 0)
+
+
+def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | None = None) -> dict:
+    pd = s.call("panel_data", {"panel": panel_id})
+    data = pd.get("data") or {}
+    ui_piece = data.get("ui_piece")
+    if not isinstance(ui_piece, dict):
+        raise Fail(f"panel {panel_id} missing ui_piece block: {json.dumps(pd)[:600]}")
+    if ui_piece.get("state") != "ready":
+        raise Fail(f"panel {panel_id} expected state == 'ready', got: {ui_piece.get('state')!r} ({ui_piece.get('error')})")
+    if ui_piece.get("error") is not None:
+        raise Fail(f"panel {panel_id} reported non-null error: {ui_piece.get('error')}")
+    if expected_digit is not None:
+        states = data.get("states") or {}
+        if states.get("selected_digit") != expected_digit:
+            raise Fail(f"panel {panel_id} expected selected_digit == {expected_digit}, got {states}")
+    return ui_piece
+
+
+def drive(args) -> dict:
+    app_exe = args.app or find_built("caliper")
+    mcp_exe = args.mcp or find_built("caliper-mcp")
+    for label, exe in (("caliper", app_exe), ("caliper-mcp", mcp_exe)):
+        if not exe or not Path(exe).is_file():
+            raise Skip(f"{label} binary is not built")
+
+    if not (EXAMPLE_DIR / "grand_tour.blueprint.toml").is_file():
+        raise Fail(f"missing example blueprint under {EXAMPLE_DIR}")
+
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in (CALIPER_API, CALIPER_AUTOLAUNCH, CALIPER_EXIT_AFTER, CALIPER_INSTRUMENT_PATH)
+        and not k.startswith("CALIPER_RUN_")
+    }
+    env["PYTHONPATH"] = str(ROOT / "python") + os.pathsep + env.get("PYTHONPATH", "")
+
+    pre = subprocess.run(
+        [args.python, "-c", "import numpy, torch, torchvision, caliper, caliper._netio, caliper._producer"],
+        env=env, capture_output=True, text=True,
+    )
+    if pre.returncode != 0:
+        raise Skip(f"Python runtime module missing: {pre.stderr.strip()[:300]}")
+
+    gpu = subprocess.run(
+        [args.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+        env=env, capture_output=True, text=True,
+    )
+    if gpu.returncode != 0:
+        raise Skip("this machine has no Metal device")
+
+    data_dir = Path(args.data_dir).expanduser().resolve()
+    if not (data_dir / "MNIST" / "raw").exists():
+        raise Skip(f"cached MNIST dataset not found under {data_dir}")
+
+    work = Path(args.work).resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    (work / "data").mkdir(parents=True)
+    (work / "user").mkdir()
+    ws = work / "workspace"
+    ws.mkdir()
+    capture_dir = Path(args.capture_dir).resolve()
+    capture_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy examples/grand_tour/ blueprint + workspace pieces and canonical mnist.py unchanged.
+    shutil.copy2(EXAMPLE_DIR / "grand_tour.blueprint.toml", ws / "grand_tour.blueprint.toml")
+    shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
+    (ws / "mnist.py").write_bytes(TRAIN_SCRIPT.read_bytes())
+
+    approvals = work / "approvals.txt"
+    approvals.write_text("", encoding="utf-8")
+    app_log = work / "app.log"
+
+    app_env = dict(env)
+    app_env.update({
+        CALIPER_AGENT_OFFLINE: "1",
+        CALIPER_HIDDEN: "1",
+        CALIPER_DATA_DIR: str(work / "data"),
+        CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
+        CALIPER_WINDOW_SIZE: "1440x900",
+        CALIPER_WORKSPACE: str(ws),
+        CALIPER_RUN_PYTHON: args.python,
+        CALIPER_MNIST_DATA_DIR: str(data_dir),
+        CALIPER_TEST_APPROVALS: str(approvals),
+    })
+
+    procs: list[subprocess.Popen] = []
+    pids: set[int] = set()
+    transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
+    alog_fh = open(app_log, "w", encoding="utf-8")
+    try:
+        app = subprocess.Popen(
+            [app_exe, "--hidden", "--api", "--api-port", "0"],
+            env=app_env, stdout=alog_fh, stderr=subprocess.STDOUT, text=True,
+        )
+        procs.append(app)
+
+        api_file = work / "data" / "api.json"
+        deadline = time.monotonic() + 90.0
+        while not api_file.exists():
+            if app.poll() is not None:
+                alog_fh.flush()
+                log_txt = app_log.read_text(errors="replace")
+                if "no Metal device" in log_txt or "renderer could not start" in log_txt:
+                    raise Skip("this machine has no Metal device")
+                raise Fail(f"caliper exited early ({app.returncode}):\n{log_txt[-1200:]}")
+            if time.monotonic() > deadline:
+                raise Fail("caliper wrote no api.json within 90 s")
+            time.sleep(0.05)
+
+        mcp = McpClient([mcp_exe, "--api-file", str(api_file)], env)
+        procs.append(mcp.p)
+        mcp.request("server/discover", {})
+        s = AgentSession(mcp, approvals, transcript)
+
+        # 1. Open grand_tour.blueprint.toml before starting the run so probe steps stream from step 1.
+        opened = s.call("blueprint_open", {"path": "grand_tour.blueprint.toml"})
+        if opened.get("path") != "grand_tour.blueprint.toml":
+            raise Fail(f"unexpected opened path: {opened}")
+
+        # 2. Launch canonical mnist.py unchanged with gradual lr=0.1 and probe_every=2 (120 steps).
+        started = s.call("run_start", {
+            "script": "mnist.py",
+            "args": [
+                "--lr", "0.1",
+                "--probe-every", "2",
+                "--steps", "120",
+                "--seed", "1",
+                "--pace", "0.025",
+                "--data-dir", str(data_dir),
+            ],
+        })
+        run_id = started["run"]["id"]
+        s.until(
+            "MNIST run attached",
+            lambda: (lambda r: r and r["state"] in ("running", "exited") and (r.get("attached") or r["state"] == "exited"))(
+                s.runs().get(run_id)
+            ),
+            90.0,
+        )
+        pids.update(pids_of(ws / "mnist.py"))
+
+        # Wait until StepHistory accumulates multiple kept probe_logits steps (and latest >= 40 or run exits).
+        def probe_history(cg: dict) -> tuple[dict, int]:
+            cur = cg.get("cursor") or {}
+            srcs = cg.get("sources") or []
+            p_steps = 0
+            for src in srcs:
+                if src.get("id") == "probe_logits":
+                    p_steps = int(src.get("steps") or 0)
+            if p_steps == 0 and srcs:
+                p_steps = max(int(src.get("steps") or 0) for src in srcs)
+            return cur, p_steps
+
+        def panels_ready_now() -> bool:
+            for pid in ("class_projection", "digit_inspector"):
+                pd = s.call("panel_data", {"panel": pid}, allow_error=True)
+                uip = ((pd.get("data") or {}).get("ui_piece")) if not pd.get("isError") else None
+                if not isinstance(uip, dict) or uip.get("state") != "ready" or uip.get("error") is not None:
+                    return False
+            return True
+
+        def history_populated():
+            cg = s.call("cursor_get", {})
+            cur, p_steps = probe_history(cg)
+            rstate = (s.runs().get(run_id) or {}).get("state")
+            latest = int(cur.get("latest") or 0)
+            if p_steps >= 6 and latest >= 40 and panels_ready_now():
+                return (cur, p_steps)
+            if rstate in ("exited", "stopped") and p_steps >= 3 and panels_ready_now():
+                return (cur, p_steps)
+            return None
+
+        cur_before, initial_kept_steps = s.until("probe_logits populates StepHistory", history_populated, 90.0)
+
+        # Pause the run cleanly if still running so scrubbing inspects steady historical steps.
+        if s.runs().get(run_id, {}).get("state") == "running":
+            s.call("run_pause", {"op": "pause", "run": run_id})
+            s.until(
+                "MNIST run paused",
+                lambda: s.runs().get(run_id, {}).get("state") in ("paused", "exited"),
+                45.0,
+            )
+
+        cg_paused = s.call("cursor_get", {})
+        cur_paused, paused_kept_steps = probe_history(cg_paused)
+        first_step = int(cur_paused.get("first") or 0)
+        latest_step = int(cur_paused.get("latest") or 0)
+        if paused_kept_steps < 3 or latest_step <= first_step:
+            raise Fail(f"expected >= 3 kept steps in StepHistory, got: {cg_paused}")
+
+        # 3. Verify both UI pieces report state == "ready" and error == null.
+        for pid in ("class_projection", "digit_inspector"):
+            check_ui_panel_ready(s, pid)
+
+        # 4. Scrub cursor.set across multiple historical steps and check panel readiness at each step.
+        mid_step = (first_step + latest_step) // 2
+        scrub_targets = [first_step, mid_step, latest_step]
+        scrubbed: list[int] = []
+        for target_step in scrub_targets:
+            res_set = s.call("cursor_set", {"step": target_step})
+            s.pace(0.25)
+            cg = s.call("cursor_get", {})
+            cur_now = cg.get("cursor") or {}
+            if cur_now.get("live") is not False:
+                raise Fail(f"cursor_set({target_step}) did not leave live mode: {cg}")
+            landed = int(cur_now.get("step") or -1)
+            set_landed = int((res_set.get("cursor") or {}).get("step") or -1)
+            if landed != set_landed or landed < first_step or landed > latest_step:
+                raise Fail(f"cursor_set({target_step}) landed on unexpected step: {cg} vs {res_set}")
+            scrubbed.append(landed)
+            for pid in ("class_projection", "digit_inspector"):
+                check_ui_panel_ready(s, pid)
+        if len(set(scrubbed)) < 3:
+            raise Fail(f"expected 3 distinct scrubbed steps, got: {scrubbed}")
+
+        # 5. Select digit 259 via state.set and verify both panels observe it with zero errors.
+        s.call("state_set", {"id": "selected_digit", "value": 63})
+        s.pace(0.2)
+        s.call("state_set", {"id": "selected_digit", "value": 259})
+        s.pace(0.35)
+        st_map = {
+            st["id"]: st.get("value")
+            for st in (s.call("state_get", {"ids": ["selected_digit", "projection_space"]}).get("states") or [])
+        }
+        if st_map.get("selected_digit") != 259:
+            raise Fail(f"expected selected_digit == 259, got: {st_map}")
+        if st_map.get("projection_space") != "probs":
+            raise Fail(f"expected default projection_space == 'probs', got: {st_map}")
+        for pid in ("class_projection", "digit_inspector"):
+            check_ui_panel_ready(s, pid, expected_digit=259)
+
+        # 6. Verify review.status and zero UI-piece / foreign approval cards.
+        rev = s.call("review_status", {})
+        if not isinstance(rev, dict) or "origin" not in rev:
+            raise Fail(f"unexpected review.status response: {rev}")
+        alog_fh.flush()
+        log_txt = app_log.read_text(errors="replace")
+        if "program.needs_review" in log_txt:
+            raise Fail("unexpected foreign piece review card in app log")
+        if "(agent) approved" in log_txt or "(agent) waiting" in log_txt:
+            raise Fail("unexpected UI piece cmd.run approval card in app log")
+
+        # 7. Capture frame via MCP and verify non-blank RGBA PNG pixels.
+        cap_raw = s.call_raw("capture_frame", {})
+        cap_sc = cap_raw.get("structuredContent") or {}
+        png_b64 = cap_sc.get("png_base64") or ""
+        if not png_b64:
+            for item in cap_raw.get("content") or []:
+                if isinstance(item, dict) and item.get("type") == "image" and item.get("data"):
+                    png_b64 = str(item["data"])
+                    break
+        if not png_b64:
+            raise Fail(f"capture_frame returned empty image payload: {cap_sc}")
+        png_bytes = base64.b64decode(png_b64)
+        w, h, ctype, distinct = inspect_png_rgba(png_bytes)
+        if w < 1280 or h < 720 or distinct < 16:
+            raise Fail(f"captured frame looks blank or undersized: {w}x{h}, ctype={ctype}, distinct={distinct}")
+        shot_path = capture_dir / "grand_tour_acceptance.png"
+        shot_path.write_bytes(png_bytes)
+
+        if s.runs().get(run_id, {}).get("state") in ("running", "paused"):
+            s.call("run_stop", {"run": run_id})
+            s.until(
+                "MNIST run stopped",
+                lambda: s.runs().get(run_id, {}).get("state") in ("stopped", "exited"),
+                45.0,
+            )
+
+        return {
+            "run_id": run_id,
+            "initial_kept_steps": initial_kept_steps,
+            "paused_kept_steps": paused_kept_steps,
+            "first_step": first_step,
+            "latest_step": latest_step,
+            "scrubbed_steps": scrubbed,
+            "selected_digit": st_map["selected_digit"],
+            "projection_space": st_map["projection_space"],
+            "review_status": rev,
+            "capture": {"path": str(shot_path), "width": w, "height": h, "color_type": ctype, "distinct": distinct},
+        }
+    finally:
+        transcript.close()
+        for p in reversed(procs):
+            stop_proc(p)
+        alog_fh.close()
+        deadline = time.monotonic() + 10.0
+        while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = [pid for pid in pids if alive(pid)]
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if left:
+            raise Fail(f"MNIST child process survived shutdown: {left}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("capture_dir", nargs="?", default=str(ROOT / "build" / "grand-tour-captures"))
+    ap.add_argument("--app", default=os.environ.get("CALIPER_APP"))
+    ap.add_argument("--mcp", default=os.environ.get("CALIPER_MCP"))
+    ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
+    ap.add_argument("--work", default=str(ROOT / "build" / "grand-tour-work"))
+    ap.add_argument("--limit-s", type=float, default=240.0)
+    ap.add_argument("--ctest", action="store_true")
+    args = ap.parse_args()
+
+    t0 = time.monotonic()
+    try:
+        summary = drive(args)
+        elapsed = time.monotonic() - t0
+        if elapsed > args.limit_s:
+            raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
+        summary["elapsed_s"] = round(elapsed, 2)
+    except Skip as exc:
+        print(f"caliper_grand_tour_acceptance skipped: {exc}", flush=True)
+        return 77 if args.ctest else 2
+    except Fail as exc:
+        print(f"caliper_grand_tour_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
+        return 1
+
+    print(json.dumps(summary, indent=2), flush=True)
+    print("caliper_grand_tour_acceptance passed", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

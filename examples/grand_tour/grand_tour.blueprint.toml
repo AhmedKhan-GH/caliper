@@ -1,0 +1,204 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Grand Tour of MNIST"
+
+[[source]]
+id = "probe_logits"
+catalog = "live:program.probe_logits"
+history = 1024
+
+[[source]]
+id = "probe_labels"
+catalog = "live:program.probe_labels"
+history = 0
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "digit_trajectory"
+from = "probe_logits"
+  [[source.transform]]
+  op = "window"
+  steps = 512
+  [[source.transform]]
+  op = "slice"
+  axis = 1
+  index = { state = "selected_digit" }
+
+[[source]]
+id = "probe_img_top"
+catalog = "live:program.probe_img_top"
+history = 0
+
+[[source]]
+id = "probe_img_bot"
+catalog = "live:program.probe_img_bot"
+history = 0
+
+[[source]]
+id = "selected_img_top"
+from = "probe_img_top"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = { state = "selected_digit" }
+
+[[source]]
+id = "selected_img_bot"
+from = "probe_img_bot"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = { state = "selected_digit" }
+
+[[state]]
+id = "selected_digit"
+title = "Test Digit"
+type = "integer"
+default = 259
+min = 0.0
+max = 511.0
+
+[[state]]
+id = "projection_space"
+title = "Projection Space"
+type = "text"
+default = "probs"
+choices = ["probs", "logits"]
+
+[[panel]]
+id = "class_projection"
+primitive = "ui"
+title = "Class-Axis Projection"
+bind = { labels = "probe_labels", logits = "probe_logits", trajectory = "digit_trajectory" }
+
+[[panel]]
+id = "digit_inspector"
+primitive = "ui"
+title = "Test Digit Inspector"
+bind = { accuracy = "accuracy", image_bot = "selected_img_bot", image_top = "selected_img_top", labels = "probe_labels", logits = "probe_logits", loss = "loss", trajectory = "digit_trajectory" }
+
+[[control]]
+id = "step_transport"
+kind = "transport"
+title = "Training Steps"
+bind = "cursor"
+options = { keys = true, speed = 25.0 }
+
+[[control]]
+id = "run_pause_btn"
+kind = "button"
+title = "Pause / Resume"
+bind = "run:pause"
+
+[[program]]
+id = "probe_logits"
+title = "Probe Logits Bridge"
+entry = "copy_logits"
+inputs = [{ source = "live:probe.logits", var = "src" }]
+output = { kind = "tensor", shape = [512, 10] }
+limits = { every = 1, memory_mb = 16, time_ms = 4.0 }
+workgroups = [80, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn copy_logits(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 5120u) {
+        out[i] = src[i];
+    }
+}
+"""
+
+[[program]]
+id = "probe_labels"
+title = "Probe Labels Bridge"
+entry = "copy_labels"
+inputs = [{ source = "live:probe.labels", var = "src" }]
+output = { kind = "tensor", shape = [512] }
+limits = { every = 10, memory_mb = 16, time_ms = 4.0 }
+workgroups = [8, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 512u) {
+        out[i] = f32(src[i]);
+    }
+}
+"""
+
+[[program]]
+id = "class_axes_ui"
+title = "Class-Axis Projection UI"
+piece = { from = "workspace", hash = "sha256:03656d9bc8efe2f83eeb88546bd8e5a67f7df88dbf5a703c097f36b2ef055a33", name = "mnist_class_axes", version = 1 }
+panel = "class_projection"
+
+[[program]]
+id = "digit_inspector_ui"
+title = "Test Digit Inspector UI"
+piece = { from = "workspace", hash = "sha256:0b2a23cf63b338949524a6c1c1be24c4fea8b711ec1224a38aaccc8b728240b3", name = "mnist_digit_inspector", version = 1 }
+panel = "digit_inspector"
+
+[[program]]
+id = "probe_img_top"
+title = "Probe Images Top Half"
+entry = "copy_top"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [512, 392] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [784, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256, 1, 1)
+fn copy_top(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 200704u) {
+        let d = i / 392u;
+        let px = i % 392u;
+        out[i] = src[d * 784u + px];
+    }
+}
+"""
+
+[[program]]
+id = "probe_img_bot"
+title = "Probe Images Bottom Half"
+entry = "copy_bot"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [512, 392] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [784, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256, 1, 1)
+fn copy_bot(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 200704u) {
+        let d = i / 392u;
+        let px = i % 392u;
+        out[i] = src[d * 784u + 392u + px];
+    }
+}
+"""
+
+[layout]
+split = "vertical"
+shares = [14.0, 1.0]
+children = [{ split = "horizontal", shares = [68.0, 32.0], children = [{ panel = "class_projection", min = [56, 24] }, { panel = "digit_inspector", min = [36, 24] }] }, { split = "horizontal", shares = [82.0, 18.0], children = ["step_transport", "run_pause_btn"] }]

@@ -1,0 +1,1313 @@
+--!strict
+
+-- Consistent 10-digit class palette (distinct on Sternbild dark ground and separate from bronze accent)
+local CLASS_RGB: { { number } } = {
+	{ 78, 154, 241 },  -- 0 Steel Blue
+	{ 239, 98, 98 },   -- 1 Coral Red
+	{ 64, 196, 170 },  -- 2 Mint Teal
+	{ 176, 122, 238 }, -- 3 Violet
+	{ 146, 204, 82 },  -- 4 Lime Olive
+	{ 235, 118, 178 }, -- 5 Rose Pink
+	{ 72, 196, 232 },  -- 6 Sky Cyan
+	{ 244, 152, 86 },  -- 7 Warm Peach
+	{ 124, 138, 240 }, -- 8 Periwinkle
+	{ 224, 206, 92 },  -- 9 Sand Gold
+}
+
+local DIGIT_LABELS: { string } = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
+local SPACE_ITEMS: { string } = { "Probabilities", "Logits" }
+local FILTER_ITEMS: { string } = { "All", "Errors" }
+local CLASS_SEG_ITEMS: { string } = { "All", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
+
+local LOGIT_SCALE = 14.0
+local MAX_DIGITS = 512
+
+type StepSummary = {
+	step: number,
+	acc: number,
+	center_pct: number,
+	commit_pct: number,
+	class_acc: { number },
+	d49: number,
+	d58: number,
+	d35: number,
+	min_d: number,
+	min_a: number,
+	min_b: number,
+}
+
+type OutlierChip = {
+	idx: number,
+	true_lbl: number,
+	other_lbl: number,
+	is_boundary: boolean,
+	label: string,
+}
+
+-- Precomputed unit-circle trig (36 segments)
+local CIRCLE_SEGS = 36
+local CIRCLE_COS: { number } = table.create(CIRCLE_SEGS + 1, 0.0)
+local CIRCLE_SIN: { number } = table.create(CIRCLE_SEGS + 1, 0.0)
+for s = 0, CIRCLE_SEGS do
+	local a = (2.0 * math.pi * s) / CIRCLE_SEGS
+	CIRCLE_COS[s + 1] = math.cos(a)
+	CIRCLE_SIN[s + 1] = math.sin(a)
+end
+local R_EQ = math.sqrt(0.2)
+
+local function class_color(c: number, alpha: number): number
+	local idx = math.clamp(math.floor(c) + 1, 1, 10)
+	local rgb = CLASS_RGB[idx]
+	return theme.rgba(rgb[1], rgb[2], rgb[3], alpha)
+end
+
+-- Build initial 10x10 real orthogonal DFT basis (rows and columns orthonormal)
+local function make_initial_basis(): { { number } }
+	local q: { { number } } = {}
+	local s2 = math.sqrt(0.2)
+	local s1 = math.sqrt(0.1)
+	for r = 1, 10 do
+		local c = r - 1
+		local theta = math.pi * 0.5 - (2.0 * math.pi * c) / 10.0
+		local row: { number } = table.create(10, 0.0)
+		row[1] = s2 * math.cos(theta)
+		row[2] = s2 * math.sin(theta)
+		row[3] = s2 * math.cos(2.0 * theta)
+		row[4] = s2 * math.sin(2.0 * theta)
+		row[5] = s2 * math.cos(3.0 * theta)
+		row[6] = s2 * math.sin(3.0 * theta)
+		row[7] = s2 * math.cos(4.0 * theta)
+		row[8] = s2 * math.sin(4.0 * theta)
+		row[9] = if (c % 2 == 0) then s1 else -s1
+		row[10] = s1
+		q[r] = row
+	end
+	return q
+end
+
+-- Rotate the 10x10 orthonormal basis by moving dragged_row's 2-D projection to (tx, ty),
+-- placing dragged_row first, orthonormalizing all 10 rows via Modified Gram-Schmidt,
+-- and restoring row order (Li, Zhao & Scheidegger, Distill 2020).
+local gs_order: { number } = table.create(10, 0)
+local gs_tmp: { number } = table.create(10, 0.0)
+
+local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx: number, ty: number): ()
+	local r2 = tx * tx + ty * ty
+	local max_r = 0.992
+	if r2 > max_r * max_r then
+		local inv = max_r / math.sqrt(r2)
+		tx = tx * inv
+		ty = ty * inv
+		r2 = max_r * max_r
+	end
+
+	local row_k = q[dragged_row]
+	row_k[1] = tx
+	row_k[2] = ty
+	local rem_target = math.sqrt(math.max(0.0, 1.0 - r2))
+	local tail_sq = 0.0
+	for j = 3, 10 do
+		tail_sq += row_k[j] * row_k[j]
+	end
+	if tail_sq > 1e-10 then
+		local scale = rem_target / math.sqrt(tail_sq)
+		for j = 3, 10 do
+			row_k[j] *= scale
+		end
+	else
+		for j = 3, 10 do
+			row_k[j] = 0.0
+		end
+		row_k[3] = rem_target
+	end
+
+	gs_order[1] = dragged_row
+	local pos = 2
+	for r = 1, 10 do
+		if r ~= dragged_row then
+			gs_order[pos] = r
+			pos += 1
+		end
+	end
+
+	for i = 1, 10 do
+		local ri = q[gs_order[i]]
+		for prev = 1, i - 1 do
+			local rp = q[gs_order[prev]]
+			local dot = 0.0
+			for j = 1, 10 do
+				dot += ri[j] * rp[j]
+			end
+			for j = 1, 10 do
+				ri[j] -= dot * rp[j]
+			end
+		end
+
+		local norm_sq = 0.0
+		for j = 1, 10 do
+			norm_sq += ri[j] * ri[j]
+		end
+
+		if norm_sq < 1e-8 then
+			local best_e = 1
+			local best_rem = -1.0
+			for cand = 1, 10 do
+				for j = 1, 10 do
+					gs_tmp[j] = if j == cand then 1.0 else 0.0
+				end
+				for prev = 1, i - 1 do
+					local rp = q[gs_order[prev]]
+					local d = rp[cand]
+					for j = 1, 10 do
+						gs_tmp[j] -= d * rp[j]
+					end
+				end
+				local rem_sq = 0.0
+				for j = 1, 10 do
+					rem_sq += gs_tmp[j] * gs_tmp[j]
+				end
+				if rem_sq > best_rem then
+					best_rem = rem_sq
+					best_e = cand
+				end
+			end
+			for j = 1, 10 do
+				ri[j] = if j == best_e then 1.0 else 0.0
+			end
+			for prev = 1, i - 1 do
+				local rp = q[gs_order[prev]]
+				local dot = 0.0
+				for j = 1, 10 do
+					dot += ri[j] * rp[j]
+				end
+				for j = 1, 10 do
+					ri[j] -= dot * rp[j]
+				end
+			end
+			norm_sq = 0.0
+			for j = 1, 10 do
+				norm_sq += ri[j] * ri[j]
+			end
+		end
+
+		local inv_norm = 1.0 / math.sqrt(math.max(norm_sq, 1e-12))
+		for j = 1, 10 do
+			ri[j] *= inv_norm
+		end
+	end
+end
+
+-- Module-local interactive state
+local basis: { { number } } = make_initial_basis()
+local basis_ver = 1
+local dragging_axis: number? = nil
+local hovered_axis: number? = nil
+local was_down = false
+local suppress_pick_frames = 0
+local scrubbing_timeline = false
+
+local filter_mode = 1
+local class_filter = 1
+local show_trail = true
+local show_centroids = true
+
+-- Preallocated module-local caches (zero GC churn on steady frames)
+local labels_loaded = false
+local cached_labels: { number } = table.create(MAX_DIGITS, 0)
+local last_logits_step = -1
+local last_logits_poll_frame = -1000
+local logits_refresh_countdown = 0
+local cached_n = 0
+local cached_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local cached_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local cached_preds: { number } = table.create(MAX_DIGITS, 0)
+local cached_confs: { number } = table.create(MAX_DIGITS, 0.0)
+local cached_second_cls: { number } = table.create(MAX_DIGITS, 0)
+local cached_second_prob: { number } = table.create(MAX_DIGITS, 0.0)
+local cached_margins: { number } = table.create(MAX_DIGITS, 0.0)
+local cached_errors: { boolean } = table.create(MAX_DIGITS, false)
+local cached_error_count = 0
+local cached_acc = 0.0
+local cached_centroid_probs: { { number } } = {}
+local cached_centroid_logits: { { number } } = {}
+local cached_class_counts: { number } = table.create(10, 0)
+local cached_class_correct: { number } = table.create(10, 0)
+for c = 1, 10 do
+	cached_centroid_probs[c] = table.create(10, 0.0)
+	cached_centroid_logits[c] = table.create(10, 0.0)
+end
+local data_ver = 0
+
+-- Lightweight per-step empirical separation history (keyed by cur_info.step)
+local step_summaries: { [number]: StepSummary } = {}
+local observed_steps: { number } = {}
+local cached_caption_line1 = "Waiting for MNIST probe batch..."
+local cached_outlier_chips: { OutlierChip } = {}
+
+-- Cached selected digit trajectory
+local last_traj_step = -1
+local last_traj_sel = -1
+local last_traj_poll_frame = -1000
+local traj_refresh_countdown = 0
+local cached_traj_probs: { number } = {}
+local cached_traj_clogits: { number } = {}
+local cached_traj_steps = 0
+local traj_proj_key = ""
+local traj_xs: { number } = {}
+local traj_ys: { number } = {}
+local traj_colors: { number } = {}
+local traj_ver = 0
+
+-- Preallocated projected GPU point arrays
+local proj_key = ""
+local proj_xs: { number } = table.create(MAX_DIGITS, 0.0)
+local proj_ys: { number } = table.create(MAX_DIGITS, 0.0)
+local proj_colors: { number } = table.create(MAX_DIGITS, 0)
+local proj_err_indices: { number } = {}
+local handle_px: { number } = table.create(10, 0.0)
+local handle_py: { number } = table.create(10, 0.0)
+
+local function centroid_dist(a: number, b: number): number
+	local ca = cached_centroid_probs[a]
+	local cb = cached_centroid_probs[b]
+	local sq = 0.0
+	for j = 1, 10 do
+		local d = ca[j] - cb[j]
+		sq += d * d
+	end
+	return math.sqrt(sq)
+end
+
+local function record_step_summary(step: number, summary: StepSummary): ()
+	if step <= 0 then
+		return
+	end
+	local existed = step_summaries[step] ~= nil
+	step_summaries[step] = summary
+	if not existed then
+		local n = #observed_steps
+		local ins = n + 1
+		while ins > 1 and observed_steps[ins - 1] > step do
+			observed_steps[ins] = observed_steps[ins - 1]
+			ins -= 1
+		end
+		observed_steps[ins] = step
+	end
+end
+
+local function sustained_step_up_to(cur_step: number, pred: (StepSummary) -> boolean): number?
+	local end_idx = 0
+	for k = 1, #observed_steps do
+		if observed_steps[k] <= cur_step then
+			end_idx = k
+		else
+			break
+		end
+	end
+	if end_idx < 4 or observed_steps[1] > 20 then
+		return nil
+	end
+	local latest = step_summaries[observed_steps[end_idx]]
+	if latest == nil or not pred(latest) then
+		return nil
+	end
+	local first_ok = latest.step
+	for k = end_idx - 1, 1, -1 do
+		local s = step_summaries[observed_steps[k]]
+		if s ~= nil and pred(s) then
+			first_ok = s.step
+		else
+			break
+		end
+	end
+	return first_ok
+end
+
+local function format_pair_status(name: string, dist: number, sep_step: number?): string
+	if dist >= 0.80 then
+		if sep_step ~= nil then
+			return string.format("%s@s%d", name, sep_step)
+		end
+		return string.format("%s(%.2f)", name, dist)
+	end
+	return string.format("%s:%.2f", name, dist)
+end
+
+local function rebuild_caption(cur_step: number, summary: StepSummary, n: number): ()
+	local s_d49 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.d49 >= 0.80
+	end)
+	local s_d58 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.d58 >= 0.80
+	end)
+	local s_d35 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.d35 >= 0.80
+	end)
+
+	local s_c1 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.class_acc[2] >= 0.80
+	end)
+	local s_c0 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.class_acc[1] >= 0.80
+	end)
+	local s_c7 = sustained_step_up_to(cur_step, function(s: StepSummary): boolean
+		return s.class_acc[8] >= 0.80
+	end)
+
+	local phase_str: string
+	if summary.center_pct >= 50.0 then
+		phase_str = string.format("Uncommitted (%.0f%% p<0.5)", summary.center_pct)
+	elseif summary.d49 < 0.80 or summary.d58 < 0.80 or summary.d35 < 0.80 then
+		phase_str = string.format("Separating (%.0f%% ctr, %.0f%% >0.85)", summary.center_pct, summary.commit_pct)
+	else
+		phase_str = string.format("Separated (%.0f%% >0.85)", summary.commit_pct)
+	end
+
+	local breakout_parts: { string } = {}
+	if s_c1 ~= nil then
+		table.insert(breakout_parts, string.format("1@s%d", s_c1))
+	end
+	if s_c0 ~= nil then
+		table.insert(breakout_parts, string.format("0@s%d", s_c0))
+	end
+	if s_c7 ~= nil then
+		table.insert(breakout_parts, string.format("7@s%d", s_c7))
+	end
+
+	local sep_pairs: { string } = {}
+	local mix_pairs: { string } = {}
+	if summary.d49 >= 0.80 then
+		table.insert(sep_pairs, format_pair_status("4-9", summary.d49, s_d49))
+	else
+		table.insert(mix_pairs, format_pair_status("4-9", summary.d49, nil))
+	end
+	if summary.d58 >= 0.80 then
+		table.insert(sep_pairs, format_pair_status("5-8", summary.d58, s_d58))
+	else
+		table.insert(mix_pairs, format_pair_status("5-8", summary.d58, nil))
+	end
+	if summary.d35 >= 0.80 then
+		table.insert(sep_pairs, format_pair_status("3-5", summary.d35, s_d35))
+	else
+		table.insert(mix_pairs, format_pair_status("3-5", summary.d35, nil))
+	end
+
+	local segs: { string } = { phase_str }
+	if #breakout_parts > 0 then
+		table.insert(segs, "Early: " .. table.concat(breakout_parts, " "))
+	end
+	if #sep_pairs > 0 then
+		table.insert(segs, "Sep(d>=.8): " .. table.concat(sep_pairs, " "))
+	end
+	if #mix_pairs > 0 then
+		table.insert(segs, "Mix: " .. table.concat(mix_pairs, " "))
+	end
+	table.insert(segs, string.format("Min %d-%d:%.2f", summary.min_a, summary.min_b, summary.min_d))
+	cached_caption_line1 = table.concat(segs, " | ")
+
+	-- Build top confident misclassifications (up to 3) + tightest true-vs-rival boundary splits (up to 2)
+	table.clear(cached_outlier_chips)
+	local picked_set: { [number]: boolean } = {}
+
+	for _slot = 1, 3 do
+		local best_i = -1
+		local best_conf = -1.0
+		for i = 0, n - 1 do
+			if cached_errors[i + 1] and not picked_set[i] then
+				local c = cached_confs[i + 1]
+				if c > best_conf then
+					best_conf = c
+					best_i = i
+				end
+			end
+		end
+		if best_i >= 0 then
+			picked_set[best_i] = true
+			local tl = cached_labels[best_i + 1]
+			local pl = cached_preds[best_i + 1]
+			table.insert(cached_outlier_chips, {
+				idx = best_i,
+				true_lbl = tl,
+				other_lbl = pl,
+				is_boundary = false,
+				label = string.format("#%d (%d->%d)", best_i, tl, pl),
+			})
+		end
+	end
+
+	for _slot = 1, 2 do
+		local best_i = -1
+		local best_score = math.huge
+		for i = 0, n - 1 do
+			if cached_errors[i + 1] and not picked_set[i] then
+				local tl = cached_labels[i + 1]
+				local sc = cached_second_cls[i + 1]
+				local margin = cached_margins[i + 1]
+				-- Prioritize boundary splits where the true label is the runner-up class
+				local score = if sc == tl then margin else (margin + 1.0)
+				if score < best_score then
+					best_score = score
+					best_i = i
+				end
+			end
+		end
+		if best_i >= 0 then
+			picked_set[best_i] = true
+			local tl = cached_labels[best_i + 1]
+			local pl = cached_preds[best_i + 1]
+			table.insert(cached_outlier_chips, {
+				idx = best_i,
+				true_lbl = tl,
+				other_lbl = pl,
+				is_boundary = true,
+				label = string.format("#%d (%d/%d)", best_i, tl, pl),
+			})
+		end
+	end
+end
+
+local function recompute_step_cache(logits: { number }, n: number, cur_step: number): ()
+	cached_n = n
+	for c = 1, 10 do
+		cached_class_counts[c] = 0
+		cached_class_correct[c] = 0
+		local cp = cached_centroid_probs[c]
+		local cl = cached_centroid_logits[c]
+		for j = 1, 10 do
+			cp[j] = 0.0
+			cl[j] = 0.0
+		end
+	end
+
+	local inv_s = 1.0 / LOGIT_SCALE
+	local err_cnt = 0
+	local center_cnt = 0
+	local commit_cnt = 0
+
+	for i = 0, n - 1 do
+		local base = i * 10
+		local z1 = logits[base + 1] or 0.0
+		local z2 = logits[base + 2] or 0.0
+		local z3 = logits[base + 3] or 0.0
+		local z4 = logits[base + 4] or 0.0
+		local z5 = logits[base + 5] or 0.0
+		local z6 = logits[base + 6] or 0.0
+		local z7 = logits[base + 7] or 0.0
+		local z8 = logits[base + 8] or 0.0
+		local z9 = logits[base + 9] or 0.0
+		local z10 = logits[base + 10] or 0.0
+
+		local mz = z1
+		local pred = 0
+		if z2 > mz then mz = z2; pred = 1 end
+		if z3 > mz then mz = z3; pred = 2 end
+		if z4 > mz then mz = z4; pred = 3 end
+		if z5 > mz then mz = z5; pred = 4 end
+		if z6 > mz then mz = z6; pred = 5 end
+		if z7 > mz then mz = z7; pred = 6 end
+		if z8 > mz then mz = z8; pred = 7 end
+		if z9 > mz then mz = z9; pred = 8 end
+		if z10 > mz then mz = z10; pred = 9 end
+
+		local mean_z = (z1 + z2 + z3 + z4 + z5 + z6 + z7 + z8 + z9 + z10) * 0.1
+		local cl1 = (z1 - mean_z) * inv_s
+		local cl2 = (z2 - mean_z) * inv_s
+		local cl3 = (z3 - mean_z) * inv_s
+		local cl4 = (z4 - mean_z) * inv_s
+		local cl5 = (z5 - mean_z) * inv_s
+		local cl6 = (z6 - mean_z) * inv_s
+		local cl7 = (z7 - mean_z) * inv_s
+		local cl8 = (z8 - mean_z) * inv_s
+		local cl9 = (z9 - mean_z) * inv_s
+		local cl10 = (z10 - mean_z) * inv_s
+
+		cached_clogits[base + 1] = cl1
+		cached_clogits[base + 2] = cl2
+		cached_clogits[base + 3] = cl3
+		cached_clogits[base + 4] = cl4
+		cached_clogits[base + 5] = cl5
+		cached_clogits[base + 6] = cl6
+		cached_clogits[base + 7] = cl7
+		cached_clogits[base + 8] = cl8
+		cached_clogits[base + 9] = cl9
+		cached_clogits[base + 10] = cl10
+
+		local e1 = math.exp(z1 - mz)
+		local e2 = math.exp(z2 - mz)
+		local e3 = math.exp(z3 - mz)
+		local e4 = math.exp(z4 - mz)
+		local e5 = math.exp(z5 - mz)
+		local e6 = math.exp(z6 - mz)
+		local e7 = math.exp(z7 - mz)
+		local e8 = math.exp(z8 - mz)
+		local e9 = math.exp(z9 - mz)
+		local e10 = math.exp(z10 - mz)
+		local inv_sum = 1.0 / (e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10)
+
+		local p1 = e1 * inv_sum
+		local p2 = e2 * inv_sum
+		local p3 = e3 * inv_sum
+		local p4 = e4 * inv_sum
+		local p5 = e5 * inv_sum
+		local p6 = e6 * inv_sum
+		local p7 = e7 * inv_sum
+		local p8 = e8 * inv_sum
+		local p9 = e9 * inv_sum
+		local p10 = e10 * inv_sum
+
+		cached_probs[base + 1] = p1
+		cached_probs[base + 2] = p2
+		cached_probs[base + 3] = p3
+		cached_probs[base + 4] = p4
+		cached_probs[base + 5] = p5
+		cached_probs[base + 6] = p6
+		cached_probs[base + 7] = p7
+		cached_probs[base + 8] = p8
+		cached_probs[base + 9] = p9
+		cached_probs[base + 10] = p10
+
+		local sec_p = -1.0
+		local sec_c = 0
+		for c = 0, 9 do
+			if c ~= pred then
+				local pc = cached_probs[base + c + 1]
+				if pc > sec_p then
+					sec_p = pc
+					sec_c = c
+				end
+			end
+		end
+
+		local lbl = cached_labels[i + 1]
+		cached_preds[i + 1] = pred
+		cached_confs[i + 1] = inv_sum
+		cached_second_cls[i + 1] = sec_c
+		cached_second_prob[i + 1] = sec_p
+		cached_margins[i + 1] = inv_sum - sec_p
+
+		if inv_sum < 0.5 then
+			center_cnt += 1
+		elseif inv_sum > 0.85 then
+			commit_cnt += 1
+		end
+
+		local is_err = pred ~= lbl
+		cached_errors[i + 1] = is_err
+		local ci = lbl + 1
+		cached_class_counts[ci] += 1
+		if is_err then
+			err_cnt += 1
+		else
+			cached_class_correct[ci] += 1
+		end
+
+		local cp = cached_centroid_probs[ci]
+		cp[1] += p1; cp[2] += p2; cp[3] += p3; cp[4] += p4; cp[5] += p5
+		cp[6] += p6; cp[7] += p7; cp[8] += p8; cp[9] += p9; cp[10] += p10
+		local cl = cached_centroid_logits[ci]
+		cl[1] += cl1; cl[2] += cl2; cl[3] += cl3; cl[4] += cl4; cl[5] += cl5
+		cl[6] += cl6; cl[7] += cl7; cl[8] += cl8; cl[9] += cl9; cl[10] += cl10
+	end
+
+	local class_acc: { number } = table.create(10, 0.0)
+	for c = 1, 10 do
+		local cnt = cached_class_counts[c]
+		if cnt > 0 then
+			local inv = 1.0 / cnt
+			class_acc[c] = cached_class_correct[c] * inv
+			local cp = cached_centroid_probs[c]
+			local cl = cached_centroid_logits[c]
+			for j = 1, 10 do
+				cp[j] *= inv
+				cl[j] *= inv
+			end
+		end
+	end
+
+	cached_error_count = err_cnt
+	cached_acc = if n > 0 then (n - err_cnt) / n else 0.0
+
+	local d49 = centroid_dist(5, 10)
+	local d58 = centroid_dist(6, 9)
+	local d35 = centroid_dist(4, 6)
+	local min_d = math.huge
+	local min_a = 0
+	local min_b = 1
+	for a = 1, 9 do
+		if cached_class_counts[a] > 0 then
+			for b = a + 1, 10 do
+				if cached_class_counts[b] > 0 then
+					local d = centroid_dist(a, b)
+					if d < min_d then
+						min_d = d
+						min_a = a - 1
+						min_b = b - 1
+					end
+				end
+			end
+		end
+	end
+	if min_d == math.huge then
+		min_d = 0.0
+	end
+
+	local summary: StepSummary = {
+		step = cur_step,
+		acc = cached_acc,
+		center_pct = if n > 0 then (center_cnt * 100.0) / n else 100.0,
+		commit_pct = if n > 0 then (commit_cnt * 100.0) / n else 0.0,
+		class_acc = class_acc,
+		d49 = d49,
+		d58 = d58,
+		d35 = d35,
+		min_d = min_d,
+		min_a = min_a,
+		min_b = min_b,
+	}
+	record_step_summary(cur_step, summary)
+	rebuild_caption(cur_step, summary, n)
+	data_ver += 1
+end
+
+local function recompute_traj_cache(vals: { number }): ()
+	local w_steps = math.floor(#vals / 10)
+	cached_traj_steps = w_steps
+	cached_traj_probs = table.create(w_steps * 10, 0.0)
+	cached_traj_clogits = table.create(w_steps * 10, 0.0)
+	local inv_s = 1.0 / LOGIT_SCALE
+	for s = 0, w_steps - 1 do
+		local base = s * 10
+		local z1 = vals[base + 1] or 0.0
+		local z2 = vals[base + 2] or 0.0
+		local z3 = vals[base + 3] or 0.0
+		local z4 = vals[base + 4] or 0.0
+		local z5 = vals[base + 5] or 0.0
+		local z6 = vals[base + 6] or 0.0
+		local z7 = vals[base + 7] or 0.0
+		local z8 = vals[base + 8] or 0.0
+		local z9 = vals[base + 9] or 0.0
+		local z10 = vals[base + 10] or 0.0
+
+		local mean_z = (z1 + z2 + z3 + z4 + z5 + z6 + z7 + z8 + z9 + z10) * 0.1
+		cached_traj_clogits[base + 1] = (z1 - mean_z) * inv_s
+		cached_traj_clogits[base + 2] = (z2 - mean_z) * inv_s
+		cached_traj_clogits[base + 3] = (z3 - mean_z) * inv_s
+		cached_traj_clogits[base + 4] = (z4 - mean_z) * inv_s
+		cached_traj_clogits[base + 5] = (z5 - mean_z) * inv_s
+		cached_traj_clogits[base + 6] = (z6 - mean_z) * inv_s
+		cached_traj_clogits[base + 7] = (z7 - mean_z) * inv_s
+		cached_traj_clogits[base + 8] = (z8 - mean_z) * inv_s
+		cached_traj_clogits[base + 9] = (z9 - mean_z) * inv_s
+		cached_traj_clogits[base + 10] = (z10 - mean_z) * inv_s
+
+		local mz = math.max(z1, z2, z3, z4, z5, z6, z7, z8, z9, z10)
+		local e1 = math.exp(z1 - mz)
+		local e2 = math.exp(z2 - mz)
+		local e3 = math.exp(z3 - mz)
+		local e4 = math.exp(z4 - mz)
+		local e5 = math.exp(z5 - mz)
+		local e6 = math.exp(z6 - mz)
+		local e7 = math.exp(z7 - mz)
+		local e8 = math.exp(z8 - mz)
+		local e9 = math.exp(z9 - mz)
+		local e10 = math.exp(z10 - mz)
+		local inv = 1.0 / (e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10)
+		cached_traj_probs[base + 1] = e1 * inv
+		cached_traj_probs[base + 2] = e2 * inv
+		cached_traj_probs[base + 3] = e3 * inv
+		cached_traj_probs[base + 4] = e4 * inv
+		cached_traj_probs[base + 5] = e5 * inv
+		cached_traj_probs[base + 6] = e6 * inv
+		cached_traj_probs[base + 7] = e7 * inv
+		cached_traj_probs[base + 8] = e8 * inv
+		cached_traj_probs[base + 9] = e9 * inv
+		cached_traj_probs[base + 10] = e10 * inv
+	end
+	traj_ver += 1
+end
+
+local function recompute_projection(use_logits: boolean, sel_idx: number): ()
+	local n = cached_n
+	local vecs = if use_logits then cached_clogits else cached_probs
+	local u1 = basis[1][1]; local v1 = basis[1][2]
+	local u2 = basis[2][1]; local v2 = basis[2][2]
+	local u3 = basis[3][1]; local v3 = basis[3][2]
+	local u4 = basis[4][1]; local v4 = basis[4][2]
+	local u5 = basis[5][1]; local v5 = basis[5][2]
+	local u6 = basis[6][1]; local v6 = basis[6][2]
+	local u7 = basis[7][1]; local v7 = basis[7][2]
+	local u8 = basis[8][1]; local v8 = basis[8][2]
+	local u9 = basis[9][1]; local v9 = basis[9][2]
+	local u10 = basis[10][1]; local v10 = basis[10][2]
+
+	table.clear(proj_err_indices)
+	local want_errors = filter_mode == 2
+	local want_class = class_filter - 2
+
+	for i = 0, n - 1 do
+		local base = i * 10
+		local x1 = vecs[base + 1]
+		local x2 = vecs[base + 2]
+		local x3 = vecs[base + 3]
+		local x4 = vecs[base + 4]
+		local x5 = vecs[base + 5]
+		local x6 = vecs[base + 6]
+		local x7 = vecs[base + 7]
+		local x8 = vecs[base + 8]
+		local x9 = vecs[base + 9]
+		local x10 = vecs[base + 10]
+
+		proj_xs[i + 1] = x1*u1 + x2*u2 + x3*u3 + x4*u4 + x5*u5 + x6*u6 + x7*u7 + x8*u8 + x9*u9 + x10*u10
+		proj_ys[i + 1] = x1*v1 + x2*v2 + x3*v3 + x4*v4 + x5*v5 + x6*v6 + x7*v7 + x8*v8 + x9*v9 + x10*v10
+
+		local lbl = cached_labels[i + 1]
+		local is_err = cached_errors[i + 1]
+		local match = (not want_errors or is_err) and (want_class < 0 or lbl == want_class)
+
+		if i == sel_idx then
+			proj_colors[i + 1] = class_color(lbl, 255)
+		elseif match then
+			proj_colors[i + 1] = class_color(lbl, 232)
+		else
+			proj_colors[i + 1] = class_color(lbl, 34)
+		end
+
+		if is_err and match then
+			table.insert(proj_err_indices, i + 1)
+		end
+	end
+end
+
+local function recompute_traj_projection(use_logits: boolean): ()
+	local w = cached_traj_steps
+	if w < 2 then
+		traj_xs = {}
+		traj_ys = {}
+		traj_colors = {}
+		return
+	end
+	local vecs = if use_logits then cached_traj_clogits else cached_traj_probs
+	local u1 = basis[1][1]; local v1 = basis[1][2]
+	local u2 = basis[2][1]; local v2 = basis[2][2]
+	local u3 = basis[3][1]; local v3 = basis[3][2]
+	local u4 = basis[4][1]; local v4 = basis[4][2]
+	local u5 = basis[5][1]; local v5 = basis[5][2]
+	local u6 = basis[6][1]; local v6 = basis[6][2]
+	local u7 = basis[7][1]; local v7 = basis[7][2]
+	local u8 = basis[8][1]; local v8 = basis[8][2]
+	local u9 = basis[9][1]; local v9 = basis[9][2]
+	local u10 = basis[10][1]; local v10 = basis[10][2]
+
+	traj_xs = table.create(w, 0.0)
+	traj_ys = table.create(w, 0.0)
+	traj_colors = table.create(w, 0)
+	local denom = w - 1
+	for s = 0, w - 1 do
+		local base = s * 10
+		local x1 = vecs[base + 1]; local x2 = vecs[base + 2]; local x3 = vecs[base + 3]
+		local x4 = vecs[base + 4]; local x5 = vecs[base + 5]; local x6 = vecs[base + 6]
+		local x7 = vecs[base + 7]; local x8 = vecs[base + 8]; local x9 = vecs[base + 9]
+		local x10 = vecs[base + 10]
+		traj_xs[s + 1] = x1*u1 + x2*u2 + x3*u3 + x4*u4 + x5*u5 + x6*u6 + x7*u7 + x8*u8 + x9*u9 + x10*u10
+		traj_ys[s + 1] = x1*v1 + x2*v2 + x3*v3 + x4*v4 + x5*v5 + x6*v6 + x7*v7 + x8*v8 + x9*v9 + x10*v10
+		local alpha = math.floor(80 + (s / denom) * 175)
+		traj_colors[s + 1] = theme.with_alpha(theme.accent, alpha)
+	end
+end
+
+return {
+	draw = function(ctx: UiContext): ()
+		local raw_space = state.get("projection_space")
+		local space_idx = if raw_space == "logits" then 2 else 1
+		local use_logits = space_idx == 2
+
+		local raw_sel = state.get("selected_digit")
+		local sel_idx = if type(raw_sel) == "number" then math.clamp(math.floor(raw_sel + 0.5), 0, 511) else 0
+
+		local cur_info = cursor.get()
+
+		-- Lazy fetch static labels ONCE
+		if not labels_loaded then
+			local labels_t = sources.tensor("labels")
+			if labels_t ~= nil and #labels_t.values >= 1 then
+				local n_lbl = math.min(#labels_t.values, MAX_DIGITS)
+				for i = 1, n_lbl do
+					cached_labels[i] = math.clamp(math.floor((labels_t.values[i] or 0) + 0.5), 0, 9)
+				end
+				labels_loaded = true
+			end
+		end
+
+		-- Lazy fetch logits ONLY when step changes (with 2-frame settle) or periodically while live
+		if cur_info.step ~= last_logits_step then
+			last_logits_step = cur_info.step
+			logits_refresh_countdown = 2
+		end
+		local need_logits = (cached_n == 0)
+			or (logits_refresh_countdown > 0)
+			or (cur_info.live and (ctx.frame - last_logits_poll_frame) >= 15)
+		if labels_loaded and need_logits then
+			if logits_refresh_countdown > 0 then
+				logits_refresh_countdown -= 1
+			end
+			last_logits_poll_frame = ctx.frame
+			local logits_t = sources.tensor("logits")
+			if logits_t ~= nil and #logits_t.values >= 10 then
+				local n = math.min(math.floor(#logits_t.values / 10), MAX_DIGITS)
+				recompute_step_cache(logits_t.values, n, cur_info.step)
+			end
+		end
+
+		-- Lazy fetch selected digit trajectory ONLY when step or selected digit changes
+		if sel_idx ~= last_traj_sel or cur_info.step ~= last_traj_step then
+			last_traj_sel = sel_idx
+			last_traj_step = cur_info.step
+			traj_refresh_countdown = 3
+		end
+		if show_trail and (traj_refresh_countdown > 0 or (cur_info.live and (cached_traj_steps == 0 or (ctx.frame - last_traj_poll_frame) >= 20))) then
+			if traj_refresh_countdown > 0 then
+				traj_refresh_countdown -= 1
+			end
+			last_traj_poll_frame = ctx.frame
+			local traj_t = sources.tensor("trajectory")
+			if traj_t ~= nil and #traj_t.values >= 10 then
+				recompute_traj_cache(traj_t.values)
+			else
+				cached_traj_steps = 0
+				traj_ver += 1
+			end
+		end
+
+		-- Toolbar row 1: Space, Filter, Display toggles, Reset Axes, Metrics
+		ui.row(function()
+			local next_space, space_changed = ui.segmented("##space", space_idx, SPACE_ITEMS)
+			if space_changed then
+				state.set("projection_space", if next_space == 2 then "logits" else "probs")
+				use_logits = next_space == 2
+			end
+
+			local next_filter, filter_changed = ui.segmented("##filter", filter_mode, FILTER_ITEMS)
+			if filter_changed then
+				filter_mode = next_filter
+			end
+
+			local next_trail, trail_changed = ui.checkbox("Trail", show_trail)
+			if trail_changed then
+				show_trail = next_trail
+				if show_trail then
+					traj_refresh_countdown = 2
+				end
+			end
+
+			local next_cent, cent_changed = ui.checkbox("Centroids", show_centroids)
+			if cent_changed then
+				show_centroids = next_cent
+			end
+
+			if ui.small_button("Reset Axes") then
+				basis = make_initial_basis()
+				basis_ver += 1
+				dragging_axis = nil
+			end
+
+			if cached_n > 0 then
+				ui.text_mono(
+					string.format(
+						"step %d  acc %.1f%%  err %d/%d",
+						cur_info.step,
+						cached_acc * 100.0,
+						cached_error_count,
+						cached_n
+					)
+				)
+			else
+				ui.text_muted("Waiting for probe batch")
+			end
+		end)
+
+		-- Toolbar row 2: Class filter strip + vector Step History scrubber
+		ui.row(function()
+			ui.text_muted("Class")
+			local next_cls, cls_changed = ui.segmented("##cls_seg", class_filter, CLASS_SEG_ITEMS)
+			if cls_changed then
+				class_filter = next_cls
+			end
+
+			if cur_info.has_history and #cur_info.steps > 1 then
+				local steps = cur_info.steps
+				local step_count = #steps
+				local active_pos = step_count
+				local best_dist = math.huge
+				for k = 1, step_count do
+					local d = math.abs(steps[k] - cur_info.step)
+					if d < best_dist then
+						best_dist = d
+						active_pos = k
+					end
+				end
+
+				ui.text_muted("Step")
+				if ui.small_button("<##step_prev") then
+					cursor.step(-1)
+				end
+				if ui.small_button(">##step_next") then
+					cursor.step(1)
+				end
+
+				local rem_w, _rem_h = ui.avail_size()
+				local status_reserve = if cur_info.live then 130 else 176
+				local bar_w = math.clamp(rem_w - status_reserve, 96, 380)
+				local trect, tinp = canvas.reserve("step_timeline", bar_w, 22)
+
+				local pad_x = 8.0
+				local lx1 = pad_x
+				local lx2 = math.max(pad_x + 4.0, trect.w - pad_x)
+				local track_w = lx2 - lx1
+				local mid_y = trect.y + trect.h * 0.5
+
+				if tinp.clicked then
+					scrubbing_timeline = true
+				elseif not tinp.down then
+					scrubbing_timeline = false
+				end
+
+				if scrubbing_timeline and tinp.down then
+					local frac = math.clamp((tinp.x - lx1) / track_w, 0.0, 1.0)
+					local target_idx = math.clamp(math.floor(frac * (step_count - 1) + 0.5) + 1, 1, step_count)
+					local target_step = steps[target_idx]
+					if target_step ~= nil and target_step ~= cur_info.step then
+						cursor.set(target_step)
+						active_pos = target_idx
+					end
+				end
+
+				local frac_cur = if step_count > 1 then (active_pos - 1) / (step_count - 1) else 1.0
+				local tx1 = trect.x + lx1
+				local tx2 = trect.x + lx2
+				local thumb_x = tx1 + frac_cur * track_w
+
+				canvas.rect_filled(trect.x, trect.y, trect.w, trect.h, theme.plate)
+				canvas.rect(trect.x, trect.y, trect.w, trect.h, theme.rule, 1.0)
+				canvas.line(tx1, mid_y, tx2, mid_y, theme.rule, 2.0)
+				canvas.line(tx1, mid_y, thumb_x, mid_y, theme.accent, 2.5)
+
+				local tick_stride = math.max(1, math.floor(step_count / 48))
+				for k = 1, step_count, tick_stride do
+					local tf = (k - 1) / (step_count - 1)
+					local tx = tx1 + tf * track_w
+					canvas.line(tx, mid_y - 3.5, tx, mid_y + 3.5, theme.with_alpha(theme.secondary, 145), 1.0)
+				end
+
+				canvas.rect_filled(thumb_x - 3.5, trect.y + 4.0, 7.0, trect.h - 8.0, theme.accent)
+				canvas.rect(thumb_x - 3.5, trect.y + 4.0, 7.0, trect.h - 8.0, theme.text, 1.0)
+
+				ui.text_mono(string.format("%d..%d (%d)", cur_info.first, cur_info.latest, step_count))
+				if not cur_info.live then
+					if ui.small_button("Live") then
+						cursor.follow()
+					end
+				end
+			end
+		end)
+
+		-- Prominent Live Empirical Caption (separation milestones + exact confused/boundary digits)
+		if cached_n > 0 then
+			ui.text_mono(cached_caption_line1)
+			ui.row(function()
+				ui.text_muted(string.format("Confused (%d):", cached_error_count))
+				if #cached_outlier_chips > 0 then
+					for _, chip in cached_outlier_chips do
+						if ui.small_button(chip.label) then
+							state.set("selected_digit", chip.idx)
+							picks.select({ entity = "digits", index = chip.idx })
+						end
+					end
+				else
+					ui.text_muted("None at this step")
+				end
+			end)
+		end
+
+		ui.separator()
+
+		local avail_w, avail_h = ui.avail_size()
+		local legend_h = 26
+		local view_h = math.max(180, avail_h - legend_h - theme.gap * 2 - 4)
+
+		if cached_n > 0 then
+			local key = string.format("%d:%d:%d:%d:%d:%d", data_ver, basis_ver, if use_logits then 1 else 0, filter_mode, class_filter, sel_idx)
+			if key ~= proj_key then
+				proj_key = key
+				recompute_projection(use_logits, sel_idx)
+			end
+		end
+
+		if show_trail then
+			local tkey = string.format("%d:%d:%d", traj_ver, basis_ver, if use_logits then 1 else 0)
+			if tkey ~= traj_proj_key then
+				traj_proj_key = tkey
+				recompute_traj_projection(use_logits)
+			end
+		end
+
+		local scene_interactive = (dragging_axis == nil) and (hovered_axis == nil)
+
+		if scene.begin("class_axes_scene", avail_w, view_h, {
+			camera = "pan_zoom",
+			interactive = scene_interactive,
+			half_height = 1.06,
+			center_x = 0.0,
+			center_y = 0.0,
+		}) then
+			-- 1. GPU point cloud (points@1)
+			if cached_n > 0 then
+				scene.points("digits", {
+					xs = proj_xs,
+					ys = proj_ys,
+					colors = proj_colors,
+					size = 7.5,
+				})
+			end
+
+			-- 2. GPU trajectory strip (lines@1)
+			if show_trail and #traj_xs >= 2 then
+				scene.lines("trajectory", {
+					xs = traj_xs,
+					ys = traj_ys,
+					colors = traj_colors,
+					width = 2.6,
+					strip = true,
+				})
+			end
+
+			-- 3. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
+			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
+			local unit_col = theme.with_alpha(theme.rule, 155)
+			local inner_col = theme.with_alpha(theme.rule_faint, 115)
+			local prev_ux, prev_uy = scene.world_to_pixels(CIRCLE_COS[1], CIRCLE_SIN[1], 0.0)
+			local prev_ix, prev_iy = scene.world_to_pixels(R_EQ * CIRCLE_COS[1], R_EQ * CIRCLE_SIN[1], 0.0)
+			for s = 2, CIRCLE_SEGS + 1 do
+				local ca = CIRCLE_COS[s]
+				local sa = CIRCLE_SIN[s]
+				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
+				scene.draw_line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				prev_ux, prev_uy = ux, uy
+
+				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
+				scene.draw_line(prev_ix, prev_iy, ix, iy, inner_col, 1.0)
+				prev_ix, prev_iy = ix, iy
+			end
+			scene.draw_line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
+			scene.draw_line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
+
+			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
+			scene.draw_text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+
+			-- 4. Hollow error rings over misclassified test digits
+			local err_ring_col = theme.with_alpha(theme.text, 210)
+			for _, idx1 in proj_err_indices do
+				local ex, ey = scene.world_to_pixels(proj_xs[idx1], proj_ys[idx1], 0.0)
+				scene.draw_circle(ex, ey, 6.2, err_ring_col, 1.2)
+			end
+
+			-- 5. 10 class centroids (diamonds)
+			if show_centroids and cached_n > 0 then
+				local cents = if use_logits then cached_centroid_logits else cached_centroid_probs
+				for c = 1, 10 do
+					if cached_class_counts[c] > 0 then
+						local cv = cents[c]
+						local cx_w = cv[1]*basis[1][1] + cv[2]*basis[2][1] + cv[3]*basis[3][1] + cv[4]*basis[4][1] + cv[5]*basis[5][1]
+							+ cv[6]*basis[6][1] + cv[7]*basis[7][1] + cv[8]*basis[8][1] + cv[9]*basis[9][1] + cv[10]*basis[10][1]
+						local cy_w = cv[1]*basis[1][2] + cv[2]*basis[2][2] + cv[3]*basis[3][2] + cv[4]*basis[4][2] + cv[5]*basis[5][2]
+							+ cv[6]*basis[6][2] + cv[7]*basis[7][2] + cv[8]*basis[8][2] + cv[9]*basis[9][2] + cv[10]*basis[10][2]
+						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
+						local d = 5.5
+						local cc = class_color(c - 1, 245)
+						scene.draw_line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
+						scene.draw_line(cpx + d, cpy, cpx, cpy + d, cc, 1.6)
+						scene.draw_line(cpx, cpy + d, cpx - d, cpy, cc, 1.6)
+						scene.draw_line(cpx - d, cpy, cpx, cpy - d, cc, 1.6)
+					end
+				end
+			end
+
+			-- 6. Compute class axis handle pixel coordinates and handle pointer dragging
+			for c = 1, 10 do
+				local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
+				handle_px[c] = hx
+				handle_py[c] = hy
+			end
+
+			local cur = scene.input()
+			local pressed = cur.down and not was_down
+			local released = (not cur.down) and was_down
+			was_down = cur.down
+
+			local nearest_axis: number? = nil
+			local nearest_d2 = 18.0 * 18.0
+			if cur.hovered or dragging_axis ~= nil then
+				for c = 1, 10 do
+					local dx = cur.x - handle_px[c]
+					local dy = cur.y - handle_py[c]
+					local d2 = dx * dx + dy * dy
+					if d2 <= nearest_d2 then
+						nearest_d2 = d2
+						nearest_axis = c
+					end
+				end
+			end
+			hovered_axis = nearest_axis
+
+			if cur.double_clicked and nearest_axis ~= nil then
+				local ax = basis[nearest_axis]
+				local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
+				local dx_w = if len > 1e-4 then ax[1] / len else 1.0
+				local dy_w = if len > 1e-4 then ax[2] / len else 0.0
+				rotate_basis_for_drag(basis, nearest_axis, dx_w * 0.92, dy_w * 0.92)
+				basis_ver += 1
+				suppress_pick_frames = 3
+				for c = 1, 10 do
+					local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
+					handle_px[c] = hx
+					handle_py[c] = hy
+				end
+			elseif pressed and nearest_axis ~= nil then
+				dragging_axis = nearest_axis
+			end
+
+			if dragging_axis ~= nil and cur.down then
+				local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0.0)
+				rotate_basis_for_drag(basis, dragging_axis, wx, wy)
+				basis_ver += 1
+				for c = 1, 10 do
+					local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
+					handle_px[c] = hx
+					handle_py[c] = hy
+				end
+			elseif released and dragging_axis ~= nil then
+				dragging_axis = nil
+				suppress_pick_frames = 3
+			elseif not cur.down then
+				dragging_axis = nil
+			end
+
+			-- 7. Draw all 10 class axis spokes and draggable handles
+			for c = 1, 10 do
+				local hx = handle_px[c]
+				local hy = handle_py[c]
+				local is_drag = dragging_axis == c
+				local is_hov = hovered_axis == c
+				local spoke_alpha = if (is_drag or is_hov) then 240 else 135
+				local spoke_w = if is_drag then 2.6 elseif is_hov then 2.1 else 1.3
+				scene.draw_line(ox, oy, hx, hy, class_color(c - 1, spoke_alpha), spoke_w)
+
+				local r = if is_drag then 13.0 elseif is_hov then 11.8 else 10.5
+				local fill_col = if is_drag then class_color(c - 1, 240) else theme.with_alpha(theme.plate, 242)
+				local ring_col = if is_drag then theme.text else class_color(c - 1, 250)
+				local txt_col = if is_drag then theme.ground else theme.text
+
+				scene.draw_circle_filled(hx, hy, r, fill_col)
+				scene.draw_circle(hx, hy, r, ring_col, if (is_drag or is_hov) then 2.5 else 1.8)
+				scene.draw_text(hx - 4.0, hy - 6.5, DIGIT_LABELS[c], txt_col, true)
+			end
+
+			-- 8. Highlight selected digit, its trajectory start marker, and a non-overlapping pill tag
+			if cached_n > 0 and sel_idx >= 0 and sel_idx < cached_n then
+				if show_trail and #traj_xs >= 2 then
+					local sx, sy = scene.world_to_pixels(traj_xs[1], traj_ys[1], 0.0)
+					scene.draw_circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
+					scene.draw_circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)
+				end
+				local spx, spy = scene.world_to_pixels(proj_xs[sel_idx + 1], proj_ys[sel_idx + 1], 0.0)
+				scene.draw_circle(spx, spy, 10.0, theme.accent, 2.2)
+				scene.draw_circle(spx, spy, 12.5, theme.with_alpha(theme.text, 215), 1.0)
+
+				local slbl = cached_labels[sel_idx + 1]
+				local spred = cached_preds[sel_idx + 1]
+				local tag = string.format("#%d T:%d P:%d", sel_idx, slbl, spred)
+				local dx_o = spx - ox
+				local dy_o = spy - oy
+				local d_o = math.sqrt(dx_o * dx_o + dy_o * dy_o)
+				local dir_x = if d_o > 1.0 then dx_o / d_o else 0.707
+				local dir_y = if d_o > 1.0 then dy_o / d_o else -0.707
+				local pill_w = #tag * 7.6 + 12.0
+				local pill_h = 18.0
+				local lx = spx + dir_x * 22.0 - (if dir_x < 0.0 then pill_w else 0.0)
+				local ly = spy + dir_y * 22.0 - pill_h * 0.5
+				scene.draw_line(spx + dir_x * 12.5, spy + dir_y * 12.5, spx + dir_x * 21.0, spy + dir_y * 21.0, theme.accent, 1.2)
+				scene.draw_rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
+				scene.draw_rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)
+				scene.draw_text(lx + 6.0, ly + 2.5, tag, theme.text, true)
+			end
+
+			local inp = scene.finish()
+
+			if suppress_pick_frames > 0 then
+				suppress_pick_frames -= 1
+			elseif dragging_axis == nil and nearest_axis == nil and inp.pick ~= nil and inp.pick.entity == "digits" and inp.pick.index ~= nil then
+				local picked = math.clamp(math.floor(inp.pick.index), 0, math.max(0, cached_n - 1))
+				state.set("selected_digit", picked)
+				picks.select({ entity = "digits", index = picked })
+			end
+
+			if dragging_axis ~= nil then
+				local ax = basis[dragging_axis]
+				local norm2 = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
+				ui.tooltip(string.format("Class %d Axis  ||proj|| %.2f", dragging_axis - 1, norm2))
+			elseif nearest_axis ~= nil then
+				local ax = basis[nearest_axis]
+				local norm2 = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
+				ui.tooltip(string.format("Class %d Axis  ||proj|| %.2f", nearest_axis - 1, norm2))
+			elseif inp.hover_pick ~= nil and inp.hover_pick.entity == "digits" and inp.hover_pick.index ~= nil then
+				local hi = math.floor(inp.hover_pick.index)
+				if hi >= 0 and hi < cached_n then
+					ui.tooltip(
+						string.format(
+							"Digit #%d  True %d  Pred %d  %.1f%%",
+							hi,
+							cached_labels[hi + 1],
+							cached_preds[hi + 1],
+							cached_confs[hi + 1] * 100.0
+						)
+					)
+				end
+			end
+		end
+
+		-- Bottom vector legend strip (every mark has a key entry)
+		local lrect, _linp = canvas.reserve("legend_bar", avail_w, legend_h)
+		canvas.rect_filled(lrect.x, lrect.y, lrect.w, lrect.h, theme.with_alpha(theme.plate, 210))
+		canvas.line(lrect.x, lrect.y, lrect.x + lrect.w, lrect.y, theme.rule, 1.0)
+		local cy = lrect.y + lrect.h * 0.5
+		local x = lrect.x + 10.0
+		local muted = theme.secondary
+
+		canvas.circle_filled(x + 4, cy, 4.0, class_color(0, 235))
+		canvas.text(x + 14, cy - 6.5, "Test digit", muted, false)
+		x += 94.0
+
+		canvas.circle_filled(x + 4, cy, 3.2, class_color(1, 225))
+		canvas.circle(x + 4, cy, 5.8, theme.text, 1.2)
+		canvas.text(x + 15, cy - 6.5, "Misclassified", muted, false)
+		x += 116.0
+
+		local d = 4.5
+		local dc = class_color(2, 240)
+		canvas.line(x + 5, cy - d, x + 5 + d, cy, dc, 1.5)
+		canvas.line(x + 5 + d, cy, x + 5, cy + d, dc, 1.5)
+		canvas.line(x + 5, cy + d, x + 5 - d, cy, dc, 1.5)
+		canvas.line(x + 5 - d, cy, x + 5, cy - d, dc, 1.5)
+		canvas.text(x + 16, cy - 6.5, "Class centroid", muted, false)
+		x += 124.0
+
+		canvas.line(x, cy, x + 16, cy, theme.accent, 2.2)
+		canvas.circle_filled(x, cy, 2.5, theme.accent)
+		canvas.text(x + 22, cy - 6.5, "Digit trajectory", muted, false)
+		x += 132.0
+
+		canvas.circle_filled(x + 7, cy, 7.2, theme.plate)
+		canvas.circle(x + 7, cy, 7.2, class_color(4, 245), 1.6)
+		canvas.text(x + 4.0, cy - 6.0, "4", theme.text, true)
+		canvas.text(x + 20, cy - 6.5, "Class axis", muted, false)
+	end,
+}

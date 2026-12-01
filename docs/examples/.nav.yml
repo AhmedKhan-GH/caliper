@@ -1,5 +1,6 @@
 nav:
   - index.md
   - MNIST: mnist.md
+  - Grand Tour of MNIST: grand-tour.md
   - glob: "*.md"
     ignore_no_matches: true
