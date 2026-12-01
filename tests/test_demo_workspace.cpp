@@ -214,9 +214,9 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK_FALSE(it->summary.empty());
     CHECK(it->python_features == std::vector<std::string>{"examples"});
     CHECK(it->default_instrument == "grand_tour");
-    REQUIRE_FALSE(it->part_names.empty());
+    REQUIRE(it->part_names.size() == 3u);
     CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(std::find(it->part_names.begin(), it->part_names.end(), "Grand Tour") != it->part_names.end());
+    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Draw", "Morph"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -274,10 +274,19 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     require_regular_non_symlink(ws / "mnist.py");
     require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.blueprint.toml");
 
-    // Verify pieces/ contents were copied as regular non-symlink files.
+    // Verify pieces/ contents were copied as regular non-symlink files (all 8 workspace pieces).
     const fs::path pieces_dir = ws / "pieces";
     REQUIRE(fs::is_directory(pieces_dir));
+    int piece_dirs = 0;
+    for (const auto& entry : fs::directory_iterator(pieces_dir)) {
+        if (entry.is_directory()) ++piece_dirs;
+    }
+    CHECK(piece_dirs == 8);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;
@@ -286,7 +295,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
         CHECK_FALSE(fs::is_symlink(st));
         if (fs::is_regular_file(st)) ++piece_files;
     }
-    CHECK(piece_files > 0);
+    CHECK(piece_files >= 16);
 
     // Modify a bundled file and add an extra user file, then re-materialize:
     // bundled files update cleanly while user files remain intact.

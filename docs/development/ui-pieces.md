@@ -442,9 +442,15 @@ return {
 }
 ```
 
-### Example Instrument
+### Example Instruments
 
-The built-in MNIST demo ships a complete UI piece instrument at `examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml` ([MNIST](../examples/mnist.md#grand-tour)). Its `mnist_class_axes@1` piece embeds a GPU scene viewport (`points@1` and `lines@1`), draggable class handles, and `cursor.*` step controls. Its `mnist_digit_inspector@1` piece draws stitched `28x28` digits with `ui.image` beside class bars, a `plot.heatmap` confusion matrix, and metric curves. Additional UI piece fixtures under `tests/fixtures/` (such as `tests/fixtures/signal_gain_explorer/`) verify offscreen capture, layout, and runtime checks.
+The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
+
+1. **Grand Tour** (`examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml`, [MNIST](../examples/mnist.md#grand-tour)): Embeds a GPU scene viewport (`points@1` and `lines@1`), draggable class handles, and `cursor.*` controls in `mnist_class_axes@1`. Its `mnist_digit_inspector@1` piece draws stitched `28x28` digits with `ui.image` beside class bars, a `plot.heatmap` confusion matrix, and metric curves.
+2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@1` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
+3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@1` to trace class flips across probe digits.
+
+Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web.
 
 ## Sandbox and Resource Limits
 
