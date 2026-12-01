@@ -34,6 +34,13 @@ Apple Silicon uses unified memory, where CPU and GPU share one physical RAM pool
 4. A GPU pass reads the buffer in place and writes the `MTLTexture` through a colormap compute kernel for `float32` or a blit for `uint8`.
 5. The frame thread draws that texture with `ImGui::Image` in the same frame.
 
+<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/zero-copy-handoff.png" aria-label="Measured stages of one MPS tensor from PyTorch to Caliper's renderer on Apple silicon">
+  <source src="../../assets/animations/zero-copy-handoff.webm" type="video/webm">
+  <source src="../../assets/animations/zero-copy-handoff.mp4" type="video/mp4">
+</video>
+
+The animation shows these steps as `docs/assets/animations/zero-copy-handoff/record.py` measured them on an Apple M5 Max with PyTorch 2.15.0. After each training step of the PyTorch MNIST model on MPS, the Caliper Embed view call imports the `MTLBuffer` of `fc1.weight` as an [imported allocation](#imported-allocations). Over 400 frames, the median training step takes 1.68 ms on the GPU. The handoff takes 22.2 µs on the CPU, from the DLPack export to the commit of the colormap pass. Then the colormap pass takes 9.6 µs and the frame pass takes 27.0 µs on the GPU, and the renderer counts 0 copies. CUDA and Vulkan paths get figures when someone traces them on real hardware.
+
 ### Windows NVIDIA Path
 
 A discrete GPU separates VRAM from host RAM across PCIe. Zero-copy on Windows requires the data to remain in VRAM while CUDA and Vulkan access the same allocation.
