@@ -57,7 +57,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
 | `CALIPER_CHROMELESS` | `bool` | `0` | Set to `1` to hide the page bar, status bar, and jobs tray on the instrument page and in [`caliper shot`](shot-and-serve-commands.md#caliper-shot). |
 | `CALIPER_FONTS_DIR` | `path` | Unset | Sets the folder that Caliper App searches first for Sternbild UI fonts. |
-| `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `SternbildDisplay-Regular.otf`. |
+| `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `CaliperDisplay-Regular.otf`. |
 | `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |
 | `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
 | `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
