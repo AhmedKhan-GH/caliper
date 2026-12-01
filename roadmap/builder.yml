@@ -467,7 +467,7 @@ features:
     title: Library UI Pieces and Built-In Panel Removal
     status: planned
     scope: core
-    summary: In M14 (Component Kit), polished Luau library components with design tokens re-express all eight panel primitives and nine control kinds, and Caliper deletes each C++ version after parity in Caliper App and Caliper Web while native app chrome and C++ instruments stay intact.
+    summary: M14 (Component Kit) re-expresses all eight panel primitives and nine control kinds as Luau library components with design tokens. Caliper deletes each C++ version after parity, while native app chrome and C++ instruments stay intact.
     depends_on: [SPC-15]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
