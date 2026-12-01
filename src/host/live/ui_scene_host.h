@@ -1,0 +1,100 @@
+#pragma once
+// Shared GPU scene viewport host implementing caliper_ui::UiSceneProvider on top of
+// caliper_live_views::SceneView. Compiled into both native caliper_blueprint_runtime
+// and Caliper Web WASM (caliper_view_layer) so desktop, offscreen, and browser share
+// identical camera math, GPU batching, [draw] program hosting, and picking.
+
+#include "ui_piece/ui_imgui.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+namespace caliper_gfx {
+class Backend;
+struct ProgramDesc;
+}
+
+namespace caliper_draw {
+class DrawFeed;
+}
+
+namespace caliper_live_views {
+
+class SceneView;
+
+class UiSceneHost final : public caliper_ui::UiSceneProvider {
+public:
+    struct BorrowedScene {
+        SceneView* view = nullptr;
+        caliper_draw::DrawFeed* feed = nullptr;
+    };
+
+    using BackendOpener = std::function<bool(
+        caliper_gfx::Backend** out_gfx,
+        const caliper_gfx::ProgramDesc** out_programs)>;
+    using DrawFeedResolver = std::function<caliper_draw::DrawFeed*(const std::string& panel_id)>;
+    using PanelSceneResolver = std::function<BorrowedScene(const std::string& scene_panel_id)>;
+    using LiveSceneResolver = std::function<SceneView*(const std::string& live_scene_name)>;
+    using BeforeDrawHook = std::function<void()>;
+    using PreRenderWritesHook = std::function<void(
+        const std::string& panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::optional<caliper_ui::UiPickWrite>& pick_write,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes)>;
+
+    UiSceneHost();
+    ~UiSceneHost() override;
+    UiSceneHost(const UiSceneHost&) = delete;
+    UiSceneHost& operator=(const UiSceneHost&) = delete;
+
+    void set_backend(caliper_gfx::Backend* gfx, const caliper_gfx::ProgramDesc* programs);
+    void set_backend_opener(BackendOpener opener);
+    void set_pixel_scale(float scale);
+    void set_draw_feed_resolver(DrawFeedResolver fn);
+    void set_panel_scene_resolver(PanelSceneResolver fn);
+    void set_live_scene_resolver(LiveSceneResolver fn);
+    void set_before_draw_hook(BeforeDrawHook fn);
+    void set_pre_render_writes_hook(PreRenderWritesHook fn);
+
+    // Releases all owned SceneView GPU resources. Must be called BEFORE the
+    // underlying caliper_gfx::Backend is destroyed.
+    void reset();
+
+    // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
+    SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
+
+    BeginResult begin_viewport(
+        std::string_view panel_id,
+        std::string_view viewport_id,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        const caliper_ui::UiSceneOpts& opts,
+        const caliper_ui::UiCanvasInput& canvas_input,
+        const caliper_ui::UiLookColors& look) override;
+
+    void stage_points(std::string_view part_id, const caliper_ui::UiScenePoints& pts) override;
+    void stage_lines(std::string_view part_id, const caliper_ui::UiSceneLines& lines) override;
+
+    std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;
+
+    void pre_render_writes(
+        std::string_view panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::optional<caliper_ui::UiPickWrite>& pick_write,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) override;
+
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList* dl) override;
+    void abort_viewport() override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace caliper_live_views

@@ -8,7 +8,7 @@ This example answers two concrete questions during a live run. First, how do fir
 
 The model, optimizer, schedule, and pixel normalization follow the official PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
 
-To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every 10 steps. Item `0` of that batch drives the `conv1.act` feature-map mosaic. A fixed orthonormal `(128, 3)` matrix projects `fc1` activations into 3-D coordinates for the `embedding` point cloud.
+To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes three script-side GPU program inputs: `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`), `live:probe.labels` (`[512]` `u32` class indices `0..9`), and `live:probe.logits` (`[512, 10]` `f32` `fc2` logits). Item `0` of that batch drives the `conv1.act` feature-map mosaic, and a fixed orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` when filter interventions are needed, and pass `--lr 0.1 --probe-every 2` when gradual early class separation across steps is needed.
 
 ## Recorded Run
 
@@ -89,6 +89,20 @@ Three one-pass WGSL compute programs (`probe_confusion`, `probe_digit_bank`, and
 1. `mnist_training_control@1` (`mnist_ctrl`): Provides a logarithmic learning-rate slider, preset buttons, and `Apply LR`, `Pause`, `Step`, and `Resume` buttons through `cmd.run`. It draws the live `loss` curve, a `10x10` `plot.heatmap` confusion matrix with a cell hover readout and direct cell selection, and a clickable per-class `plot.bars` chart.
 2. `mnist_probe_digits@1` (`digit_samples`): Filters the 80-sample GPU probe bank by the selected `(true, predicted)` matrix cell or true digit bar. It renders matching `28x28` MNIST digits inline with `ui.image` beside a clickable prediction table.
 
+### Draw and Morph
+
+Start `python/caliper/examples/mnist.py` in `--mode app`, then open Caliper App with `--workspace examples/mnist` and attach to the run:
+
+```sh
+python -m caliper.examples.mnist --mode app
+caliper --workspace examples/mnist
+```
+
+The workspace holds two interactive parts in `examples/mnist/instruments/` with versioned pieces in `examples/mnist/pieces/`:
+
+1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@1`). During pointer drags, the pad evaluates the watched network through read-only `run.eval` with no review cards. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
+2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects start and target test digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@1` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips.
+
 ## Visual Signals
 
 Inspect the seven views from `python/caliper/examples/mnist.py` alongside the agent instrument panels as training progresses. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within the first two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 distinct digit clusters, and `accuracy` rises steeply.
@@ -109,6 +123,8 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
 | `mnist_ctrl` | `mnist_training_control@1` (`ui`) | Run controls over `cmd.run`, live `loss` curve, clickable `10x10` `plot.heatmap` with hover readout, and clickable class `plot.bars`. |
 | `digit_samples` | `mnist_probe_digits@1` (`ui`) | Filtered `28x28` `ui.image` digit gallery and prediction breakdown linked to matrix cells and class bars. |
+| Draw | `digit_draw_pad@1`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
+| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@1` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
 
 ## Training Script Source
 

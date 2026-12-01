@@ -29,6 +29,7 @@ class FakeSource : public CatalogDataSource {
 public:
     struct Item {
         std::uint64_t generation = 0;
+        bool unavailable = false;
         ServedData data;
     };
     std::uint64_t generation(const std::string& id) override {
@@ -41,7 +42,7 @@ public:
         ++reads;
         last_request = request;
         const auto it = items.find(id);
-        if (it == items.end()) {
+        if (it == items.end() || it->second.unavailable) {
             ServedData gone;
             gone.error = Error("resolve.unavailable", "The source " + id + " went away.");
             return gone;
@@ -58,6 +59,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         Item& item = items[id];
         ++item.generation;
+        item.unavailable = false;
         item.data = ServedData{};
         item.data.tensor = t.tensor;
     }
@@ -65,10 +67,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         Item& item = items[id];
         ++item.generation;
+        item.unavailable = false;
         item.data = ServedData{};
         item.data.tabular = true;
         item.data.columns = std::move(columns);
         item.data.rows = std::move(rows);
+    }
+    void mark_unavailable(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        Item& item = items[id];
+        ++item.generation;
+        item.unavailable = true;
+        item.data = ServedData{};
     }
     void erase(const std::string& id) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -337,4 +347,110 @@ TEST_CASE("the cache of transformed tensors keeps to its bounds and forgets on a
     CHECK(sources.set(CatalogKind::run, std::make_shared<FakeSource>()));
     CHECK(sources.get(CatalogKind::run) != nullptr);
     CHECK(sources.generation("not an id") == 0);
+}
+
+TEST_CASE("a ui panel skips unavailable live sources while keeping other errors and non-ui failures") {
+    Fixture f("served-ui-unavailable");
+    ok(*f.s, "source.add", {{"id", "eval_probs"}, {"catalog", "live:eval.probs"}});
+    ok(*f.s, "source.add", {{"id", "eval_input"}, {"catalog", "live:eval.input"}});
+    ok(*f.s, "panel.create", {{"id", "mixed_ui"}, {"primitive", "ui"},
+                              {"bind", {{"available", "attn"}, {"pending", "eval_probs"}}}});
+    ok(*f.s, "panel.create", {{"id", "cold_ui"}, {"primitive", "ui"},
+                              {"bind", {{"eval_input", "eval_input"}, {"eval_probs", "eval_probs"}}}});
+
+    const blueprint::Blueprint bp = f.s->open_blueprint()->blueprint;
+    DataSources& sources = f.s->data_sources();
+
+    // Before live is registered (note_binding hits resolve.unavailable): ui panels still resolve cleanly.
+    const PanelData unregistered_mixed = f.s->resolve("mixed_ui");
+    CHECK(unregistered_mixed.error.ok());
+    CHECK(unregistered_mixed.slots.empty());
+    CHECK(unregistered_mixed.generation == panel_generation(bp, "mixed_ui", sources));
+
+    const PanelData unregistered_cold = f.s->resolve("cold_ui");
+    CHECK(unregistered_cold.error.ok());
+    CHECK(unregistered_cold.slots.empty());
+    CHECK(unregistered_cold.generation == panel_generation(bp, "cold_ui", sources));
+
+    // Register live (live:attn.weights exists; live:eval.* not published yet) and feed.
+    f.s->data_sources().set(CatalogKind::live, f.live);
+    f.s->data_sources().set(CatalogKind::feed, f.feed);
+
+    // Mixed ui panel: available slot is present, unavailable live slot is omitted, no error.
+    const PanelData mixed = f.s->resolve("mixed_ui");
+    REQUIRE_MESSAGE(mixed.error.ok(), mixed.error.message);
+    REQUIRE(mixed.slots.size() == 1);
+    CHECK(mixed.slots[0].slot == "available");
+    CHECK(mixed.slots[0].kind == SlotData::Kind::tensor);
+    CHECK(mixed.slots[0].tensor.shape() == std::vector<int64_t>{2, 2, 2, 3});
+    CHECK(mixed.generation == panel_generation(bp, "mixed_ui", sources));
+
+    // Cold ui panel with all live bindings unavailable: no error, empty slots, generation matches probe.
+    const PanelData cold = f.s->resolve("cold_ui");
+    REQUIRE_MESSAGE(cold.error.ok(), cold.error.message);
+    CHECK(cold.slots.empty());
+    CHECK(cold.generation == panel_generation(bp, "cold_ui", sources));
+
+    // Publishing live:eval.probs bumps the generation probe and populates the slot on re-resolve.
+    f.live->put_tensor("live:eval.probs", {10}, {0.1f, 0.2f, 0.3f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.1f});
+    CHECK(panel_generation(bp, "mixed_ui", sources) != mixed.generation);
+    CHECK(panel_generation(bp, "cold_ui", sources) != cold.generation);
+
+    const PanelData mixed_ready = f.s->resolve("mixed_ui");
+    REQUIRE_MESSAGE(mixed_ready.error.ok(), mixed_ready.error.message);
+    REQUIRE(mixed_ready.slots.size() == 2);
+    CHECK(mixed_ready.slots[0].slot == "available");
+    CHECK(mixed_ready.slots[1].slot == "pending");
+    CHECK(mixed_ready.slots[1].tensor.shape() == std::vector<int64_t>{10});
+    CHECK(mixed_ready.generation == panel_generation(bp, "mixed_ui", sources));
+
+    const PanelData cold_partial = f.s->resolve("cold_ui");
+    REQUIRE_MESSAGE(cold_partial.error.ok(), cold_partial.error.message);
+    REQUIRE(cold_partial.slots.size() == 1);
+    CHECK(cold_partial.slots[0].slot == "eval_probs");
+    CHECK(cold_partial.generation == panel_generation(bp, "cold_ui", sources));
+
+    // An evicted live key that retains a non-zero generation still omits the slot
+    // and keeps PanelData::generation aligned with panel_generation().
+    f.live->mark_unavailable("live:eval.probs");
+    REQUIRE(sources.generation("live:eval.probs") > 0);
+    const PanelData mixed_evicted = f.s->resolve("mixed_ui");
+    REQUIRE_MESSAGE(mixed_evicted.error.ok(), mixed_evicted.error.message);
+    REQUIRE(mixed_evicted.slots.size() == 1);
+    CHECK(mixed_evicted.slots[0].slot == "available");
+    CHECK(mixed_evicted.generation == panel_generation(bp, "mixed_ui", sources));
+    CHECK(mixed_evicted.generation != mixed_ready.generation);
+
+    const PanelData cold_evicted = f.s->resolve("cold_ui");
+    REQUIRE_MESSAGE(cold_evicted.error.ok(), cold_evicted.error.message);
+    CHECK(cold_evicted.slots.empty());
+    CHECK(cold_evicted.generation == panel_generation(bp, "cold_ui", sources));
+    CHECK(cold_evicted.generation != cold.generation);
+
+    // Structural and schema errors still fail on ui panels even alongside an unavailable live binding.
+    blueprint::Blueprint broken = bp;
+    blueprint::Panel broken_source_ui;
+    broken_source_ui.id = "broken_source_ui";
+    broken_source_ui.primitive = blueprint::Primitive::ui;
+    broken_source_ui.bind["pending"] = blueprint::SlotValue{{"eval_input"}, false};
+    broken_source_ui.bind["missing"] = blueprint::SlotValue{{"does_not_exist"}, false};
+    broken.panels.push_back(broken_source_ui);
+    CHECK(resolve_panel(broken, "broken_source_ui", f.s->store(), {}, &sources).error.code == "resolve.unknown_source");
+
+    blueprint::Panel broken_col_ui;
+    broken_col_ui.id = "broken_col_ui";
+    broken_col_ui.primitive = blueprint::Primitive::ui;
+    broken_col_ui.bind["pending"] = blueprint::SlotValue{{"eval_input"}, false};
+    broken_col_ui.bind["bad"] = blueprint::SlotValue{{"cpu.missing_col"}, false};
+    broken.panels.push_back(broken_col_ui);
+    CHECK(resolve_panel(broken, "broken_col_ui", f.s->store(), {}, &sources).error.code == "resolve.unknown_column");
+
+    ResolveLimits tight;
+    tight.max_tensor_bytes = 16;  // live:attn.weights is 96 bytes
+    f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, kAttention);  // bump generation to bypass prior cache entry
+    CHECK(resolve_panel(bp, "mixed_ui", f.s->store(), tight, &sources).error.code == "resolve.too_large");
+
+    // Non-ui primitives still report resolve.unavailable when a bound live source is not published.
+    ok(*f.s, "panel.create", {{"id", "cold_heat"}, {"primitive", "heatmap"}, {"bind", {{"values", "eval_input"}}}});
+    CHECK(f.s->resolve("cold_heat").error.code == "resolve.unavailable");
 }

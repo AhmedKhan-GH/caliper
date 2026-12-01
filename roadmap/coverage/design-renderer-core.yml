@@ -23,7 +23,7 @@ entries:
   - REN-06
   - REN-07
 - heading: What is built and what is planned
-  item: The Caliper Web spike of the sprint 2 branch found the WebGPU constraints the design is shaped
+  item: The Caliper JS spike of the sprint 2 branch found the WebGPU constraints the design is shaped
     to.
   ids:
   - EMB-02

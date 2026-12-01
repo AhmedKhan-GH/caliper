@@ -30,6 +30,7 @@ The manifest names the piece, its inputs, its parameters, its resources, its imp
 | `depends` | At most 8 pieces, by `name` and `version`, whose outputs feed the buffer inputs of this piece |
 | `derive` | The passes and limits of the derive half. It is absent for a piece that only draws. |
 | `draw` | The camera, buffers, targets, passes, item map, text table and limits of the draw half. It is absent for a piece that only publishes. |
+| `ui` | The frame limit and metadata of `ui.luau`. It is absent for a piece without a UI script. |
 | `sample` | A small input for each named input, as `input` and `shape` |
 | `hash` | `sha256:` and 64 lowercase hex digits. Caliper computes it, and a given value must match. |
 
@@ -281,7 +282,7 @@ The view supplies positions, packed colors, camera matrices, point sizes, and de
 Private GPU payloads pass through textures and asynchronous readback before the view draws them.
 Hover, picks, and selections use CPU-visible positions with the same camera.
 The view's own points have no agent draw budget.
-The Canvas 2D points view of Caliper Web stays available without WebGPU.
+The Canvas 2D points view of Caliper JS stays available without WebGPU.
 
 A workspace piece with the name of a library piece replaces it only in a program that says `from = "workspace"`. `caliper-mcp` serves each file of the library as a read-only resource under `caliper://library/`. Thus an agent can read a piece before it pins, copies or imitates it.
 
@@ -296,7 +297,7 @@ A program of a blueprint is an instance of a piece. It holds no WGSL, and none o
 | `piece` | The pin, with `name`, `version`, `hash` and `from` |
 | `bind` | One entry for each input: `live:<tensor>` for a tensor input, and `program:<id>/<resource>` for a buffer input |
 | `params` | A number, or a binding reference to a control, a selection or a state, for each parameter |
-| `panel` | The scene panel that the draw half writes. It is necessary when the piece draws. |
+| `panel` | The `scene` or `ui` panel that the piece targets. Necessary when the piece declares `[draw]` or `[ui]`. |
 
 The editor checks each binding against the catalog. It checks the dtype and rank of a tensor, and the layout of the published resource of another program. An input that is unbound and not optional, or an input bound to another dtype, rank or layout, gives `piece.bad_binding`. Buffer inputs that form a cycle give `piece.cycle`. A binding that names a resource that the other piece does not publish also gives `piece.bad_binding`.
 
@@ -396,6 +397,30 @@ bind = { logits = "live:probe.logits", targets = "live:probe.labels" }
 params = { digit = { state = "digit" }, picked = { selection = "digits", field = "digit", default = 0 }, gain = 1.0 }
 ```
 
+## UI Pieces and Live Interaction
+
+### UI Piece Panels
+
+A piece can add `ui.luau` and a `[ui]` manifest table to draw custom controls, charts, and overlays on a `primitive = "ui"` panel. Use a UI piece when declarative panels and controls cannot express a custom layout, readout, or pointer tool. A `ui` panel accepts at most one `[ui]` program plus up to 16 `[draw]` programs, or one hybrid piece with both halves. `piece.check` runs the strict Luau checker on `ui.luau`, and [UI Pieces](../development/ui-pieces.md) lists every module signature, option key, and record type.
+
+### Continuous Frame Interaction
+
+Controls inside `ui.luau` drive GPU views and step history on the same frame without review cards or undo entries. Call `state.set(id, value)` to update a blueprint state variable bound to WGSL `params`. Bound shaders read the new value on the same frame in Caliper App and on the next frame in Caliper Web. Set `history` on `[[source]]` and `keep` on `[[resources]]`, and `StepHistory` retains step snapshots for cursor scrub. Call `cursor.get()` to read history bounds, `cursor.set(target)` or `cursor.step(delta)` to scrub, and `cursor.follow()` to resume live mode. Reserve `cmd.run(name, args?)` for run mutations such as `run.pause` or `run.set_param` that require `CommandQueue` and review gates.
+
+### Embedded GPU Views in UI Panels
+
+A `ui.luau` script embeds GPU scene viewports inside a `ui` panel with `scene.begin(id, w, h, opts?)` and `scene.finish()`. Inside the viewport, `scene.points(id, opts)` renders point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. A `ui` panel also renders `[draw]` programs that target `panel = "<ui_panel_id>"`, filtered by `opts.program` when set. Pass `opts.panel` to borrow a scene panel outside `[layout]`, or pass `opts.live_scene` for a live scene. Both `opts.panel` and `opts.live_scene` require a live Caliper App window and render placeholders in Caliper Web and single-panel `panel.render`. In Caliper Web, `cursor.*` updates embedded `[draw]` shaders on the next frame.
+
+By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, and `opts.camera = "orbit"` enables 3-D orbit. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer motion. `SceneInput.x`, `SceneInput.y`, `scene.world_to_pixels`, `scene.pixels_to_world`, and `scene.draw_*` all use viewport-local logical pixels (`0..w`, `0..h`) above the GPU texture. When a GPU click resolves, `inp.pick` from `scene.finish()` delivers one frame of `PickData` with `entity`, `program`, zero-based `index`, `fields`, and coordinates. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit.
+
+### Script Tensor Bridges and Step Trajectories
+
+When a script holds raw tensors (`live:<name>`), prefer small one-pass `tensor` programs ([GPU Programs](gpu-programs.md)) plus `StepHistory` and `ui.luau` over multi-pass custom shaders. One `[[program]]` with `output = { kind = "tensor", shape = [...] }` publishes `live:program.<id>` into the catalog, and a `[[source]]` with `history` stores step snapshots once. Do not duplicate step history inside custom WGSL ring buffers, and do not pack large projection matrices into the 16 scalar `params` slots.
+
+Keep `sources.tensor(slot)` inputs below `65,536` values (`kTensorValuesMax`). For a multi-item image bank `[N, H, W]`, publish `live:program.<id>` and slice one item in a `[[source]]` with `op = "slice"`, `axis = 0`, and `index = { state = "<id>" }`. When `inp.pick` resolves on click, call `state.set("<id>", inp.pick.index)` to update that `[H, W]` `ui.image` on the same frame, even while paused. To read one item's trajectory across kept training steps without extra GPU memory, chain `op = "window"` (`steps = ...`) before `op = "slice"` (`axis = 1`, `index = { state = "<id>" }`) on the `history` source (`window` must precede reference-bound `slice` steps).
+
+Inside `ui.luau`, maintain any high-dimensional orthonormal projection basis directly in Luau tables. When the user drags an axis handle, offset that axis row in 2-D, place the dragged row first, orthonormalize all rows with Gram-Schmidt, and restore row order. Project the current step into `scene.points` (`points@1`), project the selected item's path into `scene.lines` (`lines@1`), and draw axis handles with `scene.world_to_pixels` and `scene.draw_*` (`interactive = false` during drags). Scrub steps with `cursor.set(target)`, `cursor.step(delta)`, and `cursor.follow()`, then check `panel_data` and `capture_frame` to confirm zero errors.
+
 ## Piece Commands
 
 Each command maps to one Caliper MCP tool, with the first dot of its name replaced by `_`. The commands `piece.check`, `piece.list`, `piece.show`, and `program.read` read. The commands `piece.save`, `piece.copy`, `piece.update`, and `piece.remove` change the workspace or the open blueprint.
@@ -427,7 +452,7 @@ The event `program` carries the keys `half` (`derive` or `draw`) and `pass`, the
 
 ## Resources and Step History
 
-The script sends each version of a published resource to a viewer as one RESOURCE message. The message needs the capability `resources` on both ends. A script that does not announce it refuses an instance with `program.resources_unavailable`. One message carries one resource, thus a small resource never waits for a large one. A version of more than 8 MiB goes as RESOURCE parts of 8 MiB, which the viewer puts together and shows only whole ([Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts)).
+The script sends each version of a published resource to a viewer as one RESOURCE message. The message needs the capability `resources` on both ends. A script that does not announce it refuses an instance with `program.resources_unavailable`. One message carries one resource, thus a small resource never waits for a large one. A version of more than 8 MiB goes as RESOURCE parts of 8 MiB, which the viewer puts together and shows only whole ([Caliper Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts)).
 
 The script sends the frames of a pass to a viewer in chunks of at most 8 MiB and 64 KiB, which is half of the 16 MiB control queue of a connection. A chunk goes only when the viewer's queue then holds at most that much. This count also holds the frames that other programs gave to that viewer in the same pass and that the script has not queued yet. The first chunk goes with the pass or not at all, thus a viewer that falls behind skips whole passes and gets a later pass when it catches up. The other chunks of a pass wait for the viewer, and each step sends the chunks that then fit. A viewer takes no other pass until they went, and a pass makes no copy of its resources while every viewer waits. Two programs that publish 8 MiB each do not fit in one pass of a viewer. The program that the viewer skipped goes first at the next pass, thus the programs reach the viewer in turn. The time of the copies and of the chunks counts toward the overhead of the passes, thus the cadence stretches for a piece that publishes large versions. A pass that would send more than 128 MiB of one buffer, 256 MiB of one texture, or 512 MiB together, from a manifest that did not pass the app's check, stops the program with `program.resource_too_large`.
 
@@ -597,7 +622,7 @@ On a WebGPU device in compatibility mode without vertex storage, Caliper Web rep
 
 Caliper Web runs the same draw half from the same WGSL and the same declaration. It receives each draw half as `PROGRAM` from the script and the resources as `RESOURCE`. It checks names, files, imports, and the hash with the same code that the app compiles. A hash that differs from the pin refuses the program. It then gives each composed module to WebGPU. A compilation message or a refused pipeline refuses the program with `program.browser_refused`, and the line maps back to its file.
 
-Caliper Web has no compiler of its own, because WebGPU keeps each draw inside its bindings. The blueprint page reads the instances and newest resources of a scene panel through `panel.data` and draws them with the same WebAssembly module. A program of a foreign blueprint stays in review there until the app reviews it. Caliper Web keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece publishes, with at most the declared count and bytes, and it holds at most 16 programs of a script within a 512 MiB total budget. Without timestamps, the frame time stays unknown, and only 30 frames in a row over 250 ms record a `program.draw_over_time` warning. The rules of late frames apply as in the app. Three late frames in a row give a workspace or inline piece the same warning, and a frame that is not done after 30 s stops it with `program.draw_timeout`.
+Caliper JS has no compiler of its own, because WebGPU keeps each draw inside its bindings. The blueprint page reads the instances and newest resources of a scene panel through `panel.data` and draws them with the same WebAssembly module. A program of a foreign blueprint stays in review there until the app reviews it. Caliper JS keeps no step history and draws the newest version of each resource. It keeps a version only of a resource that the piece publishes, with at most the declared count and bytes, and it holds at most 16 programs of a script within a 512 MiB total budget. Without timestamps, the frame time stays unknown, and only 30 frames in a row over 250 ms record a `program.draw_over_time` warning. The rules of late frames apply as in the app. Three late frames in a row give a workspace or inline piece the same warning, and a frame that is not done after 30 s stops it with `program.draw_timeout`.
 
 ## Builder Pane
 

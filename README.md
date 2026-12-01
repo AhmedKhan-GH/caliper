@@ -56,11 +56,12 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
 | **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
 | **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
-| **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/embed/index.md) |
-| **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper Web](docs/web/index.md) |
+| **Caliper C++** | C++ package (CMake `Caliper`, not released yet) for native programs, with the shared library `caliper-embed` for live views | [Caliper C++ View Part](docs/embed/index.md) |
+| **Caliper Web** | Caliper in the browser, the viewer that `caliper serve` opens, with nothing installed | [Caliper JS](docs/web/index.md) |
+| **Caliper JS** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper JS](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
 | **Caliper API** | Local HTTP interface (`/v0/...`) to a running Caliper App instance | [Caliper API](docs/agents/http-api.md) |
-| **Caliper Wire Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Wire Protocol](docs/reference/wire-protocol.md) |
+| **Caliper Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Protocol](docs/reference/wire-protocol.md) |
 | **Caliper Viewer** | Standalone live viewer window (`caliper-viewer`) | [Caliper Viewer](docs/python/viewer.md) |
 | **Caliper Agent** | Agent executable (`caliper-agent`) for inline widget sessions and side chat | [Caliper Agent](docs/agents/widget-agent.md) |
 
@@ -117,7 +118,7 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 | `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Python extension (nanobind) |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
 | `CALIPER_BUILD_VIEWER` | ON | Build Caliper Viewer (`caliper-viewer`), the live viewer process (macOS) |
-| `CALIPER_BUILD_EXAMPLES` | ON | Build the Caliper Embed example, `examples/embed_host`. The example instruments build with the tests instead. |
+| `CALIPER_BUILD_EXAMPLES` | ON | Build the Caliper C++ view part example, `examples/embed_host`. The example instruments build with the tests instead. |
 | `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, Caliper MCP as `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host`, and their tests) and link DuckDB's json extension into the app's DuckDB. The Caliper Python wheel sets it OFF. |
 | `CALIPER_STATIC_CRT` | OFF | Use the static MSVC runtime (`/MT`) instead of the dynamic one |
 
@@ -178,10 +179,10 @@ caliper/
 │   └── wrappers/               # ImGui/ImPlot CMake wrappers
 ├── src/                        # Caliper App (main.cpp, src/host/), Caliper CLI, and builder
 ├── sdk/                        # Caliper SDK: Instrument ABI headers, CMake package, test fixtures
-├── include/caliper/            # Caliper Embed and live-session C headers
+├── include/caliper/            # Caliper C++ view part and live-session C headers
 ├── examples/                   # hello_world, embed_host, and the MNIST examples
 ├── python/                     # Caliper Python and its extension
-├── web/                        # Caliper Web custom elements and WebAssembly views
+├── web/                        # Caliper JS custom elements and WebAssembly views
 ├── tests/                      # Test suites
 ├── scripts/                    # Helper scripts
 ├── docs/                       # Documentation source for the site

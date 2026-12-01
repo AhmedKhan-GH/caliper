@@ -326,9 +326,13 @@ public:
             if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
             return out;
         }
+        // A ui panel reads slots as nullable values in Luau, so an unavailable
+        // served source is omitted instead of failing the whole panel.
+        const bool optional_unavailable = panel->primitive == blueprint::Primitive::ui;
         // First, what each tabular root must give, so that each is read once.
         for (const BoundSlot& b : bound)
             if (Error err = note_binding(*panel, b.slot, b.binding)) {
+                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) continue;
                 out.error = err;
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
@@ -346,6 +350,15 @@ public:
             data.column = parts.column;
             bool slot_served = false;
             if (Error err = fill(*panel, data, &slot_served)) {
+                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) {
+                    const Chain c = chain_of(data.source);
+                    if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
+                    if (slot_served) {
+                        served = true;
+                        generation = mix_generation(generation, sources_ ? sources_->generation(c.catalog) : data.generation);
+                    }
+                    continue;
+                }
                 out.error = std::move(err);
                 out.slots.clear();
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);

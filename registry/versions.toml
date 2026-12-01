@@ -32,7 +32,7 @@ copies = [
 ]
 
 [entries.embed_api]
-title = "Caliper Embed API"
+title = "Caliper C++ View Part API"
 value = 2
 summary = "Major ABI version that governs the caliper-embed C library."
 source = "include/caliper/embed.h defines CALIPER_EMBED_API_VERSION. Version 2 started the v2 ABI line with instrument lifecycle functions and struct fields."

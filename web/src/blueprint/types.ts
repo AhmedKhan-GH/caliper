@@ -210,9 +210,10 @@ export interface UiPieceSeriesSlot {
   y: WireArray;
 }
 
-/** A UI panel: its UI piece descriptor, blueprint state values, bound sources, and active step. */
+/** A UI panel: its UI piece descriptor, blueprint state values, bound sources, optional draw programs, and active step. */
 export interface UiPiecePayload {
   ui_piece: UiPieceDescriptor | null;
+  programs?: import('./programs.js').ViewerProgram[];
   states?: Record<string, unknown>;
   series?: Record<string, UiPieceSeriesSlot>;
   tensors?: Record<string, UiPieceTensorSlot>;

@@ -687,4 +687,29 @@ TEST_CASE("ui panels accept optional named slots and at most one targeting progr
         "ui = \"return { draw = function(ctx) end }\\n\"\n"
         "[[program]]\nid = \"p1\"\npiece = { name = \"gamma\", version = 1, from = \"inline\" }\n");
     CHECK(has(missing_panel.diagnostics, "blueprint.missing_key", "program[0].panel"));
+
+    // A ui panel accepts one [ui] program plus multiple [draw] programs, or standalone [draw] programs.
+    auto ui_plus_draws = check_v2(
+        "[[panel]]\nid = \"u\"\nprimitive = \"ui\"\n"
+        "[[piece]]\nname = \"ui_shell\"\n[piece.ui]\nframe_ms = 4.0\n[piece.files]\n"
+        "ui = \"return { draw = function(ctx) end }\\n\"\n"
+        "[[piece]]\nname = \"draw_layer\"\n"
+        "[piece.draw]\ncamera = \"pan_zoom\"\n"
+        "[[piece.draw.passes]]\nkind = \"render\"\nfragment = \"fs\"\n"
+        "[piece.files]\n"
+        "draw = \"@fragment\\nfn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\\n\"\n"
+        "[[program]]\nid = \"ui_prog\"\npiece = { name = \"ui_shell\", version = 1, from = \"inline\" }\npanel = \"u\"\n"
+        "[[program]]\nid = \"draw_a\"\npiece = { name = \"draw_layer\", version = 1, from = \"inline\" }\npanel = \"u\"\n"
+        "[[program]]\nid = \"draw_b\"\npiece = { name = \"draw_layer\", version = 1, from = \"inline\" }\npanel = \"u\"\n");
+    CHECK_MESSAGE(ui_plus_draws.ok(), dump(ui_plus_draws.diagnostics));
+
+    auto draw_only_on_ui = check_v2(
+        "[[panel]]\nid = \"u\"\nprimitive = \"ui\"\n"
+        "[[piece]]\nname = \"draw_only\"\n"
+        "[piece.draw]\ncamera = \"pan_zoom\"\n"
+        "[[piece.draw.passes]]\nkind = \"render\"\nfragment = \"fs\"\n"
+        "[piece.files]\n"
+        "draw = \"@fragment\\nfn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\\n\"\n"
+        "[[program]]\nid = \"draw_a\"\npiece = { name = \"draw_only\", version = 1, from = \"inline\" }\npanel = \"u\"\n");
+    CHECK_MESSAGE(draw_only_on_ui.ok(), dump(draw_only_on_ui.diagnostics));
 }

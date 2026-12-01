@@ -23,29 +23,32 @@ inline constexpr std::string_view kProductSdkTitle = "Caliper SDK";
 inline constexpr std::string_view kProductSdkCodeName = "caliper-sdk";
 inline constexpr std::string_view kProductInstrumentAbiTitle = "Instrument ABI";
 inline constexpr std::string_view kProductInstrumentAbiCodeName = "";
-inline constexpr std::string_view kProductEmbedTitle = "Caliper Embed";
-inline constexpr std::string_view kProductEmbedCodeName = "caliper/embed.h";
+inline constexpr std::string_view kProductCppTitle = "Caliper C++";
+inline constexpr std::string_view kProductCppCodeName = "caliper/embed.h";
 inline constexpr std::string_view kProductWebTitle = "Caliper Web";
-inline constexpr std::string_view kProductWebCodeName = "<caliper-view>";
+inline constexpr std::string_view kProductWebCodeName = "";
+inline constexpr std::string_view kProductJsTitle = "Caliper JS";
+inline constexpr std::string_view kProductJsCodeName = "<caliper-view>";
 inline constexpr std::string_view kProductMcpTitle = "Caliper MCP";
 inline constexpr std::string_view kProductMcpCodeName = "caliper-mcp";
 inline constexpr std::string_view kProductHttpApiTitle = "Caliper API";
 inline constexpr std::string_view kProductHttpApiCodeName = "/v0/…";
-inline constexpr std::string_view kProductWireProtocolTitle = "Caliper Wire Protocol";
+inline constexpr std::string_view kProductWireProtocolTitle = "Caliper Protocol";
 inline constexpr std::string_view kProductWireProtocolCodeName = "";
 inline constexpr std::string_view kProductViewerTitle = "Caliper Viewer";
 inline constexpr std::string_view kProductViewerCodeName = "caliper-viewer";
 inline constexpr std::string_view kProductAgentTitle = "Caliper Agent";
 inline constexpr std::string_view kProductAgentCodeName = "caliper-agent";
 
-inline constexpr std::array<ProductSurface, 12> kProducts = {{
+inline constexpr std::array<ProductSurface, 13> kProducts = {{
     {"app", kProductAppTitle, kProductAppCodeName},
     {"cli", kProductCliTitle, kProductCliCodeName},
     {"python", kProductPythonTitle, kProductPythonCodeName},
     {"sdk", kProductSdkTitle, kProductSdkCodeName},
     {"instrument_abi", kProductInstrumentAbiTitle, kProductInstrumentAbiCodeName},
-    {"embed", kProductEmbedTitle, kProductEmbedCodeName},
+    {"cpp", kProductCppTitle, kProductCppCodeName},
     {"web", kProductWebTitle, kProductWebCodeName},
+    {"js", kProductJsTitle, kProductJsCodeName},
     {"mcp", kProductMcpTitle, kProductMcpCodeName},
     {"http_api", kProductHttpApiTitle, kProductHttpApiCodeName},
     {"wire_protocol", kProductWireProtocolTitle, kProductWireProtocolCodeName},

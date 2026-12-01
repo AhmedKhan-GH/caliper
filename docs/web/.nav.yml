@@ -8,4 +8,4 @@ nav:
       - Recording Replay: recording-replay.md
       - Hub Streams: hub-streaming.md
   - Reference:
-      - Caliper Web Elements: browser-elements.md
+      - Caliper JS Elements: browser-elements.md

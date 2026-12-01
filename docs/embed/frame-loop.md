@@ -4,7 +4,7 @@ kind: procedure
 
 # Core Frame Loop
 
-An embedding program drives Caliper Embed through five ordered C calls from its own event loop. Caliper Embed never runs its own message loop, never polls OS events, and never waits for vsync. This guide covers core setup, window attachment, input translation, callbacks, built-in tensor views, and live session updates.
+An embedding program drives the Caliper C++ view part through five ordered C calls from its own event loop. The Caliper C++ view part never runs its own message loop, never polls OS events, and never waits for vsync. This guide covers core setup, window attachment, input translation, callbacks, built-in tensor views, and live session updates.
 
 ```mermaid
 sequenceDiagram
