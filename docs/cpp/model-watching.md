@@ -79,4 +79,4 @@ caliper::series(loss, "loss");
 caliper::publish("fc1.weight", model->fc1->weight);
 ```
 
-See [LibTorch Adapter Calls](torch-calls.md) for every overload and option field.
+See [LibTorch Adapter Calls](torch-calls.md) for every overload and option field. For a complete training program that pairs `caliper::watch()` with live views, GPU probe tensors, and `Caliper::Embed`, see `examples/mnist/train.cpp` in [MNIST](../examples/mnist.md#caliper-c-training-program).

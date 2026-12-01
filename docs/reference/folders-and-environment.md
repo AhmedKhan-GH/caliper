@@ -69,8 +69,8 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper Agent for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
 | `CALIPER_RUN_PYTHON` | `path` | Unset | Sets the Python interpreter that the model runner in Caliper App uses for managed runs. |
 | `CALIPER_RUN_ID` | `string` | Unset | Carries the unique workspace run id from the model runner in Caliper App to a managed run. |
-| `CALIPER_RUN_DIR` | `path` | Unset | Carries the folder path of a managed run from Caliper App to Caliper Python. |
-| `CALIPER_RUN_LINK_FILE` | `path` | Unset | Sets the file path where a managed run writes the stream link of `caliper.serve()`. |
+| `CALIPER_RUN_DIR` | `path` | Unset | Carries the folder path of a managed run from Caliper App to Caliper Python and Caliper C++. |
+| `CALIPER_RUN_LINK_FILE` | `path` | Unset | Sets the file path where a managed run writes the stream link of `caliper.serve()` or `Session::serve()`. |
 | `CALIPER_RUN_APP_PID` | `int` | Unset | Carries the process id of Caliper App. The managed run exits if Caliper App stops. |
 | `CALIPER_RUN_PROMPT` | `string` | Unset | Carries the initial prompt text from the model runner in Caliper App to a managed inference run. |
 | `CALIPER_RUN_PARAMS` | `string` | Unset | Carries a JSON object of parameter overrides from Caliper App to a managed run. |
@@ -124,7 +124,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_EMBED_INSTRUMENTS` | `path` | Unset | Sets the instruments folder that the `embed_host` example passes in `CaliperCoreDesc.instruments_dir`. |
 | `CALIPER_EMBED_EXIT_AFTER` | `float` | Unset | Closes the `embed_host` example after the given number of seconds. Offscreen mode defaults to `1` second. |
 | `CALIPER_EMBED_OFFSCREEN` | `bool` | `0` | Set to any non-zero value to run `embed_host` with an offscreen canvas and no window. |
-| `CALIPER_MNIST_DATA_DIR` | `path` | `~/.cache/caliper/mnist` | Sets the cache folder of the MNIST dataset for the MNIST example script and instrument. |
+| `CALIPER_MNIST_DATA_DIR` | `path` | `~/.cache/caliper/mnist` | Sets the cache folder of the MNIST dataset for the MNIST example script, C++ program, and instrument. |
 <!-- END generated env examples -->
 
 ## Test Variables

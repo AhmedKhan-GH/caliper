@@ -160,6 +160,29 @@ caliper serve --assets python/caliper/_web
 
 Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Caliper Web. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
 
+### Caliper C++ Training Program
+
+The C++ training program in `examples/mnist/train.cpp` (target `mnist_train`) runs the same MNIST demo from C++ through `Caliper::Caliper` and optional `Caliper::Embed`. It shares the LibTorch CNN, dataset cache lookup, orthonormal projection, and training helpers with `examples/mnist/mnist.cpp` through `examples/mnist/mnist_common.hpp`. One `caliper::watch(*model, optimizer, watch_opts)` call publishes `loss`, `lr`, the `model` 3-D scene, module weights, and run control. The loop also publishes `accuracy`, `conv1.filters`, `conv1.act`, `embedding`, `fc1.weight.hist`, and the `probe.*` tensors for GPU programs.
+
+Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode:
+
+```sh
+cmake --preset release
+cmake --build cmake-build-release --target mnist_train
+
+# Stream to Caliper App or Caliper Web (prints the local stream link)
+./cmake-build-release/examples/mnist/mnist_train --mode app
+
+# Connect to an active caliper serve hub for Caliper Web
+./cmake-build-release/examples/mnist/mnist_train --mode connect --url ws://127.0.0.1:8765/v3/stream?token=<token>
+
+# Render live views in a native window or offscreen PNG with Caliper::Embed
+./cmake-build-release/examples/mnist/mnist_train --mode window
+./cmake-build-release/examples/mnist/mnist_train --mode offscreen --steps 20 --png out/mnist-offscreen.png
+```
+
+Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none` and `Session::serve()` writes the stream link file atomically.
+
 ### Notebook
 
 Open `examples/mnist/train.ipynb` in JupyterLab after you install the `caliper[notebook]` extra from [Installation](../introduction/installation.md). The notebook places six live `caliper.widget` views beside `caliper.controls()`. That control bar displays run state, Pause, Resume, and Step buttons, and a live learning-rate slider while the notebook runs.

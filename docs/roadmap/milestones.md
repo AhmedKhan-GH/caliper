@@ -124,7 +124,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 |---|---|---|---|---|
 | Live linked views | MNIST | Grand Tour | M11 | Done |
 | Free-form drawing and model input | MNIST | Draw and Morph | M12 | Done |
-| Caliper C++ | MNIST | The same run from C++ | M13 | Planned |
+| Caliper C++ | MNIST | The same run from C++ | M13 | Done |
 | Demo Manager | Stable Diffusion | Demo Manager (started early) | M16 | In progress |
 | The U-Net in 3D | Stable Diffusion | U-Net | M16 | Planned |
 | Cross-attention word attribution | Stable Diffusion | Word Attribution | M16 | Planned |

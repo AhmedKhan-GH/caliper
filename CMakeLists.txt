@@ -238,6 +238,7 @@ install(FILES
 install(FILES
     "${CMAKE_SOURCE_DIR}/examples/mnist/CMakeLists.txt"
     "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.caliper.toml"
+    "${CMAKE_SOURCE_DIR}/examples/mnist/mnist_common.hpp"
     "${CMAKE_SOURCE_DIR}/examples/mnist/mnist.cpp"
     DESTINATION share/caliper-sdk/examples/mnist COMPONENT sdk)
 
@@ -809,7 +810,19 @@ elseif(UNIX)
 endif()
 
 # ============================================================================
-# Instruments
+# Caliper C++ Sending Library (Caliper::Caliper) and C++17 Embed Wrapper (Caliper::Embed)
+# ============================================================================
+# Defined before examples/ so in-tree C++ programs (examples/mnist/train.cpp)
+# link Caliper::Caliper and Caliper::Embed directly; caliper_producer_shared and
+# cpp/tests finalize after src/host/producer below.
+if(BUILD_TESTS)
+    enable_testing()
+endif()
+set(CALIPER_CPP_DEFER_PRODUCER_AND_TESTS ON)
+add_subdirectory(cpp)
+
+# ============================================================================
+# Instruments and MNIST Example
 # ============================================================================
 # The core build compiles no instruments, and the caliper target depends on
 # none. Instruments build in their own repositories against the installed SDK
@@ -817,12 +830,14 @@ endif()
 # build standalone the same way (cmake -S <folder> -DCMAKE_PREFIX_PATH=<sdk prefix>).
 # BUILD_TESTS=ON or CALIPER_BUILD_INSTRUMENTS=ON also builds them here:
 # examples/hello_world is the loader-test fixture (torch-free), and
-# examples/mnist is the canonical ML instrument (requires CALIPER_WITH_TORCH=ON).
+# examples/mnist builds both the MNIST instrument (when BUILD_TESTS or
+# CALIPER_BUILD_INSTRUMENTS is ON) and the Caliper C++ mnist_train executable
+# whenever CALIPER_WITH_TORCH=ON.
 if(BUILD_TESTS OR CALIPER_BUILD_INSTRUMENTS)
     add_subdirectory(examples/hello_world)
-    if(CALIPER_WITH_TORCH)
-        add_subdirectory(examples/mnist)
-    endif()
+endif()
+if(CALIPER_WITH_TORCH)
+    add_subdirectory(examples/mnist)
 endif()
 
 # embed_host: the second embedder of libcaliper, linked to caliper::embed. A
@@ -850,7 +865,6 @@ message(STATUS "========================================")
 message(STATUS "")
 
 if(BUILD_TESTS)
-    enable_testing()
     # Every test of the tree runs with the sidecar's offline switch, inherited
     # from ctest's own environment (src/builder/cmake/CaliperOfflineTests.cmake);
     # the entry builder_offline_switch checks it.
@@ -1037,9 +1051,8 @@ endif()
 # its tests.
 add_subdirectory(src/host/producer)
 
-# The Caliper C++ sending library (Caliper::Caliper) and optional lazy GPU
-# producer shared library (cpp/).
-add_subdirectory(cpp)
+# Finalize the optional lazy GPU producer shared library (macOS) and C++ test suites.
+include(cpp/producer_and_tests.cmake)
 
 # The unified Caliper C++ CMake package (Caliper::Caliper and Caliper::Embed)
 # installed under component `cpp`.
