@@ -47,6 +47,7 @@ inline constexpr char kDuckdbDataMemoryLimit[] = "CALIPER_DUCKDB_DATA_MEMORY_LIM
 inline constexpr char kDuckdbArtifactsThreads[] = "CALIPER_DUCKDB_ARTIFACTS_THREADS";
 inline constexpr char kDuckdbArtifactsMemoryLimit[] = "CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT";
 inline constexpr char kLoginShell[] = "CALIPER_LOGIN_SHELL";
+inline constexpr char kDemoCatalog[] = "CALIPER_DEMO_CATALOG";
 inline constexpr char kRenderer[] = "CALIPER_RENDERER";
 inline constexpr char kVulkanNoDirect[] = "CALIPER_VULKAN_NO_DIRECT";
 inline constexpr char kVulkanStats[] = "CALIPER_VULKAN_STATS";

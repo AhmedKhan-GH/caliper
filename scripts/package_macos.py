@@ -38,6 +38,7 @@ AGENT_DIR = REPO_ROOT / "src" / "builder" / "agent"
 UV_LOCK_SRC = AGENT_DIR / "uv.lock"
 REQ_LOCK_SRC = AGENT_DIR / "requirements.lock"
 INSTALL_SCRIPT_SRC = REPO_ROOT / "scripts" / "install.sh"
+DEMOS_JSON_SRC = REPO_ROOT / "src" / "host" / "demos.gen.json"
 BUILD_WASM_SCRIPT = REPO_ROOT / "scripts" / "build_wasm.py"
 CHECK_MACOS_MIN_SCRIPT = REPO_ROOT / "scripts" / "check_macos_min.py"
 PACKAGE_WEB_DIR = REPO_ROOT / "python" / "caliper" / "_web"
@@ -53,6 +54,7 @@ DMG_NAME = "Caliper-macos-arm64.dmg"
 DMG_VOLUME_NAME = "Caliper"
 ARCHIVE_NAME = "Caliper-macos-arm64.tar.gz"
 INSTALLER_NAME = "install.sh"
+DEMOS_JSON_NAME = "demos.json"
 CHECKSUMS_NAME = "SHA256SUMS"
 
 
@@ -272,7 +274,13 @@ def _validate_inputs(
             f"got {platform.system()} {platform.machine()}"
         )
 
-    for required in (UV_LOCK_SRC, REQ_LOCK_SRC, INSTALL_SCRIPT_SRC, CHECK_MACOS_MIN_SCRIPT):
+    for required in (
+        UV_LOCK_SRC,
+        REQ_LOCK_SRC,
+        INSTALL_SCRIPT_SRC,
+        DEMOS_JSON_SRC,
+        CHECK_MACOS_MIN_SCRIPT,
+    ):
         if not required.is_file():
             raise PackageError(f"missing required repository file: {required}")
 
@@ -297,8 +305,9 @@ def stage_bundle(
     uv_lock: Path = UV_LOCK_SRC,
     requirements_lock: Path = REQ_LOCK_SRC,
     install_script: Path = INSTALL_SCRIPT_SRC,
+    demos_json: Path = DEMOS_JSON_SRC,
 ) -> Path:
-    """Create a clean staged Caliper.app containing the wheel, lockfiles, and install.sh."""
+    """Create a clean staged Caliper.app containing the wheel, lockfiles, demos.json, and install.sh."""
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -315,6 +324,7 @@ def stage_bundle(
     shutil.copy2(wheel, py_dir / wheel.name)
     shutil.copy2(uv_lock, py_dir / "uv.lock")
     shutil.copy2(requirements_lock, py_dir / "requirements.lock")
+    shutil.copy2(demos_json, resources_dir / DEMOS_JSON_NAME)
 
     bundled_installer = resources_dir / INSTALLER_NAME
     shutil.copy2(install_script, bundled_installer)
