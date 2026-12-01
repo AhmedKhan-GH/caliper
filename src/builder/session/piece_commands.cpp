@@ -947,22 +947,38 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
     }
     if (piece.draw && !program.panel)
         return fail(caliper_codes::kBlueprintMissingKey,
-                    "The piece " + piece.name + " draws, so its program names a scene panel.", "panel");
+                    "The piece " + piece.name + " draws, so its program names a scene or ui panel.", "panel");
     if (piece.ui && !program.panel)
         return fail(caliper_codes::kBlueprintMissingKey,
                     "The piece " + piece.name + " has a UI script, so its program names a ui panel.", "panel");
     if (program.panel && !program.panel->empty()) {
         if (const blueprint::Panel* target = blueprint.find_panel(*program.panel)) {
-            if (piece.ui && !piece.draw && target->primitive != blueprint::Primitive::ui)
-                return fail(cp::kProgramBadTarget,
-                            "The piece " + piece.name + " has a UI script, so its program names a ui panel; " +
-                                *program.panel + " is " + blueprint::to_string(target->primitive) + ".",
-                            "panel");
-            if (piece.draw && !piece.ui && target->primitive != blueprint::Primitive::scene)
-                return fail(cp::kProgramBadTarget,
-                            "The piece " + piece.name + " draws, so its program names a scene panel; " +
-                                *program.panel + " is " + blueprint::to_string(target->primitive) + ".",
-                            "panel");
+            if (target->primitive == blueprint::Primitive::ui) {
+                if (!piece.ui && !piece.draw)
+                    return fail(cp::kProgramBadTarget,
+                                "The piece " + piece.name +
+                                    " has neither a UI script nor a draw half; it cannot target ui panel " +
+                                    *program.panel + ".",
+                                "panel");
+                if (piece.ui) {
+                    for (const blueprint::Program& existing : blueprint.programs) {
+                        if (existing.id == program.id) continue;
+                        if (!existing.panel || *existing.panel != *program.panel || !existing.piece) continue;
+                        const FoundPiece other = resolve_pin(library, workspace, blueprint, *existing.piece);
+                        if (!other.error && other.piece.ui)
+                            return fail(cp::kProgramBadTarget,
+                                        "The ui panel " + *program.panel + " already has the UI program " +
+                                            existing.id + "; a ui panel hosts at most one UI program.",
+                                        "panel");
+                    }
+                }
+            } else if (target->primitive == blueprint::Primitive::scene) {
+                if (!piece.draw)
+                    return fail(cp::kProgramBadTarget,
+                                "The piece " + piece.name +
+                                    " has no draw half, so its program cannot target scene panel " + *program.panel + ".",
+                                "panel");
+            }
         }
     }
     return {};

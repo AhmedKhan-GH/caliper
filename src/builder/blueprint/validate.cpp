@@ -377,7 +377,7 @@ private:
 
     // The panel a piece instance targets: a scene panel (draw half) or a ui panel (ui script).
     // A ui panel hosts at most one program.
-    void program_panel_target(const Program& prog, const std::string& panel, const std::string& path) {
+    void program_panel_target(const std::string& panel, const std::string& path) {
         const Panel* p = blueprint_.find_panel(panel);
         if (!p) {
             sink_.error(caliper_codes::kBlueprintUnknownPanel,
@@ -391,14 +391,6 @@ private:
                             " panel; it must be a scene or ui panel.",
                         path);
             return;
-        }
-        if (p->primitive == Primitive::ui) {
-            const auto [it, inserted] = ui_panel_program_.emplace(panel, prog.id);
-            if (!inserted)
-                sink_.error(programs::kProgramBadTarget,
-                            "The ui panel " + quote(panel) + " already has the program " + quote(it->second) +
-                                "; a ui panel hosts at most one program.",
-                            path);
         }
     }
 
@@ -433,7 +425,7 @@ private:
         verdict(programs::check_piece_name(pin.name, pin.version), path + ".piece");
         if (!pin.hash.empty() && !hash_form(pin.hash))
             sink_.error(caliper_codes::kBlueprintBadValue, "A pin's hash is sha256: and 64 lowercase hex digits.", path + ".piece.hash");
-        if (p.panel) program_panel_target(p, *p.panel, path + ".panel");
+        if (p.panel) program_panel_target(*p.panel, path + ".panel");
         for (const auto& [input, target] : p.bind) {
             const std::string bp = path + ".bind." + input;
             if (!lower_id(input)) {
@@ -478,16 +470,28 @@ private:
                                 path + ".panel");
                 } else if (p.panel) {
                     if (const Panel* target = blueprint_.find_panel(*p.panel)) {
-                        if (target->primitive == Primitive::ui && !piece->ui)
-                            sink_.error(programs::kProgramBadTarget,
-                                        "The program targets the ui panel " + quote(*p.panel) +
-                                            ", and the inline piece " + quote(piece->name) + " has no ui table.",
-                                        path + ".panel");
-                        else if (target->primitive == Primitive::scene && !piece->draw)
+                        if (target->primitive == Primitive::ui) {
+                            if (!piece->ui && !piece->draw) {
+                                sink_.error(programs::kProgramBadTarget,
+                                            "The program targets the ui panel " + quote(*p.panel) +
+                                                ", and the inline piece " + quote(piece->name) +
+                                                " has neither a ui table nor a draw half.",
+                                            path + ".panel");
+                            } else if (piece->ui) {
+                                const auto [it, inserted] = ui_panel_program_.emplace(*p.panel, p.id);
+                                if (!inserted) {
+                                    sink_.error(programs::kProgramBadTarget,
+                                                "The ui panel " + quote(*p.panel) + " already has the UI program " +
+                                                    quote(it->second) + "; a ui panel hosts at most one UI program.",
+                                                path + ".panel");
+                                }
+                            }
+                        } else if (target->primitive == Primitive::scene && !piece->draw) {
                             sink_.error(programs::kProgramBadTarget,
                                         "The program targets the scene panel " + quote(*p.panel) +
                                             ", and the inline piece " + quote(piece->name) + " has no draw half.",
                                         path + ".panel");
+                        }
                     }
                 }
             }
