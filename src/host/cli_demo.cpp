@@ -1107,11 +1107,12 @@ std::vector<std::pair<std::string, std::string>> build_uv_env(const std::string&
     return env;
 }
 
-bool has_eager_downloads(const DemoSpec& demo) {
+bool all_downloads_eager(const DemoSpec& demo) {
+    if (demo.downloads.empty()) return false;
     for (const DemoDownloadSpec& dl : demo.downloads) {
-        if (dl.kind == "file" || dl.kind == "huggingface") return true;
+        if (dl.kind != "file" && dl.kind != "huggingface") return false;
     }
-    return false;
+    return true;
 }
 
 bool download_demo_models(const DemoSpec& demo,
@@ -1442,7 +1443,7 @@ bool update_single_demo(const DemoStatus& st,
         return false;
     }
     const bool models_downloaded =
-        (!opts.no_models && has_eager_downloads(demo)) ? true : prev.models_downloaded;
+        (!opts.no_models && all_downloads_eager(demo)) ? true : prev.models_downloaded;
 
     std::string write_err;
     if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, models_downloaded, &write_err)) {
@@ -1917,7 +1918,7 @@ int install_demo(const std::string& id_or_example_id,
         err << "caliper: cancelled\n";
         return 1;
     }
-    const bool models_downloaded = !opts.no_models && has_eager_downloads(demo);
+    const bool models_downloaded = !opts.no_models && all_downloads_eager(demo);
 
     std::string write_err;
     if (!write_demo_env_and_receipt(demo_dir, demo, actual_commit, combined_licenses, models_downloaded, &write_err)) {
