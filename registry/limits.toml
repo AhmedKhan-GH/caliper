@@ -2241,6 +2241,28 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = 'maxString:\s*(?P<value>\d+),\s*maxList:' },
 ]
 
+[limit.eval_input_elements_max]
+summary = "Maximum float32 element count accepted in one run.eval input tensor."
+source = "Estimate derived from piece_ui_image_pixels_max (16,384 pixels) and wire_interpret_max_bytes (65,536 B raw float32 fits in 22 base64 chunks of at most 4,096 B)."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },
+]
+
+[limit.eval_input_rank_max]
+summary = "Maximum tensor rank (shape dimension count) accepted in one run.eval input tensor."
+source = "Matches piece tensor rank_max (8) across src/host/net/wire_controls.cpp and src/builder/session/intervene_commands.cpp."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputRankMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalInputRankMax = (?P<value>\d+);' },
+]
+
 [limit.live_shm_max_views]
 summary = "Maximum live views held in the fixed shared-memory control table."
 source = "Fixed binary C struct layout of CaliperLiveControl in include/caliper/live.h."
@@ -3313,6 +3335,16 @@ class = "input_safety"
 value = 16384
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_cmd_array_values_max]
+summary = "Maximum finite numeric elements in one flat array argument passed to cmd.run in a UI piece."
+source = "Estimate of 16,384 elements in src/host/ui_piece/ui_limits.h matching eval_input_elements_max and piece_ui_image_pixels_max."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCmdArrayValuesMax = (?P<value>\d+);' },
 ]
 
 [limit.line_diff_max_cells]

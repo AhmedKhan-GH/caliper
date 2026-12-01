@@ -18,7 +18,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper HTTP API](../agents/http
 
 ## Group Summary
 
-The command table defines 97 commands across 28 groups: 95 MCP tools for agents and 2 session-only undo commands.
+The command table defines 98 commands across 28 groups: 96 MCP tools for agents and 2 session-only undo commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -41,7 +41,7 @@ The command table defines 97 commands across 28 groups: 95 MCP tools for agents 
 | Annotation Commands | `annotation.*` | 2 | `edit` |
 | Step Cursor Commands | `cursor.*` | 3 | `change`, `read` |
 | Camera Commands | `camera.*` | 3 | `change`, `edit`, `read` |
-| Run Control and Managed Run Commands | `run.*` | 9 | `read`, `run` |
+| Run Control and Managed Run Commands | `run.*` | 10 | `read`, `run` |
 | Event Stream Commands | `events.*` | 1 | `read` |
 | GPU Program Commands | `program.*` | 5 | `edit`, `read` |
 | Piece Library Commands | `piece.*` | 7 | `change`, `read` |
@@ -259,6 +259,7 @@ Run commands inspect and steer attached scripts and start, fork, or stop managed
 | `run_fork` | `run.fork` | `run` | `frame-thread` | `id` (string), `interventions` (array), `params` (array), `run` (string, required), `step` (integer) | Starts a new managed run from the next checkpoint of a running run, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs. |
 | `run_stop` | `run.stop` | `run` | `frame-thread` | `kill_after_s` (number), `run` (string, required) | Stops a managed run at its next checkpoint through its caliper.stop action, and ends its process by its id when it has not ended after kill_after_s seconds. The result comes at once, with stopping true; run.list or a run event of change runner says when the run exited. |
 | `run_logs` | `run.logs` | `read` | `read-only`, `frame-thread` | `lines` (integer), `run` (string, required) | Returns the last lines that a managed run wrote to its standard output and standard error, which the runner keeps in the run's output.log. It changes nothing. |
+| `run_eval` | `run.eval` | `read` | `read-only`, `frame-thread` | `request_id` (integer), `shape` (array), `values` (array) | Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.&lt;module&gt;.act live sources. |
 
 ## Event Stream Commands
 

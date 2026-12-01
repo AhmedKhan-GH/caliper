@@ -12054,6 +12054,93 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "request_id": {
+            "description": "Poll a prior request of this command without another model evaluation.",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "shape": {
+            "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches values; defaults to [len(values)].",
+            "items": {
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "values": {
+            "description": "Flat row-major finite float32 input elements, from 1 to 16384 numbers.",
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 16384,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "destructive": false,
+      "effect": "read",
+      "examples": [
+        {
+          "shape": [
+            1,
+            1,
+            2,
+            2
+          ],
+          "values": [
+            0.0,
+            0.5,
+            0.5,
+            1.0
+          ]
+        }
+      ],
+      "frame_thread": true,
+      "mutates": false,
+      "name": "run.eval",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "pending": {
+            "description": "True until the deferred reply arrives.",
+            "type": "boolean"
+          },
+          "request_id": {
+            "description": "The transport request ID.",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "result": {
+            "additionalProperties": true,
+            "description": "The bounded evaluation summary, or null while pending.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "pending",
+          "result"
+        ],
+        "type": "object"
+      },
+      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
           "cursor": {
             "default": 0,
             "description": "The cursor of the previous result; 0, the default, returns the oldest events the app still keeps.",
