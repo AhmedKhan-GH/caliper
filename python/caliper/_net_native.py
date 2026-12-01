@@ -50,7 +50,7 @@ _SERVERS = weakref.WeakSet()
 def refresh_interpretation() -> None:
     """Apply the current service capability to future native handshakes."""
     from ._controls import CONTROLS
-    enabled = CONTROLS.interpretation_service is not None
+    enabled = CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
     for server in list(_SERVERS):
         if not server.closed:
             server.nio.enable_interpretation(enabled)
@@ -319,7 +319,9 @@ class NativeServer(NetServer):
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             _SERVERS.add(self)
-            self.nio.enable_interpretation(CONTROLS.interpretation_service is not None)
+            self.nio.enable_interpretation(
+                CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
+            )
         self.producer.controls = ControlsPort(self, control, native=True)
         self._events_thread = None
         self.port = 0
@@ -345,7 +347,9 @@ class NativeServer(NetServer):
         self.nio.enable_controls(bool(control))
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
-            self.nio.enable_interpretation(CONTROLS.interpretation_service is not None)
+            self.nio.enable_interpretation(
+                CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
+            )
         if not self.nio.listening:
             self.nio.listen(int(port))
         self._set_urls()

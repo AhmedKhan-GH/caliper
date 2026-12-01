@@ -58,6 +58,7 @@ no viewer connected never gets here: the route's ``attached()`` is False and
 from __future__ import annotations
 
 import collections
+from contextlib import contextmanager
 import json
 import math
 import threading
@@ -261,6 +262,30 @@ class NetRing:
         self.publish_s = 0.0                    # the sender thread's CPU seconds so far (it adds)
         self.held_t = math.inf                  # when a view the passes leave out is overdue (_hold_t)
         self.held: ViewState | None = None      # the view whose call due() let through the gate
+        self._immediate = threading.local()
+
+    def _is_immediate(self) -> bool:
+        return getattr(self._immediate, "depth", 0) > 0
+
+    @contextmanager
+    def immediate_publish(self):
+        """Bypass pass gating and tick pacing for out-of-band snapshots on this thread."""
+        depth = getattr(self._immediate, "depth", 0)
+        if depth == 0 and self.tick is not None:
+            self._close_tick()
+        self._immediate.depth = depth + 1
+        self.next_due = 0.0
+        try:
+            yield
+        finally:
+            self._immediate.depth = depth
+            if depth == 0:
+                if self.tick is not None:
+                    self._close_tick(immediate=True)
+                if self.step_mode and not self.gate_open:
+                    now = time.perf_counter()
+                    self.held_t = self._hold_t(now)
+                    self.next_due = min(self.step_seen + STEP_IDLE_S, self.held_t)
 
     # -- the registry (training thread writes, network thread reads) -----------
     def _view(self, name: str, kind: int, now: float, sig=None,
@@ -319,8 +344,9 @@ class NetRing:
         return s is not None and s != v.sig
 
     def due(self, name: str, interval: float, now: float) -> bool:
+        immediate = self._is_immediate()
         v = self.views.get(name)
-        gated = self._gated(now)
+        gated = False if immediate else self._gated(now)
         held = gated and v is not None and self._held(v, now)
         self.held = v if held else None
         if v is not None:
@@ -331,12 +357,15 @@ class NetRing:
             return True                     # register or refresh the offer; no device work
         if not v.groups:
             self.counters["unsubscribed"] += 1
-            self._idle_due(now)
+            if not immediate:
+                self._idle_due(now)
             return False
         if gated and not held:
             self.counters["gated"] += 1
             self.next_due = min(self.step_seen + STEP_IDLE_S, self.held_t)
             return False
+        if immediate:
+            return True
         t = self.tick
         if t is not None and now - t.t0 > TICK_MAX_AGE_S:
             self._close_tick()              # its step's calls stopped
@@ -379,6 +408,10 @@ class NetRing:
                 _programs.views(self)
             else:
                 _programs.views_closed(self)        # only while no other ring took its place
+        from . import _controls
+        eval_service = _controls.CONTROLS.eval_service
+        if eval_service is not None:
+            eval_service.on_subscriptions_changed(self)
 
     # -- the pass gate (caliper._programs, on the training thread) --------------
     def step_tick(self, step: int, now: float) -> None:
@@ -524,7 +557,7 @@ class NetRing:
         self.next_due = 0.0                 # calls pass while it is open
         return t
 
-    def _close_tick(self) -> None:
+    def _close_tick(self, *, immediate: bool = False) -> None:
         """One event for everything the tick queued, then one batch to the
         network thread. The event is recorded on the calling thread, which is
         one of the threads that queue torch work (the training thread, or
@@ -535,16 +568,17 @@ class NetRing:
         if t is None or threading.current_thread().name.startswith("caliper."):
             return
         self.tick = None
-        self.tick_next = max(t.t0 + self.tick_interval, time.perf_counter() + 1e-4)
-        # The calls after the tick in its step still reach due(), which keeps
-        # their views counted as called (v.seen), so that a view called after
-        # the tick completed is waited for by the next one; the first call of
-        # a view or a series the tick served (the next step) makes calls wait.
-        # A tick of series values alone counts too: else the views called
-        # after the series in each step would never reach the ring again.
-        self.tick_views = {p.view for p in t.pending} | \
-            {x.name for x in t.served if isinstance(x, SeriesState)}
-        self.next_due = 0.0 if self.tick_views else self.tick_next
+        if not immediate:
+            self.tick_next = max(t.t0 + self.tick_interval, time.perf_counter() + 1e-4)
+            # The calls after the tick in its step still reach due(), which keeps
+            # their views counted as called (v.seen), so that a view called after
+            # the tick completed is waited for by the next one; the first call of
+            # a view or a series the tick served (the next step) makes calls wait.
+            # A tick of series values alone counts too: else the views called
+            # after the series in each step would never reach the ring again.
+            self.tick_views = {p.view for p in t.pending} | \
+                {x.name for x in t.served if isinstance(x, SeriesState)}
+            self.next_due = 0.0 if self.tick_views else self.tick_next
         ev = None
         if t.mps:
             torch = _torch()
@@ -570,13 +604,14 @@ class NetRing:
     def take_call(self, name: str, plan, now: float, args) -> bool:
         """Reduce ``plan`` for every due group of view ``name`` and queue the
         copies to pinned memory. Returns True if a snapshot was queued."""
+        immediate = self._is_immediate()
         call = Call(plan.kind, name, plan, args)
         v = self._register(call, now)
         v.seen = now
         held = self.held is v
         self.held = None
-        if not v.groups or (self._gated(now) and not held):   # outside a pass only the offer
-            return False                                        # is refreshed
+        if not v.groups or (not immediate and self._gated(now) and not held):   # outside a pass only the offer
+            return False                                                        # is refreshed
         with self.lock:
             groups = list(v.groups.values())
         t = self.tick
@@ -588,9 +623,13 @@ class NetRing:
             if serves is not None and not serves(call, g.resolved):
                 continue                    # another source's group, or a data view that no longer fits
             if t is not None and g in t.served:
-                self._close_tick()          # served in this tick: the next step began
-                return bool(taken)
-            if not self._group_due(g, v, now, t is not None):
+                self._close_tick(immediate=immediate)          # served in this tick: the next step began
+                if immediate:
+                    self.next_due = 0.0
+                    t = None
+                else:
+                    return bool(taken)
+            if not immediate and not self._group_due(g, v, now, t is not None):
                 self.counters["rate_limited"] += 1
                 continue
             stage_free = any(not s.busy for s in g.stages) or len(g.stages) < STAGE_SETS
@@ -598,7 +637,7 @@ class NetRing:
                 self.counters["ring_full"] += 1
                 continue
             if t is None:
-                if now < self.tick_next and not self.gate_open and not held:
+                if not immediate and now < self.tick_next and not self.gate_open and not held:
                     return False
                 t = self._open_tick(now)
             red = self.engine.apply(call, g.resolved)
@@ -614,16 +653,17 @@ class NetRing:
         if taken:
             v.last = now
             self.counters["taken"] += taken
-            self.gate_taken += taken
+            if not immediate:
+                self.gate_taken += taken
         if held:
             # Outside the passes: its own event, and the gate hides the calls again.
             self.counters["held"] += taken
             self._close_tick()
             self.held_t = self._hold_t(now)
             self.next_due = min(self.step_seen + STEP_IDLE_S, self.held_t)
-        elif t is not None and self._complete(t, now):
+        elif t is not None and not immediate and self._complete(t, now):
             self._close_tick()
-        if taken and self.gate_open:        # from the view call's start, its plan included
+        if taken and self.gate_open and not immediate:        # from the view call's start, its plan included
             self.gate_cost += time.perf_counter() - now
         return bool(taken)
 

@@ -1,0 +1,885 @@
+"""Tests for read-only model evaluation (run.eval) on watched PyTorch models."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import math
+import statistics
+import struct
+import threading
+import time
+
+import numpy as np
+import pytest
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import caliper
+from caliper import _ablate
+from caliper import _controls as C
+from caliper import _interpret_protocol as protocol
+from caliper import _publish
+from caliper import _scene
+from caliper import _watch_eval as WE
+from caliper import _watch_run as R
+from caliper import _wire as w
+from caliper._adapter import TORCH
+from caliper._env_gen import CALIPER_NETIO, CALIPER_SESSION
+from caliper.examples.mnist import Net as MnistNet
+from test_dataview import FakeTransport
+from test_net_controls import CAPS, Viewer, run, until
+
+try:
+    from caliper import _netio  # noqa: F401
+    NATIVE = True
+except ImportError:
+    NATIVE = False
+
+EVAL_CAPS = CAPS + [w.CAP_INTERPRETATION]
+RAW_CHUNK_BYTES = 3072  # 3072 raw bytes -> 4096 base64 characters
+
+
+def _encode_eval_params(tensor: torch.Tensor, *, chunk_bytes: int = RAW_CHUNK_BYTES) -> dict:
+    arr = np.ascontiguousarray(tensor.detach().cpu().numpy(), dtype="<f4")
+    raw = arr.tobytes()
+    chunks = [
+        base64.b64encode(raw[i:i + chunk_bytes]).decode("ascii")
+        for i in range(0, len(raw), chunk_bytes)
+    ]
+    return {"shape": [int(d) for d in tensor.shape], "data_b64": chunks}
+
+
+def _eval_request(tensor: torch.Tensor, *, chunk_bytes: int = RAW_CHUNK_BYTES) -> dict:
+    return {
+        "version": 1,
+        "method": protocol.EVAL_METHOD,
+        "params": _encode_eval_params(tensor, chunk_bytes=chunk_bytes),
+    }
+
+
+def _untile(snapshot: w.Snapshot) -> np.ndarray:
+    assert snapshot.tile is not None
+    assert len(snapshot.axes) == 3
+    channels = snapshot.axes[0]["size"]
+    height = snapshot.axes[1]["size"]
+    width = snapshot.axes[2]["size"]
+    cols = snapshot.tile["cols"]
+    grid = snapshot.data.array()
+    out = np.empty((channels, height, width), dtype=np.float32)
+    for idx in range(channels):
+        r, c = divmod(idx, cols)
+        out[idx] = grid[r * height:(r + 1) * height, c * width:(c + 1) * width]
+    return out
+
+
+@pytest.fixture
+def eval_env(monkeypatch):
+    """Fresh Controls and server environment (pure-Python sender for wire round-trips)."""
+    caliper.close()
+    monkeypatch.setenv(CALIPER_SESSION, "0")
+    monkeypatch.setenv(CALIPER_NETIO, "0")
+    c = C.Controls()
+    monkeypatch.setattr(C, "CONTROLS", c)
+    monkeypatch.setattr(caliper, "_CTL", c)
+    monkeypatch.setattr(C, "WAIT_POLL_S", 0.05)
+    monkeypatch.setattr(caliper, "_auto_tried", False)
+    _publish._clear()
+    yield c
+    with c.lock:
+        c.state = C.RUN_RUNNING
+        c.cond.notify_all()
+    if c.eval_service is not None:
+        c.eval_service.detach()
+    server = caliper._server
+    if server is not None:
+        server.close()
+    caliper.close()
+    _publish._clear()
+    _scene.forget(R.SCENE_NAME)
+
+
+# ---------------------------------------------------------------------------
+# 1. Wire protocol validation for run.eval
+# ---------------------------------------------------------------------------
+def test_protocol_valid_eval_payloads():
+    assert protocol.EVAL_METHOD == "run.eval"
+    assert protocol.EVAL_METHOD in protocol.READ_METHODS
+    assert protocol.EVAL_METHOD in protocol.METHODS
+    assert protocol.EVAL_INPUT_ELEMENTS_MAX == 16384
+    assert protocol.EVAL_INPUT_RANK_MAX == 8
+    assert protocol.EVAL_B64_CHUNKS_MAX == 22
+
+    # 28x28 = 784 floats -> 3136 bytes -> 2 base64 chunks
+    mnist_x = torch.linspace(-1.0, 1.0, 784).reshape(1, 1, 28, 28)
+    req_mnist = _eval_request(mnist_x)
+    assert len(req_mnist["params"]["data_b64"]) == 2
+    assert protocol.request(req_mnist)
+    msg = w.Control(1, "interpret", interpretation=req_mnist)
+    decoded = w.decode(w.encode(msg))
+    assert decoded == msg
+
+    # Max payload: 16,384 floats -> 65,536 bytes -> 22 chunks (21*3072 + 1024)
+    max_x = torch.arange(16384, dtype=torch.float32).reshape(128, 128)
+    req_max = _eval_request(max_x)
+    assert len(req_max["params"]["data_b64"]) == 22
+    assert all(len(c) <= protocol.MAX_STRING for c in req_max["params"]["data_b64"])
+    assert protocol.request(req_max)
+    decoded_max = w.decode(w.encode(w.Control(2, "interpret", interpretation=req_max)))
+    assert decoded_max.interpretation == req_max
+
+    # Rank 8 boundary
+    rank8 = torch.zeros((1, 1, 1, 1, 2, 2, 2, 2), dtype=torch.float32)
+    assert protocol.request(_eval_request(rank8))
+
+
+def test_protocol_rejects_invalid_eval_payloads():
+    one_float = base64.b64encode(struct.pack("<f", 1.5)).decode("ascii")
+    nan_float = base64.b64encode(struct.pack("<f", float("nan"))).decode("ascii")
+    inf_float = base64.b64encode(struct.pack("<f", float("inf"))).decode("ascii")
+    ninf_float = base64.b64encode(struct.pack("<f", float("-inf"))).decode("ascii")
+    over_max = torch.zeros(16385, dtype=torch.float32)
+
+    bad_params = [
+        {},
+        {"shape": [1]},
+        {"data_b64": [one_float]},
+        {"shape": [1], "data_b64": [one_float], "extra": 1},
+        {"shape": [], "data_b64": [one_float]},
+        {"shape": [0], "data_b64": [one_float]},
+        {"shape": [-1], "data_b64": [one_float]},
+        {"shape": [True], "data_b64": [one_float]},
+        {"shape": [1.0], "data_b64": [one_float]},
+        {"shape": [1] * 9, "data_b64": [one_float]},
+        {"shape": [16385], "data_b64": [one_float]},
+        _encode_eval_params(over_max),
+        {"shape": [129, 128], "data_b64": [one_float]},
+        {"shape": [1], "data_b64": []},
+        {"shape": [23], "data_b64": [one_float] * 23},
+        {"shape": [1], "data_b64": [""]},
+        {"shape": [1], "data_b64": ["A" * 4097]},
+        {"shape": [1], "data_b64": ["===="]},
+        {"shape": [1], "data_b64": ["not!valid!b64"]},
+        {"shape": [1], "data_b64": [one_float + "\n"]},
+        {"shape": [1], "data_b64": ["é==="]},
+        {"shape": [2], "data_b64": [one_float]},
+        {"shape": [1], "data_b64": [one_float, one_float]},
+        {"shape": [1], "data_b64": [base64.b64encode(b"\x00\x00\x00").decode("ascii")]},
+        {"shape": [1], "data_b64": [nan_float]},
+        {"shape": [1], "data_b64": [inf_float]},
+        {"shape": [1], "data_b64": [ninf_float]},
+    ]
+    for params in bad_params:
+        req = {"version": 1, "method": protocol.EVAL_METHOD, "params": params}
+        assert not protocol.request(req), f"unexpectedly accepted {params!r}"
+        with pytest.raises(w.MessageError):
+            w.encode(w.Control(1, "interpret", interpretation=req))
+
+
+# ---------------------------------------------------------------------------
+# 2. Strict read-only state isolation
+# ---------------------------------------------------------------------------
+class MixedStateModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Conv2d(1, 4, 3, padding=1),
+            nn.BatchNorm2d(4),
+            nn.ReLU(),
+        )
+        self.drop = nn.Dropout(0.5)
+        self.head = nn.Linear(4 * 8 * 8, 5)
+
+    def forward(self, x):
+        h = self.encoder(x)
+        h = self.drop(h)
+        return self.head(h.flatten(1))
+
+
+def test_strict_readonly_isolation(eval_env):
+    torch.manual_seed(123)
+    model = MixedStateModel()
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+
+    # Set mixed train/eval modes: encoder stays eval, batchnorm + drop + head stay train.
+    model.train()
+    model.encoder[0].eval()
+
+    fake = FakeTransport()
+    route = caliper._attach_transport(fake, rate=0)
+    handle = caliper.watch(model, optimizer, activations=True, groups=False)
+    try:
+        # Run 2 real training steps so optimizer state, BN stats, grads, and views are populated.
+        for _ in range(2):
+            train_x = torch.randn(4, 1, 8, 8)
+            out = model(train_x)
+            loss = out.square().mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+        # Run one more backward pass without optimizer.step() to leave live .grad tensors.
+        train_x = torch.randn(4, 1, 8, 8)
+        loss = model(train_x).square().mean()
+        optimizer.zero_grad()
+        loss.backward()
+        assert caliper.flush(timeout=5.0) == 0
+
+        # Arm scene color recording and install an active ablation hook + shape recorder.
+        handle._run.armed = True
+        handle._run.means = [None] * len(handle._run.means)
+        ablation = _ablate.ablate(model, "encoder.0")
+        shapes_before = dict(_ablate._shapes.get(model, {}))
+        record_off = _ablate.record_shapes(model)
+        _ablate._shapes[model].clear()
+        _ablate._shapes[model].update(shapes_before)
+
+        # Snapshot every piece of mutable state before run.eval.
+        modes_before = [(n, m.training) for n, m in model.named_modules()]
+        bn = model.encoder[1]
+        bn_mean_before = bn.running_mean.clone()
+        bn_var_before = bn.running_var.clone()
+        bn_tracked_before = bn.num_batches_tracked.clone()
+        params_before = {n: p.detach().clone() for n, p in model.named_parameters()}
+        grads_before = {n: p.grad.detach().clone() for n, p in model.named_parameters()}
+        opt_state_before = {
+            k: {sk: sv.clone() if isinstance(sv, torch.Tensor) else sv for sk, sv in v.items()}
+            for k, v in optimizer.state_dict()["state"].items()
+        }
+        loss_count_before = TORCH.loss[0]
+        loss_val_before = TORCH.loss[1].clone()
+        train_act_updates_before = len([p for p in fake.published if p["name"] == "head.act"])
+        hooks_before = sum(len(m._forward_hooks) for m in model.modules())
+
+        # Capture RNG stream reference before run.eval.
+        rng_snapshot = torch.random.get_rng_state()
+        expected_rand = torch.randn(12)
+        torch.random.set_rng_state(rng_snapshot)
+
+        # Submit and execute run.eval twice on the same input (verifies deterministic Dropout).
+        eval_x = torch.randn(1, 1, 8, 8)
+        torch.random.set_rng_state(rng_snapshot)
+
+        replies = []
+        svc = eval_env.eval_service
+        assert svc is not None
+        svc.submit(_eval_request(eval_x), lambda *args: replies.append(args))
+        assert svc.step(eval_env.n) == 1
+        out_first = _publish._TENSORS["eval.output"].clone()
+
+        svc.submit(_eval_request(eval_x), lambda *args: replies.append(args))
+        assert svc.step(eval_env.n) == 1
+        out_second = _publish._TENSORS["eval.output"].clone()
+
+        assert len(replies) == 2
+        assert replies[0][0] == "ok" and replies[1][0] == "ok"
+        assert torch.equal(out_first, out_second)
+        assert ablation.calls == 0
+
+        # Verify 100% state preservation BEFORE running any reference forward pass.
+        assert [(n, m.training) for n, m in model.named_modules()] == modes_before
+        assert torch.equal(bn.running_mean, bn_mean_before)
+        assert torch.equal(bn.running_var, bn_var_before)
+        assert torch.equal(bn.num_batches_tracked, bn_tracked_before)
+        for n, p in model.named_parameters():
+            assert torch.equal(p.detach(), params_before[n])
+            assert torch.equal(p.grad.detach(), grads_before[n])
+        for k, state in optimizer.state_dict()["state"].items():
+            for sk, sv in state.items():
+                ref = opt_state_before[k][sk]
+                if isinstance(sv, torch.Tensor):
+                    assert torch.equal(sv, ref)
+                else:
+                    assert sv == ref
+        assert TORCH.loss[0] == loss_count_before
+        assert torch.equal(TORCH.loss[1], loss_val_before)
+        assert torch.equal(torch.randn(12), expected_rand)
+        assert len([p for p in fake.published if p["name"] == "head.act"]) == train_act_updates_before
+        assert all(m is None for m in handle._run.means)
+        assert dict(_ablate._shapes.get(model, {})) == shapes_before
+        assert sum(len(m._forward_hooks) for m in model.modules()) == hooks_before
+
+        # Verify output matches clean unablated eval forward (ablation was suspended).
+        with _ablate.suspend(model), torch.no_grad():
+            saved = [(m, m.training) for m in model.modules()]
+            model.eval()
+            ref_out = model(eval_x)
+            for m, was in saved:
+                m.train(was)
+        assert torch.allclose(out_first, ref_out, atol=1e-6)
+        assert ablation.calls == 0
+
+        ablation()
+        record_off()
+    finally:
+        handle.remove()
+        caliper._detach_transport(route)
+
+
+# ---------------------------------------------------------------------------
+# 3. Coalescing, bounds, error recovery, and watch handle invariants
+# ---------------------------------------------------------------------------
+def test_coalescing_runs_once_on_newest_and_replies_to_all(eval_env):
+    calls = []
+
+    class ArgmaxNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(10, 10, bias=False)
+            with torch.no_grad():
+                self.fc.weight.copy_(torch.eye(10))
+
+        def forward(self, x):
+            calls.append(x.detach().clone())
+            return self.fc(x)
+
+    model = ArgmaxNet()
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        assert svc is not None
+        assert len(handle) == 3  # inference capabilities + programs + interventions only
+
+        replies = []
+        acked = []
+        for idx in range(10):
+            x = torch.zeros(1, 10)
+            x[0, idx] = 5.0
+            status, res = svc.submit(
+                _eval_request(x),
+                lambda st, payload, err, i=idx: replies.append((i, st, payload, err)),
+                acknowledge=lambda i=idx: acked.append(i),
+            )
+            assert status == "queued" and res is None
+        assert acked == list(range(10))
+        assert svc.pending is True
+
+        assert svc.step(7) == 1
+        assert svc.pending is False
+        assert len(calls) == 1
+        assert calls[0][0, 9].item() == 5.0
+        assert len(replies) == 10
+        for idx, st, payload, err in replies:
+            assert st == "ok" and err is None
+            assert payload["prediction"] == 9
+            assert payload["step"] is None  # controls.state == RUN_NONE before first checkpoint
+    finally:
+        handle.remove()
+    assert eval_env.eval_service is None
+
+
+def test_waiter_cap_closed_refusal_and_shape_error_recovery(eval_env):
+    model = nn.Sequential(nn.Linear(4, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        good_req = _eval_request(torch.ones(1, 4))
+        bad_req = _eval_request(torch.ones(1, 7))
+
+        # Shape mismatch returns interpret.bad_request and leaves service healthy.
+        err_replies = []
+        svc.submit(bad_req, lambda *args: err_replies.append(args))
+        svc.step(1)
+        assert err_replies[0][0] == "error"
+        assert err_replies[0][2]["code"] == "interpret.bad_request"
+
+        ok_replies = []
+        svc.submit(good_req, lambda *args: ok_replies.append(args))
+        svc.step(2)
+        assert ok_replies[0][0] == "ok"
+
+        # Fill waiter cap (256), 257th raises Refused(INTERPRET_BUSY).
+        cap_replies = []
+        for _ in range(WE.EVAL_WAITERS_MAX):
+            svc.submit(good_req, lambda *args: cap_replies.append(args))
+        with pytest.raises(WE.Refused) as exc_info:
+            svc.submit(good_req, lambda *args: cap_replies.append(args))
+        assert exc_info.value.code == "interpret.busy"
+
+        # Closing fails waiting requests with interpret.closed and rejects new submissions.
+        handle.remove()
+        assert len(cap_replies) == WE.EVAL_WAITERS_MAX
+        assert all(r[0] == "error" and r[2]["code"] == "interpret.closed" for r in cap_replies)
+        with pytest.raises(WE.Refused) as closed_exc:
+            svc.submit(good_req, lambda *args: None)
+        assert closed_exc.value.code == "interpret.closed"
+    finally:
+        handle.remove()
+
+
+def test_special_model_outputs_dtypes_and_module_cap(eval_env):
+    # 1. Binary logit output + float64 weights + dict output
+    class BinaryDictModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(3, 1).double()
+            with torch.no_grad():
+                self.fc.weight.fill_(1.0)
+                self.fc.bias.fill_(0.0)
+
+        def forward(self, x):
+            return {"logits": self.fc(x), "aux": x}
+
+    m1 = BinaryDictModel()
+    with caliper.watch(m1, activations=False, groups=False):
+        replies = []
+        eval_env.eval_service.submit(_eval_request(torch.ones(1, 3)), lambda *a: replies.append(a))
+        eval_env.eval_service.step(1)
+        assert replies[0][0] == "ok"
+        assert replies[0][1]["prediction"] == 1
+        assert _publish._TENSORS["eval.output"].dtype == torch.float32
+        assert _publish._TENSORS["eval.probs"].dtype == torch.float32
+        assert math.isclose(_publish._TENSORS["eval.probs"].item(), torch.sigmoid(torch.tensor(3.0)).item(), rel_tol=1e-5)
+
+    # 2. Already-normalized softmax output is not double-softmaxed
+    class SoftmaxModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(4, 4, bias=False)
+            with torch.no_grad():
+                self.fc.weight.copy_(torch.eye(4))
+
+        def forward(self, x):
+            return F.softmax(self.fc(x), dim=-1)
+
+    m2 = SoftmaxModel()
+    with caliper.watch(m2, activations=False, groups=False):
+        x = torch.tensor([[0.0, 2.0, 0.0, 0.0]])
+        replies = []
+        eval_env.eval_service.submit(_eval_request(x), lambda *a: replies.append(a))
+        eval_env.eval_service.step(1)
+        expected = F.softmax(x, dim=-1)
+        assert torch.allclose(_publish._TENSORS["eval.probs"], expected, atol=1e-5)
+        assert replies[0][1]["prediction"] == 1
+
+    # 3. Model with >60 leaf modules caps eval sources at <= 64
+    class DeepNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList([nn.Linear(4, 4) for _ in range(70)])
+
+        def forward(self, x):
+            for layer in self.layers:
+                x = layer(x)
+            return x
+
+    m3 = DeepNet()
+    with caliper.watch(m3, activations=False, groups=False):
+        replies = []
+        eval_env.eval_service.submit(_eval_request(torch.ones(1, 4)), lambda *a: replies.append(a))
+        eval_env.eval_service.step(1)
+        assert replies[0][0] == "ok"
+        assert len(replies[0][1]["sources"]) == 63  # eval.input, eval.output, eval.probs + 60 acts
+        assert len(replies[0][1]["sources"]) <= 64
+
+
+# ---------------------------------------------------------------------------
+# 4. Immediate snapshot delivery while paused + MNIST Net + latency
+# ---------------------------------------------------------------------------
+def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
+    torch.manual_seed(7)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    # Exact watch call from python/caliper/examples/mnist.py
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    assert server is not None
+
+    stop = threading.Event()
+    train_steps = 0
+
+    def loop():
+        nonlocal train_steps
+        while not stop.is_set():
+            x = torch.randn(4, 1, 28, 28)
+            y = torch.randint(0, 10, (4,))
+            out = model(x)
+            loss = F.nll_loss(out, y)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            train_steps += 1
+            time.sleep(0.002)
+
+    thread = threading.Thread(target=loop, daemon=True)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            assert w.CAP_INTERPRETATION in v.welcome.capabilities
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+
+            # Pause training and confirm step stops advancing.
+            pause_reply = await v.control("pause")
+            assert pause_reply.status == "ok"
+            paused_state = await v.state(lambda m: m.run["state"] == "paused")
+            paused_step = paused_state.run["step"]
+            assert isinstance(paused_step, int) and paused_step >= 1
+            steps_at_pause = train_steps
+
+            # Send FIRST run.eval while paused (before eval.* views exist yet).
+            x1 = torch.linspace(-0.4, 2.5, 784, dtype=torch.float32).reshape(1, 1, 28, 28)
+            rid1 = 101
+            await v.send(w.Control(rid1, "interpret", interpretation=_eval_request(x1)))
+            q1 = await v.expect(w.ControlReply, lambda m: m.request_id == rid1)
+            assert q1.status == "queued"
+            r1 = await v.expect(w.ControlReply, lambda m: m.request_id == rid1 and m.status != "queued")
+            assert r1.status == "ok", r1.error
+            assert r1.result["step"] == paused_step
+            assert r1.result["input_shape"] == [1, 1, 28, 28]
+            assert r1.result["output_shape"] == [1, 10]
+            assert isinstance(r1.result["prediction"], int) and 0 <= r1.result["prediction"] <= 9
+            expected_sources = [
+                "eval.input", "eval.output", "eval.probs",
+                "eval.conv1.act", "eval.conv2.act", "eval.dropout1.act",
+                "eval.dropout2.act", "eval.fc1.act", "eval.fc2.act",
+            ]
+            assert r1.result["sources"] == expected_sources
+
+            # Verify eval.probs sums to 1.0 despite MnistNet returning F.log_softmax.
+            probs1 = _publish._TENSORS["eval.probs"]
+            assert probs1.shape == (1, 10)
+            assert float(probs1.sum().item()) == pytest.approx(1.0, abs=1e-5)
+
+            # Wait for VIEWS listing eval.* and subscribe to key views while still paused.
+            wanted = ["eval.input", "eval.output", "eval.probs", "eval.conv1.act", "eval.conv2.act"]
+            await v.expect(w.Views, lambda m: set(wanted) <= {entry["name"] for entry in m.views})
+            sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
+            for name, sid in sub_ids.items():
+                await v.send(w.Subscribe(sid, name, 200 + sid, max_rate=60.0))
+                vr = await v.expect(w.ViewReply, lambda m, s=sid: m.sub == s)
+                assert vr.error is None, vr.error
+
+            # First snapshots arrive immediately via subscription republish without advancing step.
+            first_snaps = {}
+            for name, sid in sub_ids.items():
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=2.0)
+            assert first_snaps["eval.input"].data.shape == (28, 28)
+            assert first_snaps["eval.output"].data.shape == (1, 10)
+            assert first_snaps["eval.probs"].data.shape == (1, 10)
+            assert float(first_snaps["eval.probs"].data.array().sum()) == pytest.approx(1.0, abs=1e-5)
+
+            # Verify conv1 and conv2 tiled mosaics untile cleanly with zero NaNs.
+            conv1_untiled = _untile(first_snaps["eval.conv1.act"])
+            assert conv1_untiled.shape == (32, 26, 26)
+            assert np.isfinite(conv1_untiled).all()
+            conv2_untiled = _untile(first_snaps["eval.conv2.act"])
+            assert conv2_untiled.shape == (64, 24, 24)
+            assert np.isfinite(conv2_untiled).all()
+            assert eval_env.n == paused_step and train_steps == steps_at_pause
+
+            # Wait one 60 Hz frame interval so Link's per-subscription rate limit is clear,
+            # then force a closed pass gate (step_mode=True, gate_open=False) to verify ungated delivery.
+            await asyncio.sleep(0.025)
+            server.ring.step_tick(paused_step, time.perf_counter())
+            assert server.ring.step_mode and not server.ring.gate_open
+
+            # Send SECOND run.eval while already subscribed & paused: measure end-to-end latency.
+            x2 = torch.full((1, 1, 28, 28), 1.75, dtype=torch.float32)
+            t0 = time.perf_counter()
+            rid2 = 102
+            await v.send(w.Control(rid2, "interpret", interpretation=_eval_request(x2)))
+            q2 = await v.expect(w.ControlReply, lambda m: m.request_id == rid2)
+            assert q2.status == "queued"
+            r2 = await v.expect(w.ControlReply, lambda m: m.request_id == rid2 and m.status != "queued")
+            assert r2.status == "ok", r2.error
+            second_snaps = {}
+            for name, sid in sub_ids.items():
+                prev_seq = first_snaps[name].seq
+                second_snaps[name] = await v.expect(
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=2.0
+                )
+            paused_ms = (time.perf_counter() - t0) * 1000.0
+            assert paused_ms < 50.0, f"paused eval snapshot delivery took {paused_ms:.2f} ms"
+            assert np.allclose(second_snaps["eval.input"].data.array(), 1.75, atol=1e-5)
+
+            # Verify conv1 untiled activations match a clean forward pass of conv1 on x2.
+            with torch.no_grad():
+                expected_conv1 = model.conv1(x2)[0].numpy()
+            assert np.allclose(_untile(second_snaps["eval.conv1.act"]), expected_conv1, atol=1e-5)
+            assert eval_env.n == paused_step and train_steps == steps_at_pause
+
+            # Measure single-eval round-trip latency across 10 calls on MNIST Net.
+            latencies_ms = []
+            for k in range(10):
+                xk = torch.full((1, 1, 28, 28), 0.1 * k, dtype=torch.float32)
+                rid = 200 + k
+                t_start = time.perf_counter()
+                await v.send(w.Control(rid, "interpret", interpretation=_eval_request(xk)))
+                await v.expect(w.ControlReply, lambda m, r=rid: m.request_id == r and m.status == "queued")
+                rep = await v.expect(w.ControlReply, lambda m, r=rid: m.request_id == r and m.status != "queued")
+                latencies_ms.append((time.perf_counter() - t_start) * 1000.0)
+                assert rep.status == "ok"
+            median_ms = statistics.median(latencies_ms)
+            print(f"\nMNIST Net paused run.eval round-trip: median={median_ms:.2f} ms, "
+                  f"paused_with_5_snapshots={paused_ms:.2f} ms")
+
+            # Unregistered interpretation method still returns interpret.unsupported without [interp].
+            await v.send(w.Control(300, "interpret", interpretation={
+                "version": 1, "method": "trace.status", "params": {}
+            }))
+            unsup = await v.expect(w.ControlReply, lambda m: m.request_id == 300)
+            assert unsup.status == "error" and unsup.error["code"] == "interpret.unsupported"
+
+            assert (await v.control("resume")).status == "ok"
+            await until(lambda: train_steps > steps_at_pause + 2)
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        eval_env._release()
+        thread.join(5)
+        handle.remove()
+
+
+def test_readonly_viewer_can_run_eval_and_rgb_input_tiles(eval_env):
+    class RgbNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 4, 3, padding=1)
+            self.fc = nn.Linear(4 * 8 * 8, 3)
+
+        def forward(self, x):
+            return self.fc(F.relu(self.conv(x)).flatten(1))
+
+    model = RgbNet()
+    server = caliper.serve(port=0, control=False)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        async def go():
+            async with Viewer(server, EVAL_CAPS) as v:
+                assert v.welcome.control is False
+                assert w.CAP_INTERPRETATION in v.welcome.capabilities
+
+                rgb = torch.randn(1, 3, 8, 8)
+                await v.send(w.Control(1, "interpret", interpretation=_eval_request(rgb)))
+                q = await v.expect(w.ControlReply, lambda m: m.request_id == 1)
+                assert q.status == "queued"
+
+                # Step on run thread executes eval even on read-only server.
+                caliper.step()
+                r = await v.expect(w.ControlReply, lambda m: m.request_id == 1 and m.status != "queued")
+                assert r.status == "ok", r.error
+                assert r.result["input_shape"] == [1, 3, 8, 8]
+
+                await v.expect(w.Views, lambda m: "eval.input" in {e["name"] for e in m.views})
+                await v.send(w.Subscribe(1, "eval.input", 11))
+                await v.expect(w.ViewReply, lambda m: m.sub == 1)
+                caliper.step()
+                snap = await v.expect(w.Snapshot, lambda m: m.sub == 1)
+                untiled = _untile(snap)
+                assert untiled.shape == (3, 8, 8)
+                assert np.allclose(untiled, rgb[0].numpy(), atol=1e-5)
+
+        run(go())
+    finally:
+        handle.remove()
+        server.close()
+
+
+@pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")
+def test_native_handshake_tracks_watch_eval_capability(monkeypatch):
+    from websockets.sync.client import connect
+    from caliper._net_native import NativeServer
+
+    caliper.close()
+    monkeypatch.setenv(CALIPER_SESSION, "0")
+    owner = C.Controls()
+    monkeypatch.setattr(C, "CONTROLS", owner)
+    monkeypatch.setattr(caliper, "_CTL", owner)
+    server = NativeServer(port=0)
+
+    def announced():
+        with connect(server.stream_url, open_timeout=5, close_timeout=1, compression=None) as ws:
+            ws.send(w.encode(w.Hello("viewer", EVAL_CAPS, {"name": "test", "version": "0"})))
+            welcome = w.decode(ws.recv(timeout=5))
+            assert isinstance(welcome, w.Welcome)
+            return w.CAP_INTERPRETATION in welcome.capabilities
+
+    try:
+        assert not announced()
+        m1 = nn.Linear(4, 2)
+        h1 = caliper.watch(m1, activations=False, groups=False)
+        try:
+            assert announced()
+            m2 = nn.Linear(4, 2)
+            h2 = caliper.watch(m2, activations=False, groups=False)
+            try:
+                assert announced()
+                h1.remove()
+                assert announced(), "removing superseded watch must keep current eval capability"
+            finally:
+                h2.remove()
+        finally:
+            h1.remove()
+        assert not announced()
+    finally:
+        server.close()
+        caliper.close()
+
+
+def test_watch_handle_hook_count_and_3d_shapes(eval_env):
+    class ThreeLayerNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv1 = nn.Conv2d(1, 6, 3, padding=1)
+            self.fc1 = nn.Linear(6 * 8 * 8, 16)
+            self.fc2 = nn.Linear(16, 3)
+
+        def forward(self, x):
+            x = F.max_pool2d(F.relu(self.conv1(x)), 2)
+            return self.fc2(F.relu(self.fc1(x.flatten(1))))
+
+    net = ThreeLayerNet()
+    h = caliper.watch(net, activations=True, gradients=True)
+    try:
+        # 3 activation forward hooks + 3 intervention shape hooks;
+        # 3 activation + 3 grad + inference capabilities + programs + interventions handles.
+        assert sum(len(m._forward_hooks) for m in net.modules()) == 6
+        assert len(h) == 9
+    finally:
+        h.remove()
+    assert sum(len(m._forward_hooks) for m in net.modules()) == 0
+
+    # 3-D (B, P, F) sequence layer activation and 3-D (C, H, W) inputs
+    class SeqNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = nn.Linear(4, 6)
+            self.out = nn.Linear(6, 3)
+
+        def forward(self, x):
+            h = self.proj(x)
+            return self.out(h.mean(dim=1))
+
+    fake = FakeTransport()
+    route = caliper._attach_transport(fake, rate=0)
+    seq_model = SeqNet()
+    with caliper.watch(seq_model, activations=False, groups=False):
+        replies = []
+        eval_env.eval_service.submit(_eval_request(torch.randn(2, 5, 4)), lambda *a: replies.append(a))
+        eval_env.eval_service.step(1)
+        assert replies[0][0] == "ok"
+        proj_pub = fake.last("eval.proj.act")
+        assert proj_pub is not None
+        assert tuple(proj_pub["payload"].shape) == (5, 6)
+    caliper._detach_transport(route)
+
+
+def test_coexistence_with_interpretation_service_and_ack_order(eval_env, monkeypatch):
+    from caliper import _net_controls
+
+    class StubInterp:
+        def __init__(self):
+            self.pending = False
+            self.failure = None
+            self.stop_exception = ()
+
+        def submit(self, metadata, reply, *, acknowledge=None):
+            return "ok", {"state": "idle", "method": metadata["method"]}
+
+        def step(self, step=None):
+            return 0
+
+    sent_statuses = []
+    acknowledged = threading.Event()
+    original_send = _net_controls.ControlsPort._send
+
+    def spy_send(port, link, frame):
+        msg = w.decode(frame)
+        original_send(port, link, frame)
+        if isinstance(msg, w.ControlReply) and msg.op == "interpret":
+            sent_statuses.append((msg.request_id, msg.status))
+            if msg.request_id == 1 and msg.status == "queued":
+                acknowledged.set()
+
+    monkeypatch.setattr(_net_controls.ControlsPort, "_send", spy_send)
+
+    model = nn.Sequential(nn.Linear(4, 3))
+    eval_env.interpretation_service = StubInterp()
+    server = caliper.serve(port=0)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        orig_submit = eval_env.eval_service.submit
+
+        def submit_and_step(*args, **kwargs):
+            res = orig_submit(*args, **kwargs)
+            assert acknowledged.is_set(), "STATUS_QUEUED must be sent before step completes"
+            worker = threading.Thread(target=eval_env.eval_service.step, args=(1,))
+            worker.start()
+            worker.join(5)
+            assert not worker.is_alive()
+            return res
+
+        monkeypatch.setattr(eval_env.eval_service, "submit", submit_and_step)
+
+        async def go():
+            async with Viewer(server, EVAL_CAPS) as v:
+                assert w.CAP_INTERPRETATION in v.welcome.capabilities
+                await v.send(w.Control(1, "interpret", interpretation=_eval_request(torch.ones(1, 4))))
+                first = await v.expect(w.ControlReply, lambda m: m.request_id == 1)
+                second = await v.expect(w.ControlReply, lambda m: m.request_id == 1)
+                assert first.status == "queued"
+                assert second.status == "ok" and second.result["output_shape"] == [1, 3]
+
+                # Other methods still route to interpretation_service.
+                await v.send(w.Control(2, "interpret", interpretation={
+                    "version": 1, "method": "trace.status", "params": {}
+                }))
+                st_reply = await v.expect(w.ControlReply, lambda m: m.request_id == 2)
+                assert st_reply.status == "ok" and st_reply.result == {"state": "idle", "method": "trace.status"}
+
+        run(go())
+        assert [s for rid, s in sent_statuses if rid == 1] == ["queued", "ok"]
+        handle.remove()
+        # interpretation_service is still attached, so CAP_INTERPRETATION remains announced.
+        assert w.CAP_INTERPRETATION in _net_controls.capabilities(True)
+    finally:
+        handle.remove()
+        eval_env.interpretation_service = None
+        server.close()
+    assert w.CAP_INTERPRETATION not in _net_controls.capabilities(True)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="no MPS device")
+def test_mnist_net_on_mps_preserves_rng_and_publishes(eval_env):
+    torch.manual_seed(0)
+    device = torch.device("mps")
+    model = MnistNet().to(device)
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    try:
+        x_train = torch.randn(4, 1, 28, 28, device=device)
+        y_train = torch.randint(0, 10, (4,), device=device)
+        loss = F.nll_loss(model(x_train), y_train)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+
+        mps_rng_before = torch.mps.get_rng_state()
+        expected = torch.randn(8, device=device)
+        torch.mps.set_rng_state(mps_rng_before)
+
+        x_eval = torch.randn(1, 1, 28, 28)
+        svc = eval_env.eval_service
+        replies = []
+        # Warm up once, then measure median of 10 evals on MPS.
+        svc.submit(_eval_request(x_eval), lambda *a: replies.append(a))
+        svc.step(eval_env.n)
+        assert replies[-1][0] == "ok"
+        assert _publish._TENSORS["eval.probs"].device.type == "mps"
+        assert float(_publish._TENSORS["eval.probs"].sum().item()) == pytest.approx(1.0, abs=1e-5)
+        assert torch.equal(torch.randn(8, device=device), expected)
+
+        times_ms = []
+        for _ in range(10):
+            t0 = time.perf_counter()
+            svc.submit(_eval_request(x_eval), lambda *a: replies.append(a))
+            svc.step(eval_env.n)
+            torch.mps.synchronize()
+            times_ms.append((time.perf_counter() - t0) * 1000.0)
+        print(f"\nMNIST Net MPS direct eval latency: median={statistics.median(times_ms):.2f} ms")
+    finally:
+        handle.remove()
+
