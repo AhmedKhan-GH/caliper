@@ -7,7 +7,7 @@ nav:
       - Architecture: introduction/architecture.md
   - Caliper Python: python
   - Caliper JS: web
-  - Caliper C++ View Part: embed
+  - Caliper C++: cpp
   - Examples: examples
   - Instruments: instruments
   - Builder: builder

@@ -1,0 +1,97 @@
+---
+kind: reference
+figure: none
+---
+
+# View and Data Calls
+
+View calls on `caliper::Session` publish heatmaps, images, point clouds, scalar series, histograms, multi-source offers, and named GPU tensors. Free functions in `namespace caliper` forward to `default_session()` unless noted as `Session`-only below.
+
+## `show`
+
+```cpp
+bool show(const TensorView& tensor, const std::string& name, const ShowOptions& opts = {});
+```
+
+Publishes a 2-D or higher tensor as a heatmap or RGBA image. A 0-D tensor expands to `{1, 1}`, and a 1-D tensor expands to `{1, N}`. A 3-D `U8` tensor with 3 or 4 color channels renders as an image automatically. Returns `false` if the rate limit skips the call.
+
+| Field in `ShowOptions` | Type | Default | Purpose |
+|---|---|---|---|
+| `cmap` | `std::string` | `"viridis"` | Palette name passed to `colormap_index()` |
+| `vmin`, `vmax` | `std::optional<double>` | unset | Fixed colormap bounds (auto-range when unset) |
+| `raw` | `bool` | `false` | Keep linear pixel values with no tone conversion |
+| `rate_hz` | `std::optional<double>` | unset | Per-view rate limit in Hz (`0.0` snapshots every call, default `60.0`) |
+| `dims` | `std::vector<std::string>` | empty | Dimension names that match tensor rank (or rank minus 1 for images) |
+| `data_view_json` | `std::string` | empty | JSON default data view (`index`, `reduce`, `tile`, `budget`) |
+| `items` | `std::string` | empty | Item space name linked to axis 0 |
+| `dim_items` | `std::map<std::string, std::string>` | empty | Map from dimension name to item space name |
+
+## `points`
+
+```cpp
+bool points(const TensorView& xyz, const std::string& name, const PointsOptions& opts = {});
+bool points(const TensorView& xyz, const TensorView& aux_or_labels, const std::string& name,
+            const PointsOptions& opts = {});
+```
+
+Publishes an `(N, 2)` or `(N, 3)` point cloud. Local shared-memory sessions pad `(N, 2)` points with `z = 0`. Throws `std::invalid_argument` if `xyz` does not have shape `(N, 2)` or `(N, 3)`.
+
+| Field in `PointsOptions` | Type | Default | Purpose |
+|---|---|---|---|
+| `classes` | `std::optional<int>` | unset | Integer class count when `aux_or_labels` holds class IDs |
+| `cmap` | `std::string` | `"viridis"` | Palette name for scalar auxiliary values |
+| `vmin`, `vmax` | `std::optional<double>` | unset | Fixed colormap bounds for scalar auxiliary values |
+| `rate_hz` | `std::optional<double>` | unset | Per-view snapshot rate limit in Hz |
+| `items` | `std::string` | empty | Item space name linked to point indices |
+
+## `series`
+
+```cpp
+bool series(double value, const std::string& name, const SeriesOptions& opts = {});
+bool series(const float* values, size_t count, const std::string& name, const SeriesOptions& opts = {});
+bool series(const TensorView& values, const std::string& name, const SeriesOptions& opts = {});
+```
+
+Appends one scalar or a batch of float values to a named curve. Every call records all values in the network retain buffer (`kSeriesNetworkRetain` floats by default). `SeriesOptions` accepts `rate_hz` (paces local shared-memory publication) and `items` (item space name for series steps).
+
+## `histogram`
+
+```cpp
+bool histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts = {});
+```
+
+Bins all finite values of `values` into equal-width buckets. `HistogramOptions` holds `bins` (default `kDefaultHistogramBins`, `64`), `min` (`std::optional<double>`), `max` (`std::optional<double>`), and `rate_hz` (`std::optional<double>`).
+
+## Offers and Data Views
+
+```cpp
+void offer(const std::string& view_name, const std::vector<OfferSource>& sources,
+           const OfferOptions& opts = {});
+void Session::update_source(const std::string& view_name, const std::string& source_name,
+                            const TensorView& tensor);
+void Session::trigger_source(const std::string& view_name, const std::string& source_name);
+void set_data_view(const std::string& view_name, const std::string& data_view_json);
+std::string data_view(const std::string& view_name);
+std::string Session::data_view(const std::string& view_name) const;
+void remove(const std::string& name);
+```
+
+`offer()` registers a multi-source view. Viewers then switch sources on demand. `update_source()` and `trigger_source()` exist on `Session` and skip all copy work when no local or network viewer selects `source_name`. `set_data_view()` updates the default JSON data view and validates it before broadcast. `data_view()` returns the active default JSON string or an empty string when absent. `remove()` deletes any view, series, offer, or scene from local and network transports.
+
+| Struct | Fields |
+|---|---|
+| `OfferSource` | `name` (`std::string`), `dims` (`std::vector<std::string>`), `sizes` (`std::vector<int64_t>`), `dtype` (`std::optional<DType>`), `getter` (`std::function<TensorView()>`) |
+| `OfferOptions` | `kind` (`ViewKind`, default `Heatmap`), `cmap` (`"viridis"`), `vmin`, `vmax`, `rate_hz`, `default_data_view_json`, `dim_items` |
+
+## Tensor Publication and GPU Programs
+
+```cpp
+void publish(const std::string& name, const TensorView& tensor);
+void unpublish(const std::string& name);
+void Session::enable_programs(bool enabled);
+void Session::enable_interventions(bool enabled);
+void Session::set_pre_program_sync(std::function<void()> fn);
+bool producer_loaded();
+```
+
+`publish()` registers a `TensorView` as `live:<name>` for sandboxed GPU derive programs without a host copy. `unpublish()` removes that name. `enable_programs()` and `enable_interventions()` toggle wire capability flags on `Session`. `set_pre_program_sync()` registers a callback invoked inside `Session::step()` right before GPU passes run. `producer_loaded()` returns `true` only after `libcaliper_producer.dylib` loads on demand.

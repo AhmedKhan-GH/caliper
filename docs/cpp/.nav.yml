@@ -1,0 +1,30 @@
+nav:
+  - index.md
+  - Concepts:
+      - Package Components: package-components.md
+      - Live Sessions: live-streaming.md
+      - Zero-Copy Tensors: zero-copy-tensors.md
+      - Network Streaming: network-streaming.md
+      - Run Control: run-control.md
+      - Embedded Views: embedded-views.md
+  - Guides:
+      - CMake Setup: cmake-setup.md
+      - Tensor Views: tensor-views.md
+      - Model Watching: model-watching.md
+      - Network Streams: stream-links.md
+      - Program Control: program-control.md
+      - Window and Offscreen Views: embed-views.md
+      - Program Embedding: program-embedding.md
+      - Package Linking: linking.md
+      - Core Frame Loop: frame-loop.md
+      - Windowless Mode: windowless-mode.md
+      - Host Services: host-services.md
+  - Reference:
+      - Caliper C++ Reference: caliper-cpp-api.md
+      - View and Data Calls: view-calls.md
+      - Session and Transport Calls: transport-calls.md
+      - Run Control Calls: run-control-calls.md
+      - Scene Calls: scene-calls.md
+      - LibTorch Adapter Calls: torch-calls.md
+      - Embed Component Calls: embed-calls.md
+      - Caliper C++ View Part Reference: embedding-api.md

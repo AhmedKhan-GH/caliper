@@ -333,7 +333,7 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
         self.assertIn("[Caliper Python Reference](../python/caliper-lib-api.md)", rendered)
         self.assertIn("[Caliper Viewer](../python/viewer.md)", rendered)
         self.assertIn("[Caliper JS Elements](../web/browser-elements.md)", rendered)
-        self.assertIn("[Program Embedding](../embed/program-embedding.md)", rendered)
+        self.assertIn("[Program Embedding](../cpp/program-embedding.md)", rendered)
         self.assertIn("[Caliper SDK Package](../instruments/sdk-package.md)", rendered)
         self.assertIn("`caliper_add_instrument()`", rendered)
         self.assertIn("`caliper-agent` (`caliper.agent.cli:main`)", rendered)

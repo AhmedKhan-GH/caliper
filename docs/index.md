@@ -43,7 +43,7 @@ Readers pick one path from the table below based on their goal. Every user insta
 | Understand the layers and rules | [Architecture](introduction/architecture.md) | Downward dependency rule, frame loop, and the Caliper C++ view part |
 | Stream tensors from PyTorch | [Caliper Python](python/index.md) | View calls, live sessions, notebooks, and Caliper Web |
 | Display live runs or replays in a browser | [Caliper JS](web/index.md) | Custom elements, static replays, `caliper serve`, and WebGPU |
-| Embed the core in a native program | [Caliper C++ View Part](embed/index.md) | Shared library, C interface, frame loop, and host services |
+| Stream from C++ or embed live views | [Caliper C++](cpp/index.md) | C++17 streaming, run control, embedded views, and C interface |
 | Run the full MNIST workflow | [MNIST](examples/mnist.md) | Desktop, browser, notebook, and agent intervention runs |
 | Build a C++ instrument | [Hello World](instruments/hello-world.md) | Minimal C++ instrument against Caliper SDK |
 | Train MNIST inside a C++ instrument | [MNIST Example](instruments/mnist-example.md) | LibTorch C++ instrument with live views and controls |

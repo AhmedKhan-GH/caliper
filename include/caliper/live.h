@@ -9,7 +9,7 @@
  *
  * The session file, the shared memory layout, the slot protocol and the
  * versioning are described in docs/development/live-session-layout.md. The
- * client and viewer calls are described in docs/embed/embedding-api.md.
+ * client and viewer calls are described in docs/cpp/embedding-api.md.
  * ===========================================================================*/
 #ifndef CALIPER_LIVE_H
 #define CALIPER_LIVE_H

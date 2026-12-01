@@ -986,7 +986,7 @@ def render_markdown(parsed: dict) -> str:
         % md_code(emsdk_ver),
         "**Caliper C++** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Caliper JS Elements](../web/browser-elements.md), [Program Embedding](../embed/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper JS Elements](../web/browser-elements.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
