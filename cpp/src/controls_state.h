@@ -166,12 +166,12 @@ private:
 
     std::map<std::string, std::shared_ptr<ItemSpaceImpl>> spaces_;
     // view_name -> {dim_name ("" for series/first/last) -> space_name}
-    struct ViewItemsSpec {
+    struct ViewItemsDesc {
         int64_t kind = 0;
         std::string single_space;
         std::map<std::string, std::string> dim_spaces;
     };
-    std::map<std::string, ViewItemsSpec> view_items_;
+    std::map<std::string, ViewItemsDesc> view_items_;
 };
 
 }  // namespace caliper::detail

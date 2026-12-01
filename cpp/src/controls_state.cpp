@@ -568,14 +568,14 @@ void ControlsState::set_view_items(const std::string& view, int64_t kind, const 
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        ViewItemsSpec spec;
-        spec.kind = kind;
-        spec.single_space = single_space;
-        spec.dim_spaces = dim_spaces;
+        ViewItemsDesc desc;
+        desc.kind = kind;
+        desc.single_space = single_space;
+        desc.dim_spaces = dim_spaces;
         auto it = view_items_.find(view);
-        if (it == view_items_.end() || it->second.kind != spec.kind ||
-            it->second.single_space != spec.single_space || it->second.dim_spaces != spec.dim_spaces) {
-            view_items_[view] = std::move(spec);
+        if (it == view_items_.end() || it->second.kind != desc.kind ||
+            it->second.single_space != desc.single_space || it->second.dim_spaces != desc.dim_spaces) {
+            view_items_[view] = std::move(desc);
             changed = true;
         }
     }
@@ -594,12 +594,12 @@ Json ControlsState::annotate_view_entry(const Json& entry) const {
     auto it = view_items_.find(name_v->as_string());
     if (it == view_items_.end()) return entry;
 
-    const ViewItemsSpec& spec = it->second;
+    const ViewItemsDesc& desc = it->second;
     Json out = entry;
     int64_t kind = 0;
     if (const Json* kv = entry.find("kind")) kv->get_i64(&kind);
-    if (kind == CALIPER_NET_KIND_SERIES && !spec.single_space.empty()) {
-        out.set("items", spec.single_space);
+    if (kind == CALIPER_NET_KIND_SERIES && !desc.single_space.empty()) {
+        out.set("items", desc.single_space);
         return out;
     }
     const Json* srcs = entry.find("sources");
@@ -616,12 +616,12 @@ Json ControlsState::annotate_view_entry(const Json& entry) const {
                 const Json* dn = d.find("name");
                 std::string sp;
                 if (dn && dn->is_string()) {
-                    auto dit = spec.dim_spaces.find(dn->as_string());
-                    if (dit != spec.dim_spaces.end()) sp = dit->second;
+                    auto dit = desc.dim_spaces.find(dn->as_string());
+                    if (dit != desc.dim_spaces.end()) sp = dit->second;
                 }
-                if (sp.empty() && !spec.single_space.empty()) {
-                    if (kind == CALIPER_NET_KIND_POINTS && i + 1 == n) sp = spec.single_space;
-                    else if (kind != CALIPER_NET_KIND_POINTS && i == 0) sp = spec.single_space;
+                if (sp.empty() && !desc.single_space.empty()) {
+                    if (kind == CALIPER_NET_KIND_POINTS && i + 1 == n) sp = desc.single_space;
+                    else if (kind != CALIPER_NET_KIND_POINTS && i == 0) sp = desc.single_space;
                 }
                 if (!sp.empty()) d.set("items", sp);
                 ndims.push(std::move(d));

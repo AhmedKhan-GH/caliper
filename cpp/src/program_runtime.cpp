@@ -201,7 +201,7 @@ struct ImportRecord {
     std::shared_ptr<const void> owner;
 };
 
-struct PieceResourceSpec {
+struct PieceResourceDesc {
     std::string id;
     std::string kind;   // "buffer" or "texture"
     std::string element;
@@ -217,7 +217,7 @@ struct PieceResourceSpec {
     bool clear = false;
 };
 
-struct PiecePassSpec {
+struct PiecePassDesc {
     std::string entry;
     uint32_t workgroups[3] = {1, 1, 1};
     std::vector<std::string> writes;
@@ -265,8 +265,8 @@ struct ProgramRecord {
     std::string derive;
     std::string draw;
     std::map<std::string, std::pair<std::string, std::string>> piece_input_types;   // var -> (kind, dtype)
-    std::vector<PieceResourceSpec> resources;
-    std::vector<PiecePassSpec> passes;
+    std::vector<PieceResourceDesc> resources;
+    std::vector<PiecePassDesc> passes;
     std::set<std::string> written_resources;
     bool sent_static = false;
 
@@ -915,7 +915,7 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                 if (const Json* rss = p.manifest.find("resources"); rss && rss->is_array()) {
                     for (const Json& x : rss->items()) {
                         if (!x.is_object() || !x.find("id")) continue;
-                        PieceResourceSpec r;
+                        PieceResourceDesc r;
                         r.id = x.find("id")->as_string();
                         r.kind = (x.find("kind") && x.find("kind")->is_string()) ? x.find("kind")->as_string()
                                                                                  : "buffer";
@@ -941,7 +941,7 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                     p.has_derive = true;
                     if (const Json* ps = drv->find("passes"); ps && ps->is_array()) {
                         for (const Json& x : ps->items()) {
-                            PiecePassSpec pp;
+                            PiecePassDesc pp;
                             if (const Json* e = x.find("entry"); e && e->is_string()) pp.entry = e->as_string();
                             if (const Json* wg = x.find("workgroups"); wg && wg->is_array() && wg->size() == 3) {
                                 for (int k = 0; k < 3; ++k) {

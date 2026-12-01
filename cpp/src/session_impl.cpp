@@ -113,7 +113,7 @@ std::vector<std::tuple<std::string, std::string, std::string>> scan_assets_dir(c
     return out;
 }
 
-bool offers_equal(const OfferSpec& a, const OfferSpec& b) {
+bool offers_equal(const OfferDesc& a, const OfferDesc& b) {
     if (a.name != b.name || a.kind != b.kind || a.sources.size() != b.sources.size()) return false;
     for (size_t i = 0; i < a.sources.size(); ++i) {
         if (a.sources[i].name != b.sources[i].name || a.sources[i].dtype != b.sources[i].dtype ||
@@ -948,7 +948,7 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
     std::optional<TensorView> cached_aux;
     std::optional<int> cached_classes;
     std::optional<PreparedSnapshot> cached_snap;
-    SourceSpec src_spec;
+    SourceDesc src_desc;
     int64_t kind = CALIPER_NET_KIND_HEATMAP;
     int32_t cmap = CALIPER_NET_COLORMAP_VIRIDIS;
     std::optional<double> vmin, vmax;
@@ -980,14 +980,14 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
             bool found_src = false;
             for (const auto& s : vr.offer.sources) {
                 if (s.name == src_name) {
-                    src_spec = s;
+                    src_desc = s;
                     found_src = true;
                     break;
                 }
             }
             if (!found_src && !vr.offer.sources.empty()) {
-                src_spec = vr.offer.sources[0];
-                src_name = src_spec.name;
+                src_desc = vr.offer.sources[0];
+                src_name = src_desc.name;
             }
             auto tit = vr.latest_tensors.find(src_name);
             if (tit != vr.latest_tensors.end()) {
@@ -1012,7 +1012,7 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
             return;
         }
         try {
-            ps = apply_data_view(tv, src_spec, kind, resolved_dv, cmap, vmin, vmax, raw,
+            ps = apply_data_view(tv, src_desc, kind, resolved_dv, cmap, vmin, vmax, raw,
                                  cached_aux.has_value() ? &(*cached_aux) : nullptr, cached_classes);
         } catch (...) {
             return;
@@ -1045,29 +1045,66 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
     }
 
     TensorView cpu = ensure_cpu(tensor, mtl_contents_fn());
+    if (cpu.empty()) throw std::invalid_argument("show: empty tensor");
     TensorView owned = copy_cpu_owned(cpu);
 
-    const bool is_img = !opts.raw && is_image_hwc(owned);
-    const int64_t kind = is_img ? CALIPER_NET_KIND_IMAGE : CALIPER_NET_KIND_HEATMAP;
-    std::vector<std::string> dims = opts.dims.empty() ? default_dim_names(owned.shape.size(), kind) : opts.dims;
-    if (dims.size() != owned.shape.size()) {
-        throw std::invalid_argument("dims count must match tensor rank");
+    const size_t orig_rank = owned.shape.size();
+    if (orig_rank == 0) {
+        owned.shape = {1, 1};
+        owned.strides.clear();
+    } else if (orig_rank == 1) {
+        owned.shape = {1, owned.shape[0]};
+        owned.strides.clear();
     }
 
-    SourceSpec src;
+    const bool is_u8 = (owned.dtype == DType::U8);
+    const int ch_ax = image_channel_axis(owned.shape, is_u8);
+    int64_t kind = CALIPER_NET_KIND_HEATMAP;
+    std::vector<int64_t> src_sizes;
+    std::vector<std::string> dims;
+
+    if (opts.dims.empty()) {
+        if (ch_ax >= 0) {
+            kind = CALIPER_NET_KIND_IMAGE;
+            auto maybe_sizes = dim_sizes_for_kind(kind, owned.shape, is_u8);
+            src_sizes = std::move(*maybe_sizes);
+        } else {
+            kind = CALIPER_NET_KIND_HEATMAP;
+            src_sizes = owned.shape;
+        }
+        dims = default_dim_names(src_sizes.size(), kind);
+    } else if (orig_rank == 1 && opts.dims.size() == 1) {
+        kind = CALIPER_NET_KIND_HEATMAP;
+        src_sizes = owned.shape;
+        dims = {opts.dims[0] == "row" ? "dim0" : "row", opts.dims[0]};
+    } else if (opts.dims.size() == owned.shape.size()) {
+        kind = CALIPER_NET_KIND_HEATMAP;
+        src_sizes = owned.shape;
+        dims = opts.dims;
+    } else if (opts.dims.size() + 1 == owned.shape.size() && ch_ax >= 0) {
+        kind = CALIPER_NET_KIND_IMAGE;
+        auto maybe_sizes = dim_sizes_for_kind(kind, owned.shape, is_u8);
+        src_sizes = std::move(*maybe_sizes);
+        dims = opts.dims;
+    } else {
+        throw std::invalid_argument("dims count must match tensor rank (or rank - 1 for an image)");
+    }
+
+    SourceDesc src;
     src.name = "default";
     src.dims = std::move(dims);
-    src.sizes = owned.shape;
+    src.sizes = std::move(src_sizes);
     src.dtype = dtype_name(owned.dtype);
 
-    OfferSpec offer;
+    OfferDesc offer;
     offer.name = name;
     offer.kind = kind;
     offer.sources = {src};
     if (!opts.data_view_json.empty()) {
         Json parsed;
         std::string err;
-        if (!Json::parse(opts.data_view_json.data(), opts.data_view_json.size(), &parsed, &err, 32)) {
+        if (!Json::parse(opts.data_view_json.data(), opts.data_view_json.size(), &parsed, &err,
+                         CALIPER_NET_MAX_JSON_DEPTH)) {
             throw std::invalid_argument("invalid data_view JSON: " + err);
         }
         offer.default_view = resolve_data_view(offer, parsed, series_retain_);
@@ -1161,13 +1198,13 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         aux_owned = copy_cpu_owned(ensure_cpu(*aux_or_labels, mtl_contents_fn()));
     }
 
-    SourceSpec src;
+    SourceDesc src;
     src.name = "default";
     src.dims = {"point"};
     src.sizes = {xyz_owned.shape[0]};
     src.dtype = "f32";
 
-    OfferSpec offer;
+    OfferDesc offer;
     offer.name = name;
     offer.kind = CALIPER_NET_KIND_POINTS;
     offer.sources = {src};
@@ -1268,6 +1305,12 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
     return true;
 }
 
+bool SessionImpl::series(const TensorView& values, const std::string& name, const SeriesOptions& opts) {
+    TensorView cpu = ensure_cpu(values, mtl_contents_fn());
+    std::vector<float> f = copy_to_f32(cpu);
+    return series(f.data(), f.size(), name, opts);
+}
+
 bool SessionImpl::histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts) {
     if (!valid_view_name(name)) throw std::invalid_argument("invalid view name: '" + name + "'");
     const uint64_t now = mono_ns();
@@ -1287,13 +1330,13 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
     TensorView cpu = ensure_cpu(values, mtl_contents_fn());
     PreparedSnapshot ps = prepare_histogram(cpu, opts.bins, opts.min, opts.max);
 
-    SourceSpec src;
+    SourceDesc src;
     src.name = "default";
     src.dims = {"bin"};
     src.sizes = {static_cast<int64_t>(opts.bins)};
     src.dtype = "f32";
 
-    OfferSpec offer;
+    OfferDesc offer;
     offer.name = name;
     offer.kind = CALIPER_NET_KIND_HISTOGRAM;
     offer.sources = {src};
@@ -1354,14 +1397,14 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
     const int32_t cmap = colormap_index(opts.cmap);
     const int64_t kind = static_cast<int64_t>(opts.kind);
 
-    OfferSpec spec;
-    spec.name = view_name;
-    spec.kind = kind;
+    OfferDesc offer_desc;
+    offer_desc.name = view_name;
+    offer_desc.kind = kind;
     std::map<std::string, std::function<TensorView()>> getters;
 
     for (const auto& s : sources) {
         if (s.name.empty()) throw std::invalid_argument("offer source name must not be empty");
-        SourceSpec ss;
+        SourceDesc ss;
         ss.name = s.name;
         ss.sizes = s.sizes;
         ss.dims = s.dims.empty() ? default_dim_names(s.sizes.size(), kind) : s.dims;
@@ -1369,7 +1412,7 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
             throw std::invalid_argument("offer source '" + s.name + "': dims length must match sizes length");
         }
         ss.dtype = dtype_name(s.dtype.value_or(DType::F32));
-        spec.sources.push_back(std::move(ss));
+        offer_desc.sources.push_back(std::move(ss));
         if (s.getter) getters[s.name] = s.getter;
     }
 
@@ -1377,12 +1420,12 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
         Json parsed;
         std::string err;
         if (!Json::parse(opts.default_data_view_json.data(), opts.default_data_view_json.size(), &parsed, &err,
-                         32)) {
+                         CALIPER_NET_MAX_JSON_DEPTH)) {
             throw std::invalid_argument("invalid default_data_view JSON: " + err);
         }
-        spec.default_view = resolve_data_view(spec, parsed, series_retain_);
+        offer_desc.default_view = resolve_data_view(offer_desc, parsed, series_retain_);
     } else {
-        spec.default_view = auto_default_data_view(spec);
+        offer_desc.default_view = auto_default_data_view(offer_desc);
     }
 
     {
@@ -1395,7 +1438,7 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
             view_order_.push_back(view_name);
         }
         vr.kind = kind;
-        vr.offer = std::move(spec);
+        vr.offer = std::move(offer_desc);
         vr.getters = std::move(getters);
         vr.colormap = cmap;
         vr.vmin = opts.vmin;
@@ -1412,10 +1455,10 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
 
 void SessionImpl::update_source(const std::string& view_name, const std::string& source_name,
                                 const TensorView& tensor) {
-    TensorView owned = copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+    if (tensor.empty()) return;
     const uint64_t now = mono_ns();
     std::vector<std::pair<int64_t, Json>> targets;
-    SourceSpec src_spec;
+    SourceDesc src_desc;
     int64_t kind = CALIPER_NET_KIND_HEATMAP;
     int32_t cmap = CALIPER_NET_COLORMAP_VIRIDIS;
     std::optional<double> vmin, vmax;
@@ -1423,33 +1466,41 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
     bool local_hit = false;
     bool offer_changed = false;
     Json default_dv;
-    OfferSpec offer_snapshot;
+    OfferDesc offer_snapshot;
     uint64_t seq = 0;
 
+    std::vector<int64_t> eff_shape = tensor.shape;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto vit = views_.find(view_name);
         if (vit == views_.end()) return;
         ViewRecord& vr = vit->second;
-        vr.latest_tensors[source_name] = owned;
         kind = vr.kind;
         cmap = vr.colormap;
         vmin = vr.vmin;
         vmax = vr.vmax;
         raw = vr.raw;
-        seq = ++vr.seq;
+        if (kind == CALIPER_NET_KIND_HEATMAP) {
+            if (eff_shape.empty()) eff_shape = {1, 1};
+            else if (eff_shape.size() == 1) eff_shape = {1, eff_shape[0]};
+        }
+        auto maybe_sizes = dim_sizes_for_kind(kind, eff_shape, tensor.dtype == DType::U8);
+        if (!maybe_sizes.has_value()) return;
+        const std::vector<int64_t>& new_sizes = *maybe_sizes;
+        const std::string new_dt = dtype_name(tensor.dtype);
+
         bool found = false;
         for (auto& s : vr.offer.sources) {
             if (s.name == source_name) {
-                if (s.sizes != owned.shape || s.dtype != dtype_name(owned.dtype)) {
-                    s.sizes = owned.shape;
-                    s.dtype = dtype_name(owned.dtype);
-                    if (s.dims.size() != owned.shape.size()) {
-                        s.dims = default_dim_names(owned.shape.size(), vr.kind);
+                if (s.sizes != new_sizes || s.dtype != new_dt) {
+                    s.sizes = new_sizes;
+                    s.dtype = new_dt;
+                    if (s.dims.size() != new_sizes.size()) {
+                        s.dims = default_dim_names(new_sizes.size(), vr.kind);
                     }
                     offer_changed = true;
                 }
-                src_spec = s;
+                src_desc = s;
                 found = true;
                 break;
             }
@@ -1477,13 +1528,28 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
                 targets.emplace_back(gid, gr.resolved_dv);
             }
         }
+        if (local_hit || !targets.empty()) {
+            seq = ++vr.seq;
+        }
     }
 
     if (offer_changed) sync_views();
+    if (!local_hit && targets.empty()) return;
+
+    TensorView owned = copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+    if (kind == CALIPER_NET_KIND_HEATMAP && owned.shape != eff_shape) {
+        owned.shape = eff_shape;
+        owned.strides.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto vit = views_.find(view_name);
+        if (vit != views_.end()) vit->second.latest_tensors[source_name] = owned;
+    }
 
     if (local_hit) {
         try {
-            PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, default_dv, cmap, vmin, vmax, raw);
+            PreparedSnapshot ps = apply_data_view(owned, src_desc, kind, default_dv, cmap, vmin, vmax, raw);
             std::lock_guard<std::mutex> lk(mu_);
             if (local_.is_open()) local_.publish_snapshot(view_name, ps, now);
         } catch (...) {
@@ -1504,7 +1570,7 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
             }
         }
         try {
-            PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, eff_dv, cmap, vmin, vmax, raw);
+            PreparedSnapshot ps = apply_data_view(owned, src_desc, kind, eff_dv, cmap, vmin, vmax, raw);
             auto snap = make_net_snap(view_name, seq, now, ps);
             std::lock_guard<std::mutex> lk(mu_);
             if (net_) net_->publish_snap(gid, std::move(snap));
@@ -2207,9 +2273,7 @@ bool Session::series(const float* values, size_t count, const std::string& name,
 }
 
 bool Session::series(const TensorView& values, const std::string& name, const SeriesOptions& opts) {
-    TensorView cpu = detail::ensure_cpu(values);
-    std::vector<float> f = detail::copy_to_f32(cpu);
-    return impl_->series(f.data(), f.size(), name, opts);
+    return impl_->series(values, name, opts);
 }
 
 bool Session::histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts) {

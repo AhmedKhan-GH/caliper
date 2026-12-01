@@ -206,9 +206,12 @@ PreparedSnapshot make_mosaic_from_chw(const std::vector<float>& chw, int64_t c, 
 }
 
 PreparedSnapshot make_image_rgba_from_hwc(const TensorView& cpu, bool raw) {
+    if (cpu.shape.size() != 3) throw std::invalid_argument("image HWC tensor must have rank 3");
     const int64_t h = cpu.shape[0];
     const int64_t w = cpu.shape[1];
     const int64_t c = cpu.shape[2];
+    if (h <= 0 || w <= 0 || (c != 3 && c != 4))
+        throw std::invalid_argument("image HWC tensor must have shape (H, W, 3|4) with positive H, W");
     const auto st = effective_strides(cpu);
     const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
     const bool is_flt = is_floating_dtype(cpu.dtype);
@@ -233,9 +236,12 @@ PreparedSnapshot make_image_rgba_from_hwc(const TensorView& cpu, bool raw) {
 }
 
 PreparedSnapshot make_image_rgba_from_chw(const TensorView& cpu, bool raw) {
+    if (cpu.shape.size() != 3) throw std::invalid_argument("image CHW tensor must have rank 3");
     const int64_t c = cpu.shape[0];
     const int64_t h = cpu.shape[1];
     const int64_t w = cpu.shape[2];
+    if (h <= 0 || w <= 0 || (c != 3 && c != 4))
+        throw std::invalid_argument("image CHW tensor must have shape (3|4, H, W) with positive H, W");
     const auto st = effective_strides(cpu);
     const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
     const bool is_flt = is_floating_dtype(cpu.dtype);
@@ -353,9 +359,10 @@ struct LayoutResult {
     int64_t tile_cols = 0;
 };
 
-LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& resolved) {
+LayoutResult compute_layout(const SourceDesc& src, int64_t kind, const Json& resolved) {
     LayoutResult res;
     if (kind == CALIPER_NET_KIND_SERIES || kind == CALIPER_NET_KIND_HISTOGRAM) return res;
+    if (src.dims.size() != src.sizes.size()) throw DataViewError("source dims and sizes lengths differ");
     const Json* idx = resolved.find("index");
     const Json* red = resolved.find("reduce");
     const Json* tile_v = resolved.find("tile");
@@ -385,7 +392,9 @@ LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& res
                 }
             }
         }
+        if (step < 1) throw DataViewError("range step must be at least 1");
         const int64_t count = stop > start ? (stop - start + step - 1) / step : 0;
+        if (count < 1) throw DataViewError("range for dim '" + dn + "' selects nothing");
         axes.push_back(Axis{dn, start, step, count, count});
     }
 
@@ -400,8 +409,11 @@ LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& res
     };
 
     if (kind == CALIPER_NET_KIND_POINTS) {
+        if (axes.size() != 1)
+            throw DataViewError("points keep 1 dim, got " + std::to_string(axes.size()));
         int64_t mp = CALIPER_NET_DEFAULT_MAX_POINTS;
         if (budget && budget->find("max_points")) budget->find("max_points")->get_i64(&mp);
+        mp = std::max<int64_t>(1, mp);
         axes[0].size = std::min(axes[0].count, mp);
         res.extent = {axes[0].size};
         res.axes.push(axis_json(axes[0]));
@@ -410,13 +422,21 @@ LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& res
 
     int64_t ext = CALIPER_NET_DEFAULT_MAX_EXTENT;
     if (budget && budget->find("max_extent")) budget->find("max_extent")->get_i64(&ext);
+    ext = std::max<int64_t>(1, ext);
     if (!tile_dim.empty()) {
         Axis t;
+        bool found_tile = false;
         std::vector<Axis> rem;
         for (const auto& a : axes) {
-            if (a.dim == tile_dim) t = a;
-            else rem.push_back(a);
+            if (a.dim == tile_dim) {
+                t = a;
+                found_tile = true;
+            } else {
+                rem.push_back(a);
+            }
         }
+        if (!found_tile || rem.size() != 2)
+            throw DataViewError("tiled heatmap keeps 3 dims including tile dim");
         t.size = t.count;
         const int64_t cols = static_cast<int64_t>(isqrt_u64(static_cast<uint64_t>(std::max<int64_t>(1, t.count) - 1))) + 1;
         const int64_t rows = (t.count + cols - 1) / cols;
@@ -437,6 +457,8 @@ LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& res
         return res;
     }
 
+    if (axes.size() != 2)
+        throw DataViewError("view keeps 2 dims, got " + std::to_string(axes.size()));
     axes[0].size = std::min(axes[0].count, ext);
     axes[1].size = std::min(axes[1].count, ext);
     res.extent = {axes[0].size, axes[1].size};
@@ -445,9 +467,130 @@ LayoutResult compute_layout(const SourceSpec& src, int64_t kind, const Json& res
     return res;
 }
 
+void slice_and_reduce_f32(const TensorView& cpu, const std::vector<std::string>& dim_names,
+                          const std::vector<int64_t>& dim_sizes, const std::vector<int64_t>& dim_strides,
+                          int64_t base_elem_offset, const Json* idx, const Json* red,
+                          std::vector<float>* out_vals, std::vector<int64_t>* out_shape,
+                          std::vector<std::string>* out_names) {
+    if (dim_names.size() != dim_sizes.size() || dim_sizes.size() != dim_strides.size())
+        throw DataViewError("tensor rank does not match source dims");
+    const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
+    struct SliceDim {
+        std::string name;
+        int64_t start = 0;
+        int64_t step = 1;
+        int64_t len = 1;
+        int64_t stride = 0;
+    };
+    std::vector<SliceDim> sdims;
+    int64_t fixed_off = base_elem_offset;
+    for (size_t i = 0; i < dim_names.size(); ++i) {
+        const std::string& dn = dim_names[i];
+        const int64_t sz = dim_sizes[i];
+        const Json* sel = idx ? idx->find(dn) : nullptr;
+        if (sel && sel->is_int()) {
+            int64_t pos = 0;
+            sel->get_i64(&pos);
+            if (pos < 0) pos += sz;
+            if (pos < 0 || pos >= sz)
+                throw DataViewError("index out of range for dim '" + dn + "'");
+            fixed_off += pos * dim_strides[i];
+            continue;
+        }
+        int64_t start = 0, stop = sz, step = 1;
+        if (sel && sel->is_array() && sel->size() == 3) {
+            sel->at(0).get_i64(&start);
+            sel->at(1).get_i64(&stop);
+            sel->at(2).get_i64(&step);
+            if (step < 1) throw DataViewError("range step must be at least 1");
+            start = std::max<int64_t>(0, std::min(start, sz));
+            stop = std::max<int64_t>(0, std::min(stop, sz));
+            if (stop <= start) throw DataViewError("range for dim '" + dn + "' selects nothing");
+        }
+        const int64_t len = (stop - start + step - 1) / step;
+        sdims.push_back(SliceDim{dn, start, step, len, dim_strides[i]});
+    }
+
+    std::vector<int64_t> cur_shape;
+    std::vector<std::string> cur_names;
+    int64_t cur_total = 1;
+    for (const auto& sd : sdims) {
+        cur_shape.push_back(sd.len);
+        cur_names.push_back(sd.name);
+        cur_total *= sd.len;
+    }
+    std::vector<float> cur(static_cast<size_t>(cur_total));
+    {
+        std::vector<int64_t> coords(sdims.size(), 0);
+        for (int64_t flat = 0; flat < cur_total; ++flat) {
+            int64_t off = fixed_off;
+            for (size_t k = 0; k < sdims.size(); ++k)
+                off += (sdims[k].start + coords[k] * sdims[k].step) * sdims[k].stride;
+            cur[static_cast<size_t>(flat)] = read_f32(base, cpu.dtype, off);
+            for (size_t k = sdims.size(); k-- > 0;) {
+                if (++coords[k] < sdims[k].len) break;
+                coords[k] = 0;
+            }
+        }
+    }
+
+    if (red && red->is_object()) {
+        for (const auto& dn : dim_names) {
+            const Json* opv = red->find(dn);
+            if (!opv || !opv->is_string()) continue;
+            const std::string& op = opv->as_string();
+            auto it = std::find(cur_names.begin(), cur_names.end(), dn);
+            if (it == cur_names.end()) continue;
+            const size_t axis = static_cast<size_t>(it - cur_names.begin());
+            int64_t outer = 1, inner = 1;
+            for (size_t i = 0; i < axis; ++i) outer *= cur_shape[i];
+            const int64_t axis_len = cur_shape[axis];
+            for (size_t i = axis + 1; i < cur_shape.size(); ++i) inner *= cur_shape[i];
+            std::vector<float> next(static_cast<size_t>(outer * inner));
+            for (int64_t o = 0; o < outer; ++o) {
+                for (int64_t in_i = 0; in_i < inner; ++in_i) {
+                    double acc = 0.0;
+                    float best = (op == CALIPER_NET_REDUCE_MAX) ? -std::numeric_limits<float>::infinity()
+                                                                : std::numeric_limits<float>::infinity();
+                    int64_t cnt = 0;
+                    for (int64_t a = 0; a < axis_len; ++a) {
+                        const float v = cur[static_cast<size_t>((o * axis_len + a) * inner + in_i)];
+                        if (std::isnan(v)) continue;
+                        if (op == CALIPER_NET_REDUCE_MAX) {
+                            if (v > best) best = v;
+                        } else if (op == CALIPER_NET_REDUCE_MIN) {
+                            if (v < best) best = v;
+                        } else if (op == CALIPER_NET_REDUCE_NORM) {
+                            acc += static_cast<double>(v) * static_cast<double>(v);
+                        } else {
+                            acc += static_cast<double>(v);
+                        }
+                        ++cnt;
+                    }
+                    float r = std::numeric_limits<float>::quiet_NaN();
+                    if (cnt > 0) {
+                        if (op == CALIPER_NET_REDUCE_MAX || op == CALIPER_NET_REDUCE_MIN) r = best;
+                        else if (op == CALIPER_NET_REDUCE_SUM) r = static_cast<float>(acc);
+                        else if (op == CALIPER_NET_REDUCE_NORM) r = static_cast<float>(std::sqrt(acc));
+                        else r = static_cast<float>(acc / static_cast<double>(cnt));
+                    }
+                    next[static_cast<size_t>(o * inner + in_i)] = r;
+                }
+            }
+            cur = std::move(next);
+            cur_shape.erase(cur_shape.begin() + static_cast<std::ptrdiff_t>(axis));
+            cur_names.erase(cur_names.begin() + static_cast<std::ptrdiff_t>(axis));
+        }
+    }
+
+    *out_vals = std::move(cur);
+    *out_shape = std::move(cur_shape);
+    *out_names = std::move(cur_names);
+}
+
 }  // namespace
 
-Json OfferSpec::to_view_json(uint64_t id) const {
+Json OfferDesc::to_view_json(uint64_t id) const {
     Json d = Json::object();
     d.set("id", id);
     d.set("name", name);
@@ -703,6 +846,78 @@ bool is_image_hwc(const TensorView& tv) {
     return tv.dtype == DType::U8 || (tv.shape[0] != 1 && tv.shape[0] != 3 && tv.shape[0] != 4);
 }
 
+int image_channel_axis(const std::vector<int64_t>& shape, bool dtype_u8) {
+    const size_t nd = shape.size();
+    if (nd < 3) return -1;
+    const int64_t last = shape[nd - 1];
+    const int64_t c3 = shape[nd - 3];
+    if ((last == 3 || last == 4) && (dtype_u8 || (c3 != 1 && c3 != 3 && c3 != 4))) {
+        return static_cast<int>(nd - 1);
+    }
+    if (c3 == 3 || c3 == 4) {
+        return static_cast<int>(nd - 3);
+    }
+    return -1;
+}
+
+std::optional<std::vector<int64_t>> dim_sizes_for_kind(int64_t kind, const std::vector<int64_t>& shape,
+                                                       bool dtype_u8) {
+    if (kind == CALIPER_NET_KIND_IMAGE) {
+        const int ch = image_channel_axis(shape, dtype_u8);
+        if (ch < 0) return std::nullopt;
+        std::vector<int64_t> out;
+        out.reserve(shape.size() - 1);
+        for (size_t i = 0; i < shape.size(); ++i) {
+            if (static_cast<int>(i) != ch) out.push_back(shape[i]);
+        }
+        return out;
+    }
+    if (kind == CALIPER_NET_KIND_POINTS) {
+        if (shape.empty() || (shape.back() != 2 && shape.back() != 3)) return std::nullopt;
+        return std::vector<int64_t>(shape.begin(), shape.end() - 1);
+    }
+    return shape;
+}
+
+PreparedSnapshot prepare_image_rgba(const TensorView& cpu, bool allow_gray, bool raw,
+                                    uint32_t* out_source_channels) {
+    if (cpu.empty()) throw std::invalid_argument("image: empty tensor");
+    if (cpu.shape.size() == 2) {
+        if (!allow_gray) throw std::invalid_argument("image: expected (H, W, 3|4) or (3|4, H, W) color image");
+        const int64_t h = cpu.shape[0];
+        const int64_t w = cpu.shape[1];
+        if (h <= 0 || w <= 0) throw std::invalid_argument("image: dimensions must be positive");
+        std::vector<uint8_t> g = copy_to_u8(cpu, true);
+        PreparedSnapshot s;
+        s.kind = CALIPER_NET_KIND_IMAGE;
+        s.dtype = CALIPER_NET_DTYPE_U8;
+        s.shape = {h, w, 4};
+        s.flags = raw ? CALIPER_NET_SNAP_RAW : 0;
+        s.data.resize(static_cast<size_t>(h * w * 4));
+        for (size_t i = 0; i < g.size(); ++i) {
+            s.data[i * 4 + 0] = g[i];
+            s.data[i * 4 + 1] = g[i];
+            s.data[i * 4 + 2] = g[i];
+            s.data[i * 4 + 3] = 255;
+        }
+        if (out_source_channels) *out_source_channels = 1;
+        return s;
+    }
+    if (cpu.shape.size() == 3) {
+        const int ch = image_channel_axis(cpu.shape, cpu.dtype == DType::U8);
+        if (ch == 2) {
+            if (out_source_channels) *out_source_channels = static_cast<uint32_t>(cpu.shape[2]);
+            return make_image_rgba_from_hwc(cpu, raw);
+        }
+        if (ch == 0) {
+            if (out_source_channels) *out_source_channels = static_cast<uint32_t>(cpu.shape[0]);
+            return make_image_rgba_from_chw(cpu, raw);
+        }
+    }
+    throw std::invalid_argument(allow_gray ? "image: expected (H, W), (H, W, 3|4), or (3|4, H, W)"
+                                           : "image: expected (H, W, 3|4) or (3|4, H, W)");
+}
+
 PreparedSnapshot prepare_show(const TensorView& cpu, int32_t colormap, std::optional<double> vmin,
                               std::optional<double> vmax, bool raw) {
     if (cpu.empty()) throw std::invalid_argument("show: empty tensor");
@@ -889,12 +1104,12 @@ std::vector<std::string> default_dim_names(size_t rank, int64_t kind) {
     return out;
 }
 
-Json auto_default_data_view(const OfferSpec& offer) {
+Json auto_default_data_view(const OfferDesc& offer) {
     if (offer.default_view.is_object() && offer.default_view.size() > 0) return offer.default_view;
     if (offer.sources.empty() || offer.kind == CALIPER_NET_KIND_SERIES ||
         offer.kind == CALIPER_NET_KIND_HISTOGRAM)
         return Json::object();
-    const SourceSpec& src = offer.sources[0];
+    const SourceDesc& src = offer.sources[0];
     const size_t need = (offer.kind == CALIPER_NET_KIND_POINTS) ? 1 : 2;
     if (src.dims.size() <= need) return Json::object();
     Json dv = Json::object();
@@ -904,7 +1119,7 @@ Json auto_default_data_view(const OfferSpec& offer) {
     return dv;
 }
 
-Json resolve_data_view(const OfferSpec& offer, const Json& request, size_t series_retain) {
+Json resolve_data_view(const OfferDesc& offer, const Json& request, size_t series_retain) {
     if (!request.is_null() && !request.is_object())
         throw DataViewError("a data view must be a JSON object");
 
@@ -949,7 +1164,7 @@ Json resolve_data_view(const OfferSpec& offer, const Json& request, size_t serie
     }
 
     if (offer.sources.empty()) throw DataViewError("this view has no source with data yet");
-    const SourceSpec* src = &offer.sources[0];
+    const SourceDesc* src = &offer.sources[0];
     bool explicit_source = false;
     if (const Json* sv = dv.find("source"); sv && !sv->is_null()) {
         if (!sv->is_string()) throw DataViewError("source must be a string");
@@ -1104,32 +1319,53 @@ Json resolve_data_view(const OfferSpec& offer, const Json& request, size_t serie
     return out;
 }
 
-PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, int64_t kind,
+PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceDesc& src, int64_t kind,
                                  const Json& resolved, int32_t colormap, std::optional<double> vmin,
                                  std::optional<double> vmax, bool raw, const TensorView* aux_cpu,
-                                 std::optional<int> classes) {
-    if (kind == CALIPER_NET_KIND_HISTOGRAM) {
-        // Apply index/reduce if present, or histogram directly.
-        return prepare_histogram(cpu, 64, std::nullopt, std::nullopt);
-    }
-
-    const LayoutResult lay = compute_layout(src, kind, resolved);
+                                 std::optional<int> classes, int hist_bins,
+                                 std::optional<double> hist_min, std::optional<double> hist_max) {
     const Json* idx = resolved.find("index");
     const Json* red = resolved.find("reduce");
     const Json* tile_v = resolved.find("tile");
     const std::string tile_dim = (tile_v && tile_v->is_string()) ? tile_v->as_string() : "";
     const Json* budget = resolved.find("budget");
 
+    if (kind == CALIPER_NET_KIND_HISTOGRAM) {
+        const bool has_idx = idx && idx->is_object() && idx->size() > 0;
+        const bool has_red = red && red->is_object() && red->size() > 0;
+        if ((has_idx || has_red) && src.dims.size() == cpu.shape.size() && src.sizes == cpu.shape) {
+            const auto st = effective_strides(cpu);
+            std::vector<float> cur;
+            std::vector<int64_t> cur_shape;
+            std::vector<std::string> cur_names;
+            slice_and_reduce_f32(cpu, src.dims, src.sizes, st, 0, idx, red, &cur, &cur_shape, &cur_names);
+            TensorView sliced = TensorView::from_vector(cur, cur_shape.empty() ? std::vector<int64_t>{1} : cur_shape);
+            return prepare_histogram(sliced, hist_bins, hist_min, hist_max);
+        }
+        return prepare_histogram(cpu, hist_bins, hist_min, hist_max);
+    }
+
+    const LayoutResult lay = compute_layout(src, kind, resolved);
+
     if (kind == CALIPER_NET_KIND_POINTS) {
+        const size_t dim_rank = src.dims.size();
+        if (dim_rank == 0 || cpu.shape.size() != dim_rank + 1)
+            throw DataViewError("points tensor shape does not match source dims");
+        const int64_t coords_d = cpu.shape.back();
+        if (coords_d != 2 && coords_d != 3)
+            throw DataViewError("points tensor last axis must have 2 or 3 coordinates");
+        if (lay.extent.size() != 1 || lay.extent[0] < 1)
+            throw DataViewError("points layout produced empty extent");
         const auto st = effective_strides(cpu);
         const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
-        const size_t dim_rank = src.dims.size();
-        const int64_t coords_d = cpu.shape.back();
-        const int64_t pt_dim = static_cast<int64_t>(dim_rank) - 1;
+        const size_t pt_dim = dim_rank - 1;
         int64_t base_off = 0;
         for (size_t i = 0; i + 1 < dim_rank; ++i) {
             int64_t pos = 0;
             if (idx && idx->find(src.dims[i])) idx->find(src.dims[i])->get_i64(&pos);
+            if (pos < 0) pos += src.sizes[i];
+            if (pos < 0 || pos >= src.sizes[i])
+                throw DataViewError("index out of range for points dim '" + src.dims[i] + "'");
             base_off += pos * st[i];
         }
         int64_t start = 0, stop = src.sizes[pt_dim], step = 1;
@@ -1137,6 +1373,10 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
             idx->find(src.dims[pt_dim])->at(0).get_i64(&start);
             idx->find(src.dims[pt_dim])->at(1).get_i64(&stop);
             idx->find(src.dims[pt_dim])->at(2).get_i64(&step);
+            if (step < 1) throw DataViewError("range step must be at least 1");
+            start = std::max<int64_t>(0, std::min(start, src.sizes[pt_dim]));
+            stop = std::max<int64_t>(0, std::min(stop, src.sizes[pt_dim]));
+            if (stop <= start) throw DataViewError("points range selects nothing");
         }
         const int64_t count = (stop - start + step - 1) / step;
         const int64_t out_n = lay.extent[0];
@@ -1167,37 +1407,117 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
     }
 
     if (kind == CALIPER_NET_KIND_IMAGE) {
-        // Slice leading dims (if any) and height/width ranges, convert to RGBA, then pool if needed.
-        const bool hwc = is_image_hwc(cpu);
-        PreparedSnapshot img = hwc ? make_image_rgba_from_hwc(cpu, raw) : make_image_rgba_from_chw(cpu, raw);
-        const int64_t h = img.shape[0];
-        const int64_t w = img.shape[1];
-        int64_t y0 = 0, y1 = h, ys = 1, x0 = 0, x1 = w, xs = 1;
-        if (idx && src.dims.size() >= 2) {
-            if (const Json* sy = idx->find(src.dims[src.dims.size() - 2]); sy && sy->is_array()) {
-                sy->at(0).get_i64(&y0);
-                sy->at(1).get_i64(&y1);
-                sy->at(2).get_i64(&ys);
-            }
-            if (const Json* sx = idx->find(src.dims[src.dims.size() - 1]); sx && sx->is_array()) {
-                sx->at(0).get_i64(&x0);
-                sx->at(1).get_i64(&x1);
-                sx->at(2).get_i64(&xs);
-            }
+        if (lay.extent.size() != 2 || lay.extent[0] < 1 || lay.extent[1] < 1)
+            throw DataViewError("image layout requires positive 2-D extent");
+        const int ch_ax = image_channel_axis(cpu.shape, cpu.dtype == DType::U8);
+        if (ch_ax < 0) throw DataViewError("image tensor must have shape (..., H, W, 3|4) or (..., 3|4, H, W)");
+        const int64_t channels = cpu.shape[static_cast<size_t>(ch_ax)];
+        if (channels != 3 && channels != 4)
+            throw DataViewError("image tensor channel axis must be 3 or 4");
+
+        const auto full_st = effective_strides(cpu);
+        std::vector<int64_t> non_ch_shape;
+        std::vector<int64_t> non_ch_strides;
+        non_ch_shape.reserve(cpu.shape.size() - 1);
+        non_ch_strides.reserve(cpu.shape.size() - 1);
+        for (size_t i = 0; i < cpu.shape.size(); ++i) {
+            if (static_cast<int>(i) == ch_ax) continue;
+            non_ch_shape.push_back(cpu.shape[i]);
+            non_ch_strides.push_back(full_st[i]);
         }
-        const int64_t sh = (y1 - y0 + ys - 1) / ys;
-        const int64_t sw = (x1 - x0 + xs - 1) / xs;
-        std::vector<uint8_t> sliced(static_cast<size_t>(sh * sw * 4));
-        for (int64_t iy = 0; iy < sh; ++iy) {
-            const int64_t sy = y0 + iy * ys;
-            for (int64_t ix = 0; ix < sw; ++ix) {
-                const int64_t sx = x0 + ix * xs;
-                std::memcpy(sliced.data() + static_cast<size_t>((iy * sw + ix) * 4),
-                            img.data.data() + static_cast<size_t>((sy * w + sx) * 4), 4);
-            }
-        }
+        const int64_t ch_stride = full_st[static_cast<size_t>(ch_ax)];
+        if (non_ch_shape != src.sizes || src.dims.size() != src.sizes.size())
+            throw DataViewError("image tensor shape does not match source dims");
+
+        const bool has_red = red && red->is_object() && red->size() > 0;
+        const bool is_flt = is_floating_dtype(cpu.dtype);
         const int64_t oh = lay.extent[0];
         const int64_t ow = lay.extent[1];
+        std::vector<uint8_t> sliced;
+        int64_t sh = 0, sw = 0;
+
+        if (!has_red) {
+            struct ImgAxis {
+                int64_t start = 0;
+                int64_t step = 1;
+                int64_t len = 0;
+                int64_t stride = 0;
+            };
+            std::vector<ImgAxis> kept_axes;
+            int64_t fixed_off = 0;
+            for (size_t i = 0; i < src.dims.size(); ++i) {
+                const std::string& dn = src.dims[i];
+                const int64_t sz = src.sizes[i];
+                const Json* sel = idx ? idx->find(dn) : nullptr;
+                if (sel && sel->is_int()) {
+                    int64_t pos = 0;
+                    sel->get_i64(&pos);
+                    if (pos < 0) pos += sz;
+                    if (pos < 0 || pos >= sz)
+                        throw DataViewError("index out of range for image dim '" + dn + "'");
+                    fixed_off += pos * non_ch_strides[i];
+                    continue;
+                }
+                int64_t start = 0, stop = sz, step = 1;
+                if (sel && sel->is_array() && sel->size() == 3) {
+                    sel->at(0).get_i64(&start);
+                    sel->at(1).get_i64(&stop);
+                    sel->at(2).get_i64(&step);
+                    if (step < 1) throw DataViewError("range step must be at least 1");
+                    start = std::max<int64_t>(0, std::min(start, sz));
+                    stop = std::max<int64_t>(0, std::min(stop, sz));
+                    if (stop <= start) throw DataViewError("image range selects nothing");
+                }
+                const int64_t len = (stop - start + step - 1) / step;
+                kept_axes.push_back(ImgAxis{start, step, len, non_ch_strides[i]});
+            }
+            if (kept_axes.size() != 2) throw DataViewError("image keeps 2 dims");
+            sh = kept_axes[0].len;
+            sw = kept_axes[1].len;
+            sliced.resize(static_cast<size_t>(sh * sw * 4));
+            const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
+            for (int64_t iy = 0; iy < sh; ++iy) {
+                const int64_t y_off = fixed_off + (kept_axes[0].start + iy * kept_axes[0].step) * kept_axes[0].stride;
+                for (int64_t ix = 0; ix < sw; ++ix) {
+                    const int64_t px_off = y_off + (kept_axes[1].start + ix * kept_axes[1].step) * kept_axes[1].stride;
+                    uint8_t* dst = sliced.data() + static_cast<size_t>((iy * sw + ix) * 4);
+                    for (int64_t c = 0; c < channels; ++c) {
+                        const int64_t off = px_off + c * ch_stride;
+                        dst[c] = is_flt ? clamp_u8_float(read_f32(base, cpu.dtype, off))
+                                        : clamp_u8_int(read_i64(base, cpu.dtype, off));
+                    }
+                    if (channels == 3) dst[3] = 255;
+                }
+            }
+        } else {
+            // Apply index and reductions per channel, then pack RGBA.
+            std::vector<std::vector<float>> ch_planes(static_cast<size_t>(channels));
+            std::vector<int64_t> cur_shape;
+            std::vector<std::string> cur_names;
+            for (int64_t c = 0; c < channels; ++c) {
+                slice_and_reduce_f32(cpu, src.dims, src.sizes, non_ch_strides, c * ch_stride, idx, red,
+                                     &ch_planes[static_cast<size_t>(c)], &cur_shape, &cur_names);
+            }
+            if (cur_shape.size() != 2) throw DataViewError("image keeps 2 dims after reduction");
+            sh = cur_shape[0];
+            sw = cur_shape[1];
+            sliced.resize(static_cast<size_t>(sh * sw * 4));
+            const size_t npix = static_cast<size_t>(sh * sw);
+            for (size_t i = 0; i < npix; ++i) {
+                uint8_t* dst = sliced.data() + i * 4;
+                for (int64_t c = 0; c < channels; ++c) {
+                    const float v = ch_planes[static_cast<size_t>(c)][i];
+                    dst[c] = is_flt ? clamp_u8_float(v)
+                                    : clamp_u8_int(std::isfinite(v) ? static_cast<int64_t>(std::llround(v)) : 0);
+                }
+                if (channels == 3) dst[3] = 255;
+            }
+        }
+
+        PreparedSnapshot img;
+        img.kind = CALIPER_NET_KIND_IMAGE;
+        img.dtype = CALIPER_NET_DTYPE_U8;
+        img.flags = raw ? CALIPER_NET_SNAP_RAW : 0;
         img.data = pool_2d_rgba(sliced, sh, sw, oh, ow);
         img.shape = {oh, ow, 4};
         img.axes = lay.axes;
@@ -1205,110 +1525,13 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
     }
 
     // Heatmap (general N-D index + reduce + optional tile + budget pool).
-    // Step 1: index/slice into contiguous N-D f32 tensor.
+    if (cpu.shape != src.sizes || src.dims.size() != src.sizes.size())
+        throw DataViewError("heatmap tensor shape does not match source dims");
     const auto st = effective_strides(cpu);
-    const auto* base = static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset;
-    struct SliceDim {
-        std::string name;
-        int64_t start = 0;
-        int64_t step = 1;
-        int64_t len = 1;
-        int64_t stride = 0;
-        bool dropped = false;
-    };
-    std::vector<SliceDim> sdims;
-    int64_t fixed_off = 0;
-    for (size_t i = 0; i < src.dims.size(); ++i) {
-        const std::string& dn = src.dims[i];
-        const int64_t sz = src.sizes[i];
-        const Json* sel = idx ? idx->find(dn) : nullptr;
-        if (sel && sel->is_int()) {
-            int64_t pos = 0;
-            sel->get_i64(&pos);
-            fixed_off += pos * st[i];
-            continue;
-        }
-        int64_t start = 0, stop = sz, step = 1;
-        if (sel && sel->is_array() && sel->size() == 3) {
-            sel->at(0).get_i64(&start);
-            sel->at(1).get_i64(&stop);
-            sel->at(2).get_i64(&step);
-        }
-        const int64_t len = (stop - start + step - 1) / step;
-        sdims.push_back(SliceDim{dn, start, step, len, st[i], false});
-    }
-
+    std::vector<float> cur;
     std::vector<int64_t> cur_shape;
     std::vector<std::string> cur_names;
-    int64_t cur_total = 1;
-    for (const auto& sd : sdims) {
-        cur_shape.push_back(sd.len);
-        cur_names.push_back(sd.name);
-        cur_total *= sd.len;
-    }
-    std::vector<float> cur(static_cast<size_t>(cur_total));
-    {
-        std::vector<int64_t> coords(sdims.size(), 0);
-        for (int64_t flat = 0; flat < cur_total; ++flat) {
-            int64_t off = fixed_off;
-            for (size_t k = 0; k < sdims.size(); ++k) off += (sdims[k].start + coords[k] * sdims[k].step) * sdims[k].stride;
-            cur[static_cast<size_t>(flat)] = read_f32(base, cpu.dtype, off);
-            for (size_t k = sdims.size(); k-- > 0;) {
-                if (++coords[k] < sdims[k].len) break;
-                coords[k] = 0;
-            }
-        }
-    }
-
-    // Step 2: reductions in source dim order.
-    if (red && red->is_object()) {
-        for (const auto& dn : src.dims) {
-            const Json* opv = red->find(dn);
-            if (!opv || !opv->is_string()) continue;
-            const std::string& op = opv->as_string();
-            auto it = std::find(cur_names.begin(), cur_names.end(), dn);
-            if (it == cur_names.end()) continue;
-            const size_t axis = static_cast<size_t>(it - cur_names.begin());
-            int64_t outer = 1, inner = 1;
-            for (size_t i = 0; i < axis; ++i) outer *= cur_shape[i];
-            const int64_t axis_len = cur_shape[axis];
-            for (size_t i = axis + 1; i < cur_shape.size(); ++i) inner *= cur_shape[i];
-            std::vector<float> next(static_cast<size_t>(outer * inner));
-            for (int64_t o = 0; o < outer; ++o) {
-                for (int64_t in_i = 0; in_i < inner; ++in_i) {
-                    double acc = 0.0;
-                    float best = (op == CALIPER_NET_REDUCE_MAX) ? -std::numeric_limits<float>::infinity()
-                                                                : std::numeric_limits<float>::infinity();
-                    int64_t cnt = 0;
-                    for (int64_t a = 0; a < axis_len; ++a) {
-                        const float v = cur[static_cast<size_t>((o * axis_len + a) * inner + in_i)];
-                        if (std::isnan(v)) continue;
-                        if (op == CALIPER_NET_REDUCE_MAX) {
-                            if (v > best) best = v;
-                        } else if (op == CALIPER_NET_REDUCE_MIN) {
-                            if (v < best) best = v;
-                        } else if (op == CALIPER_NET_REDUCE_NORM) {
-                            acc += static_cast<double>(v) * static_cast<double>(v);
-                        } else {
-                            acc += static_cast<double>(v);
-                        }
-                        ++cnt;
-                    }
-                    float r = std::numeric_limits<float>::quiet_NaN();
-                    if (cnt > 0) {
-                        if (op == CALIPER_NET_REDUCE_MAX || op == CALIPER_NET_REDUCE_MIN) r = best;
-                        else if (op == CALIPER_NET_REDUCE_SUM) r = static_cast<float>(acc);
-                        else if (op == CALIPER_NET_REDUCE_NORM) r = static_cast<float>(std::sqrt(acc));
-                        else r = static_cast<float>(acc / static_cast<double>(cnt));
-                    }
-                    next[static_cast<size_t>(o * inner + in_i)] = r;
-                }
-            }
-            cur = std::move(next);
-            cur_shape.erase(cur_shape.begin() + static_cast<std::ptrdiff_t>(axis));
-            cur_names.erase(cur_names.begin() + static_cast<std::ptrdiff_t>(axis));
-        }
-    }
+    slice_and_reduce_f32(cpu, src.dims, src.sizes, st, 0, idx, red, &cur, &cur_shape, &cur_names);
 
     const std::string pool_op =
         (budget && budget->find("pool") && budget->find("pool")->is_string())
@@ -1317,9 +1540,11 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
 
     // Step 3: tile or plain 2D + adaptive pool to budget.
     if (!tile_dim.empty()) {
+        if (cur_shape.size() != 3) throw DataViewError("tiled heatmap keeps 3 dims");
         // Permute so tile_dim is axis 0.
-        const size_t t_ax = static_cast<size_t>(std::find(cur_names.begin(), cur_names.end(), tile_dim) -
-                                                cur_names.begin());
+        auto tit = std::find(cur_names.begin(), cur_names.end(), tile_dim);
+        if (tit == cur_names.end()) throw DataViewError("tile dim '" + tile_dim + "' is not kept");
+        const size_t t_ax = static_cast<size_t>(tit - cur_names.begin());
         const size_t r_ax = (t_ax == 0) ? 1 : 0;
         const size_t c_ax = (t_ax == 2) ? 1 : 2;
         const int64_t tc = cur_shape[t_ax];
@@ -1351,6 +1576,8 @@ PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, i
         return snap;
     }
 
+    if (cur_shape.size() != 2 || lay.extent.size() != 2)
+        throw DataViewError("heatmap keeps 2 dims, got " + std::to_string(cur_shape.size()));
     const int64_t in_h = cur_shape[0];
     const int64_t in_w = cur_shape[1];
     const int64_t out_h = lay.extent[0];

@@ -36,7 +36,7 @@ struct ViewRecord {
     uint64_t id = 0;
     std::string name;
     int64_t kind = CALIPER_NET_KIND_HEATMAP;
-    OfferSpec offer;
+    OfferDesc offer;
     std::map<std::string, std::function<TensorView()>> getters;
     std::map<std::string, TensorView> latest_tensors;
     std::optional<TensorView> latest_aux;
@@ -117,6 +117,7 @@ struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
     bool points(const TensorView& xyz, const TensorView* aux_or_labels, const std::string& name,
                 const PointsOptions& opts);
     bool series(const float* values, size_t count, const std::string& name, const SeriesOptions& opts);
+    bool series(const TensorView& values, const std::string& name, const SeriesOptions& opts);
     bool histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts);
 
     void offer(const std::string& view_name, const std::vector<OfferSource>& sources,

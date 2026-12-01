@@ -31,17 +31,17 @@ struct PreparedSnapshot {
     double vmax = 1.0;
 };
 
-struct SourceSpec {
+struct SourceDesc {
     std::string name;
     std::vector<std::string> dims;
     std::vector<int64_t> sizes;
     std::string dtype;   // "f32", "u8", ...
 };
 
-struct OfferSpec {
+struct OfferDesc {
     std::string name;
     int64_t kind = CALIPER_NET_KIND_HEATMAP;
-    std::vector<SourceSpec> sources;
+    std::vector<SourceDesc> sources;
     caliper_net::Json default_view;   // object or null
     caliper_net::Json to_view_json(uint64_t id) const;
 };
@@ -73,6 +73,8 @@ std::vector<uint16_t> copy_to_u16(const TensorView& cpu);
 // Snapshot builders (matching python/caliper/_convert.py).
 PreparedSnapshot prepare_show(const TensorView& cpu, int32_t colormap, std::optional<double> vmin,
                               std::optional<double> vmax, bool raw);
+PreparedSnapshot prepare_image_rgba(const TensorView& cpu, bool allow_gray, bool raw,
+                                    uint32_t* out_source_channels = nullptr);
 PreparedSnapshot prepare_points(const TensorView& xyz_cpu, const TensorView* aux_cpu,
                                 std::optional<int> classes, int32_t colormap, std::optional<double> vmin,
                                 std::optional<double> vmax, bool pad_z_to_3);
@@ -81,15 +83,21 @@ PreparedSnapshot prepare_histogram(const TensorView& vals_cpu, int bins, std::op
 
 // Data-view helpers (matching python/caliper/_dataview.py).
 bool is_image_hwc(const TensorView& tv);
+int image_channel_axis(const std::vector<int64_t>& shape, bool dtype_u8);
+std::optional<std::vector<int64_t>> dim_sizes_for_kind(int64_t kind, const std::vector<int64_t>& shape,
+                                                       bool dtype_u8);
 std::vector<std::string> default_dim_names(size_t rank, int64_t kind);
-caliper_net::Json auto_default_data_view(const OfferSpec& offer);
-caliper_net::Json resolve_data_view(const OfferSpec& offer, const caliper_net::Json& request,
+caliper_net::Json auto_default_data_view(const OfferDesc& offer);
+caliper_net::Json resolve_data_view(const OfferDesc& offer, const caliper_net::Json& request,
                                     size_t series_retain = CALIPER_NET_SERIES_RETAIN_MIN);
-PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceSpec& src, int64_t kind,
+PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceDesc& src, int64_t kind,
                                  const caliper_net::Json& resolved, int32_t colormap,
                                  std::optional<double> vmin, std::optional<double> vmax, bool raw,
                                  const TensorView* aux_cpu = nullptr,
-                                 std::optional<int> classes = std::nullopt);
+                                 std::optional<int> classes = std::nullopt,
+                                 int hist_bins = 64,
+                                 std::optional<double> hist_min = std::nullopt,
+                                 std::optional<double> hist_max = std::nullopt);
 
 // Name validation helpers.
 bool valid_view_name(const std::string& name);

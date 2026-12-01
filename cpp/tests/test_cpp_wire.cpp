@@ -61,13 +61,13 @@ TEST_CASE("wire golden fixtures: v3, v3_1, and v3_2 decode cleanly") {
             if (!fs::exists(json_path)) continue;
 
             const auto bytes = read_bin(bin_path);
-            const Json spec = read_json(json_path);
+            const Json expected = read_json(json_path);
             wire::Message msg;
             const wire::DecodeResult res = wire::decode(bytes.data(), bytes.size(), &msg);
             INFO("fixture: " << bin_path.string() << " error: " << res.message);
             REQUIRE(res.ok());
 
-            const Json* hdr = spec.find("header");
+            const Json* hdr = expected.find("header");
             REQUIRE(hdr != nullptr);
             int64_t expected_type = 0;
             REQUIRE(hdr->find("type")->get_i64(&expected_type));
@@ -97,17 +97,17 @@ TEST_CASE("wire golden invalid fixtures: v3 and v3_2 invalid frames rejected") {
         size_t count = 0;
         for (const auto& kv : expect.members()) {
             const std::string& filename = kv.first;
-            const Json& spec = kv.second;
+            const Json& expected = kv.second;
             const auto bytes = read_bin(inv_dir / filename);
             wire::Message msg;
             const wire::DecodeResult res = wire::decode(bytes.data(), bytes.size(), &msg);
             INFO("invalid fixture: " << filename);
             CHECK(res.status == wire::DecodeResult::Status::BadFrame);
             int64_t want_code = 0;
-            if (const Json* cc = spec.find("close_code"); cc && cc->get_i64(&want_code)) {
+            if (const Json* cc = expected.find("close_code"); cc && cc->get_i64(&want_code)) {
                 CHECK(res.close_code == want_code);
             }
-            if (const Json* rn = spec.find("reason"); rn && rn->is_string()) {
+            if (const Json* rn = expected.find("reason"); rn && rn->is_string()) {
                 CHECK(res.reason == rn->as_string());
             }
             ++count;
