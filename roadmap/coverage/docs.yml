@@ -1781,7 +1781,13 @@ entries:
   ids:
   - PLT-21
 - page: docs/agents/widget-agent-setup.md#python-features
-  item: Automatic private Python environment discovery for Caliper Agent and the Settings Python Features
-    section.
+  item: Automatic private Python environment discovery for Caliper Agent and optional feature install and
+    removal in the Settings Python Features section.
   ids:
   - AGT-10
+  - PLT-22
+- page: docs/agents/widget-agent-setup.md#demos
+  item: Settings Demos section for viewing built-in and external demos, inline license acceptance, and
+    installing, updating, and removing external demos.
+  ids:
+  - PLT-22

@@ -192,7 +192,7 @@ features:
 
   - id: PLT-22
     title: Demo Manager
-    status: planned
+    status: shipped
     scope: core
     summary: M16 Demo Manager (started early) lists, installs, removes, and updates external demos through Caliper CLI, install.sh --demos, and Settings. It installs each external demo into its own environment and cache folder, and thus removal deletes everything.
     depends_on: [PLT-20]
