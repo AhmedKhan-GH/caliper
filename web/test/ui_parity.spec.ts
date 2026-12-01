@@ -937,11 +937,18 @@ local function draw(ctx: UiContext): ()
                     state.set("outside_seen", true)
                 end
             end
-            if inp.released.left then
+            if not table.isfrozen(inp.buttons_clicked) or not table.isfrozen(inp.buttons_released) or
+               not table.isfrozen(inp.buttons_down) or not table.isfrozen(inp.buttons_double_clicked) then
+                error("CanvasInput buttons_* tables must be readonly")
+            end
+            if inp.buttons_released.left ~= inp.released or inp.buttons_clicked.left ~= inp.clicked then
+                error("CanvasInput primary booleans diverged from buttons_*.left")
+            end
+            if inp.released then
                 release_count = release_count + 1
                 state.set("release_count", release_count)
             end
-            if inp.clicked.left then
+            if inp.clicked then
                 pad_clicks = pad_clicks + 1
                 pad_shift = inp.mods.shift
                 pad_x = math.clamp(math.floor(inp.x + 0.5), 0, 220)
@@ -982,7 +989,10 @@ local function draw(ctx: UiContext): ()
             })
             local tx = img_inp.tex_x
             local ty = img_inp.tex_y
-            if img_inp.clicked.left and tx ~= nil and ty ~= nil then
+            if not table.isfrozen(img_inp.buttons_clicked) or img_inp.buttons_clicked.left ~= img_inp.clicked then
+                error("ImageInput buttons_clicked diverged from clicked")
+            end
+            if img_inp.clicked and tx ~= nil and ty ~= nil then
                 selected_tex = ty * 28 + tx
                 state.set("selected_tex", selected_tex)
             end
