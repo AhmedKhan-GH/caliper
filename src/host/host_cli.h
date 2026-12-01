@@ -23,6 +23,7 @@
 //   caliper serve [--port <n>] [--token-file <file>] [--assets <dir>]
 //                                             run the hub of wire protocol v3
 //   caliper setup [<feature>...] [--list] [--python] [--json]
+//   caliper setup --remove <feature>...
 //                                             manage optional Python features
 //   caliper --help                            print the usage
 //
@@ -115,6 +116,7 @@ struct CommandLine {
     bool setup_list = false;                // --list
     bool setup_python = false;              // --python
     bool setup_json = false;                // --json
+    bool setup_remove = false;              // --remove
     // Caliper API (the app, dev and shot)
     bool api = false;                       // --api
     int api_port = -1;                      // --api-port; -1: caliper_api::kDefaultPort
@@ -148,6 +150,7 @@ inline const char* usage_text() {
            "                    [--workspace <dir>]\n"
            "       caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]\n"
            "       caliper setup [<feature>...] [--list] [--python] [--json]\n"
+           "       caliper setup --remove <feature>...\n"
            "       caliper --help\n";
 }
 
@@ -412,14 +415,15 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             serve_options.push_back(o);
         }
         if (serve_option) continue;
-        // The options of setup: --list, --python, --json.
+        // The options of setup: --list, --python, --json, --remove.
         bool setup_option = false;
-        for (const char* opt : {"--list", "--python", "--json"}) {
+        for (const char* opt : {"--list", "--python", "--json", "--remove"}) {
             const std::string o = opt;
             if (arg == o) {
                 setup_option = true;
                 if (o == "--list") cl.setup_list = true;
                 else if (o == "--python") cl.setup_python = true;
+                else if (o == "--remove") cl.setup_remove = true;
                 else cl.setup_json = true;
                 setup_options.push_back(o);
                 break;
@@ -487,7 +491,21 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
                 cl.error = "shot needs --out <file.png>";
             break;
         case C::Setup:
-            if (cl.setup_python) {
+            if (cl.setup_remove) {
+                if (cl.setup_list || cl.setup_python || cl.setup_json) {
+                    cl.error = "--remove cannot be combined with --list, --python or --json";
+                } else if (cl.operands.empty()) {
+                    cl.error = "setup --remove needs at least one feature";
+                } else {
+                    for (const std::string& op : cl.operands) {
+                        if (op != "torch" && op != "examples" && op != "interp" && op != "notebook") {
+                            cl.error = "unknown feature: " + op +
+                                       " (expected torch, examples, interp or notebook)";
+                            break;
+                        }
+                    }
+                }
+            } else if (cl.setup_python) {
                 if (cl.setup_list || cl.setup_json)
                     cl.error = "--python cannot be combined with --list or --json";
                 else if (!cl.operands.empty())
