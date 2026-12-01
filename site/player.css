@@ -53,7 +53,14 @@ html { overflow-x: clip; }
 /* Download: the published release, its files and the install command. */
 .download { padding: 112px 0 0; }
 .dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
+.dl-rows { display: flex; flex-direction: column; gap: 20px; }
 .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+/* The Python package sits on one row: its text at the left, its button at the right. */
+.dl-card.dl-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 24px; }
+.dl-row .dl-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dl-card.dl-row .btn { margin-top: 0; align-self: center; flex: none; }
+/* Platforms not out yet are greyed. */
+.dl-card.is-soon { opacity: .5; }
 .dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(24, 23, 21, .9); border: 1px solid var(--rule-faint); }
 .dl-card h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
 .dl-card p { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
@@ -64,6 +71,7 @@ html { overflow-x: clip; }
 .dl-card .btn { align-self: flex-start; margin-top: auto; }
 .dl-cmd { display: flex; align-items: stretch; margin-top: auto; border: 1px solid var(--rule); background: #12110f; min-width: 0; }
 .dl-cmd code { flex: 1; min-width: 0; padding: 11px 12px; font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; color: var(--parchment); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 1001px) { .dl-cmd code { white-space: nowrap; } }
 .dl-copy { flex: none; padding: 0 14px; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--parchment);
            font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; cursor: pointer; transition: color .15s; }
 .dl-copy:hover, .dl-copy:focus-visible { color: var(--bronze-hover); outline: none; }
@@ -73,5 +81,7 @@ html { overflow-x: clip; }
 }
 @media (max-width: 760px) {
   .download { padding-top: 80px; }
+  .dl-card.dl-row { flex-direction: column; align-items: flex-start; }
+  .dl-card.dl-row .btn { align-self: flex-start; }
   .dl-card { padding: 20px; }
 }
