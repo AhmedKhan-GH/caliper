@@ -4,7 +4,7 @@ kind: concept
 
 # Run Control
 
-Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over Caliper Wire Protocol version 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
+Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over Caliper Protocol version 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
 
 ```mermaid
 flowchart LR

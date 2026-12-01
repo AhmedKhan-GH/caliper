@@ -292,6 +292,71 @@ export type CursorSetOpts = {
     speed: number?,
 }
 
+export type SceneOpts = {
+    camera: string?,
+    interactive: boolean?,
+    y_down: boolean?,
+    center_x: number?,
+    center_y: number?,
+    half_height: number?,
+    lock_view: boolean?,
+    target: { number }?,
+    distance: number?,
+    azimuth: number?,
+    elevation: number?,
+    up: string?,
+    axes: boolean?,
+    labels: boolean?,
+    scale_bar: boolean?,
+    program: string?,
+    panel: string?,
+    live_scene: string?,
+}
+
+export type ScenePointsOpts = {
+    xs: { number },
+    ys: { number },
+    zs: { number }?,
+    colors: { number }?,
+    color: number?,
+    radii: { number }?,
+    size: number?,
+}
+
+export type SceneLinesOpts = {
+    xs: { number },
+    ys: { number },
+    zs: { number }?,
+    colors: { number }?,
+    color: number?,
+    width: number?,
+    strip: boolean?,
+}
+
+export type SceneInput = {
+    hovered: boolean,
+    active: boolean,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    drag_x: number,
+    drag_y: number,
+    wheel: number,
+    wheel_x: number,
+    down: boolean,
+    clicked: boolean,
+    double_clicked: boolean,
+    released: boolean,
+    buttons_down: MouseButtons,
+    buttons_clicked: MouseButtons,
+    buttons_double_clicked: MouseButtons,
+    buttons_released: MouseButtons,
+    mods: ModKeys,
+    pick: PickData?,
+    hover_pick: PickData?,
+}
+
 declare ui: {
     row: (fn: () -> ()) -> (),
     same_line: (offset: number?, spacing: number?) -> (),
@@ -413,6 +478,23 @@ declare canvas: {
     text_size: (text: string, mono_or_opts: (boolean | CanvasTextOpts)?) -> (number, number),
     image: ((x: number, y: number, w: number, h: number, tensor: TensorData, opts: ImageOpts?) -> ())
         & ((x: number, y: number, w: number, h: number, values: { number }, img_w: number, img_h: number, opts: ImageOpts?) -> ()),
+}
+
+declare scene: {
+    begin: (id: string, w: number, h: number, opts: SceneOpts?) -> boolean,
+    points: (id: string, opts: ScenePointsOpts) -> (),
+    lines: (id: string, opts: SceneLinesOpts) -> (),
+    rect: () -> CanvasRect,
+    input: () -> SceneInput,
+    world_to_pixels: (x: number, y: number, z: number?) -> (number, number),
+    pixels_to_world: (px: number, py: number, z: number?) -> (number, number, number),
+    draw_line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?) -> (),
+    draw_rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?) -> (),
+    draw_rect_filled: (x: number, y: number, w: number, h: number, color: number) -> (),
+    draw_circle: (cx: number, cy: number, r: number, color: number, thickness: number?) -> (),
+    draw_circle_filled: (cx: number, cy: number, r: number, color: number) -> (),
+    draw_text: (x: number, y: number, text: string, color: number, mono: boolean?) -> (),
+    finish: () -> SceneInput,
 }
 
 declare theme: {

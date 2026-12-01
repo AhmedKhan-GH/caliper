@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.draw"
+name = "Draw"
+version = "0.1.0"
+summary = "Draw a digit and inspect how each layer of the MNIST network responds live."
+kind = "blueprint"
+blueprint = "draw.blueprint.toml"

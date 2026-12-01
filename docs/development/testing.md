@@ -1,6 +1,6 @@
 # Testing
 
-Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Python, Caliper Web, and shader targets. The native test sources live in `tests/` and module `tests/` directories under `src/`.
+Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Python, Caliper JS, and shader targets. The native test sources live in `tests/` and module `tests/` directories under `src/`.
 
 ## Suite Reference
 
@@ -14,7 +14,7 @@ Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Pyt
 | Interpretability pieces | `tests/interp_pieces/` | `ctest --test-dir cmake-build-release -L interp` | Runs `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, `caliper_interp_hover_tests`, and `caliper_interp_piece_gpu`. |
 | Inference entry contract | `src/host/runner/tests/test_inference_entry.py` | `pytest -q src/host/runner/tests/test_inference_entry.py` | CPU subprocess checks for `caliper.interp._entry` prompt isolation. |
 | Headless browser harness | `tests/headless/` | `pytest tests/headless` | Headless Chromium and JupyterLab screenshot harness (`tests/headless/README.md`). |
-| Caliper Web Playwright | `web/test/` | `cd web && npx playwright test` | 25 `.spec.ts` files across `webgpu`, `swiftshader`, and `canvas2d` projects. |
+| Caliper JS Playwright | `web/test/` | `cd web && npx playwright test` | 25 `.spec.ts` files across `webgpu`, `swiftshader`, and `canvas2d` projects. |
 | Shader and WGSL checks | `tools/shaders/`, `tests/shaders/`, `tests/wgsl/` | `python3 tools/shaders/generate.py --check && python3 tools/shaders/validate_spirv.py` | Verifies generated MSL, SPIR-V, WGSL, and `caliper_wgsl_tests` (`-L wgsl`). |
 
 To run standalone pytest suites without `python/tests/conftest.py`, pass `--noconftest`. For example, run `pytest --noconftest -q python/tests/test_assets.py python/tests/test_wasm_scripts.py`.
@@ -142,7 +142,7 @@ The optional `CALIPER_GFX_POINTS_BENCH=1` row measures redraw cost by point coun
 
 ### WebAssembly Views
 
-The WebAssembly views of Caliper Web draw through the WebGPU backend of the graphics layer. `web/test/wasm.spec.ts` checks it in headless Chromium on SwiftShader and on the machine's GPU, on a default and a compatibility-mode device.
+The WebAssembly views of Caliper JS draw through the WebGPU backend of the graphics layer. `web/test/wasm.spec.ts` checks it in headless Chromium on SwiftShader and on the machine's GPU, on a default and a compatibility-mode device.
 
 - A frame of compute dispatches, a buffer-to-texture copy, an indexed quad and instanced draws with an ID target, depth and blending goes through the layer with its draw program already released. Every target read back through its asynchronous readback equals the CPU's expectation byte for byte.
 - Two more frames check the refusals. The core refuses a draw that samples its own target, and a dispatch that WebGPU refuses is reported through the error scope of its submit.
@@ -150,7 +150,7 @@ The WebAssembly views of Caliper Web draw through the WebGPU backend of the grap
 
 `web/wasm/README.md` describes these checks.
 
-The Playwright tests of Caliper Web run in three projects of headless Chromium: `webgpu` on the machine's GPU, `swiftshader` on the SwiftShader software adapter, and `canvas2d` with WebGPU off. The WebAssembly views draw in the two WebGPU projects. The own views of the `<caliper-view>` element, written in TypeScript, draw with Canvas 2D in all three, because they have no WebGPU path ([Renderer Selection](../web/browser-elements.md#renderer-selection)).
+The Playwright tests of Caliper JS run in three projects of headless Chromium: `webgpu` on the machine's GPU, `swiftshader` on the SwiftShader software adapter, and `canvas2d` with WebGPU off. The WebAssembly views draw in the two WebGPU projects. The own views of the `<caliper-view>` element, written in TypeScript, draw with Canvas 2D in all three, because they have no WebGPU path ([Renderer Selection](../web/browser-elements.md#renderer-selection)).
 
 - `web/test/views.spec.ts` checks every kind of the element's own views against known data, the color of every cell, pixel and point included.
 - `web/test/edges.spec.ts` checks the color of every colormap edge case in both renderers.
@@ -163,9 +163,9 @@ The Playwright tests of Caliper Web run in three projects of headless Chromium: 
 
 Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidden Window](../reference/cli.md#hidden-window)). The ctest entry `caliper_cli_app_hidden` (`tests/test_api.cpp`) starts the real app this way with `--api`. It uses every endpoint of [Caliper API](../agents/http-api.md) and checks that a capture is a PNG of the hidden framebuffer. It then closes the app with SIGTERM and checks that no process, file, or socket remains. Without a Metal device the entry is skipped.
 
-## Caliper Embed and Live Streaming
+## Caliper C++ View Part and Live Streaming
 
-`caliper_embed_tests` drives Caliper Embed (`libcaliper`) as a third-party embedder would. It creates an offscreen core, loads the `hello_world` instrument, pumps frames, reads pixels back, shuts down, and checks the refusal gates.
+`caliper_embed_tests` drives the Caliper C++ view part (`libcaliper`) as a third-party embedder would. It creates an offscreen core, loads the `hello_world` instrument, pumps frames, reads pixels back, shuts down, and checks the refusal gates.
 
 `caliper_live_tests` and `caliper_live_views_tests` cover live streaming on macOS only, in one process over an offscreen core. See [Live Streaming](../python/live-streaming.md). Both check the copy counters of [Rendering](../instruments/rendering.md#copy-counters-and-frame-statistics) on every route:
 
@@ -174,7 +174,7 @@ Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidd
 - A network snapshot counts its copy into the slot, and series and histogram values count their copy at apply.
 - Browser CPU-memory import counts one copy per buffer on a stand-in renderer with no GPU.
 
-`caliper_live_views_tests` also checks that `CALIPER_METAL_STATS` records frame times, GPU times and updates by path, and `caliper_tests` checks the counts of the tensor bridge with its stub renderer. The live tests check the controls of Caliper Wire Protocol (version 3.1) at three levels:
+`caliper_live_views_tests` also checks that `CALIPER_METAL_STATS` records frame times, GPU times and updates by path, and `caliper_tests` checks the counts of the tensor bridge with its stub renderer. The live tests check the controls of Caliper Protocol (version 3.1) at three levels:
 
 - The state of the live page on a scripted source: who may control, the rate of `set`, pending values, actions and selections.
 - The native stream against a fake script.
@@ -193,7 +193,7 @@ Caliper has no fallback renderer ([No Fallback Renderer](../instruments/renderin
 - `caliper_cli_app_no_renderer` and `caliper_cli_shot_no_renderer` run the hidden app and `caliper shot` with the test variable `CALIPER_TEST_RENDERER_FAIL=1`, which makes the start of the Metal or Vulkan renderer fail.
 - `caliper_cli_app_renderer_gl` and `caliper_cli_shot_renderer_gl` run them with `CALIPER_RENDERER=gl`.
 
-Each checks the exact message and exit code 1, and that the run left at most the empty data folder. The `embed/refusal` cases of `caliper_embed_tests` check the same for Caliper Embed. `caliper_core_attach_canvas` returns 0 with the message in `caliper_core_last_error`, and `caliper_core_create` refuses `CALIPER_RENDERER=gl` with the message in the log of the embedder.
+Each checks the exact message and exit code 1, and that the run left at most the empty data folder. The `embed/refusal` cases of `caliper_embed_tests` check the same for the Caliper C++ view part. `caliper_core_attach_canvas` returns 0 with the message in `caliper_core_last_error`, and `caliper_core_create` refuses `CALIPER_RENDERER=gl` with the message in the log of the embedder.
 
 ## Test Data Location
 
@@ -217,7 +217,7 @@ The app-data guard backs this up ([Folders and Environment](../reference/folders
 
 `caliper_sdk_install` (label `sdk`) proves that an instrument builds against Caliper SDK alone and cannot include `<caliper/embed.h>`. It installs the `sdk` component into a work folder and builds `tests/sdk_install_probe` and `examples/hello_world` with only `-DCMAKE_PREFIX_PATH` set. It runs the probe, checks the library and stamped manifest of `hello_world`, and fails if either build reads the source tree. It also builds an instrument that includes `caliper/embed.h` against every Caliper SDK target, and each build must fail. `tests/sdk_install_probe/run.cmake` holds the steps, and `CALIPER_SDK_PROBE_DIR` sets the work folder. See [Caliper SDK Package](../instruments/sdk-package.md).
 
-`caliper_embed_install` (label `embed`) does the same for Caliper Embed. It installs the embed component alone and checks the installed tree. On macOS it checks that the library exports exactly the C functions that `libcaliper` defines. It builds `examples/embed_host` against the install and runs it offscreen on a copy of the `hello_world` fixture. Without a GPU the run is skipped, unless `CALIPER_REQUIRE_GPU=1` makes the skip a failure. `tests/embed_install/run.cmake` holds the steps, and `CALIPER_EMBED_PROBE_DIR` sets the work folder. See [Caliper Embed Reference](../embed/embedding-api.md).
+`caliper_embed_install` (label `embed`) does the same for the Caliper C++ view part. It installs the embed component alone and checks the installed tree. On macOS it checks that the library exports exactly the C functions that `libcaliper` defines. It builds `examples/embed_host` against the install and runs it offscreen on a copy of the `hello_world` fixture. Without a GPU the run is skipped, unless `CALIPER_REQUIRE_GPU=1` makes the skip a failure. `tests/embed_install/run.cmake` holds the steps, and `CALIPER_EMBED_PROBE_DIR` sets the work folder. See [Caliper C++ View Part Reference](../embed/embedding-api.md).
 
 `caliper_theme_colors` (label `boundary`) runs `scripts/check_theme_colors.py`. The script fails if `src/host/ui/sternbild_theme.h`, `src/host/ui/sternbild_theme_colors.inc`, `src/host/ui/sternbild_theme.cpp`, or `src/host/ui/sternbild_fonts.h` holds a manual color literal outside the region marked `colours without a token`. Without explicit file arguments, the script also checks that generated theme and colormap files match `scripts/shared_colors.json`, like `python3 scripts/shared_colors.py --check`. `caliper_theme_colors_script` runs the tests of the script.
 
@@ -374,7 +374,7 @@ The text is compared apart. The box of every string that the page draws is maske
 
 `web/test/blueprint-dashboard.spec.ts` checks the layout, the line names and colors and the control row of the MNIST probe dashboard against a mock of the app. `web/test/blueprint-programs.spec.ts` clicks a digit column in the page. It checks the fields of the pick, the state that the `select` option of the panel writes in the page, the params that the linked program gets, the highlight of the picked column and that nothing goes to the app. It also checks that the programs give their labels, and that a `view_camera` of the panel starts the camera of the scene.
 
-The test `caliper_dashboard_viewer_acceptance` (`tests/programmable_graphics/viewer_driver.py`) runs the Caliper Web dashboard page end to end. The hidden app runs a live run of `python/caliper/examples/mnist.py`, with `digit_ring` as a workspace piece in one scene panel and `confusion_grid` as an inline piece in another. The real blueprint page opens by the viewer link of the app in headless Chromium, with WebGPU and with SwiftShader. In the page, in the same task as each frame of the module, the test counts the pixels of each program panel, and both programs must be running. Then the app opens another blueprint, and the page must say that the app does not have the dashboard open. The test exits with 77 without Metal, torch, torchvision, Node or the WebAssembly views.
+The test `caliper_dashboard_viewer_acceptance` (`tests/programmable_graphics/viewer_driver.py`) runs the Caliper JS dashboard page end to end. The hidden app runs a live run of `python/caliper/examples/mnist.py`, with `digit_ring` as a workspace piece in one scene panel and `confusion_grid` as an inline piece in another. The real blueprint page opens by the viewer link of the app in headless Chromium, with WebGPU and with SwiftShader. In the page, in the same task as each frame of the module, the test counts the pixels of each program panel, and both programs must be running. Then the app opens another blueprint, and the page must say that the app does not have the dashboard open. The test exits with 77 without Metal, torch, torchvision, Node or the WebAssembly views.
 
 ## Instrument Building Acceptance
 

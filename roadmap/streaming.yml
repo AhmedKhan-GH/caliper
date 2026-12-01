@@ -2,7 +2,7 @@
 prefix: STR
 title: Live Data, Streaming and Recordings
 order: 3
-summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers Caliper Wire Protocol and how a session will be recorded and replayed.
+summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers Caliper Protocol and how a session will be recorded and replayed.
 features:
   - id: STR-01
     title: Caliper Python
@@ -14,10 +14,10 @@ features:
     issue: null
 
   - id: STR-02
-    title: Caliper Wire Protocol
+    title: Caliper Protocol
     status: shipped
     scope: core
-    summary: Caliper Wire Protocol defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas, and data views.
+    summary: Caliper Protocol defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas, and data views.
     depends_on: []
     docs: docs/reference/wire-protocol.md
     issue: null
@@ -77,10 +77,10 @@ features:
     issue: null
 
   - id: STR-09
-    title: Caliper Wire Protocol 3.2
+    title: Caliper Protocol 3.2
     status: shipped
     scope: core
-    summary: Caliper Wire Protocol 3.2 adds the scene, text, and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables, and clears, and the recording and cursor messages, in the C++, Python, and TypeScript codecs.
+    summary: Caliper Protocol 3.2 adds the scene, text, and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables, and clears, and the recording and cursor messages, in the C++, Python, and TypeScript codecs.
     depends_on: [STR-03]
     docs: docs/reference/wire-protocol-3-2.md#implementation-status
     issue: null
@@ -226,7 +226,7 @@ features:
     title: Recording Reader in the Browser
     status: planned
     scope: peripheral
-    summary: A reader written in TypeScript opens a recording file in Caliper Web, through a page address with ?recording=, with no server behind it.
+    summary: A reader written in TypeScript opens a recording file in Caliper JS, through a page address with ?recording=, with no server behind it.
     depends_on: [EMB-01, STR-12]
     sprint: 4
     issue: null
@@ -235,7 +235,7 @@ features:
     title: Scrubber in the Browser
     status: planned
     scope: peripheral
-    summary: Caliper Web scrubs a recording opened from a file, with the same cursor and timelines as the scrubber in Caliper App.
+    summary: Caliper JS scrubs a recording opened from a file, with the same cursor and timelines as the scrubber in Caliper App.
     depends_on: [STR-13, STR-26]
     sprint: 4
     issue: null
@@ -399,7 +399,7 @@ features:
     title: Clock Exchange
     status: idea
     scope: supporting
-    summary: Caliper Wire Protocol could gain a clock exchange, and a viewer could then show a stream's absolute latency.
+    summary: Caliper Protocol could gain a clock exchange, and a viewer could then show a stream's absolute latency.
     depends_on: [STR-02]
     issue: null
 
@@ -494,7 +494,7 @@ features:
     title: Caliper C++
     status: planned
     scope: core
-    summary: "M13 (Caliper C++) delivers one CMake package (Caliper) with Caliper::Caliper for headless streaming, run control, GPU programs, and LibTorch caliper::watch. Caliper::Embed shows live views inside a host window or offscreen through Caliper Embed."
+    summary: "M13 (Caliper C++) delivers one CMake package (Caliper) with Caliper::Caliper for headless streaming, run control, GPU programs, and LibTorch caliper::watch. Caliper::Embed shows live views inside a host window or offscreen through the Caliper C++ view part."
     depends_on: [EMB-07, STR-02]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null

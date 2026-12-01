@@ -163,7 +163,7 @@ flowchart TB
 
 ### Session File
 
-Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper Embed `data_dir`).
+Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
 
 The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names.
 
@@ -222,8 +222,8 @@ Client calls run from one thread at a time per client and serialize under the Py
 | Window Transport | `WindowTransport` | `python/caliper/_inproc.py` |
 | Session Reader | `ShmSource` | `src/host/live/live_session.mm`, `src/host/live/live_source.h` |
 | Viewer Core | `live_core` | `src/host/live/live_core.cpp` |
-| Hosted Viewer | Hosted Caliper Embed | `src/host/live/live_attach.h` |
-| Caliper Embed | `caliper_core_live_apply()` | `include/caliper/live_views.h` |
+| Hosted Viewer | Hosted Caliper C++ view part | `src/host/live/live_attach.h` |
+| Caliper C++ | `caliper_core_live_apply()` | `include/caliper/live_views.h` |
 
 ## Performance and Memory Budgets
 

@@ -379,7 +379,9 @@ public:
     // gives its own device here (blueprint_offscreen.h).
     using SceneLayer = std::function<bool(std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
                                           const caliper_gfx::ProgramDesc** programs, std::string* why)>;
-    void set_scene_layer(SceneLayer layer) { scene_layer_ = std::move(layer); }
+    void set_scene_layer(SceneLayer layer);
+    // The scene view of a UI piece's embedded scene.begin() viewport, or null.
+    caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
     // entities, or null when the panel has none or no backend can start.
     caliper_live_views::SceneView* entity_view(const std::string& panel_id);
@@ -505,5 +507,29 @@ void set_program_workspace(std::function<std::string()> workspace);
 // The host of the draw halves that the session's program.status reads. The app gives it to its
 // session with AppSession::set_draw_host(). It lives until the process ends. Any thread.
 caliper_builder::DrawStatusHost* app_draw_status_host();
+
+// Self-contained offscreen host for rendering a single UI panel (including
+// embedded GPU scene.* viewports and [draw] programs targeting that UI panel)
+// without touching the process-wide DrawHost singleton.
+class OffscreenUiSession {
+public:
+    OffscreenUiSession(
+        const caliper_builder::blueprint::Blueprint& blueprint,
+        const std::string& panel_id,
+        const PreparedUi& ui_data,
+        caliper_builder::ValueStore* values,
+        caliper_builder::StepHistory* history,
+        void* native_device,
+        void* native_queue);
+    ~OffscreenUiSession();
+    OffscreenUiSession(const OffscreenUiSession&) = delete;
+    OffscreenUiSession& operator=(const OffscreenUiSession&) = delete;
+
+    bool draw(const ImRect& content, const BlueprintLook& look);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace caliper_host

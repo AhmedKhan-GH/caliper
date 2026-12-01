@@ -4,6 +4,7 @@
 // state writes, and formats diagnostic JSON for Module["caliperStats"]["ui"].
 #pragma once
 
+#include "live/ui_scene_host.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <cstdint>
@@ -12,7 +13,14 @@
 #include <string>
 #include <vector>
 
+namespace caliper_gfx {
+class Backend;
+struct ProgramDesc;
+}
+
 namespace caliper_web {
+
+class WebPrograms;
 
 class WebUiPieceController {
 public:
@@ -22,6 +30,17 @@ public:
     WebUiPieceController& operator=(const WebUiPieceController&) = delete;
 
     void set_panel_id(std::string panel_id);
+
+    // Configures the shared GPU scene viewport provider and optional WebPrograms
+    // feed resolver for embedded scene.begin viewports inside this UI piece.
+    void configure_gpu(caliper_gfx::Backend* gfx,
+                       const caliper_gfx::ProgramDesc* programs,
+                       WebPrograms* web_programs,
+                       std::string panel_id);
+
+    // Releases all embedded SceneView GPU resources before WebPrograms and the
+    // WebGPU backend are destroyed.
+    void reset_gpu();
 
     // Loads or updates the panel's UI piece from panel.data's "ui_piece" JSON:
     // {id, panel_id?, piece: {name, version, from, hash}, state, error, frame_ms, params, source, resources?},
@@ -38,7 +57,7 @@ public:
     // Executes and renders one frame inside [content_min, content_max], applies
     // any emitted state, pick, and cursor writes locally, populates the output
     // parameters, and updates stats_json(). Returns true if published diagnostics changed.
-    bool draw(ImVec2 content_min, ImVec2 content_max, float dt,
+    bool draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
               std::vector<caliper_ui::UiStateWrite>* state_writes_out,
               std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr,
               std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out = nullptr);
@@ -50,7 +69,9 @@ public:
 private:
     void rebuild_stats(const caliper_ui::UiPanelDrawOutput* out);
 
+    caliper_live_views::UiSceneHost scene_host_;
     caliper_ui::UiPanelHost host_;
+    WebPrograms* web_programs_ = nullptr;
     bool has_piece_ = false;
     std::string panel_id_;
     std::string program_id_;

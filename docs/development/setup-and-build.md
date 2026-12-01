@@ -1,6 +1,6 @@
 # Setup and Build
 
-This guide takes a contributor from a fresh clone through every Caliper build target. It covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper Web bundles, WebAssembly views, shader generation, reference generators, and local documentation builds.
+This guide takes a contributor from a fresh clone through every Caliper build target. It covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper JS bundles, WebAssembly views, shader generation, reference generators, and local documentation builds.
 
 ## Submodule Setup
 
@@ -46,8 +46,8 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 | Visual Studio 2022 | MSVC v143, x64 developer prompt | Native Windows app and Vulkan backend |
 | Python and `uv` | Python 3.12 or later | Caliper Python, scripts, tests, and docs |
 | Rust (`cargo`, `rustc`) | Stable toolchain | Runtime WGSL library and Naga shader generator |
-| Node.js and `npm` | Node 26 in CI | Caliper Web bundles and Playwright suites |
-| Emscripten | `6.0.13` (`web/wasm/emscripten-version.txt`) | WebAssembly views for Caliper Web |
+| Node.js and `npm` | Node 26 in CI | Caliper JS bundles and Playwright suites |
+| Emscripten | `6.0.13` (`web/wasm/emscripten-version.txt`) | WebAssembly views for Caliper JS |
 | LibTorch | `2.5.1` (`cmake/Dependencies.cmake`, `registry/versions.toml`) | Instruments and torch adapter tests |
 
 ### Python Environments
@@ -163,11 +163,11 @@ PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 
 When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Python Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
 
-## Caliper Web, WebAssembly, and Shader Builds
+## Caliper JS, WebAssembly, and Shader Builds
 
-Caliper Web assets and graphics-layer shaders use dedicated generator scripts so standard C++ and Python builds need neither Node.js nor Emscripten.
+Caliper JS assets and graphics-layer shaders use dedicated generator scripts so standard C++ and Python builds need neither Node.js nor Emscripten.
 
-### Caliper Web Bundles
+### Caliper JS Bundles
 
 `scripts/build_web.py` runs `npm ci` and `npm run build` (`node build.mjs` with `esbuild`) inside `web/`. It then copies `caliper-view.js`, `caliper-widget.js`, `caliper-controls-widget.js`, `index.html`, and `blueprint.html` into `python/caliper/_web/`. Those five bundles stay committed so Python users need no Node.js, and CMake embeds `python/caliper/_web/blueprint.html` into `caliper_blueprint_page`.
 

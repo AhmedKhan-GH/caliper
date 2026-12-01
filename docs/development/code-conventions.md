@@ -1,6 +1,6 @@
 # Code Conventions
 
-Caliper enforces shared naming, boundary, error, theme, code-generation, and documentation conventions across C++, Objective-C++, TypeScript, Python, and Rust. These rules keep Caliper App, the headless builder, Caliper Web, and Caliper SDK decoupled and consistent.
+Caliper enforces shared naming, boundary, error, theme, code-generation, and documentation conventions across C++, Objective-C++, TypeScript, Python, and Rust. These rules keep Caliper App, the headless builder, Caliper JS, and Caliper SDK decoupled and consistent.
 
 ## Naming
 
@@ -20,7 +20,7 @@ Every header, command descriptor, schema, and documentation page uses one term p
 | `program` | Blueprint instance of a piece (pinned by name, version, and hash with bound inputs and parameters) or a one-pass WGSL compute shader in a blueprint | `src/builder/include/caliper_builder/blueprint/program.h` |
 | `entity` | Named 3D scene primitive (`points`, `lines`, or `surface`) declared under `panel.entity` or held in `SceneTree` with a slash-separated path and optional pose | `src/host/scene/scene.h`, [Scene Entities](../builder/scene-entities.md) |
 | `panel` | Tiled rectangular display region inside an instrument written as a blueprint (`[[panel]]`), backed by one `blueprint::Primitive` (`series`, `heatmap`, `points`, `histogram`, `table`, `image`, `text`, or `scene`) | `src/builder/include/caliper_builder/blueprint/blueprint.h`, `src/host/blueprint_runtime/` |
-| `view` | Live streaming display consumer (`heatmap`, `image`, `points`, `series`, `histogram`, or `scene`) fed from shared memory (`ShmSource`) or Caliper Wire Protocol (`NetSource`) | `include/caliper/live_views.h`, `src/host/live/` |
+| `view` | Live streaming display consumer (`heatmap`, `image`, `points`, `series`, `histogram`, or `scene`) fed from shared memory (`ShmSource`) or Caliper Protocol (`NetSource`) | `include/caliper/live_views.h`, `src/host/live/` |
 
 ## Module Boundaries and Include Rules
 
@@ -38,7 +38,7 @@ Caliper enforces strict directional dependencies through CMake target visibility
 
 1. **Headless host core (`caliper_host_lib`):** Owns manifest checks, negotiation, crash guard, loader, jobs, DuckDB stores, and `FeedStore`. It links `caliper::sdk` and `sternbild::tokens`, never links any renderer or LibTorch, and hides DuckDB behind pimpl (`src/host/metrics_store.h`).
 2. **Portable headless subsystems (`caliper_net`, `caliper_api`, `caliper_gfx`, `caliper_scene`):** Depend on no window chrome or ML runtime, so headless tests and `web/wasm/` compile them directly.
-3. **Platform core (`libcaliper`):** Joins `caliper_host_lib`, `caliper_tensor_bridge`, `caliper_net`, `caliper_scene`, `src/host/live/`, `src/host/embed/`, and the OS renderer backend (`caliper_metal_backend` or `caliper_vulkan_backend`). Only `libcaliper` exposes `include/` (`include/caliper/embed.h`) for Caliper Embed, while `caliper::sdk` exposes only `sdk/include/`. The `caliper_sdk_install` test (`tests/sdk_install_probe/`) verifies that instrument code cannot include `caliper/embed.h`.
+3. **Platform core (`libcaliper`):** Joins `caliper_host_lib`, `caliper_tensor_bridge`, `caliper_net`, `caliper_scene`, `src/host/live/`, `src/host/embed/`, and the OS renderer backend (`caliper_metal_backend` or `caliper_vulkan_backend`). Only `libcaliper` exposes `include/` (`include/caliper/embed.h`) for the Caliper C++ view part, while `caliper::sdk` exposes only `sdk/include/`. The `caliper_sdk_install` test (`tests/sdk_install_probe/`) verifies that instrument code cannot include `caliper/embed.h`.
 4. **Caliper App (`caliper`):** `src/main.cpp` links `libcaliper`, `caliper_sternbild_ui`, UI chrome widgets, and optional builder host libraries (`caliper_builder_session`, `caliper_blueprint_runtime`, `caliper_api_session`, and `caliper_catalog_providers`).
 
 Two repository scripts enforce host hygiene across builds:
@@ -86,12 +86,12 @@ Never edit generated artifacts by hand. Update the canonical source file, run it
 | `src/builder/include/caliper_builder/blueprint/piece.h`, `src/builder/include/caliper_builder/programs/pieces.h`, `src/builder/programs/piece_checks.cpp`, `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` | `python3 scripts/generate_piece_reference.py --write` and `--check` | [Piece Format](../reference/piece-format.md) (`docs/reference/piece-format.md`) |
 | `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt` | Built during `mkdocs build` through `mkdocs-gen-files` (`docs-theme/gen_packages_reference.py` and `scripts/generate_packages_reference.py`) | [Packages and Dependencies](../reference/packages-and-dependencies.md) (generated at build time, not committed) |
 | `web/src/`, `web/wasm/` | `python3 scripts/build_web.py` (`--check`) and `python3 scripts/build_wasm.py` (or `scripts/fetch_wasm.py`) | `python/caliper/_web/` (five committed TypeScript bundles, plus git-ignored `caliper-views-loader.js`, `caliper-views.js`, `caliper-views.wasm`, with `python/caliper/_web/blueprint.html` embedded by CMake) |
-| `tests/fixtures/wire_v3/generate.py` | `python3 tests/fixtures/wire_v3/generate.py` and `--check` | Golden Caliper Wire Protocol frames (`.bin` and `.json`) under `tests/fixtures/wire_v3/` |
+| `tests/fixtures/wire_v3/generate.py` | `python3 tests/fixtures/wire_v3/generate.py` and `--check` | Golden Caliper Protocol frames (`.bin` and `.json`) under `tests/fixtures/wire_v3/` |
 | `registry/versions.toml`, `registry/env.toml`, `registry/names.toml`, `registry/limits.toml`, `registry/codes.toml` | `python3 scripts/registry.py --write` and `--check` (also run as CTest `caliper_registry`) | `src/host/env_gen.h`, `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, `src/host/names_gen.h`, `python/caliper/_names_gen.py`, `web/src/names.gen.ts`, `src/caliper_codes.gen.h`, `python/caliper/_codes_gen.py`, `web/src/codes.gen.ts`, [Naming](../reference/naming.md), [Product Limits](../reference/limits.md), [Refusal Codes](../reference/refusal-codes.md) (`docs/reference/refusal-codes.md`), [Registries](../reference/registries.md), and generated blocks in [Compatibility and Epochs](compatibility-and-epochs.md), [Folders and Environment](../reference/folders-and-environment.md), and [Glossary](../reference/glossary.md) |
 
 Two cross-language subsystems remain manual mirrors and require synchronized edits plus parity tests whenever their contracts change:
 
-- **Caliper Wire Protocol codecs:** C++ (`src/host/net/wire.cpp`, `src/host/net/wire_controls.cpp`, `src/host/net/wire_scene.cpp`, `src/host/net/wire_timelines.cpp`, `src/host/net/wire_programs.cpp`), Python (`python/caliper/_wire.py` and the `_wire_*.py` modules), and TypeScript (`web/src/protocol/`). Regenerate and verify all three codecs against `tests/fixtures/wire_v3/` after any wire change.
+- **Caliper Protocol codecs:** C++ (`src/host/net/wire.cpp`, `src/host/net/wire_controls.cpp`, `src/host/net/wire_scene.cpp`, `src/host/net/wire_timelines.cpp`, `src/host/net/wire_programs.cpp`), Python (`python/caliper/_wire.py` and the `_wire_*.py` modules), and TypeScript (`web/src/protocol/`). Regenerate and verify all three codecs against `tests/fixtures/wire_v3/` after any wire change.
 - **Blueprint preparation, layout, and rendering:** C++ (`src/host/blueprint_runtime/`) and TypeScript (`web/src/blueprint/`). Keep primitive options, layout math, control behavior, and data preparation identical across both implementations and verify with parity suites.
 
 ## Documentation Standard and Pull Request Rule

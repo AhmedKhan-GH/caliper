@@ -1045,7 +1045,7 @@
         "up3": 51,
         "conv_out": 51
       },
-      "format": "Caliper Wire Protocol 3.1 frames",
+      "format": "Caliper Protocol 3.1 frames",
       "protocol_versions": [
         "3.1"
       ],

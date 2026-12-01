@@ -25,14 +25,17 @@ A program has one compute pass with one dispatch. Its declaration holds the WGSL
 | `wgsl` | The WGSL source, at most 64 KiB |
 | `entry` | The compute entry point. It is the one compute entry point when absent, and it is never named `main`. |
 | `inputs` | At most 8 pairs of `var` and `source`, where `source` is a live tensor `live:<name>` |
-| `output` | One output of kind `geometry` or `pixels` |
+| `output` | One output of kind `geometry`, `pixels` or `tensor` |
+| `workgroups` | Dispatch counts `[x, y, z]` for the compute pass |
 | `limits` | `time_ms`, `memory_mb` and `every`, each optional |
 
-An input names a tensor of the script. The name is a parameter name of `model.named_parameters()`, such as `0.weight`. A parameter name with `.grad` added is its gradient, and a module name with `.act` added is the last output of the module. The program declares each input as `var<storage, read>`. A gradient or an output that does not exist yet keeps the program in the state `waiting`.
+An input names a tensor of the script. The name is a parameter name of `model.named_parameters()`, such as `0.weight`. A parameter name with `.grad` added is its gradient, and a module name with `.act` added is the last output of the module. Script tensors published with `caliper._publish` also bind through `live:<name>`. Script-only tensors stay inside the script process and do not appear in `catalog_list` or `catalog_describe` until a `tensor` or `pixels` program publishes `live:program.<id>`. The program declares each input at `@group(0)` in order as `var<storage, read>`, and missing inputs keep the state `waiting`.
 
 A geometry output draws as one entity of a scene panel. It has the keys `panel`, `entity` (`programs/<id>` when absent), `part` (`points` or `lines`), `max_count` (at most 1,000,000), `arrays` and an optional `style` with `colormap`, `vmin` and `vmax`. The program declares each array of `arrays` as `var<storage, read_write>`, and also a counter `count: atomic<u32>`. The runtime sets the counter to zero before each pass, and the first `count` items of each array are valid after it. The array `positions` is necessary, with three floats for each item. The arrays `colors` (one packed RGBA8 value for each item), `values` (one float for each item) and `radii` (points only) are optional.
 
 A pixels output has the keys `width` and `height` (each at most 2048) and `format` (`rgba8unorm`). The program declares `pixels: array<u32>` with one packed RGBA8 value for each pixel in row order. The script publishes the image as the live view `program.<id>`, and an image panel shows it through a source whose catalog id is `live:program.<id>`. Because of this name, a program id has at most 55 characters.
+
+A tensor output has `kind = "tensor"` and `shape` (1 to 4 dimensions). After its input bindings at `@group(0)`, the program declares `out: array<f32>` as `var<storage, read_write>` in row-major order. The script publishes that tensor into the app catalog as `live:program.<id>`. A blueprint `[[source]]` with `catalog = "live:program.<id>"` can keep `history` in `StepHistory` and run `[[source.transform]]` steps (`normalise`, `window`, `slice`). That source then feeds declarative panels or `sources.tensor(slot)` inside `ui.luau` ([Pieces](pieces.md#ui-pieces-and-live-interaction)).
 
 A program can also declare one uniform buffer with the name `caliper`. The runtime fills it before each pass with the step, the count of earlier passes, the sizes of the output, the seconds since the install, and the cadence of the pass.
 
@@ -135,7 +138,7 @@ While views are attached, the passes keep to 2 % of the training time. GPU progr
 
 When the passes come less often than every 0.5 s, for example beside a costly program, the views can get a pass of their own every 0.5 s. They get it only while their own time in a pass is at most 2 % of 0.5 s, which is 10 ms. The cadence does not count such a pass, and the programs keep to N. A script that calls the views by hand without `caliper.step()` keeps its ticks on the clock, at most 60 a second. A script whose checkpoints stop for a second does the same.
 
-Each snapshot of a pass carries the cadence in the SNAPSHOT key `cadence` for a peer that announced `programs`. The keys are `every`, `passes_per_s`, `step_ms`, `pass_ms`, `share`, `budget`, and `limit`. See [Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md). The live catalog of the app gives a live view that the cadence thinned a warning when `limit` is `budget` or `floor`. The tool `catalog_list` shows it in the `warnings` of the entry. For example:
+Each snapshot of a pass carries the cadence in the SNAPSHOT key `cadence` for a peer that announced `programs`. The keys are `every`, `passes_per_s`, `step_ms`, `pass_ms`, `share`, `budget`, and `limit`. See [Caliper Protocol 3.2](../reference/wire-protocol-3-2.md). The live catalog of the app gives a live view that the cadence thinned a warning when `limit` is `budget` or `floor`. The tool `catalog_list` shows it in the `warnings` of the entry. For example:
 
 ```text
 Updates every 19 steps, about 3.4 times a second, because the views and programs that viewers attach keep to 2 % of the training time, and one pass of them costs 8.13 ms against a step of 22.12 ms.

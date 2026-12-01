@@ -37,7 +37,7 @@ entries:
   - RUN-05
 - heading: Local History and Recording
   item: 'Recording and replay: a session recorded to a file and replayed later with no server, sharing
-    its snapshots with Caliper Wire Protocol.'
+    its snapshots with Caliper Protocol.'
   ids:
   - STR-12
   - STR-13

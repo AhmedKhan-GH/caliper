@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=schema.json
 prefix: EMB
-title: Caliper Web and Caliper Embed
+title: Caliper JS and Caliper C++
 order: 8
-summary: "This pillar covers how Caliper reaches a browser or another program: Caliper Web, its views and custom elements, Caliper Embed, and the planned steps to the whole interface in a browser and to other languages."
+summary: "This pillar covers how Caliper reaches a browser or another program: Caliper JS, its views and custom elements, the Caliper C++ view part, and the planned steps to the whole interface in a browser and to other languages."
 features:
   - id: EMB-01
-    title: Caliper Web
+    title: Caliper JS
     status: shipped
     scope: core
-    summary: Caliper Web shows live views from a Caliper stream in a browser, as the viewer page that caliper.serve() serves and as the notebook widget.
+    summary: Caliper JS shows live views from a Caliper stream in a browser, as the viewer page that caliper.serve() serves and as the notebook widget.
     depends_on: [EMB-05, STR-05]
     docs: docs/web/browser-elements.md#viewer-page-and-widgets
     issue: null
@@ -41,10 +41,10 @@ features:
     issue: null
 
   - id: EMB-05
-    title: Caliper Web Elements
+    title: Caliper JS Elements
     status: shipped
     scope: core
-    summary: Caliper Web defines the custom elements caliper-view and caliper-controls, which read a Caliper Wire Protocol stream and share one WebSocket per source.
+    summary: Caliper JS defines the custom elements caliper-view and caliper-controls, which read a Caliper Protocol stream and share one WebSocket per source.
     depends_on: [STR-02]
     docs: docs/web/browser-elements.md
     issue: null
@@ -59,10 +59,10 @@ features:
     issue: null
 
   - id: EMB-07
-    title: Caliper Embed 1.4.0
+    title: Caliper C++ View Part 1.4.0
     status: shipped
     scope: supporting
-    summary: Caliper Embed 1.4.0 is the framework core behind a small C interface, installed as one shared library with headers and a CMake package, with a version call and typed live views.
+    summary: The Caliper C++ view part 1.4.0 is the framework core behind a small C interface, installed as one shared library with headers and a CMake package, with a version call and typed live views.
     depends_on: [COR-01]
     docs: docs/embed/embedding-api.md#versions
     issue: null
@@ -81,7 +81,7 @@ features:
     title: ImPlot3D in the Browser
     status: planned
     scope: peripheral
-    summary: ImPlot3D, which C++ instruments use for 3-D plots, joins Caliper Web to draw its views in a browser.
+    summary: ImPlot3D, which C++ instruments use for 3-D plots, joins Caliper JS to draw its views in a browser.
     depends_on: [EMB-02]
     issue: null
 
@@ -113,7 +113,7 @@ features:
     title: Embedding in Web Pages
     status: planned
     scope: core
-    summary: A small JavaScript interface over the WebAssembly views lets a web product place Caliper views in its own pages, as a native host does through Caliper Embed.
+    summary: A small JavaScript interface over the WebAssembly views lets a web product place Caliper views in its own pages, as a native host does through the Caliper C++ view part.
     depends_on: [EMB-04]
     issue: null
 
@@ -121,7 +121,7 @@ features:
     title: Rust Bindings
     status: planned
     scope: peripheral
-    summary: Rust bindings let a Rust program embed Caliper through the Caliper Embed C interface.
+    summary: Rust bindings let a Rust program embed Caliper through the Caliper C++ view part C interface.
     depends_on: [EMB-07]
     issue: null
 
@@ -129,7 +129,7 @@ features:
     title: Swift Bindings
     status: planned
     scope: peripheral
-    summary: Swift bindings let a Swift program embed Caliper through the Caliper Embed C interface.
+    summary: Swift bindings let a Swift program embed Caliper through the Caliper C++ view part C interface.
     depends_on: [EMB-07]
     issue: null
 
@@ -165,7 +165,7 @@ features:
     title: Clipboard and Multi-Touch in the Browser
     status: planned
     scope: supporting
-    summary: Caliper Web views accept the clipboard and multi-touch gestures in the canvas.
+    summary: Caliper JS views accept the clipboard and multi-touch gestures in the canvas.
     depends_on: [EMB-04]
     issue: null
 
@@ -173,7 +173,7 @@ features:
     title: More Browsers Tested
     status: planned
     scope: supporting
-    summary: Caliper Web views are tested in Safari, in Firefox, and on Windows, beside headless Chromium.
+    summary: Caliper JS views are tested in Safari, in Firefox, and on Windows, beside headless Chromium.
     depends_on: [EMB-04]
     issue: null
 
@@ -181,36 +181,36 @@ features:
     title: Canvas Info Query
     status: idea
     scope: supporting
-    summary: Caliper Embed could answer a query that reports the state of a canvas it hosts.
+    summary: The Caliper C++ view part could answer a query that reports the state of a canvas it hosts.
     depends_on: [EMB-07]
     issue: null
 
   - id: EMB-22
-    title: Frame to Image in Caliper Embed
+    title: Frame to Image in Caliper C++ View Part
     status: planned
     scope: supporting
-    summary: A host program can ask Caliper Embed to render one frame into an image file.
+    summary: A host program can ask the Caliper C++ view part to render one frame into an image file.
     depends_on: [EMB-07]
     issue: null
 
   - id: EMB-23
-    title: HiDPI in Caliper Embed
+    title: HiDPI in Caliper C++ View Part
     status: planned
     scope: supporting
-    summary: Caliper Embed draws at the full resolution of high-density displays.
+    summary: The Caliper C++ view part draws at the full resolution of high-density displays.
     depends_on: [EMB-07]
     issue: null
 
   - id: EMB-24
-    title: Qt Widget for Caliper Embed
+    title: Qt Widget for Caliper C++ View Part
     status: planned
     scope: supporting
-    summary: A Qt widget hosts a Caliper Embed canvas in a Qt program.
+    summary: A Qt widget hosts a Caliper C++ view part canvas in a Qt program.
     depends_on: [EMB-07]
     issue: null
 
   - id: EMB-25
-    title: Tensor Views in Caliper Embed
+    title: Tensor Views in Caliper C++ View Part
     status: shipped
     scope: supporting
     summary: A host program hands the embedded core a CaliperTensor and the core draws it as a texture in a window named after the view, over a device path with no silent fallback.
@@ -219,7 +219,7 @@ features:
     issue: null
 
   - id: EMB-26
-    title: Torch-Free Caliper Embed
+    title: Torch-Free Caliper C++ View Part
     status: shipped
     scope: supporting
     summary: The caliper-embed package builds and runs without libtorch, so that a host program that embeds it links no torch.

@@ -12,7 +12,7 @@ Caliper App stores all files that it writes under one folder.
 | Windows | `%APPDATA%\Caliper\` (the Roaming AppData known folder). If Windows cannot resolve it, `caliper-data/` under the current directory. |
 | Linux | `$XDG_DATA_HOME/caliper/` when `XDG_DATA_HOME` is set and not empty, otherwise `~/.local/share/caliper/`. The folder name is lowercase. |
 
-`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper Embed, Caliper Viewer, and Caliper Python all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper Embed Reference](../embed/embedding-api.md#per-core-settings-and-limits).
+`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper C++, Caliper Viewer, and Caliper Python all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper C++ View Part Reference](../embed/embedding-api.md#per-core-settings-and-limits).
 
 A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. Caliper Python raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
 
@@ -51,7 +51,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_HOME_AFTER` | `float` | Unset | Returns to the landing screen once for each page kind after the given number of seconds. |
 | `CALIPER_WINDOW_SIZE` | `string` | Unset | Sets window size in screen coordinates such as `1440x900` instead of 95 percent of the work area. |
 | `CALIPER_VIEWS_DEBUG` | `bool` | `0` | Set to `1` to show size, data type, device path, latency, and drop data under each view header. |
-| `CALIPER_DATA_DIR` | `path` | Unset | Moves the entire [App-Data Folder](#app-data-folder) for Caliper App, Caliper CLI, Caliper Embed, Caliper Viewer, and Caliper Python. Settings file: `widget-agent.json, hub.json, api.json`. |
+| `CALIPER_DATA_DIR` | `path` | Unset | Moves the entire [App-Data Folder](#app-data-folder) for Caliper App, Caliper CLI, Caliper C++, Caliper Viewer, and Caliper Python. Settings file: `widget-agent.json, hub.json, api.json`. |
 | `CALIPER_WORKSPACE` | `path` | Unset | Sets the [Workspace](cli.md#workspace) folder in place of `workspace/` when `--workspace` is absent. |
 | `CALIPER_USER_INSTRUMENTS_DIR` | `path` | Unset | Sets the user instruments folder in place of `instruments/` under the app-data folder. |
 | `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
@@ -190,7 +190,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_TEST_THREADS` | `int` | `6` | Sets the CPU thread count for `caliper_colormap_exhaustive` and `caliper_colormap_gpu_exhaustive`, from 1 to 6. |
 | `CALIPER_EXHAUSTIVE_RANGES` | `int` | Unset | Limits `caliper_colormap_exhaustive` to its first N ranges for quick memory checks. A partial run always fails. |
 | `CALIPER_GPU_EXHAUSTIVE_CHUNKS` | `int` | `256` | Limits `caliper_colormap_gpu_exhaustive` to its first N of 256 chunks for quick memory checks. A partial run always fails. |
-| `CALIPER_VIEWS_REFERENCE` | `path` | Unset | Names a folder of reference PNG images that `web/test/wasm.spec.ts` in Caliper Web compares byte-for-byte against fixed views. |
+| `CALIPER_VIEWS_REFERENCE` | `path` | Unset | Names a folder of reference PNG images that `web/test/wasm.spec.ts` in Caliper JS compares byte-for-byte against fixed views. |
 | `CALIPER_VIEWS_COMPAT` | `bool` | Unset | Requests a compatibility-mode WebGPU device on every WebAssembly view mount in `web/test/wasm.spec.ts` when equal to `1`. |
 | `CALIPER_COLORMAP_CASES` | `path` | Unset | Names the case file from `caliper_colormap_cases` for `web/test/colormap.spec.ts`, `web/test/shaders.spec.ts`, and `web/test/wasm.spec.ts`. When unset, colormap cases skip. |
 <!-- END generated env test -->
@@ -207,11 +207,11 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 |---|---|---|---|
 | `CALIPER_SESSION` | `bool` | `1` | Set to `0` to prevent the first view call from automatic live-session creation. |
 | `CALIPER_VIEWER` | `path` | Unset | Sets the `caliper-viewer` executable path in place of the binary inside Caliper Python. |
-| `CALIPER_PY_LOG` | `bool` | `0` | Set to any non-zero value to echo diagnostic lines from the in-process core of Caliper Embed to stderr. |
-| `CALIPER_PY_LIVE_APPLY` | `bool` | `1` | Set to `0` to route heatmap and image snapshots through the direct tensor path of Caliper Embed instead of `live_apply`. |
-| `CALIPER_WEB_DIR` | `path` | Unset | Sets the asset folder of Caliper Web in place of `caliper/_web/` for `serve()`, widgets, and Caliper App. |
+| `CALIPER_PY_LOG` | `bool` | `0` | Set to any non-zero value to echo diagnostic lines from the in-process core of the Caliper C++ view part to stderr. |
+| `CALIPER_PY_LIVE_APPLY` | `bool` | `1` | Set to `0` to route heatmap and image snapshots through the direct tensor path of the Caliper C++ view part instead of `live_apply`. |
+| `CALIPER_WEB_DIR` | `path` | Unset | Sets the asset folder of Caliper JS in place of `caliper/_web/` for `serve()`, widgets, and Caliper App. |
 | `CALIPER_HUB_URL` | `string` | Unset | Sets the local `ws://` stream URL or `http://` viewer link for `caliper.connect()` instead of `hub.json`. Settings file: `hub.json: stream_url, url`. |
-| `CALIPER_NETIO` | `bool` | `1` | Set to `0` to force the pure-Python sender for Caliper Wire Protocol instead of native `caliper._netio`. |
+| `CALIPER_NETIO` | `bool` | `1` | Set to `0` to force the pure-Python sender for Caliper Protocol instead of native `caliper._netio`. |
 | `CALIPER_FEATURE_INDEX` | `path` | Unset | Sets the path of the feature index for hosted interpretability runs in place of dictionary auto-resolution. |
 | `CALIPER_PRESET_MANIFEST` | `path` | Unset | Sets the path of the JSON intervention manifest that registers preset actions in hosted inference. |
 | `CALIPER_FIXTURE_DISPLAY_MPS` | `bool` | `0` | Set to `1` to copy `tiny-lm` CPU tensors onto MPS for display in hosted inference. |
@@ -244,7 +244,7 @@ These expert variables override the default memory budgets and pressure level ac
 
 ## Progress Watchdog Variables
 
-Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, and Caliper Agent default to 30 seconds (three 10-second heartbeat intervals of Caliper Wire Protocol). Each watchdog resets when output, tokens, or protocol events arrive. See `CALIPER_WATCHDOG_SILENCE_MS`, `CALIPER_ACP_SILENCE_MS`, `CALIPER_MCP_SILENCE_MS`, `CALIPER_QUERY_SILENCE_MS`, and `CALIPER_PROBE_SILENCE_MS` under [Host Variables](#host-variables), and `CALIPER_PROBE_SILENCE_S` under [Python Variables](#python-variables).
+Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, and Caliper Agent default to 30 seconds (three 10-second heartbeat intervals of Caliper Protocol). Each watchdog resets when output, tokens, or protocol events arrive. See `CALIPER_WATCHDOG_SILENCE_MS`, `CALIPER_ACP_SILENCE_MS`, `CALIPER_MCP_SILENCE_MS`, `CALIPER_QUERY_SILENCE_MS`, and `CALIPER_PROBE_SILENCE_MS` under [Host Variables](#host-variables), and `CALIPER_PROBE_SILENCE_S` under [Python Variables](#python-variables).
 
 ## Startup Log Lines
 
@@ -265,6 +265,6 @@ On Windows the Vulkan renderer reports how each tensor update traveled. Each dis
 | `tensor not CUDA-resident`, `external-memory interop unavailable`, `dtype not f32/u8`, `CUDA context init failed` and similar | The update took the CPU-staged or buffer path, and the message gives the reason. The fallback is not an error. See [Design Decisions](../introduction/architecture.md#design-decisions). |
 | `direct image: exportable image failed, using the buffer path` | The direct path could not be set up, and updates use the buffer path. |
 
-Other host lines carry a tag: `[jobs]`, `[ui]`, `[metrics]`, `[artifacts]`, `[data]`, `[duckdb]`, `[live]` and `[session]`. A program that embeds the core through Caliper Embed receives its own `renderer: <name>` line through `log_fn`, and instrument log lines tagged `[instrument] `.
+Other host lines carry a tag: `[jobs]`, `[ui]`, `[metrics]`, `[artifacts]`, `[data]`, `[duckdb]`, `[live]` and `[session]`. A program that embeds the core through the Caliper C++ view part receives its own `renderer: <name>` line through `log_fn`, and instrument log lines tagged `[instrument] `.
 
 Caliper App finds the device that `caliper.device.v1` reports at startup: Metal on Apple, and the CUDA driver interface elsewhere. See [`caliper.device.v1`](../instruments/services/caliper-device-v1.md).

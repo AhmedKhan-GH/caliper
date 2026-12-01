@@ -6,7 +6,7 @@ Reference holds the technical facts that every area of Caliper shares. Use these
 flowchart TB
     cli["Caliper CLI"] -->|starts| hub["Hub"]
     cli -->|reads| env["Folders and Environment"]
-    hub -->|speaks| wire["Caliper Wire Protocol"]
+    hub -->|speaks| wire["Caliper Protocol"]
     wire -->|carries| msgs["Message Pages"]
     cli -->|reports| refusal["Refusal Messages"]
 ```
@@ -29,15 +29,15 @@ Scripts import Caliper Python to publish live tensors, scenes, and run controls.
 
 ## Packages and Dependencies
 
-Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper Embed, and Caliper SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
+Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper C++, and Caliper SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
 
 ## Registries
 
 Caliper records shared versions, epochs, command tables, piece limits, and dependency pins in canonical registry files. [Registries](registries.md) lists each source file, its generated code or documentation targets, and the command that updates them.
 
-## Caliper Wire Protocol
+## Caliper Protocol
 
-Caliper Wire Protocol carries live data from a script to viewers over one WebSocket. [Caliper Wire Protocol](wire-protocol.md) defines the producer, viewer, and hub roles, message types, and versioning. [Wire Frames](wire-frames.md) defines the binary frame layout. Separate pages specify [Session Messages](session-messages.md), [Data Messages](data-messages.md), [Data View Messages](data-view-messages.md), [Run Control Messages](run-control-messages.md), and [Linked Selection Messages](linked-selection-messages.md). [Caliper Wire Protocol 3.2](wire-protocol-3-2.md) specifies scenes, GPU programs, piece resources, and the draft 3.2 extensions.
+Caliper Protocol carries live data from a script to viewers over one WebSocket. [Caliper Protocol](wire-protocol.md) defines the producer, viewer, and hub roles, message types, and versioning. [Wire Frames](wire-frames.md) defines the binary frame layout. Separate pages specify [Session Messages](session-messages.md), [Data Messages](data-messages.md), [Data View Messages](data-view-messages.md), [Run Control Messages](run-control-messages.md), and [Linked Selection Messages](linked-selection-messages.md). [Caliper Protocol 3.2](wire-protocol-3-2.md) specifies scenes, GPU programs, piece resources, and the draft 3.2 extensions.
 
 ## Files and Settings
 
@@ -45,4 +45,4 @@ Caliper stores its files in one app-data folder, and `CALIPER_DATA_DIR` moves th
 
 ## Glossary
 
-The documentation uses each technical term with one meaning across all sections. [Naming](naming.md) lists canonical product names, identifier separator rules, shared constants, and retired terms. [Glossary](glossary.md) defines terms such as Instrument ABI, Caliper App, Instrument, Caliper Embed, and Caliper Python.
+The documentation uses each technical term with one meaning across all sections. [Naming](naming.md) lists canonical product names, identifier separator rules, shared constants, and retired terms. [Glossary](glossary.md) defines terms such as Instrument ABI, Caliper App, Instrument, Caliper C++, and Caliper Python.

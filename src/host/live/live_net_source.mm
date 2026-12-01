@@ -623,7 +623,7 @@ private:
     ControlAccess access_locked() const {
         if (failed_ || !connected_ || !attached_) return {false, "not attached to a session"};
         if (ended_) return {false, "the session has ended"};
-        if (!server_controls_) return {false, "the server takes no controls (Caliper Wire Protocol 3.0)"};
+        if (!server_controls_) return {false, "the server takes no controls (Caliper Protocol 3.0)"};
         if (!welcome_control_)
             return {false, "the server does not let this viewer control (a hub needs --allow-control)"};
         if (!has_cap(session_caps_, CALIPER_NET_CAP_CONTROLS)) return {false, "the script takes no controls"};

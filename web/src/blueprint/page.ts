@@ -188,14 +188,18 @@ export class BlueprintPage {
     parts.lock?.addEventListener('click', () => this.setLayoutLocked(!this.layoutLocked));
   }
 
-  /** Re-pushes localState-bound params to all mounted scene ProgramViews instances. */
+  /** Re-pushes localState-bound params to all mounted scene and UI-embedded program instances. */
   private syncProgramParams(): void {
     const blueprint = this.blueprint;
     if (!blueprint) return;
     for (const panel of blueprint.panel ?? []) {
-      if (panel.primitive !== 'scene') continue;
-      const programs = this.panels.get(panel.id)?.prepared?.programs;
-      if (programs?.length) this.programs.update(panel, programs);
+      if (panel.primitive === 'scene') {
+        const programs = this.panels.get(panel.id)?.prepared?.programs;
+        if (programs?.length) this.programs.update(panel, programs);
+      } else if (panel.primitive === 'ui') {
+        const uiPayload = this.panels.get(panel.id)?.prepared?.uiPiece;
+        if (uiPayload?.programs?.length) this.uiPieces.update(panel, uiPayload);
+      }
     }
   }
 
@@ -401,6 +405,7 @@ export class BlueprintPage {
       this.localCursor = null;
       this.lastSeenLatest = null;
       this.uiPieces.clearCursor();
+      this.uiPieces.clearResources();
       this.programs.clearCursor();
       this.programs.clearResources();
     }
@@ -410,10 +415,12 @@ export class BlueprintPage {
     const liveStep = hasHistory && latest !== null ? latest : incoming.step;
     if (!this.localCursor) {
       this.programs.setCursor(incoming.live ? liveStep : incoming.step, incoming.live);
+      this.uiPieces.setCursor(incoming.live ? liveStep : incoming.step, incoming.live);
       return;
     }
     if (this.localCursor.live && !this.localCursor.playing) {
       this.programs.setCursor(liveStep, true);
+      this.uiPieces.setCursor(liveStep, true);
       this.localCursor = {
         ...incoming,
         step: liveStep,
@@ -485,6 +492,7 @@ export class BlueprintPage {
               tensors: rawUi?.tensors && typeof rawUi.tensors === 'object' ? rawUi.tensors : {},
               tables: rawUi?.tables && typeof rawUi.tables === 'object' ? rawUi.tables : {},
               ...(rawUi?.cursor_info ? { cursor_info: rawUi.cursor_info } : {}),
+              ...(Array.isArray(rawUi?.programs) ? { programs: rawUi.programs } : {}),
             };
             e.prepared.uiPiece = uiPayload;
             this.uiPieces.update(panel!, uiPayload);

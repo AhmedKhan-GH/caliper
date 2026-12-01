@@ -8,11 +8,11 @@ Live instrumentation starts in the user's Python script when it calls `caliper.s
 
 When a viewer installs a GPU program or piece derive half, `python/caliper/_programs.py` loads `caliper._producer` (`python/src/_producer.mm` over `src/host/producer/`) on demand. At each due step under the adaptive cadence, the producer runtime waits on the step mark and runs WGSL passes on its own queue. It then waits for completion and hands output resources to the publish path.
 
-Snapshots, series chunks, scene updates, and piece resources leave Python over one of two transports. On the local shared-memory route, `python/caliper/_ring.py` (`SnapshotRing`) writes tensor data into shared-memory slots mapped by `caliper._live`. On the network route, `python/caliper/_net_ring.py` (`NetRing`) stages asynchronous copies into pinned host memory. The `caliper.net` pump thread polls GPU completion events and hands finished payloads to `python/src/_netio.cpp`. That native sender encodes and transmits Caliper Wire Protocol (version 3.2) frames over loopback WebSockets on a C++ thread that never acquires the Python GIL.
+Snapshots, series chunks, scene updates, and piece resources leave Python over one of two transports. On the local shared-memory route, `python/caliper/_ring.py` (`SnapshotRing`) writes tensor data into shared-memory slots mapped by `caliper._live`. On the network route, `python/caliper/_net_ring.py` (`NetRing`) stages asynchronous copies into pinned host memory. The `caliper.net` pump thread polls GPU completion events and hands finished payloads to `python/src/_netio.cpp`. That native sender encodes and transmits Caliper Protocol (version 3.2) frames over loopback WebSockets on a C++ thread that never acquires the Python GIL.
 
 On the viewer side, frames travel either directly from the producer or through `Hub` in `src/host/net/` (`hub.cpp`, `hub_flow.cpp`, `hub_scene.cpp`). The hub shares snapshot payloads across viewers without per-viewer copies and enforces latest-wins flow control per subscription. It keeps scene resource bundles intact before it drains other frames. Inside the app, `NetSource` (`src/host/live/live_net_source.h`) copies wire payloads into a four-slot ring of shared-storage Metal buffers, while `ShmSource` (`src/host/live/live_session.mm`) reads shared-memory slots directly.
 
-On the frame thread, `SceneView` (`src/host/live/live_scene.h`) updates `SceneTree`, and `ScenePieces` (`src/host/draw/scene_pieces.h`) maps scene batches and overrides to library pieces. `DrawRuntime` (`src/host/draw/draw_runtime.h`) then composes and submits WGSL passes, and `caliper_gfx::Backend` (`src/host/gfx/gfx.h`) renders Metal pixels. Caliper Web decodes the same wire protocol (version 3.2) stream in `web/wasm/` (`caliper_wire`, `caliper_view_layer`) for WebGPU or in `web/src/protocol/` for Canvas 2D views.
+On the frame thread, `SceneView` (`src/host/live/live_scene.h`) updates `SceneTree`, and `ScenePieces` (`src/host/draw/scene_pieces.h`) maps scene batches and overrides to library pieces. `DrawRuntime` (`src/host/draw/draw_runtime.h`) then composes and submits WGSL passes, and `caliper_gfx::Backend` (`src/host/gfx/gfx.h`) renders Metal pixels. Caliper JS decodes the same wire protocol (version 3.2) stream in `web/wasm/` (`caliper_wire`, `caliper_view_layer`) for WebGPU or in `web/src/protocol/` for Canvas 2D views.
 
 ## Command and Blueprint Pipeline
 
@@ -33,11 +33,11 @@ sequenceDiagram
     participant Link as "RunConnection and Hub"
     participant Controls as "Python Controls"
     participant Service as "InterpretationService"
-    participant Pub as "Publish and Caliper Wire Protocol"
+    participant Pub as "Publish and Caliper Protocol"
 
     Client->>Session: "trace.run or feature.examples"
     Session->>Link: "CONTROL op interpret (<= 256 KiB)"
-    Link->>Controls: "Caliper Wire Protocol CONTROL frame"
+    Link->>Controls: "Caliper Protocol CONTROL frame"
     Controls->>Service: "submit() into 32-slot queue"
     Service-->>Controls: "Immediate status queued"
     Controls-->>Link: "CONTROL_REPLY queued (request_id)"

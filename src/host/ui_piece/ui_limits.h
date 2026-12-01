@@ -27,6 +27,8 @@ inline constexpr std::size_t kResourceElementsMax = 4096;
 inline constexpr std::size_t kHeatmapCellsMax = 65536;
 inline constexpr std::size_t kImagePixelsMax = 16384;
 inline constexpr std::size_t kCmdArrayValuesMax = 16384;
+inline constexpr std::size_t kSceneViewsMax = 8;
+inline constexpr std::size_t kScenePointsMax = 65536;
 
 }  // namespace limits
 }  // namespace caliper_ui

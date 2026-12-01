@@ -27,7 +27,7 @@ flowchart TB
     instruments -->|ImGui calls| ui["UI Stack"]
     sdk -->|implemented by| host["Caliper App Host"]
     ui -->|contexts owned by| host
-    host -->|libcaliper| embed["Caliper Embed"]
+    host -->|libcaliper| embed["Caliper C++ View Part"]
 ```
 
 Four rules hold across every layer. An instrument written in C++ runs inside the Caliper App process through Instrument ABI. The app links no ML framework. Data flows one way, from tensors to pixels. When an internal transfer path is absent, the app falls back to a slower path and reports that path.

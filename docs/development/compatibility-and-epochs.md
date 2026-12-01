@@ -84,7 +84,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 |---|---|---|---|
 | Instrument ABI Epoch | `4` | Active | Integer epoch that versions the Instrument ABI between Caliper App and library instruments. |
 | Caliper SDK | `0.3.0` | Active | Semantic version that tracks the caliper-sdk CMake package. |
-| Caliper Embed API | `2` | Active | Major ABI version that governs the caliper-embed C library. |
+| Caliper C++ View Part API | `2` | Active | Major ABI version that governs the caliper-embed C library. |
 | Wire Protocol | `3.2` | Active | Latest version of the WebSocket protocol that carries live views, scenes, and programs. |
 | Wire Protocol (3.1 Baseline) | `3.1` | Active | Baseline version of the wire protocol that senders announce for controls and selection. |
 | Blueprint Format | `4` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
@@ -143,7 +143,7 @@ The `[instrument].version` of an instrument is strict semver, chosen by its auth
 | Optional services | `[services].optional` | Always. The instrument probes these services at run time and falls back when one is missing. |
 | libtorch | `[compat].torch` | The value equals the LibTorch version that the app provides. Instruments that do not link LibTorch leave the key out. |
 
-A process loads one LibTorch, which Caliper App provides for every instrument in it (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). The LibTorch C++ binary interface differs between versions, thus an instrument that links LibTorch runs only beside the exact version from build time. A host that provides no LibTorch, such as one built with `CALIPER_WITH_TORCH=OFF`, refuses every instrument that sets `[compat].torch`. The call `caliper_add_instrument(... TORCH)` writes the key into the built manifest with the LibTorch version that Caliper SDK names.
+A process loads one LibTorch, which Caliper App provides for every instrument in it (see [Caliper C++ View Part](../introduction/architecture.md#caliper-c-view-part)). The LibTorch C++ binary interface differs between versions, thus an instrument that links LibTorch runs only beside the exact version from build time. A host that provides no LibTorch, such as one built with `CALIPER_WITH_TORCH=OFF`, refuses every instrument that sets `[compat].torch`. The call `caliper_add_instrument(... TORCH)` writes the key into the built manifest with the LibTorch version that Caliper SDK names.
 
 #### Several Copies of One Instrument
 

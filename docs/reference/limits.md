@@ -12,7 +12,7 @@ Memory budgets derive their byte targets from physical RAM, GPU memory, or OS me
 | `history_budget` | ram_share (share=0.02), floor 768 MiB | `CALIPER_HISTORY_BUDGET` | Total memory that step history keeps across live sources and published resources. | 2 percent of physical RAM. The floor is the previous 768 MiB fixed limit. |
 | `history_source_budget` | derived_budget (basis=history_budget), floor 128 MiB | None | Memory share that one blueprint source keeps inside step history. | Derived from the 768 MiB history floor so one 8 MiB activation keeps 16 steps and leaves room for other sources. |
 | `history_resource_budget` | derived_budget (basis=history_budget), floor 512 MiB | None | Memory share that published piece resources hold together inside step history. | Matches the 512 MiB published resource cap in piece_limits and leaves 256 MiB for step sources at the floor. |
-| `ws_send_queue_budget` | ram_share (share=0.01), floor 512 MiB | `CALIPER_WS_QUEUE_BYTES` | Outbound byte budget for one WebSocket connection send queue. | 1 percent of physical RAM. The 512 MiB floor holds eight maximum 64 MiB frames of Caliper Wire Protocol. |
+| `ws_send_queue_budget` | ram_share (share=0.01), floor 512 MiB | `CALIPER_WS_QUEUE_BYTES` | Outbound byte budget for one WebSocket connection send queue. | 1 percent of physical RAM. The 512 MiB floor holds eight maximum 64 MiB frames of Caliper Protocol. |
 | `hub_retained_budget` | ram_share (share=0.02), floor 1 GiB | `CALIPER_HUB_RETAINED_BYTES` | Memory budget for retained snapshots, series, scenes, and resources in the hub. | 2 percent of physical RAM. The floor is the previous 1 GiB hub retention limit. |
 | `hub_client_queue_budget` | ram_share (share=0.005), floor 160 MiB | `CALIPER_HUB_QUEUE_BYTES` | Outbound send queue byte budget for one peer connection on the hub. | 0.5 percent of physical RAM. The floor is the previous 160 MiB per-connection hub limit. |
 | `acp_queue_budget` | ram_share (share=0.002), floor 64 MiB | `CALIPER_ACP_QUEUE_BYTES` | Outbound JSON-RPC queue byte budget for an ACP agent connection. | 0.2 percent of physical RAM. The 64 MiB floor holds eight maximum 8 MiB ACP messages. |
@@ -49,20 +49,20 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 
 | Limit | Rule or Value | Override | Summary | Source |
 |---|---|---|---|---|
-| `progress_watchdog_default` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window shared by progress watchdogs across C++ and Caliper Python. | Three missed 10 s heartbeats of Caliper Wire Protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS. |
-| `acp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_ACP_SILENCE_MS` | Silence watchdog for ACP initialization, session setup, and active agent turns. | Three missed 10 s heartbeats of Caliper Wire Protocol. Progress frames and stderr reset the timer. |
-| `mcp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_MCP_SILENCE_MS` | Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow. | Three missed 10 s heartbeats of Caliper Wire Protocol. Socket reads and writes reset the timer. |
-| `query_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_QUERY_SILENCE_MS` | Silence watchdog for workspace DuckDB queries while progress or chunks advance. | Three missed 10 s heartbeats of Caliper Wire Protocol. DuckDB progress and fetched rows reset the timer. |
-| `probe_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_PROBE_SILENCE_MS` | Silence watchdog for model capability probe subprocesses launched by Caliper App. | Three missed 10 s heartbeats of Caliper Wire Protocol. Child stdout and stderr heartbeats reset the timer. |
-| `wire_handshake_timeout_ms` | `10000` | None | Maximum wait in milliseconds for a Caliper Wire Protocol handshake to finish. | Caliper Wire Protocol v3 specification in docs/reference/wire-protocol.md. |
-| `wire_ping_interval_ms` | `10000` | None | Silence interval in milliseconds before a peer sends a Caliper Wire Protocol PING. | Caliper Wire Protocol v3 specification in docs/reference/wire-protocol.md. |
-| `wire_idle_timeout_ms` | `30000` | None | Silence interval in milliseconds before a Caliper Wire Protocol connection closes with code 4004. | Caliper Wire Protocol v3 specification in docs/reference/wire-protocol.md. |
-| `wire_action_wait_ms` | `600000` | None | Maximum wait in milliseconds for a queued run control action to start. | Caliper Wire Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_details_timeout_ms` | `2000` | None | Maximum wait in milliseconds for a script selection-details callback. | Caliper Wire Protocol 3.1 selection specification in docs/reference/wire-protocol.md. |
-| `wire_reply_wait_ms` | `60000` | None | Maximum wait in milliseconds before a hub answers an unanswered CONTROL request with timeout. | Caliper Wire Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_release_grace_ms` | `10000` | None | Grace period in milliseconds before a paused run with no controller resumes automatically. | Caliper Wire Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_order_wait_ms` | `2000` | None | Maximum wait in milliseconds that a run state message holds for earlier data frames. | Caliper Wire Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_recording_linger_ms` | `600000` | None | Duration in milliseconds that an opened recording remains listed after its last viewer leaves. | Caliper Wire Protocol 3.2 recordings specification in docs/reference/wire-protocol-3-2.md. |
+| `progress_watchdog_default` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window shared by progress watchdogs across C++ and Caliper Python. | Three missed 10 s heartbeats of Caliper Protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS. |
+| `acp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_ACP_SILENCE_MS` | Silence watchdog for ACP initialization, session setup, and active agent turns. | Three missed 10 s heartbeats of Caliper Protocol. Progress frames and stderr reset the timer. |
+| `mcp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_MCP_SILENCE_MS` | Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow. | Three missed 10 s heartbeats of Caliper Protocol. Socket reads and writes reset the timer. |
+| `query_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_QUERY_SILENCE_MS` | Silence watchdog for workspace DuckDB queries while progress or chunks advance. | Three missed 10 s heartbeats of Caliper Protocol. DuckDB progress and fetched rows reset the timer. |
+| `probe_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_PROBE_SILENCE_MS` | Silence watchdog for model capability probe subprocesses launched by Caliper App. | Three missed 10 s heartbeats of Caliper Protocol. Child stdout and stderr heartbeats reset the timer. |
+| `wire_handshake_timeout_ms` | `10000` | None | Maximum wait in milliseconds for a Caliper Protocol handshake to finish. | Caliper Protocol v3 specification in docs/reference/wire-protocol.md. |
+| `wire_ping_interval_ms` | `10000` | None | Silence interval in milliseconds before a peer sends a Caliper Protocol PING. | Caliper Protocol v3 specification in docs/reference/wire-protocol.md. |
+| `wire_idle_timeout_ms` | `30000` | None | Silence interval in milliseconds before a Caliper Protocol connection closes with code 4004. | Caliper Protocol v3 specification in docs/reference/wire-protocol.md. |
+| `wire_action_wait_ms` | `600000` | None | Maximum wait in milliseconds for a queued run control action to start. | Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
+| `wire_details_timeout_ms` | `2000` | None | Maximum wait in milliseconds for a script selection-details callback. | Caliper Protocol 3.1 selection specification in docs/reference/wire-protocol.md. |
+| `wire_reply_wait_ms` | `60000` | None | Maximum wait in milliseconds before a hub answers an unanswered CONTROL request with timeout. | Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
+| `wire_release_grace_ms` | `10000` | None | Grace period in milliseconds before a paused run with no controller resumes automatically. | Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
+| `wire_order_wait_ms` | `2000` | None | Maximum wait in milliseconds that a run state message holds for earlier data frames. | Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
+| `wire_recording_linger_ms` | `600000` | None | Duration in milliseconds that an opened recording remains listed after its last viewer leaves. | Caliper Protocol 3.2 recordings specification in docs/reference/wire-protocol-3-2.md. |
 | `live_attach_window_ns` | `1000000000` | None | Heartbeat age threshold in nanoseconds for shared-memory live viewer attachment. | Shared-memory live protocol v2 definition in include/caliper/live.h. |
 | `acp_cancel_timeout_ms` | `10000` | None | Wait in milliseconds after session/cancel before AcpClient synthesizes turn end. | Bounded cancellation teardown wait documented in design/widget-agent.md. |
 | `acp_kill_grace_ms` | `3000` | None | Grace wait in milliseconds between SIGTERM and SIGKILL when Caliper App stops an ACP agent process. | Bounded process shutdown wait in AcpClientOptions. |
@@ -114,7 +114,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `live_net_backoff_max_ms` | `2000` | None | Maximum reconnect delay in milliseconds for the native network viewer source. | Exponential reconnect cap for loopback viewer links in src/host/live/live_net_source.mm. |
 | `agent_probe_cache_ttl_s` | `2592000` | None | Cache lifetime in seconds for cached model capability probe results in Caliper App. | 30-day probe cache TTL that matches the Caliper Agent sidecar cache. |
 | `undo_merge_window_ms` | `1000` | None | Time window in milliseconds within which adjacent same-key edits merge into one undo step. | One-second edit merge window in HistoryLimits. |
-| `py_watchdog_default_silence` | silence_watchdog (default=30 s, heartbeat=10 s, missed_heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window for shared progress watchdogs in Caliper Python. | Equals three 10 s heartbeats of Caliper Wire Protocol (`30 s`) and resets whenever work advances. |
+| `py_watchdog_default_silence` | silence_watchdog (default=30 s, heartbeat=10 s, missed_heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window for shared progress watchdogs in Caliper Python. | Equals three 10 s heartbeats of Caliper Protocol (`30 s`) and resets whenever work advances. |
 | `py_net_reconnect_backoff` | exponential_backoff (base=500 ms, cap=30 s) | None | Exponential reconnect backoff for the native producer hub link in Caliper Python. | Starts at 500 ms and doubles up to 30 s to match `docs/python/stream-links.md`. |
 | `py_flush_timeout_s` | `5.0` | None | Default maximum wait in seconds for `caliper.flush()` to deliver pending snapshots. | Public docstring default in `python/caliper/__init__.py` and `python/caliper/_ring.py` for synchronous flush calls. |
 | `py_close_flush_timeout_s` | `1.0` | None | Maximum flush wait in seconds during route shutdown in Caliper Python. | Bounds pending snapshot drain on close across live, window, and network routes. |
@@ -137,10 +137,10 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `agent_provider_http_timeout_s` | `600.0` | None | HTTP stream timeout in seconds for Claude and OpenAI-compatible provider clients. | Transport timeout in `python/caliper/agent/claude.py` and `python/caliper/agent/openai_compat.py` with 10 s connect timeout. |
 | `agent_capability_cache_ttl_s` | `30 days` | None | Expiry age for cached model capability probe results in Caliper Agent. | Matches the 30-day probe expiry documented in `design/widget-agent.md`. |
 | `agent_ollama_keep_alive` | `60s` | None | Default Ollama model keep-alive duration sent by Caliper Agent. | Default unload delay in `python/caliper/agent/ollama_native.py`. |
-| `web_viewer_reconnect_backoff` | exponential_backoff (base=500 ms, cap=30 s) | None | Exponential reconnect backoff for disconnected browser streams in Caliper Web. | Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()` and Caliper Wire Protocol idle timeout. |
+| `web_viewer_reconnect_backoff` | exponential_backoff (base=500 ms, cap=30 s) | None | Exponential reconnect backoff for disconnected browser streams in Caliper JS. | Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()` and Caliper Protocol idle timeout. |
 | `web_shared_socket_release_ms` | `2000` | None | Grace period in milliseconds before a shared browser socket closes after the last element detaches. | Reuses the stream socket across rapid page remounts in `web/src/client/socket.ts`. |
 | `web_docs_embed_ready_deadline_ms` | `30 s` | None | Visible deadline in milliseconds before `caliper-replay` falls back to a static screenshot. | Hang guard in `web/src/docs-embed.ts` set to 75 times the measured 0.4 s SwiftShader mount time. |
-| `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper Web. | Overlay clear timer in `web/src/element.ts`. |
+| `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper JS. | Overlay clear timer in `web/src/element.ts`. |
 
 ## Input Safety Limits
 
@@ -148,104 +148,104 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 
 | Limit | Rule or Value | Override | Summary | Source |
 |---|---|---|---|---|
-| `wire_max_frame_bytes` | `67108864` | None | Maximum byte size of any single Caliper Wire Protocol frame. | Caliper Wire Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md. |
-| `wire_max_meta_bytes` | `1048576` | None | Maximum byte size of JSON metadata in a Caliper Wire Protocol frame. | Caliper Wire Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md. |
-| `wire_max_sections` | `8` | None | Maximum binary payload sections carried in one Caliper Wire Protocol frame. | Caliper Wire Protocol v3 framing cap in include/caliper/live_net.h. |
-| `wire_max_json_depth` | `16` | None | Maximum JSON object and array nesting depth in Caliper Wire Protocol metadata. | Caliper Wire Protocol v3 parser guard in include/caliper/live_net.h and src/host/net/json.h. |
+| `wire_max_frame_bytes` | `67108864` | None | Maximum byte size of any single Caliper Protocol frame. | Caliper Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md. |
+| `wire_max_meta_bytes` | `1048576` | None | Maximum byte size of JSON metadata in a Caliper Protocol frame. | Caliper Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md. |
+| `wire_max_sections` | `8` | None | Maximum binary payload sections carried in one Caliper Protocol frame. | Caliper Protocol v3 framing cap in include/caliper/live_net.h. |
+| `wire_max_json_depth` | `16` | None | Maximum JSON object and array nesting depth in Caliper Protocol metadata. | Caliper Protocol v3 parser guard in include/caliper/live_net.h and src/host/net/json.h. |
 | `wire_name_max` | `63` | None | Maximum byte length of view, source, dimension, parameter, and action names. | Matches the 63-byte name rule in include/caliper/live_net.h and blueprint/control.h. |
-| `wire_session_id_max` | `63` | None | Maximum byte length of a Caliper Wire Protocol session identifier. | Caliper Wire Protocol v3 identifier limit in include/caliper/live_net.h. |
-| `wire_token_min` | `22` | None | Minimum character length of a Caliper Wire Protocol authentication token. | Base64url encoding of 128 random bits requires at least 22 characters. |
-| `wire_token_max` | `128` | None | Maximum character length of a Caliper Wire Protocol authentication token. | Caliper Wire Protocol v3 token cap in include/caliper/live_net.h. |
-| `wire_max_views` | `256` | None | Maximum number of views that one Caliper Wire Protocol session advertises. | Caliper Wire Protocol v3 session bound in include/caliper/live_net.h. |
-| `wire_max_sources` | `64` | None | Maximum number of tensor sources declared under one wire view. | Caliper Wire Protocol v3 view bound in include/caliper/live_net.h. |
-| `wire_max_dims` | `8` | None | Maximum tensor rank across Caliper Wire Protocol, loaders, and blueprints. | Eight-dimension cap shared by include/caliper/live_net.h, loaders/tensor.h, and blueprint/blueprint.h. |
-| `wire_max_subscriptions` | `256` | None | Maximum concurrent view subscriptions allowed on one wire connection. | Caliper Wire Protocol v3 connection bound in include/caliper/live_net.h. |
-| `wire_max_stats` | `64` | None | Maximum numeric entries in a snapshot stats array. | Caliper Wire Protocol v3 snapshot bound that matches the 64 floats of shared-memory stats. |
+| `wire_session_id_max` | `63` | None | Maximum byte length of a Caliper Protocol session identifier. | Caliper Protocol v3 identifier limit in include/caliper/live_net.h. |
+| `wire_token_min` | `22` | None | Minimum character length of a Caliper Protocol authentication token. | Base64url encoding of 128 random bits requires at least 22 characters. |
+| `wire_token_max` | `128` | None | Maximum character length of a Caliper Protocol authentication token. | Caliper Protocol v3 token cap in include/caliper/live_net.h. |
+| `wire_max_views` | `256` | None | Maximum number of views that one Caliper Protocol session advertises. | Caliper Protocol v3 session bound in include/caliper/live_net.h. |
+| `wire_max_sources` | `64` | None | Maximum number of tensor sources declared under one wire view. | Caliper Protocol v3 view bound in include/caliper/live_net.h. |
+| `wire_max_dims` | `8` | None | Maximum tensor rank across Caliper Protocol, loaders, and blueprints. | Eight-dimension cap shared by include/caliper/live_net.h, loaders/tensor.h, and blueprint/blueprint.h. |
+| `wire_max_subscriptions` | `256` | None | Maximum concurrent view subscriptions allowed on one wire connection. | Caliper Protocol v3 connection bound in include/caliper/live_net.h. |
+| `wire_max_stats` | `64` | None | Maximum numeric entries in a snapshot stats array. | Caliper Protocol v3 snapshot bound that matches the 64 floats of shared-memory stats. |
 | `wire_default_max_extent` | `512` | None | Default row and column budget for heatmap and image data views. | 512 by 512 float32 snapshot fits 1 MiB as stated in docs/reference/wire-protocol.md. |
-| `wire_limit_max_extent` | `4096` | None | Upper bound on requested row and column extent for heatmap and image views. | Caliper Wire Protocol v3 data-view cap in include/caliper/live_net.h. |
-| `wire_default_max_points` | `100000` | None | Default point-count budget for point-cloud data views. | Caliper Wire Protocol v3 data-view default in include/caliper/live_net.h. |
-| `wire_limit_max_points` | `1000000` | None | Upper bound on requested point count for a point-cloud data view. | Caliper Wire Protocol v3 data-view cap in include/caliper/live_net.h. |
+| `wire_limit_max_extent` | `4096` | None | Upper bound on requested row and column extent for heatmap and image views. | Caliper Protocol v3 data-view cap in include/caliper/live_net.h. |
+| `wire_default_max_points` | `100000` | None | Default point-count budget for point-cloud data views. | Caliper Protocol v3 data-view default in include/caliper/live_net.h. |
+| `wire_limit_max_points` | `1000000` | None | Upper bound on requested point count for a point-cloud data view. | Caliper Protocol v3 data-view cap in include/caliper/live_net.h. |
 | `wire_max_bins` | `65536` | None | Maximum bin count in a histogram snapshot or blueprint histogram panel. | 65,536-bin cap shared by include/caliper/live_net.h and blueprint/blueprint.h. |
-| `wire_series_retain_min` | `4096` | None | Minimum retained value count that a producer keeps per live series view. | Caliper Wire Protocol v3 retention floor in include/caliper/live_net.h. |
+| `wire_series_retain_min` | `4096` | None | Minimum retained value count that a producer keeps per live series view. | Caliper Protocol v3 retention floor in include/caliper/live_net.h. |
 | `wire_series_max_values` | `262144` | None | Maximum scalar values carried in one SERIES message. | 262,144 float32 values equal 1 MiB of payload in include/caliper/live_net.h. |
-| `wire_max_event_indices` | `32768` | None | Maximum item indices carried in one viewer EVENT selection list. | Caliper Wire Protocol v3 event bound in include/caliper/live_net.h and live_views_draw.cpp. |
+| `wire_max_event_indices` | `32768` | None | Maximum item indices carried in one viewer EVENT selection list. | Caliper Protocol v3 event bound in include/caliper/live_net.h and live_views_draw.cpp. |
 | `wire_default_rate_hz` | `60` | None | Default subscription frame rate limit in hertz. | Matches standard 60 Hz display refresh in include/caliper/live_net.h. |
-| `wire_limit_rate_hz` | `240` | None | Maximum subscription frame rate in hertz allowed by Caliper Wire Protocol. | Matches high-refresh 240 Hz displays in include/caliper/live_net.h. |
-| `wire_max_queued_events` | `256` | None | Maximum unread viewer events a producer buffers per connection before oldest-event drop. | Caliper Wire Protocol v3 event queue bound in include/caliper/live_net.h and python/src/_netio.cpp. |
-| `wire_max_params` | `64` | None | Maximum mutable parameters advertised in one session CONTROLS message. | Caliper Wire Protocol 3.1 controls bound in include/caliper/live_net.h. |
-| `wire_max_actions` | `64` | None | Maximum runnable actions advertised in one session CONTROLS message. | Caliper Wire Protocol 3.1 controls bound in include/caliper/live_net.h. |
-| `wire_max_choices` | `64` | None | Maximum options in one choice-type run control parameter. | Caliper Wire Protocol 3.1 controls bound in include/caliper/live_net.h. |
+| `wire_limit_rate_hz` | `240` | None | Maximum subscription frame rate in hertz allowed by Caliper Protocol. | Matches high-refresh 240 Hz displays in include/caliper/live_net.h. |
+| `wire_max_queued_events` | `256` | None | Maximum unread viewer events a producer buffers per connection before oldest-event drop. | Caliper Protocol v3 event queue bound in include/caliper/live_net.h and python/src/_netio.cpp. |
+| `wire_max_params` | `64` | None | Maximum mutable parameters advertised in one session CONTROLS message. | Caliper Protocol 3.1 controls bound in include/caliper/live_net.h. |
+| `wire_max_actions` | `64` | None | Maximum runnable actions advertised in one session CONTROLS message. | Caliper Protocol 3.1 controls bound in include/caliper/live_net.h. |
+| `wire_max_choices` | `64` | None | Maximum options in one choice-type run control parameter. | Caliper Protocol 3.1 controls bound in include/caliper/live_net.h. |
 | `wire_text_max` | `1024` | None | Maximum UTF-8 byte length of control help strings, replies, and blueprint state text. | 1,024-byte text bound shared by include/caliper/live_net.h and blueprint/state.h. |
 | `wire_param_text_max` | `4096` | None | Maximum UTF-8 byte length of a free-text run parameter value. | 4,096-byte parameter text bound shared by include/caliper/live_net.h and blueprint/state.h. |
-| `wire_control_rate_hz` | `30` | None | Maximum parameter set requests per second sent per parameter. | Half of 60 Hz display refresh in Caliper Wire Protocol 3.1. |
-| `wire_max_item_spaces` | `16` | None | Maximum linked-selection item spaces declared by one session. | Caliper Wire Protocol 3.1 selection bound in include/caliper/live_net.h. |
-| `wire_max_detail_items` | `32` | None | Maximum selected items returned in one SELECTION details payload. | Caliper Wire Protocol 3.1 selection bound in include/caliper/live_net.h. |
-| `wire_max_detail_fields` | `16` | None | Maximum fields per item returned in one SELECTION details payload. | Caliper Wire Protocol 3.1 selection bound in include/caliper/live_net.h. |
-| `wire_detail_text_max` | `256` | None | Maximum byte length of one string field in a SELECTION details payload. | Caliper Wire Protocol 3.1 selection bound in include/caliper/live_net.h. |
-| `scene_path_max` | `255` | None | Maximum byte length of a scene entity path. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h. |
-| `scene_path_segments_max` | `16` | None | Maximum slash-separated segments in a scene entity path. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h. |
-| `scene_units_max` | `15` | None | Maximum byte length of a scene physical unit label. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_entities` | `1024` | None | Maximum entities allowed in one 2D or 3D scene. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_batches` | `2048` | None | Maximum geometry or image batches allowed in one scene. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_batch_points` | `4194304` | None | Maximum points, vertices, edges, or triangles in one scene batch. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_batch_items` | `1048576` | None | Maximum boxes, arrows, or line strips in one scene batch. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_labels` | `4096` | None | Maximum labels attached to one scene batch. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
-| `scene_max_classes` | `4096` | None | Maximum class table entries in one scene. | Caliper Wire Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `wire_control_rate_hz` | `30` | None | Maximum parameter set requests per second sent per parameter. | Half of 60 Hz display refresh in Caliper Protocol 3.1. |
+| `wire_max_item_spaces` | `16` | None | Maximum linked-selection item spaces declared by one session. | Caliper Protocol 3.1 selection bound in include/caliper/live_net.h. |
+| `wire_max_detail_items` | `32` | None | Maximum selected items returned in one SELECTION details payload. | Caliper Protocol 3.1 selection bound in include/caliper/live_net.h. |
+| `wire_max_detail_fields` | `16` | None | Maximum fields per item returned in one SELECTION details payload. | Caliper Protocol 3.1 selection bound in include/caliper/live_net.h. |
+| `wire_detail_text_max` | `256` | None | Maximum byte length of one string field in a SELECTION details payload. | Caliper Protocol 3.1 selection bound in include/caliper/live_net.h. |
+| `scene_path_max` | `255` | None | Maximum byte length of a scene entity path. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h. |
+| `scene_path_segments_max` | `16` | None | Maximum slash-separated segments in a scene entity path. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h. |
+| `scene_units_max` | `15` | None | Maximum byte length of a scene physical unit label. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_entities` | `1024` | None | Maximum entities allowed in one 2D or 3D scene. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_batches` | `2048` | None | Maximum geometry or image batches allowed in one scene. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_batch_points` | `4194304` | None | Maximum points, vertices, edges, or triangles in one scene batch. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_batch_items` | `1048576` | None | Maximum boxes, arrows, or line strips in one scene batch. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_labels` | `4096` | None | Maximum labels attached to one scene batch. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
+| `scene_max_classes` | `4096` | None | Maximum class table entries in one scene. | Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h. |
 | `scene_max_class_id` | `65535` | None | Largest numeric class identifier in a scene class table. | Unsigned 16-bit maximum. Matches the 256 by 256 lookup texture in scene.h. |
 | `scene_max_image_side` | `8192` | None | Maximum pixel width or height of a scene image or texture. | Matches the WebGPU standard default maxTextureDimension2D of 8,192 pixels. |
-| `scene_max_encoded_bytes` | `16777216` | None | Maximum byte size of one JPEG or PNG encoded scene image. | 16 MiB cap in Caliper Wire Protocol 3.2 (include/caliper/live_net.h). |
-| `scene_max_transforms` | `1024` | None | Maximum entity transforms carried in one SCENE_TRANSFORMS message. | Matches scene_max_entities (1,024) in Caliper Wire Protocol 3.2. |
-| `wire_max_timelines` | `8` | None | Maximum timelines advertised by a Caliper Wire Protocol session. | Caliper Wire Protocol 3.2 timeline bound in include/caliper/live_net.h. |
-| `scene_default_max_items` | `100000` | None | Default item budget for a scene data view. | Caliper Wire Protocol 3.2 scene budget default in include/caliper/live_net.h. |
-| `scene_limit_max_items` | `1048576` | None | Upper item budget for a scene data view. | Matches scene_max_batch_items (1,048,576) in Caliper Wire Protocol 3.2. |
-| `scene_default_max_vertices` | `1000000` | None | Default vertex budget for a scene data view. | Caliper Wire Protocol 3.2 scene budget default in include/caliper/live_net.h. |
-| `scene_limit_max_vertices` | `4194304` | None | Upper vertex budget for a scene data view. | Matches scene_max_batch_points (4,194,304) in Caliper Wire Protocol 3.2. |
-| `scene_default_max_extent` | `1024` | None | Default image extent budget for a scene data view. | Caliper Wire Protocol 3.2 scene budget default in include/caliper/live_net.h. |
-| `scene_limit_max_extent` | `8192` | None | Upper image extent budget for a scene data view. | Matches scene_max_image_side (8,192) in Caliper Wire Protocol 3.2. |
+| `scene_max_encoded_bytes` | `16777216` | None | Maximum byte size of one JPEG or PNG encoded scene image. | 16 MiB cap in Caliper Protocol 3.2 (include/caliper/live_net.h). |
+| `scene_max_transforms` | `1024` | None | Maximum entity transforms carried in one SCENE_TRANSFORMS message. | Matches scene_max_entities (1,024) in Caliper Protocol 3.2. |
+| `wire_max_timelines` | `8` | None | Maximum timelines advertised by a Caliper Protocol session. | Caliper Protocol 3.2 timeline bound in include/caliper/live_net.h. |
+| `scene_default_max_items` | `100000` | None | Default item budget for a scene data view. | Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h. |
+| `scene_limit_max_items` | `1048576` | None | Upper item budget for a scene data view. | Matches scene_max_batch_items (1,048,576) in Caliper Protocol 3.2. |
+| `scene_default_max_vertices` | `1000000` | None | Default vertex budget for a scene data view. | Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h. |
+| `scene_limit_max_vertices` | `4194304` | None | Upper vertex budget for a scene data view. | Matches scene_max_batch_points (4,194,304) in Caliper Protocol 3.2. |
+| `scene_default_max_extent` | `1024` | None | Default image extent budget for a scene data view. | Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h. |
+| `scene_limit_max_extent` | `8192` | None | Upper image extent budget for a scene data view. | Matches scene_max_image_side (8,192) in Caliper Protocol 3.2. |
 | `wire_stamp_text_max` | `20` | None | Maximum ASCII characters of a formatted signed 64-bit timeline stamp. | Signed 64-bit decimal text requires at most 19 digits plus a minus sign. |
-| `wire_max_pieces` | `16` | None | Maximum pieces into which one split SCENE_UPDATE may be divided. | Caliper Wire Protocol 3.2 split-update cap in include/caliper/live_net.h. |
-| `wire_max_update_bytes` | `536870912` | None | Maximum total bytes across all pieces of one split scene update. | 512 MiB split-update cap in Caliper Wire Protocol 3.2 (include/caliper/live_net.h). |
-| `wire_max_incomplete_updates` | `2` | None | Maximum incomplete split updates or split resources held concurrently per subscription. | Caliper Wire Protocol 3.2 reassembly bound in include/caliper/live_net.h. |
-| `wire_text_line_max` | `4096` | None | Maximum UTF-8 bytes in one line of a wire TEXT message. | Caliper Wire Protocol 3.2 text log bound in include/caliper/live_net.h. |
-| `wire_text_max_lines` | `65536` | None | Maximum lines carried in one wire TEXT message. | Caliper Wire Protocol 3.2 text log bound in include/caliper/live_net.h. |
-| `wire_text_retain_min` | `4096` | None | Minimum retained lines that a producer keeps per text log view. | Caliper Wire Protocol 3.2 text retention floor in include/caliper/live_net.h. |
-| `wire_max_bars` | `4096` | None | Maximum bars in one bar-chart snapshot. | Caliper Wire Protocol 3.2 bar-chart bound in include/caliper/live_net.h. |
-| `wire_max_recordings` | `1024` | None | Maximum recordings listed in one RECORDINGS message. | Caliper Wire Protocol 3.2 recordings bound in include/caliper/live_net.h. |
-| `wire_max_recorded` | `64` | None | Maximum recorded data views advertised per view in VIEWS. | Caliper Wire Protocol 3.2 recordings bound in include/caliper/live_net.h. |
-| `wire_max_cursor_step` | `1000` | None | Maximum step count in one CURSOR step message. | Caliper Wire Protocol 3.2 cursor bound in include/caliper/live_net.h. |
-| `wire_cursor_rate_hz` | `30` | None | Maximum CURSOR messages per second sent by a viewer. | Half of 60 Hz display refresh in Caliper Wire Protocol 3.2. |
-| `wire_time_state_rate_hz` | `30` | None | Maximum TIME_STATE messages per second sent during recording playback. | Half of 60 Hz display refresh in Caliper Wire Protocol 3.2. |
-| `wire_max_speed` | `64` | None | Maximum playback speed multiplier for recording cursor playback. | Caliper Wire Protocol 3.2 playback bound in include/caliper/live_net.h. |
-| `program_max_programs` | `16` | None | Maximum GPU programs installed concurrently on one producer or in one blueprint. | Caliper Wire Protocol 3.2 program bound shared by live_net.h and blueprint/program.h. |
+| `wire_max_pieces` | `16` | None | Maximum pieces into which one split SCENE_UPDATE may be divided. | Caliper Protocol 3.2 split-update cap in include/caliper/live_net.h. |
+| `wire_max_update_bytes` | `536870912` | None | Maximum total bytes across all pieces of one split scene update. | 512 MiB split-update cap in Caliper Protocol 3.2 (include/caliper/live_net.h). |
+| `wire_max_incomplete_updates` | `2` | None | Maximum incomplete split updates or split resources held concurrently per subscription. | Caliper Protocol 3.2 reassembly bound in include/caliper/live_net.h. |
+| `wire_text_line_max` | `4096` | None | Maximum UTF-8 bytes in one line of a wire TEXT message. | Caliper Protocol 3.2 text log bound in include/caliper/live_net.h. |
+| `wire_text_max_lines` | `65536` | None | Maximum lines carried in one wire TEXT message. | Caliper Protocol 3.2 text log bound in include/caliper/live_net.h. |
+| `wire_text_retain_min` | `4096` | None | Minimum retained lines that a producer keeps per text log view. | Caliper Protocol 3.2 text retention floor in include/caliper/live_net.h. |
+| `wire_max_bars` | `4096` | None | Maximum bars in one bar-chart snapshot. | Caliper Protocol 3.2 bar-chart bound in include/caliper/live_net.h. |
+| `wire_max_recordings` | `1024` | None | Maximum recordings listed in one RECORDINGS message. | Caliper Protocol 3.2 recordings bound in include/caliper/live_net.h. |
+| `wire_max_recorded` | `64` | None | Maximum recorded data views advertised per view in VIEWS. | Caliper Protocol 3.2 recordings bound in include/caliper/live_net.h. |
+| `wire_max_cursor_step` | `1000` | None | Maximum step count in one CURSOR step message. | Caliper Protocol 3.2 cursor bound in include/caliper/live_net.h. |
+| `wire_cursor_rate_hz` | `30` | None | Maximum CURSOR messages per second sent by a viewer. | Half of 60 Hz display refresh in Caliper Protocol 3.2. |
+| `wire_time_state_rate_hz` | `30` | None | Maximum TIME_STATE messages per second sent during recording playback. | Half of 60 Hz display refresh in Caliper Protocol 3.2. |
+| `wire_max_speed` | `64` | None | Maximum playback speed multiplier for recording cursor playback. | Caliper Protocol 3.2 playback bound in include/caliper/live_net.h. |
+| `program_max_programs` | `16` | None | Maximum GPU programs installed concurrently on one producer or in one blueprint. | Caliper Protocol 3.2 program bound shared by live_net.h and blueprint/program.h. |
 | `program_id_max` | `55` | None | Maximum byte length of a GPU program identifier. | Derived from 63-byte wire_name_max minus the 8-byte program. view prefix. |
 | `program_source_max` | `65536` | None | Maximum byte size of one WGSL shader file or program source section. | 64 KiB WGSL source bound shared by live_net.h, blueprint/program.h, piece.h, and producer.mm. |
-| `program_state_rate_hz` | `2` | None | Maximum unrequested PROGRAM_STATE messages per second from a producer. | Caliper Wire Protocol 3.2 status cadence in include/caliper/live_net.h. |
-| `program_point_max` | `255` | None | Maximum byte length of a model intervention point name. | Caliper Wire Protocol 3.2 intervention bound in include/caliper/live_net.h. |
-| `program_max_points_listed` | `4096` | None | Maximum intervention points listed in CONTROLS interventions. | Caliper Wire Protocol 3.2 intervention bound in include/caliper/live_net.h. |
-| `program_max_interventions` | `64` | None | Maximum active interventions carried in CONTROLS interventions. | Caliper Wire Protocol 3.2 intervention bound in include/caliper/live_net.h. |
+| `program_state_rate_hz` | `2` | None | Maximum unrequested PROGRAM_STATE messages per second from a producer. | Caliper Protocol 3.2 status cadence in include/caliper/live_net.h. |
+| `program_point_max` | `255` | None | Maximum byte length of a model intervention point name. | Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h. |
+| `program_max_points_listed` | `4096` | None | Maximum intervention points listed in CONTROLS interventions. | Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h. |
+| `program_max_interventions` | `64` | None | Maximum active interventions carried in CONTROLS interventions. | Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h. |
 | `program_max_inputs` | `8` | None | Maximum tensor or buffer inputs bound to one GPU program or piece. | Matches the WebGPU standard default of 8 storage buffers per shader stage. |
-| `program_geometry_max_count` | `1000000` | None | Maximum output elements declared for a one-pass geometry GPU program. | Caliper Wire Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
-| `program_side_max` | `2048` | None | Maximum pixel width or height declared for a one-pass pixels GPU program. | Caliper Wire Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
-| `program_time_ms_max` | `50` | None | Maximum configurable per-pass GPU time budget in milliseconds for a derive program. | Caliper Wire Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
+| `program_geometry_max_count` | `1000000` | None | Maximum output elements declared for a one-pass geometry GPU program. | Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
+| `program_side_max` | `2048` | None | Maximum pixel width or height declared for a one-pass pixels GPU program. | Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
+| `program_time_ms_max` | `50` | None | Maximum configurable per-pass GPU time budget in milliseconds for a derive program. | Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
 | `program_memory_mb_max` | `512` | None | Maximum configurable memory limit in megabytes for one GPU program or draw half. | 512 MB cap shared by include/caliper/live_net.h, blueprint/program.h, piece.h, and producer.mm. |
-| `program_every_max` | `10000` | None | Maximum step cadence interval declared in limits.every for a GPU program. | Caliper Wire Protocol 3.2 cadence ceiling in include/caliper/live_net.h and program.h. |
+| `program_every_max` | `10000` | None | Maximum step cadence interval declared in limits.every for a GPU program. | Caliper Protocol 3.2 cadence ceiling in include/caliper/live_net.h and program.h. |
 | `program_workgroups_max` | `65535` | None | Maximum compute workgroups dispatched along each axis by a GPU program. | Matches the WebGPU standard default maxComputeWorkgroupsPerDimension of 65,535. |
-| `program_params_max` | `16` | None | Maximum named uniform parameters on one GPU program or piece. | Caliper Wire Protocol 3.2 program parameter cap across wire_programs.cpp, Python, and TypeScript. |
-| `program_builtin_max` | `32` | None | Maximum byte length of a built-in operator tag on a PROGRAM declaration. | Caliper Wire Protocol 3.2 program bound across wire_programs.cpp, Python, and TypeScript. |
-| `program_tensor_elements_max` | `1000000` | None | Maximum tensor elements declared in a frozen Wire Protocol 3.2 PROGRAM frame. | Pinned to frozen Caliper Wire Protocol 3.2 fixtures across wire_programs.cpp, Python, and TypeScript. |
+| `program_params_max` | `16` | None | Maximum named uniform parameters on one GPU program or piece. | Caliper Protocol 3.2 program parameter cap across wire_programs.cpp, Python, and TypeScript. |
+| `program_builtin_max` | `32` | None | Maximum byte length of a built-in operator tag on a PROGRAM declaration. | Caliper Protocol 3.2 program bound across wire_programs.cpp, Python, and TypeScript. |
+| `program_tensor_elements_max` | `1000000` | None | Maximum tensor elements declared in a frozen Wire Protocol 3.2 PROGRAM frame. | Pinned to frozen Caliper Protocol 3.2 fixtures across wire_programs.cpp, Python, and TypeScript. |
 | `wire_resource_max_count` | `8` | None | Maximum resources declared by one GPU piece or program. | Matches the WebGPU standard default of 8 storage buffers per shader stage. |
 | `wire_resource_max_bytes` | `67043328` | None | Maximum payload bytes in a single unsplit RESOURCE wire section. | 64 MiB frame limit minus 64 KiB metadata margin so one resource fits inside one frame. |
 | `wire_resource_version_max_bytes` | `134217728` | None | Maximum byte size of one published buffer resource version across parts. | Matches the WebGPU standard default maxStorageBufferBindingSize of 128 MiB. |
 | `wire_resource_texture_version_max_bytes` | `268435456` | None | Maximum byte size of one published texture resource version across parts. | Equals 8,192 by 8,192 four-byte texels (256 MiB) for a maximum WebGPU 2D texture. |
 | `wire_resource_max_parts` | `32` | None | Maximum chunks into which one multi-part RESOURCE version may split. | 32 parts of 8 MiB cover a full 256 MiB published texture version. |
-| `wire_resource_part_wait` | `256` | None | Maximum subsequent RESOURCE frames waited before discard of an incomplete multi-part resource. | Caliper Wire Protocol 3.2 reassembly timeout in include/caliper/live_net.h. |
-| `wire_resource_stride_max` | `256` | None | Maximum element byte stride of one published piece buffer resource. | Caliper Wire Protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm. |
+| `wire_resource_part_wait` | `256` | None | Maximum subsequent RESOURCE frames waited before discard of an incomplete multi-part resource. | Caliper Protocol 3.2 reassembly timeout in include/caliper/live_net.h. |
+| `wire_resource_stride_max` | `256` | None | Maximum element byte stride of one published piece buffer resource. | Caliper Protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm. |
 | `wire_resource_side_max` | `8192` | None | Maximum texel width or height of one published texture resource. | Matches the WebGPU standard default maxTextureDimension2D of 8,192 texels. |
 | `wire_piece_name_max` | `32` | None | Maximum byte length of a piece manifest name. | 32-byte snake_case identifier limit shared by live_net.h and blueprint/piece.h. |
-| `wire_piece_version_max` | `1000000` | None | Maximum integer version number of a piece pin. | Caliper Wire Protocol 3.2 piece version cap shared by live_net.h and blueprint/piece.h. |
+| `wire_piece_version_max` | `1000000` | None | Maximum integer version number of a piece pin. | Caliper Protocol 3.2 piece version cap shared by live_net.h and blueprint/piece.h. |
 | `wire_piece_common_max` | `589824` | None | Maximum byte size of a piece common WGSL section. | Equals 8 imported library modules plus common.wgsl at 64 KiB each (589,824 bytes). |
-| `wire_piece_segments_max` | `16` | None | Maximum source-map segments listed for a composed piece common section. | Caliper Wire Protocol 3.2 piece bound in include/caliper/live_net.h. |
-| `wire_tensor_name_max` | `255` | None | Maximum byte length of a GPU program tensor input source name. | Caliper Wire Protocol 3.2 tensor name bound in include/caliper/live_net.h. |
+| `wire_piece_segments_max` | `16` | None | Maximum source-map segments listed for a composed piece common section. | Caliper Protocol 3.2 piece bound in include/caliper/live_net.h. |
+| `wire_tensor_name_max` | `255` | None | Maximum byte length of a GPU program tensor input source name. | Caliper Protocol 3.2 tensor name bound in include/caliper/live_net.h. |
 | `wire_interpret_max_bytes` | `262144` | None | Maximum byte size of a structured interpretation request or reply JSON payload. | 256 KiB payload bound shared by include/caliper/live_net.h, Python, and TypeScript. |
 | `wire_interpret_string_max` | `4096` | None | Maximum byte length of one string field in a structured interpretation message. | 4,096-byte string bound shared by include/caliper/live_net.h, Python, and TypeScript. |
 | `eval_input_elements_max` | `16384` | None | Maximum float32 element count accepted in one run.eval input tensor. | Estimate derived from piece_ui_image_pixels_max (16,384 pixels) and wire_interpret_max_bytes (65,536 B raw float32 fits in 22 base64 chunks of at most 4,096 B). |
@@ -359,6 +359,8 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `piece_ui_heatmap_cells_max` | `65536` | None | Maximum total heatmap cells submitted across plot.heatmap calls during one UI piece panel frame. | Estimate of 65,536 heatmap cells per frame matching kTensorValuesMax and kPlotPointsMax in src/host/ui_piece/ui_limits.h. |
 | `piece_ui_image_pixels_max` | `16384` | None | Maximum total pixels rasterized across ui.image and canvas.image calls during one UI piece panel frame. | Estimate of 16,384 pixels (128 by 128) per small-tensor image call in src/host/ui_piece/ui_limits.h so worst-case unmerged pixel quads fit inside a 16-bit Dear ImGui index buffer. |
 | `piece_ui_cmd_array_values_max` | `16384` | None | Maximum finite numeric elements in one flat array argument passed to cmd.run in a UI piece. | Estimate of 16,384 elements in src/host/ui_piece/ui_limits.h matching eval_input_elements_max and piece_ui_image_pixels_max. |
+| `piece_ui_scene_views_max` | `8` | None | Maximum GPU scene viewports that scene.begin opens during one UI panel frame. | Estimate of 8 scene viewports per frame in src/host/ui_piece/ui_limits.h to bound offscreen render targets. |
+| `piece_ui_scene_points_max` | `65536` | None | Maximum total vertices submitted across scene.points and scene.lines calls during one UI panel frame. | Estimate of 65,536 vertices per frame in src/host/ui_piece/ui_limits.h, equal to kPlotPointsMax. |
 | `piece_ui_vector_primitives_max` | `65536` | None | Maximum 2-D vector surface draw primitives emitted during one UI piece frame. | Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches. |
 | `piece_ui_vector_path_points_max` | `16384` | None | Maximum flattened vertices permitted in one 2-D vector surface path. | Estimate of 16,384 flattened path points in src/host/ui_piece/ui_vector.h to bound adaptive curve subdivision and triangulation time. |
 | `piece_ui_vector_subpaths_max` | `256` | None | Maximum subpaths permitted in one 2-D vector surface path. | Estimate of 256 subpaths in src/host/ui_piece/ui_vector.h to bound multi-contour hole classification and bridging. |
@@ -456,7 +458,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `duckdb_threads_override_max` | `1024` | `CALIPER_DUCKDB_THREADS` | Maximum integer thread count accepted by CALIPER_DUCKDB_THREADS environment overrides. | Validation upper bound of 1,024 threads in parse_threads inside src/host/duckdb_sizing.h. |
 | `py_net_max_connections` | `64` | None | Maximum concurrent WebSocket client connections accepted by `caliper.serve()`. | Server connection cap in `python/caliper/_net.py`. |
 | `py_net_max_control_frames` | `65536` | None | Maximum unread non-coalesced control frames queued per peer before close 1008. | Server queue bound in `python/caliper/_net.py` and `python/src/_netio.cpp` against flooded peer requests. |
-| `py_net_max_control_per_conn` | `256` | None | Maximum inbound peer messages queued for Python processing per native connection. | Matches `CALIPER_NET_MAX_QUEUED_EVENTS` (`256`) in Caliper Wire Protocol. |
+| `py_net_max_control_per_conn` | `256` | None | Maximum inbound peer messages queued for Python processing per native connection. | Matches `CALIPER_NET_MAX_QUEUED_EVENTS` (`256`) in Caliper Protocol. |
 | `py_net_script_name_max` | `127` | None | Maximum character length of the reported script name in Caliper Python stream sessions. | Matches the fixed script field size in `python/caliper/_net.py`. |
 | `py_net_scene_backlog` | `2` | None | Maximum scene frames queued simultaneously per native sender link. | Bounds per-link scene queue to two 64 MiB frames in `python/caliper/_net_scene.py` and `python/src/_netio.cpp`. |
 | `py_dataview_request_bytes` | `64 KiB` | None | Maximum JSON text size accepted by `parse_request` for one data view. | Input parser bound in `python/caliper/_dataview.py`. |
@@ -485,7 +487,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `py_loader_host_max_outputs` | `10000` | None | Maximum tensor and table outputs a Python loader script can emit. | Matches `docs/builder/workspace.md` output cap in `python/caliper/loader_host.py`. |
 | `py_loader_host_max_columns` | `10000` | None | Maximum columns allowed in one table emitted by a Python loader script. | Matches `docs/builder/workspace.md` column cap in `python/caliper/loader_host.py`. |
 | `py_loader_host_max_depth` | `32` | None | Maximum nesting depth when walking Python loader checkpoint structures. | Recursion guard in `python/caliper/loader_host.py`. |
-| `py_loader_host_max_rank` | `8` | None | Maximum tensor rank accepted by the Python loader runner. | Matches the 8-dimension tensor rank bound of Caliper Wire Protocol in `python/caliper/loader_host.py`. |
+| `py_loader_host_max_rank` | `8` | None | Maximum tensor rank accepted by the Python loader runner. | Matches the 8-dimension tensor rank bound of Caliper Protocol in `python/caliper/loader_host.py`. |
 | `py_loader_host_max_warnings` | `64` | None | Maximum warnings recorded by one Python loader invocation. | Matches `docs/builder/workspace.md` warning cap in `python/caliper/loader_host.py`. |
 | `py_loader_host_max_warning_chars` | `1024` | None | Maximum character length of one warning string in the Python loader runner. | Bounds warning text stored in `manifest.json` in `python/caliper/loader_host.py`. |
 | `py_loader_host_max_title_chars` | `256` | None | Maximum character length of an output title in the Python loader runner. | Bounds output title metadata in `python/caliper/loader_host.py`. |
@@ -546,9 +548,9 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 | `side_chat_items_ring` | `4000` | None | Conversation item ring count kept in UI state by the side chat pane. | Drops the oldest chat items past 4,000 entries to keep ImGui list traversal fast. |
 | `landing_activity_log_ring` | `500` | None | Activity log line count shown on the landing screen of Caliper App. | Keeps the newest 500 activity lines for recent status display on the landing page. |
 | `metal_stats_run_ring` | `1048576` | None | Diagnostic GPU timing sample count per metric series when CALIPER_METAL_STATS is active. | Holds 1,048,576 frame samples (about 4.8 hours at 60 Hz) for renderer percentile summary. |
-| `runner_series_retained_ring` | `262144` | None | Default series sample ring count retained per live series by ModelRunner. | Matches CALIPER_NET_SERIES_MAX_VALUES (262,144) in Caliper Wire Protocol. |
+| `runner_series_retained_ring` | `262144` | None | Default series sample ring count retained per live series by ModelRunner. | Matches CALIPER_NET_SERIES_MAX_VALUES (262,144) in Caliper Protocol. |
 | `live_scene_queue_coalesce` | `8192` | None | Unconsumed scene message threshold before a paused live display triggers a clean resync. | Resyncs past 8,192 unconsumed scene messages (over 2 minutes at 60 Hz) when rendering pauses. |
-| `wire_min_speed` | `0.0625` | None | Minimum playback speed multiplier accepted for recording cursor playback. | One-sixteenth playback speed floor in Caliper Wire Protocol 3.2 (include/caliper/live_net.h). |
+| `wire_min_speed` | `0.0625` | None | Minimum playback speed multiplier accepted for recording cursor playback. | One-sixteenth playback speed floor in Caliper Protocol 3.2 (include/caliper/live_net.h). |
 | `duckdb_metrics_threads` | `4` | `CALIPER_DUCKDB_METRICS_THREADS`, `CALIPER_DUCKDB_THREADS` | Maximum automatic worker threads assigned to the Caliper App metrics DuckDB store. | Scales at physical cores divided by 4 up to 4 threads in src/host/duckdb_sizing.h. |
 | `duckdb_artifacts_threads` | `2` | `CALIPER_DUCKDB_ARTIFACTS_THREADS`, `CALIPER_DUCKDB_THREADS` | Maximum automatic worker threads assigned to the Caliper App artifacts DuckDB store. | Scales at physical cores divided by 16 up to 2 threads in src/host/duckdb_sizing.h. |
 | `duckdb_data_threads` | `16` | `CALIPER_DUCKDB_DATA_THREADS`, `CALIPER_DUCKDB_THREADS` | Maximum automatic worker threads assigned to the Caliper CLI data DuckDB store. | Scales at physical cores divided by 2 up to 16 threads in src/host/duckdb_sizing.h. |
@@ -670,9 +672,9 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 | `agent_widget_turn_tool_calls` | `8` | None | Default maximum tool calls per inline widget prompt in Caliper Agent. | Matches the widget turn budget in `design/widget-agent.md`. |
 | `agent_widget_turn_tokens` | `8000` | None | Default maximum output tokens per inline widget prompt in Caliper Agent. | Matches the widget turn budget in `design/widget-agent.md`. |
 | `agent_probe_heartbeat_interval_s` | `0.25` | None | Minimum interval in seconds between stderr token heartbeats during capability probes. | Rate-limits `[probe] token` liveness lines in `python/caliper/agent/probe.py`. |
-| `web_control_rate_hz` | display_refresh (formula=1000 / LIMITS_31.controlRateHz, rate_hz=30) | None | Maximum parameter-set messages per second sent per parameter by Caliper Web. | Matches `CALIPER_NET_CONTROL_RATE_HZ` (`30 Hz`, half of 60 Hz display refresh) in `docs/reference/wire-protocol.md`. |
-| `web_hover_rate_hz` | display_refresh (formula=1000 / 30 ms, rate_hz=30) | None | Maximum pointer hover events per second sent to the producer by Caliper Web. | Matches the 30 Hz control rate in `web/src/element.ts` to halve 60 Hz display refresh traffic. |
-| `web_socket_watchdog_poll_ms` | `1000` | None | Timer period in milliseconds for checking handshake, ping, and idle timeouts in Caliper Web. | One-second interval timer in `web/src/client/socket.ts`. |
+| `web_control_rate_hz` | display_refresh (formula=1000 / LIMITS_31.controlRateHz, rate_hz=30) | None | Maximum parameter-set messages per second sent per parameter by Caliper JS. | Matches `CALIPER_NET_CONTROL_RATE_HZ` (`30 Hz`, half of 60 Hz display refresh) in `docs/reference/wire-protocol.md`. |
+| `web_hover_rate_hz` | display_refresh (formula=1000 / 30 ms, rate_hz=30) | None | Maximum pointer hover events per second sent to the producer by Caliper JS. | Matches the 30 Hz control rate in `web/src/element.ts` to halve 60 Hz display refresh traffic. |
+| `web_socket_watchdog_poll_ms` | `1000` | None | Timer period in milliseconds for checking handshake, ping, and idle timeouts in Caliper JS. | One-second interval timer in `web/src/client/socket.ts`. |
 | `web_controls_slider_steps` | `10000` | None | Maximum discrete integer range rendered as a range slider in `caliper-controls`. | Switches wider integer parameters to numeric text input in `web/src/controls.ts`. |
 | `web_docs_embed_health_poll_ms` | `200` | None | Health poll interval in milliseconds while `caliper-replay` waits for WebAssembly views. | Measured mount probe interval in `web/src/docs-embed.ts`. |
 | `web_blueprint_page_progress_poll_ms` | `250` | None | Refresh poll ceiling in milliseconds while a hosted run is active on the blueprint page. | Tightens blueprint refresh cadence during active runs in `web/src/blueprint/page.ts`. |
@@ -689,5 +691,5 @@ Retired limits record former fixed caps and name the active rule that replaces e
 | `retired_acp_fixed_request_timeout` | `wait` | `acp_silence_watchdog` | Former fixed 60 s ACP request timeout and 120 s streaming turn stall timeout. | Replaced by silence watchdogs reset by incoming JSON-RPC frames, session updates, and stderr. |
 | `retired_mcp_fixed_app_timeout` | `wait` | `mcp_silence_watchdog` | Former fixed 15 s loopback HTTP timeout and 10 s command table timeout in Caliper MCP. | Replaced by socket-progress silence watchdogs. |
 | `retired_probe_fixed_timeout` | `wait` | `probe_silence_watchdog` | Former fixed 60 s API timeout and 200 s subprocess deadline for model capability probes. | Replaced by per-chunk SSE watchdogs and stderr progress heartbeats. |
-| `retired_viewer_reconnect_attempt_cap` | `wait` | `web_viewer_reconnect_backoff` | Former 3-attempt and 10-attempt reconnect ceilings in Caliper Web SocketClient. | Replaced by infinite reconnection with 500 ms to 30,000 ms capped backoff and a Retry button. |
+| `retired_viewer_reconnect_attempt_cap` | `wait` | `web_viewer_reconnect_backoff` | Former 3-attempt and 10-attempt reconnect ceilings in Caliper JS SocketClient. | Replaced by infinite reconnection with 500 ms to 30,000 ms capped backoff and a Retry button. |
 | `retired_hub_viewer_overflow_close` | `result_cap` | `hub_viewer_backpressure` | Former close code 1008 disconnect when producer data outpaced a slow viewer send queue. | Replaced by socket-drain backpressure and latest-wins state coalescing. |

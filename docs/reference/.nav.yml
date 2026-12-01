@@ -10,7 +10,7 @@ nav:
       - Piece Format: piece-format.md
   - Packages and Dependencies: packages-and-dependencies.md
   - Registries: registries.md
-  - Caliper Wire Protocol:
+  - Caliper Protocol:
       - Overview: wire-protocol.md
       - Frames: wire-frames.md
       - Session Messages: session-messages.md

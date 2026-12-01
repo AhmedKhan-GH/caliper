@@ -23,8 +23,12 @@ public:
         const UiLookColors& look,
         ImVec2 panel_min,
         ImVec2 panel_max,
-        std::vector<UiWidgetRect>& widgets);
+        std::vector<UiWidgetRect>& widgets,
+        std::string panel_id = {},
+        UiSceneProvider* scene_provider = nullptr);
     ~ImGuiUiBackend() override;
+
+    void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
 
     // Implemented in ui_imgui_widgets.cpp
     void row_begin() override;
@@ -401,6 +405,63 @@ public:
         const std::uint32_t* rgba_pixels,
         bool border) override;
 
+    bool scene_begin(
+        std::string_view id,
+        float w,
+        float h,
+        const UiSceneOpts& opts) override;
+    void scene_points(std::string_view id, const UiScenePoints& pts) override;
+    void scene_lines(std::string_view id, const UiSceneLines& lines) override;
+    UiCanvasRect scene_rect() const override;
+    UiSceneInput scene_input() const override;
+    std::pair<float, float> scene_world_to_pixels(double x, double y, double z) const override;
+    std::tuple<double, double, double> scene_pixels_to_world(float px, float py, double z) const override;
+    void scene_draw_line(
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        std::uint32_t color,
+        float thickness) override;
+    void scene_draw_rect(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        float thickness) override;
+    void scene_draw_rect_filled(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color) override;
+    void scene_draw_circle(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        float thickness) override;
+    void scene_draw_circle_filled(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color) override;
+    void scene_draw_text(
+        float x,
+        float y,
+        std::string_view text,
+        std::uint32_t color,
+        bool mono) override;
+    void scene_pre_render(
+        const std::vector<UiStateWrite>& state_writes,
+        const std::optional<UiPickWrite>& pick_write,
+        const std::vector<UiCursorWrite>& cursor_writes) override;
+    UiSceneInput scene_finish() override;
+    void scene_abort() override;
+
+    static void abort_from_checkpoint(void* user);
+
     UiThemeTokens theme_tokens() const override;
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
@@ -456,6 +517,22 @@ public:
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
     VectorSurface vector_surface_;
+
+    std::string panel_id_;
+    UiSceneProvider* scene_provider_ = nullptr;
+    bool scene_open_ = false;
+    bool scene_splitter_active_ = false;
+    ImDrawList* scene_draw_list_ = nullptr;
+    ImDrawListSplitter scene_splitter_{};
+    ImVec2 scene_clip_min_{0.0f, 0.0f};
+    ImVec2 scene_clip_max_{0.0f, 0.0f};
+    ImVec2 scene_rect_min_{0.0f, 0.0f};
+    UiCanvasRect scene_rect_{};
+    UiSceneInput last_scene_input_{};
+    double fallback_center_x_ = 0.0;
+    double fallback_center_y_ = 0.0;
+    double fallback_half_height_ = 1.25;
+    bool fallback_y_down_ = false;
 };
 
 bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button);

@@ -1,7 +1,7 @@
 // Word Attribution 3D Word Layer Stack view: one Three.js WebGL context showing the predicted image
 // on an architectural plinth with seven translucent bicubic DAAM jet heatmap layers stacked above it,
 // screen-space ribbon edges, vertical projection guides, edge labels with SVG leaders, and an optional
-// 2D-canvas + native-DOM mirror for Caliper Web. Renders strictly on demand; no internal rAF loop.
+// 2D-canvas + native-DOM mirror for Caliper JS. Renders strictly on demand; no internal rAF loop.
 import * as THREE from 'three';
 
 const WORDS = 7;

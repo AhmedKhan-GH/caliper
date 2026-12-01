@@ -24,7 +24,7 @@ entries:
   - PLT-03
 - pr: 13
   item: 'Pull request 13 (merged) delivers roadmap Phase 1: Caliper SDK, a core that compiles no instruments,
-    loading from outside, Caliper CLI, Caliper Embed as a package, and docs and plans.'
+    loading from outside, Caliper CLI, Caliper C++ as a package, and docs and plans.'
   ids:
   - COR-04
   - COR-06
@@ -35,9 +35,9 @@ entries:
   - COR-12
   - EMB-07
 - pr: 14
-  item: 'Pull request 14 (merged) delivers sprint 2: Caliper Wire Protocol v3 and 3.1, Caliper Python serving, data
+  item: 'Pull request 14 (merged) delivers sprint 2: Caliper Protocol v3 and 3.1, Caliper Python serving, data
     views, Caliper Web, the hub, the app attaching to a stream, interactive controls, Caliper API,
-    macOS 14 target and CI for Caliper Web.'
+    macOS 14 target and CI for Caliper JS.'
   ids:
   - STR-01
   - STR-02
