@@ -23,6 +23,13 @@ flowchart TB
 
 A snapshot travels from a view call to Caliper Embed through shared memory, an in-process render thread, or a loopback WebSocket stream.
 
+<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/snapshot-ring.png" aria-label="Recorded snapshot ring of the conv1.filters view in the MNIST example">
+  <source src="../../assets/animations/snapshot-ring.webm" type="video/webm">
+  <source src="../../assets/animations/snapshot-ring.mp4" type="video/mp4">
+</video>
+
+The animation replays 240 ms of `python -m caliper.examples.mnist --mode attach` on an Apple M5 Max at 1/60 speed, with a headless Caliper Viewer attached. The recorder (`docs/assets/animations/snapshot-ring/record.py`) logs each `caliper.show` call of the `conv1.filters` view, each slot choice and each publish, and the viewer logs each read. In 900 steps, the 60 Hz rate limit stops 719 calls, and 181 calls write a snapshot into a free slot. A snapshot waits a median of 2.8 ms from its call to its publish, thus no call finds the ring full and the drop counter stays at 0. The viewer reads 157 snapshots at 47.5 frames per second. A newer snapshot replaces the other 24 snapshots before the viewer reads them.
+
 ## Sessions and Viewers
 
 The training process acts as a producer. Its first `caliper.*` view call opens a local live session when no route is open yet, unless `CALIPER_SESSION=0` disables that automatic session. The session creates POSIX shared-memory segments and writes a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client updates that file when views change and removes it when the session closes. [Platform and Memory](../development/platform-and-memory.md#live-shared-memory-session-layout) describes the file, segments, and slots.
