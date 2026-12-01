@@ -242,6 +242,41 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: MouseButtons`, `clicked: MouseButtons`, `double_clicked: MouseButtons`, `released: MouseButtons`, `mods: ModKeys` |
 | `ImageInput` | All `CanvasInput` fields plus `tex_x: number?`, `tex_y: number?` |
 
+### Live Model Evaluation
+
+A UI piece can evaluate interactive inputs on the attached watched model through `cmd.run("run.eval", { shape = ..., values = ... })`. The command accepts a flat row-major `values` array of 1 to `16,384` finite numbers and an optional `shape` array of 1 to `8` positive integers. When `shape` is absent, the runtime defaults to `[#values]`. Passing `request_id` alone polls a retained request reply without another model forward pass.
+
+`RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+
+Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
+
+```luau
+--!strict
+local pixels: { number } = table.create(784, 0.0)
+local dirty = false
+
+local function submit_digit(): ()
+    local normalized: { number } = table.create(784, 0.0)
+    for i = 1, 784 do
+        normalized[i] = (pixels[i] - 0.1307) / 0.3081
+    end
+    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
+end
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if dirty then
+            submit_digit()
+            dirty = false
+        end
+        local probs = sources.tensor("probs")
+        if probs then
+            ui.text_mono(string.format("classes: %d", #probs.values))
+        end
+    end,
+}
+```
+
 ### Example Instrument
 
 The repository ships a complete UI piece instrument at `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` ([MNIST](../examples/mnist.md)). Its `mnist_training_control@1` piece pairs `cmd.run` run controls with a live `loss` plot, a clickable `10x10` `plot.heatmap` confusion matrix with a hover readout, and clickable per-class `plot.bars`. Its `mnist_probe_digits@1` piece filters an 80-digit GPU probe bank and draws matching `28x28` test digits through `ui.image` in Caliper App and Caliper Web. A smaller three-panel fixture lives at `tests/fixtures/signal_gain_explorer/` for offscreen and formatting tests.
@@ -291,6 +326,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Heatmap cell cap per frame | `65,536` cells | Counter checked across all `plot.heatmap` calls per frame | Estimate (`limits::kHeatmapCellsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_heatmap_cells_max` in `registry/limits.toml`) |
 | Small-tensor image pixel cap per call | `16,384` pixels | Counter checked across `ui.image` and `canvas.image` calls per frame | Estimate (`limits::kImagePixelsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_image_pixels_max` in `registry/limits.toml`) |
 | Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
+| Command flat numeric array cap | `16,384` numbers | Checked in `cmd.run(name, args?)` for 1-D finite numeric arrays (total scalars capped at `16,640`) | Estimate (`limits::kCmdArrayValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_cmd_array_values_max` in `registry/limits.toml`) |
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
