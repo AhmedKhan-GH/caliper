@@ -497,9 +497,9 @@ TEST_CASE("cli: Windows refuses serve, build, --api and --url with one message, 
     CHECK(refused({"serve"}) == "caliper serve");
     CHECK(refused({"serve", "--port", "0", "--allow-control"}) == "caliper serve");
     CHECK(refused({"build", "/a"}) == "caliper build");
-    CHECK(refused({"--api"}) == "Caliper HTTP API (--api)");
-    CHECK(refused({"dev", "/a", "--api", "--api-port", "0"}) == "Caliper HTTP API (--api)");
-    CHECK(refused({"shot", "--launch", "x", "--out", "o.png", "--api"}) == "Caliper HTTP API (--api)");
+    CHECK(refused({"--api"}) == "Caliper API (--api)");
+    CHECK(refused({"dev", "/a", "--api", "--api-port", "0"}) == "Caliper API (--api)");
+    CHECK(refused({"shot", "--launch", "x", "--out", "o.png", "--api"}) == "Caliper API (--api)");
     CHECK(refused({"--url", "ws://127.0.0.1:1/v3/stream?token=t"}) == "attaching to a stream (--url)");
     for (std::vector<const char*> fine : {std::vector<const char*>{}, {"dev", "/a"}, {"--hidden"},
                                           {"list"}, {"check", "/a"}, {"install", "/a"}, {"new", "x"},
@@ -559,7 +559,7 @@ TEST_CASE("cli: build finds the SDK prefix in its order") {
     CHECK(same(find_sdk_prefix(t.str("named").c_str(), exe_dir.string(), home.c_str()).prefix, t.path / "named"));
     SdkSearch wrong = find_sdk_prefix(t.str("empty").c_str(), exe_dir.string(), home.c_str());
     CHECK(wrong.prefix.empty());
-    CHECK(wrong.error.find("CALIPER_SDK_DIR is " + t.str("empty") + ", which holds no Caliper Instrument SDK") == 0);
+    CHECK(wrong.error.find("CALIPER_SDK_DIR is " + t.str("empty") + ", which holds no Caliper SDK") == 0);
     // No executable folder and no home: nothing to try.
     CHECK(find_sdk_prefix(nullptr, "", nullptr).tried.empty());
 }

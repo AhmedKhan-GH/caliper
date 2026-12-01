@@ -30,8 +30,8 @@ flowchart TB
     end
 
     acp -->|"ACP v1 stdio"| host
-    mcp -->|"Caliper HTTP API /v0"| host
-    acp -->|"Caliper HTTP API /v0"| host
+    mcp -->|"Caliper API /v0"| host
+    acp -->|"Caliper API /v0"| host
     runner -->|"Child Process Contract"| py
     py -->|"Caliper Wire Protocol 3.2 or Shared Memory"| host
     host -->|"Caliper Wire Protocol 3.2 and /v0/blueprint"| web
@@ -43,7 +43,7 @@ Five execution surfaces divide window control, embedding, declarative blueprint 
 
 ### Caliper App
 
-Caliper App lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs Caliper HTTP API (`src/host/api/`) and the Caliper Wire Protocol hub (`src/host/net/`). The app displays instruments written in C++, live streams, and instruments written as blueprints on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
+Caliper App lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs Caliper API (`src/host/api/`) and the Caliper Wire Protocol hub (`src/host/net/`). The app displays instruments written in C++, live streams, and instruments written as blueprints on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
 
 ### Caliper Embed
 
@@ -87,7 +87,7 @@ Caliper separates host UI rendering, agent work, model computation, and untruste
 
 | Process | Launcher or Owner | Transport | State Held |
 |---|---|---|---|
-| `caliper` (Caliper App) | User or Caliper CLI | Window UI, Caliper HTTP API on `127.0.0.1`, wire protocol hub | Window, renderer, DuckDB stores, session, live view caches |
+| `caliper` (Caliper App) | User or Caliper CLI | Window UI, Caliper API on `127.0.0.1`, wire protocol hub | Window, renderer, DuckDB stores, session, live view caches |
 | `caliper-mcp` (Caliper MCP) | External agent or side chat | Model Context Protocol JSON-RPC on stdio, loopback HTTP `/v0/commands` | Tool definitions, bearer token, stateless request relay |
 | `caliper-agent` (Caliper Agent) or ACP agent | `AcpClient` inside `caliper` | ACP v1 JSON-RPC on stdio, loopback HTTP `/v0/commands` | Conversation state, model provider client, scoped tool session |
 | Managed training run | `ModelRunner` (`src/host/runner/`) | Wire protocol version 3.2 WebSocket on `127.0.0.1`, `CALIPER_RUN_*` env | PyTorch model, optimizer, checkpoints, `caliper_producer` GPU state |

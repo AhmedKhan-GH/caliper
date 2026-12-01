@@ -164,7 +164,7 @@ cmake --preset release-notorch
 cmake --build --preset release-notorch
 ```
 
-Authors who build C++ instruments against Caliper Instrument SDK (`caliper-sdk`) install the `sdk` component into a local prefix.
+Authors who build C++ instruments against Caliper SDK (`caliper-sdk`) install the `sdk` component into a local prefix.
 
 ```sh
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
@@ -226,7 +226,7 @@ Verify a source build from the repository root before you run an example:
 python -c "import caliper; print(caliper.__version__)"
 ```
 
-`caliper info` prints the Caliper App version, Instrument ABI epoch, Caliper Instrument SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
+`caliper info` prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
 
 For the complete generated catalog of shipped deliverables and pinned dependency versions, see [Packages and Dependencies](../reference/packages-and-dependencies.md).
 

@@ -1,6 +1,6 @@
 # Instrument ABI
 
-Instrument ABI is the frozen C contract between Caliper App and library instruments. It is part of Caliper Instrument SDK and has one source header, `sdk/include/caliper/abi.h`. Any change to the contract requires an epoch bump. [Compatibility and Epochs](../development/compatibility-and-epochs.md) explains how the contract grows.
+Instrument ABI is the frozen C contract between Caliper App and library instruments. It is part of Caliper SDK and has one source header, `sdk/include/caliper/abi.h`. Any change to the contract requires an epoch bump. [Compatibility and Epochs](../development/compatibility-and-epochs.md) explains how the contract grows.
 
 The contract uses C types only. It has no STL, exceptions, or third-party types. Each struct starts with `struct_size`. The `CALIPER_EXPORT` macro marks a function for export: `__declspec(dllexport)` on Windows and default visibility on the other platforms.
 

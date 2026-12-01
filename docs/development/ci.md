@@ -6,7 +6,7 @@ Caliper builds and checks code on GitHub Actions. Nine workflows validate native
 
 | Workflow | File | Triggers | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, packaged install, and Caliper Instrument SDK targets on macOS and Windows. |
+| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, packaged install, and Caliper SDK targets on macOS and Windows. |
 | `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper Web at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
 | WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
@@ -31,7 +31,7 @@ Branch protection is off on `main`, so GitHub does not require checks. The perso
 | macOS | `macos-15` (Apple Silicon) | Prebuilt `arm64` archive | Metal backend and MPS cases run when a Metal device exists | Enabled (`CALIPER_WITH_BUILDER=ON`) with C++ and Python suites |
 | Windows | `windows-latest` (MSVC) | Prebuilt CPU archive | Vulkan through `volk` with fetched `Vulkan-Headers`, and `glslang` in-tree. `USE_CUDA` turns off without a toolkit | Disabled by default (`CALIPER_WITH_BUILDER=OFF`) |
 
-On macOS, `scripts/check_macos_min.py` fails unless `caliper`, `caliper-viewer`, `libcaliper_embed.dylib`, and binaries built with Caliper Instrument SDK target macOS 14.0. The `Browser views` wheel job checks the wheel platform tag and bundled binaries in the same way. On Windows, `tests/CMakeLists.txt` copies LibTorch DLLs beside test binaries because Windows has no rpath.
+On macOS, `scripts/check_macos_min.py` fails unless `caliper`, `caliper-viewer`, `libcaliper_embed.dylib`, and binaries built with Caliper SDK target macOS 14.0. The `Browser views` wheel job checks the wheel platform tag and bundled binaries in the same way. On Windows, `tests/CMakeLists.txt` copies LibTorch DLLs beside test binaries because Windows has no rpath.
 
 Both lanes in `.github/workflows/build.yml` run these core steps:
 
@@ -41,7 +41,7 @@ Both lanes in `.github/workflows/build.yml` run these core steps:
 4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
 5. Run `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
 6. Upload `Testing/Temporary/LastTest.log` on failure.
-7. Install Caliper Instrument SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper Instrument SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper Instrument SDK.
+7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper SDK.
 8. Run `scripts/check_host_names_no_instrument.py` to check host-instrument naming isolation.
 9. Run `scripts/check_theme_colors.py` to check theme color tokens and generated color drift, like `scripts/shared_colors.py --check`.
 10. Print `sccache --show-stats`.

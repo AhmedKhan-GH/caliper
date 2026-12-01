@@ -16,7 +16,7 @@ The app starts `caliper-agent` as a child process and speaks ACP version 1 on it
 
 | Option | Meaning |
 |---|---|
-| `--api-file <path>` | Connection file for Caliper HTTP API, which gives the loopback address and a token. The app gives its sidecar a dedicated file with origin `agent`. A session whose `session/new` passes Caliper MCP uses that server's file instead ([Side Chat Use](widget-agent.md#side-chat-use)) |
+| `--api-file <path>` | Connection file for Caliper API, which gives the loopback address and a token. The app gives its sidecar a dedicated file with origin `agent`. A session whose `session/new` passes Caliper MCP uses that server's file instead ([Side Chat Use](widget-agent.md#side-chat-use)) |
 | `--command-table <path>` | The command table as JSON |
 | `--widget-scopes <path>` | The scope rule (see [Tool Scope](widget-agent.md#tool-scope)). By default, `widget_scopes.json` beside the command table. Without it, the agent refuses widget sessions |
 | `--preset <id>` | A provider preset, which sets the provider and base URL ([Presets](#presets)) |

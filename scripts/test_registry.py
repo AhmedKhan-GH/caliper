@@ -874,7 +874,7 @@ CANONICAL_VERSIONS_DATA = {
             "copies": [],
         },
         "sdk_version": {
-            "title": "Caliper Instrument SDK",
+            "title": "Caliper SDK",
             "value": "0.3.0",
             "summary": "SDK version.",
             "source": "CMakeLists.txt",
@@ -922,7 +922,7 @@ CANONICAL_VERSIONS_DATA = {
             "copies": [],
         },
         "http_api_prefix": {
-            "title": "Caliper HTTP API Prefix",
+            "title": "Caliper API Prefix",
             "value": "v0",
             "summary": "HTTP prefix.",
             "source": "versions.toml",
@@ -1918,7 +1918,7 @@ status = "active"
 copies = []
 
 [products.http_api]
-title = "Caliper HTTP API"
+title = "Caliper API"
 code_names = ["/v0/"]
 summary = "Local HTTP command interface."
 source = "Served by Caliper App."
@@ -2163,7 +2163,7 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
             header,
         )
         self.assertIn(
-            'inline constexpr std::string_view kProductHttpApiTitle = "Caliper HTTP API";',
+            'inline constexpr std::string_view kProductHttpApiTitle = "Caliper API";',
             header,
         )
         self.assertIn("inline constexpr std::array<ProductSurface, 4> kProducts = {{", header)
@@ -2200,7 +2200,7 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
                 "wire_protocol": "Caliper Wire Protocol",
                 "agent": "Caliper Agent",
                 "app": "Caliper App",
-                "http_api": "Caliper HTTP API",
+                "http_api": "Caliper API",
             },
         )
         self.assertEqual(
@@ -2288,8 +2288,8 @@ class NamesRegistryTest(RegistryFixtureMixin, unittest.TestCase):
             "| Product | Code Name | Meaning |\n"
             "|---|---|---|\n"
             "| Caliper Agent | `caliper-agent`, `caliper.agent` | The agent executable (`caliper-agent`) that powers inline sessions. |\n"
+            "| Caliper API | `/v0/` | Local HTTP command interface. |\n"
             "| Caliper App | `caliper` | Native desktop application. |\n"
-            "| Caliper HTTP API | `/v0/` | Local HTTP command interface. |\n"
             "| Caliper Wire Protocol | — | Binary WebSocket stream for live sessions. |\n"
             "<!-- END generated glossary products -->"
         )
@@ -3023,7 +3023,7 @@ schema_version = 1
 type = "bool"
 default = "0"
 area = "host"
-summary = "Enables Caliper HTTP API."
+summary = "Enables Caliper API."
 source = "Read at startup."
 status = "active"
 copies = []
@@ -3109,7 +3109,7 @@ schema_version = 1
 type = "bool"
 default = "0"
 area = "host"
-summary = "Enables Caliper HTTP API."
+summary = "Enables Caliper API."
 source = "Read at startup."
 status = "active"
 copies = []

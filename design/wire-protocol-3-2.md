@@ -122,7 +122,7 @@ A viewer of a hub started with `--recordings` opens a recording of a training ru
 The numbers of 3.2 are proposals until the owners of the protocol confirm them. They sit in a separate block at the end of `include/caliper/live_net.h` and of each codec, and the senders write minor version 1 in their frames until 3.2 is confirmed.
 
 1. The minor version 2; the kinds `scene` 6, `text` 7 and `bars` 8, beside the table kind that 3.0 reserves without an id; the message types `0x0070` to `0x0074` and `0x0078` to `0x007B`.
-2. `CALIPER_DT_U16 = 6` in `CaliperDType`, which Caliper Instrument SDK owns and which has no `u16` yet, and `i64` as a dtype that producers send for stamps.
+2. `CALIPER_DT_U16 = 6` in `CaliperDType`, which Caliper SDK owns and which has no `u16` yet, and `i64` as a dtype that producers send for stamps.
 3. The capabilities `timelines`, `scenes`, `text`, `bars` and `recordings`, the error codes, and the limits of Caliper Wire Protocol 3.2 (`docs/reference/wire-protocol-3-2.md`).
 4. The hub's duties that are not built: filtering `timelines`, `text`, `bars` and `recordings` for older viewers, keeping text, serving and recording sessions, and answering CURSOR.
 

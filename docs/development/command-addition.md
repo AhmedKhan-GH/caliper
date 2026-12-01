@@ -1,6 +1,6 @@
 # Command Addition
 
-Caliper routes all UI actions, Caliper MCP tools, Caliper HTTP API calls, and agent edits through one canonical command table. One table addition updates schema validation, journal records, permission checks, and generated references together.
+Caliper routes all UI actions, Caliper MCP tools, Caliper API calls, and agent edits through one canonical command table. One table addition updates schema validation, journal records, permission checks, and generated references together.
 
 ## Minimal Command Workflow
 
@@ -17,7 +17,7 @@ Follow these steps to add a minimal read or session command:
 
 ## Transport and Agent Exposure
 
-After table registration and session binding, every surface exposes the command automatically with zero transport edits. Caliper MCP (`caliper-mcp`, `src/builder/mcp/`) exposes descriptors as Model Context Protocol tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over Caliper HTTP API. Caliper Agent (`caliper-agent`, `python/caliper/agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
+After table registration and session binding, every surface exposes the command automatically with zero transport edits. Caliper MCP (`caliper-mcp`, `src/builder/mcp/`) exposes descriptors as Model Context Protocol tools, and `ApiServer` (`src/host/api/api_server.cpp`) serves them over Caliper API. Caliper Agent (`caliper-agent`, `python/caliper/agent/tools.py`) derives tool definitions from `src/builder/commands/command_table.json`, and ACP side chat (`src/host/builder/side_chat.cpp`) calls the same session queue.
 
 ## Specialized Command Categories
 

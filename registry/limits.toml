@@ -553,7 +553,7 @@ copies = [
 
 [limit.mcp_command_approval_timeout_ms]
 summary = "Maximum wait in milliseconds for a Caliper MCP command call that waits on approval."
-source = "Sum of the 120 s approval hold in Caliper HTTP API plus 10 s transport margin."
+source = "Sum of the 120 s approval hold in Caliper API plus 10 s transport margin."
 status = "active"
 class = "wait"
 value = 130000
@@ -573,8 +573,8 @@ copies = [
 ]
 
 [limit.api_approval_wait_ms]
-summary = "Maximum hold in milliseconds while Caliper HTTP API waits for user approval of a command."
-source = "Two-minute user approval hold defined by Caliper HTTP API and CommandServer."
+summary = "Maximum hold in milliseconds while Caliper API waits for user approval of a command."
+source = "Two-minute user approval hold defined by Caliper API and CommandServer."
 status = "active"
 class = "wait"
 value = 120000
@@ -584,8 +584,8 @@ copies = [
 ]
 
 [limit.api_command_timeout_ms]
-summary = "Maximum wait in milliseconds for a queued command in Caliper HTTP API before HTTP 504."
-source = "Matches the 600 s CALIPER_NET_ACTION_WAIT_MS upper wait across Caliper HTTP API and CommandServer."
+summary = "Maximum wait in milliseconds for a queued command in Caliper API before HTTP 504."
+source = "Matches the 600 s CALIPER_NET_ACTION_WAIT_MS upper wait across Caliper API and CommandServer."
 status = "active"
 class = "wait"
 value = 600000
@@ -595,7 +595,7 @@ copies = [
 ]
 
 [limit.api_frame_timeout_ms]
-summary = "Maximum wait in milliseconds for the frame thread to answer a Caliper HTTP API call."
+summary = "Maximum wait in milliseconds for the frame thread to answer a Caliper API call."
 source = "Returns HTTP 504 if the frame thread stalls past 5 s in caliper_api::Options."
 status = "active"
 class = "wait"
@@ -656,7 +656,7 @@ copies = [
 
 [limit.events_wait_max_s]
 summary = "Maximum long-poll wait in seconds for the events.wait command."
-source = "Bounds how long one events.wait request holds a command slot in Caliper HTTP API."
+source = "Bounds how long one events.wait request holds a command slot in Caliper API."
 status = "active"
 class = "wait"
 value = 60
@@ -2377,11 +2377,11 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Input Safety: Caliper HTTP API, WebSocket, and Hub Bounds
+# Input Safety: Caliper API, WebSocket, and Hub Bounds
 # ---------------------------------------------------------------------------
 
 [limit.api_max_command_body]
-summary = "Maximum byte size of a JSON command request body in Caliper HTTP API."
+summary = "Maximum byte size of a JSON command request body in Caliper API."
 source = "1 MiB POST body limit shared by api_server.h and command_server.h (HTTP 413 above)."
 status = "active"
 class = "input_safety"
@@ -2392,7 +2392,7 @@ copies = [
 ]
 
 [limit.api_max_json_depth]
-summary = "Maximum JSON nesting depth accepted in Caliper HTTP API command bodies."
+summary = "Maximum JSON nesting depth accepted in Caliper API command bodies."
 source = "64-level JSON parser guard shared by api_server.h and command_server.cpp."
 status = "active"
 class = "input_safety"
@@ -2403,7 +2403,7 @@ copies = [
 ]
 
 [limit.api_max_pending_calls]
-summary = "Maximum concurrent Caliper HTTP API calls queued for the frame thread."
+summary = "Maximum concurrent Caliper API calls queued for the frame thread."
 source = "Returns HTTP 503 past 8 pending frame-thread calls in caliper_api::Options."
 status = "active"
 class = "input_safety"
@@ -2413,7 +2413,7 @@ copies = [
 ]
 
 [limit.api_max_commands]
-summary = "Maximum concurrent command requests served or held in Caliper HTTP API."
+summary = "Maximum concurrent command requests served or held in Caliper API."
 source = "32 concurrent command slots shared by api_server.h and command_server.h (HTTP 503 above)."
 status = "active"
 class = "input_safety"
@@ -2572,7 +2572,7 @@ copies = [
 
 [limit.blueprint_max_text_bytes]
 summary = "Maximum byte size of one blueprint document in TOML or JSON form."
-source = "Half of the 1 MiB Caliper HTTP API request body limit in blueprint.h and instrument_loader.h."
+source = "Half of the 1 MiB Caliper API request body limit in blueprint.h and instrument_loader.h."
 status = "active"
 class = "input_safety"
 value = 524288
@@ -3825,7 +3825,7 @@ copies = [
 
 [limit.mcp_max_in_flight]
 summary = "Maximum concurrent Caliper MCP requests active on worker threads."
-source = "Matches the 32 command slots in Caliper HTTP API (mcp/server.h)."
+source = "Matches the 32 command slots in Caliper API (mcp/server.h)."
 status = "active"
 class = "input_safety"
 value = 32
@@ -3844,7 +3844,7 @@ copies = [
 ]
 
 [limit.mcp_max_response_bytes]
-summary = "Maximum HTTP response body bytes accepted by Caliper MCP from Caliper HTTP API."
+summary = "Maximum HTTP response body bytes accepted by Caliper MCP from Caliper API."
 source = "64 MiB response cap shared by mcp/app_client.h and mcp/loopback_http.h."
 status = "active"
 class = "input_safety"
@@ -4158,7 +4158,7 @@ copies = [
 
 [limit.events_max_waits]
 summary = "Maximum concurrent held events.wait long-poll requests."
-source = "8 held waits leave 24 of the 32 Caliper HTTP API slots free for other commands."
+source = "8 held waits leave 24 of the 32 Caliper API slots free for other commands."
 status = "active"
 class = "input_safety"
 value = 8
@@ -5336,7 +5336,7 @@ copies = [
 ]
 
 [limit.agent_api_call_timeout_s]
-summary = "HTTP read timeout in seconds for Caliper Agent calls to Caliper HTTP API."
+summary = "HTTP read timeout in seconds for Caliper Agent calls to Caliper API."
 source = "Equals the 120 s user approval wait in Caliper App plus 10 s execution headroom."
 status = "active"
 class = "wait"
@@ -5346,7 +5346,7 @@ copies = [
 ]
 
 [limit.agent_api_connect_timeout_s]
-summary = "Loopback TCP connect timeout in seconds for Caliper Agent requests to Caliper HTTP API."
+summary = "Loopback TCP connect timeout in seconds for Caliper Agent requests to Caliper API."
 source = "Bounds local connection setup in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "wait"
@@ -5868,8 +5868,8 @@ copies = [
 ]
 
 [limit.agent_api_args_max_bytes]
-summary = "Maximum JSON request body size sent by Caliper Agent to Caliper HTTP API."
-source = "Matches the 1 MiB request body cap of Caliper HTTP API."
+summary = "Maximum JSON request body size sent by Caliper Agent to Caliper API."
+source = "Matches the 1 MiB request body cap of Caliper API."
 status = "active"
 class = "input_safety"
 value = "1 MiB"
@@ -5878,7 +5878,7 @@ copies = [
 ]
 
 [limit.agent_api_response_max_bytes]
-summary = "Maximum HTTP response body size accepted by Caliper Agent from Caliper HTTP API."
+summary = "Maximum HTTP response body size accepted by Caliper Agent from Caliper API."
 source = "Bounds response reads in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "input_safety"
@@ -6022,7 +6022,7 @@ copies = [
 
 [limit.agent_schema_max_depth]
 summary = "Maximum JSON nesting depth validated in tool inputs by Caliper Agent."
-source = "Matches the 64-level JSON depth bound of Caliper HTTP API in `python/caliper/agent/schema.py`."
+source = "Matches the 64-level JSON depth bound of Caliper API in `python/caliper/agent/schema.py`."
 status = "active"
 class = "input_safety"
 value = 64

@@ -233,7 +233,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=800x500"}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper HTTP API on ", 60000), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
     REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser", 10000), p.text);   // after the start line
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
@@ -390,7 +390,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_TEST_APPROVALS=" + t.str("decisions.txt")}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper HTTP API on ", 60000), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
     REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser", 10000), p.text);   // after the start line
     if (p.text.find("[renderer] metal") == std::string::npos) {
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");

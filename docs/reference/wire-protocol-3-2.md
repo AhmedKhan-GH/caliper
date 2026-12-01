@@ -49,7 +49,7 @@ An **entity path** is 0 to 16 segments of `[A-Za-z0-9_.-]{1,63}` joined by `/`, 
 |---|---|---|---|---|
 | 6 | `u16` | 2 | `<u2` | `Uint16Array` |
 
-`u16` carries depth images in stored units, such as millimeters, and segmentation images with class ids up to 65,535. From 3.2 a decoder checks the length of a `u16` section against its shape as it does for the other dtypes. `CaliperDType` in Caliper Instrument SDK (`sdk/include/caliper/tensor.h`) has no `u16` yet.
+`u16` carries depth images in stored units, such as millimeters, and segmentation images with class ids up to 65,535. From 3.2 a decoder checks the length of a `u16` section against its shape as it does for the other dtypes. `CaliperDType` in Caliper SDK (`sdk/include/caliper/tensor.h`) has no `u16` yet.
 
 ## Scene Data View
 

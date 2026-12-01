@@ -107,7 +107,7 @@ The app keeps the last 1,024 events in a ring. The command `events.wait` returns
 
 The result holds `events`, `cursor`, `lost` and `more`. The new `cursor` is past every event that the call looked at, also the events that did not match, thus the next call does not read them again. The key `lost` counts the events after the given cursor that the ring dropped before the call. The key `more` is true when more matching events wait beyond `limit`.
 
-When matching events wait, the call answers at once. Otherwise it holds the request until one arrives or `timeout_s` ends. Other commands run while the call waits. `caliper-mcp` waits for the answer up to `timeout_s` plus the margin of a Caliper HTTP API call. Hovers never enter the ring.
+When matching events wait, the call answers at once. Otherwise it holds the request until one arrives or `timeout_s` ends. Other commands run while the call waits. `caliper-mcp` waits for the answer up to `timeout_s` plus the margin of a Caliper API call. Hovers never enter the ring.
 
 Each event has the keys `seq`, `time`, `kind`, `panel`, `view` and `origin`. The key `seq` grows by one with each event, starting at 1. The key `time` is UTC ISO 8601 with milliseconds. The keys `panel` and `view` are null when they do not apply. The key `origin` is `ui` for the person, `script` for the running script, and otherwise the origin of the command. The kind adds its own keys.
 

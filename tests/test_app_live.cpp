@@ -1198,7 +1198,7 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
                       {std::string(caliper_env::kDataDir) + "=" + data,
                        std::string(caliper_env::kUserInstrumentsDir) + "=" + t.str("user-instruments"),
                        std::string(caliper_env::kWindowSize) + "=" + (window && *window ? window : "800x500")}));
-    REQUIRE_MESSAGE(app.read_until("[api] Caliper HTTP API on ", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Caliper API on ", 60000), app.text);
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 10000), app.text);   // after the start line
     if (app.text.find("[renderer] metal") == std::string::npos) {
         MESSAGE("caliper --hidden: run skipped: no GPU (no Metal device)");
