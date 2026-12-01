@@ -20,6 +20,7 @@ import registry
 from test_registry_codes import CodesRegistryTest  # noqa: F401
 from test_registry_env_binding import EnvBindingTest  # noqa: F401
 from test_registry_examples import ExamplesRegistryTest  # noqa: F401
+from test_registry_offerings import NamesInterfacesRegistryTest, OfferingsRegistryTest  # noqa: F401
 
 SAMPLE_MINIMAL_CODES_TOML = """\
 schema_version = 1

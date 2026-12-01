@@ -129,6 +129,23 @@ except ModuleNotFoundError:  # pragma: no cover - package import fallback
         validate_demos_paths,
     )
 
+try:
+    from registry_offerings import (
+        INTERFACE_SITE_KEYS,
+        validate_names_interface_paths,
+        validate_names_interfaces,
+        validate_offerings,
+        validate_offerings_paths,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_offerings import (
+        INTERFACE_SITE_KEYS,
+        validate_names_interface_paths,
+        validate_names_interfaces,
+        validate_offerings,
+        validate_offerings_paths,
+    )
+
 REGISTRY_DIR_REL = "registry"
 KNOWN_REGISTRIES: tuple[str, ...] = (
     "versions",
@@ -138,6 +155,7 @@ KNOWN_REGISTRIES: tuple[str, ...] = (
     "examples",
     "codes",
     "demos",
+    "offerings",
 )
 
 ALLOWED_CAPTURE_GROUPS: frozenset[str] = frozenset({"value", "major", "minor", "patch"})
@@ -226,11 +244,13 @@ NAMES_GLOSSARY_DOC_REL = "docs/reference/glossary.md"
 NAMES_GLOSSARY_BEGIN_MARKER = "<!-- BEGIN generated glossary products -->"
 NAMES_GLOSSARY_END_MARKER = "<!-- END generated glossary products -->"
 
-NAMES_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
+NAMES_REQUIRED_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
     {"schema_version", "products", "kinds", "fixed", "retired"}
 )
-NAMES_PRODUCT_KEYS: frozenset[str] = frozenset(
-    {"title", "code_names", "glossary", "summary", "source", "status", "copies"}
+NAMES_TOP_LEVEL_KEYS: frozenset[str] = NAMES_REQUIRED_TOP_LEVEL_KEYS | frozenset({"interfaces"})
+NAMES_PRODUCT_KEYS: frozenset[str] = (
+    frozenset({"title", "code_names", "glossary", "summary", "source", "status", "copies"})
+    | INTERFACE_SITE_KEYS
 )
 NAMES_KIND_KEYS: frozenset[str] = frozenset(
     {
@@ -1314,7 +1334,7 @@ def validate_names(data: dict[str, Any]) -> None:
     unknown_top = sorted(set(data.keys()) - NAMES_TOP_LEVEL_KEYS)
     if unknown_top:
         raise ValueError(f"{reg_rel}: unknown top-level key(s): {', '.join(unknown_top)}")
-    missing_top = sorted(NAMES_TOP_LEVEL_KEYS - set(data.keys()))
+    missing_top = sorted(NAMES_REQUIRED_TOP_LEVEL_KEYS - set(data.keys()))
     if missing_top:
         raise ValueError(f"{reg_rel}: missing required top-level key(s): {', '.join(missing_top)}")
 
@@ -1361,6 +1381,8 @@ def validate_names(data: dict[str, Any]) -> None:
         validate_copy_value_parts(
             "names", entry_id, entry["copies"], expected_value=expected_value, section="products"
         )
+
+    validate_names_interfaces(data)
 
     kinds = _validate_names_section_table(reg_rel, data, "kinds")
     for raw_id, entry in kinds.items():
@@ -2750,6 +2772,7 @@ HANDLERS: dict[str, RegistryHandler] = {
             ),
         ),
         check_copies=check_names,
+        validate_paths=validate_names_interface_paths,
     ),
     "limits": RegistryHandler(
         name="limits",
@@ -2783,6 +2806,11 @@ HANDLERS: dict[str, RegistryHandler] = {
         ),
         check_copies=check_demos_copies,
         validate_paths=validate_demos_paths,
+    ),
+    "offerings": RegistryHandler(
+        name="offerings",
+        validate=validate_offerings,
+        validate_paths=validate_offerings_paths,
     ),
 }
 

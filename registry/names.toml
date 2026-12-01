@@ -7,6 +7,13 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------
+# Interfaces Page
+# ---------------------------------------------------------------------------
+
+[interfaces]
+intro = "These are the ways to use Caliper: the desktop app and the browser, the libraries for Python, C++ and JavaScript, the interfaces for agents and tools, and the SDK for writing instruments. Each one links to its documentation."
+
+# ---------------------------------------------------------------------------
 # Products
 # ---------------------------------------------------------------------------
 
@@ -17,6 +24,11 @@ summary = "Native desktop application (`caliper`) that opens instruments and dis
 glossary = "Native desktop application and `caliper` executable that opens instruments and displays live model runs. See [Installation](../introduction/installation.md)."
 source = "CMakeLists.txt builds the `caliper` executable from `src/main.cpp` as the native desktop application."
 status = "active"
+site_order = 1
+site_id = "caliper-app"
+site_summary = "The native desktop app for live model runs and instruments."
+menu_summary = "Desktop app for live runs and instruments"
+site_doc = "docs/introduction/installation.md"
 copies = [
     { file = "CMakeLists.txt", pattern = '^add_executable\((?P<value>caliper)$' },
 ]
@@ -28,6 +40,11 @@ summary = "Command-line subcommands of the `caliper` executable for instrument m
 glossary = "Command-line subcommands of the `caliper` executable, such as `list`, `check`, `new`, `install`, `dev`, `serve`, and `shot`. See [Caliper CLI](cli.md)."
 source = "src/host/host_cli.h parses every Caliper CLI subcommand before Caliper App opens a window."
 status = "active"
+site_order = 10
+site_id = "caliper-cli"
+site_summary = "The `caliper` command-line commands."
+menu_summary = "Command-line commands"
+site_doc = "docs/reference/cli.md"
 copies = [
     { file = "src/host/host_cli.h", pattern = "^// The caliper executable's command line\\." },
 ]
@@ -39,6 +56,11 @@ summary = "Python package (`caliper`) that publishes GPU and CPU tensors to Cali
 glossary = "Python package `caliper` that scripts import to publish GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Python Reference](../python/caliper-lib-api.md)."
 source = "pyproject.toml packages `python/caliper` as the `caliper` Python module."
 status = "active"
+site_order = 3
+site_id = "caliper-python"
+site_summary = "Stream from Python scripts and notebooks, and show live views in Jupyter."
+menu_summary = "Stream from Python and Jupyter"
+site_doc = "docs/python/index.md"
 copies = [
     { file = "python/caliper/__init__.py", pattern = '^    (?P<value>import caliper)$' },
     { file = "pyproject.toml", pattern = '^name = "caliper"$' },
@@ -51,6 +73,11 @@ summary = "C++ package (`caliper-sdk`) that provides Instrument ABI headers, C++
 glossary = "C++ package (`caliper-sdk`) for library instruments. It holds Instrument ABI headers, service tables, interchange types, C++ sugar, adapters, pinned UI-stack sources, the fixture host, and `caliper_add_instrument()`. See [Caliper SDK Package](../instruments/sdk-package.md) and [Instrument ABI](../instruments/instrument-contract.md)."
 source = "CMakeLists.txt and `sdk/cmake/caliper-sdk-config.cmake` install and export the `caliper-sdk` CMake package."
 status = "active"
+site_order = 11
+site_id = "caliper-sdk"
+site_summary = "Write instruments that run inside Caliper App."
+menu_summary = "Write instruments for Caliper App"
+site_doc = "docs/instruments/sdk-package.md"
 copies = [
     { file = "sdk/cmake/caliper-sdk-config.cmake", pattern = '^# (?P<value>caliper-sdk) CMake package\.' },
     { file = "CMakeLists.txt", pattern = 'DESTINATION lib/cmake/(?P<value>caliper-sdk) COMPONENT sdk' },
@@ -75,6 +102,12 @@ summary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `
 glossary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) that streams from native programs and shows live views in them. It is not released yet. The view part is the shared library behind `caliper/embed.h`, which owns the canvas, renderer, and one LibTorch instance, and `caliper-embed` installs `libcaliper_embed.dylib` or `caliper_embed.dll`. See [Caliper C++ View Part](../embed/index.md) and [Caliper C++ View Part Reference](../embed/embedding-api.md)."
 source = "include/caliper/embed.h declares the C interface of the view part, and `cmake/CaliperEmbed.cmake` packages `caliper-embed`."
 status = "active"
+site_order = 4
+site_id = "caliper-cpp"
+site_summary = "Stream from C++ programs and show Caliper's views in them; its C interface also works from other languages."
+menu_summary = "Stream and show views in C++ and C"
+site_doc = "docs/embed/index.md"
+site_status = "In progress"
 copies = [
     { file = "include/caliper/embed.h", pattern = '^ \* (?P<value>caliper/embed\.h) - the embed C ABI of libcaliper$' },
 ]
@@ -86,6 +119,11 @@ summary = "Caliper in the browser: the viewer that `caliper serve` opens, with n
 glossary = "Caliper in the browser. It is the viewer page that `caliper serve` and `caliper.serve()` open, and the blueprint page that Caliper App serves, so nothing needs to be installed. It is built with Caliper JS. See [Caliper JS](../web/index.md) and [Hub Streams](../web/hub-streaming.md)."
 source = "python/caliper/_web/index.html is the viewer page that `caliper serve` serves, and `python/caliper/_web/blueprint.html` is the blueprint page."
 status = "active"
+site_order = 2
+site_id = "caliper-web"
+site_summary = "Caliper in the browser, with nothing installed."
+menu_summary = "Caliper in the browser, nothing installed"
+site_doc = "docs/web/hub-streaming.md"
 copies = []
 
 [products.js]
@@ -95,6 +133,11 @@ summary = "Browser package (`web/`) with custom elements and WebAssembly views o
 glossary = "Browser package (`web/`) that provides the `caliper-view`, `caliper-controls`, and `caliper-replay` custom elements plus WebAssembly views over WebGPU and Canvas 2D. See [Caliper JS](../web/index.md) and [Caliper JS Elements](../web/browser-elements.md)."
 source = "web/package.json and `web/src/element.ts` define the browser bundle and custom elements."
 status = "active"
+site_order = 5
+site_id = "caliper-js"
+site_summary = "Caliper's live views in your web page."
+menu_summary = "Live views in your web page"
+site_doc = "docs/web/index.md"
 copies = [
     { file = "web/package.json", pattern = '"description": "The (?P<value><caliper-view>) element,' },
     { file = "web/src/element.ts", pattern = "customElements\\.define\\('caliper-view', CaliperView\\)" },
@@ -107,6 +150,11 @@ summary = "Server (`caliper-mcp`) for the Model Context Protocol that exposes Ca
 glossary = "Server (`caliper-mcp`) for the Model Context Protocol that exposes Caliper App commands to external agents. See [Caliper MCP](../agents/mcp-server.md)."
 source = "src/builder/mcp/CMakeLists.txt builds the `caliper-mcp` executable."
 status = "active"
+site_order = 7
+site_id = "caliper-mcp"
+site_summary = "Lets external agents such as Claude Code and Codex drive Caliper App."
+menu_summary = "Drive Caliper App from external agents"
+site_doc = "docs/agents/mcp-server.md"
 copies = [
     { file = "src/builder/mcp/CMakeLists.txt", pattern = '^add_executable\((?P<value>caliper-mcp) main\.cpp\)$' },
 ]
@@ -118,6 +166,11 @@ summary = "Loopback HTTP interface (`/v0/...`) to Caliper App for instrument lau
 glossary = "Local HTTP interface (`/v0/...`) to an active instance of Caliper App. A program in any language uses it to list and launch instruments, send data, and inspect views. See [Caliper API](../agents/http-api.md)."
 source = "src/host/api/api_server.cpp routes loopback endpoints under the `/v0/` prefix."
 status = "active"
+site_order = 8
+site_id = "caliper-api"
+site_summary = "Caliper App's local HTTP interface."
+menu_summary = "Local HTTP interface to Caliper App"
+site_doc = "docs/agents/http-api.md"
 copies = [
     { file = "src/host/api/api_server.cpp", pattern = '^const char kPrefix\[\] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/";$' },
 ]
@@ -129,6 +182,11 @@ summary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries vi
 glossary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Protocol](wire-protocol.md)."
 source = "include/caliper/live_net.h defines the binary frame header, constants, and `/v3/stream` endpoint."
 status = "active"
+site_order = 9
+site_id = "caliper-protocol"
+site_summary = "The WebSocket format that carries live views, selections and run controls between Caliper programs."
+menu_summary = "WebSocket format for views and controls"
+site_doc = "docs/reference/wire-protocol.md"
 copies = [
     { file = "include/caliper/live_net.h", pattern = '^ \* caliper/live_net\.h: wire protocol v3,' },
     { file = "include/caliper/live_net.h", pattern = '^#define CALIPER_NET_PATH\s+"/v3/stream"$' },
@@ -153,6 +211,11 @@ summary = "Agent executable (`caliper-agent`) that powers inline widget sessions
 glossary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs as a custom agent in the side chat of Caliper App. See [Caliper Agent](../agents/widget-agent.md)."
 source = "pyproject.toml defines the `caliper-agent` script entry point for `python/caliper/agent`."
 status = "active"
+site_order = 6
+site_id = "caliper-agent"
+site_summary = "The agent in Caliper App's side chat that builds instruments."
+menu_summary = "Side-chat agent that builds instruments"
+site_doc = "docs/agents/widget-agent.md"
 copies = [
     { file = "pyproject.toml", pattern = '^(?P<value>caliper-agent) = "caliper\.agent\.cli:main"$' },
     { file = "python/caliper/agent/__init__.py", pattern = '^"""(?P<value>caliper-agent): the widget agent of Caliper\.$' },
