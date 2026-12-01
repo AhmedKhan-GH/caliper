@@ -1489,13 +1489,13 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
     if (history) {
         const caliper_builder::CursorState cur = history->cursor();
         const std::vector<std::int64_t> kept = history->kept_steps();
-        input.cursor.step = cur.step;
+        input.cursor.has_history = !kept.empty();
+        input.cursor.step = (cur.live && input.cursor.has_history) ? cur.latest : cur.step;
         input.cursor.first = cur.first;
         input.cursor.latest = cur.latest;
         input.cursor.live = cur.live;
         input.cursor.playing = cur.playing;
         input.cursor.speed = cur.speed;
-        input.cursor.has_history = !kept.empty();
         if (kept.size() > caliper_ui::limits::kResourceElementsMax) {
             const std::size_t start = kept.size() - caliper_ui::limits::kResourceElementsMax;
             input.cursor.steps.assign(kept.begin() + static_cast<std::ptrdiff_t>(start), kept.end());
@@ -3140,30 +3140,41 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 
     // Pass 1: draw UI piece panels first so same-frame state, pick, and cursor writes reach
     // sibling scene/data panels regardless of layout order.
-    const std::map<std::string, caliper_draw::DrawStatus> empty_statuses;
-    bool any_ui_changed = false;
-    bool any_cursor_changed = false;
-    for (const auto& lp : layout_.panels) {
-        if (!is_ui_panel(lp)) continue;
-        bool panel_changed = false;
-        bool panel_cursor_changed = false;
-        draw_layout_panel(lp, empty_statuses, &panel_changed, &panel_cursor_changed);
-        if (panel_changed || panel_cursor_changed) {
-            any_ui_changed = true;
-            any_cursor_changed = any_cursor_changed || panel_cursor_changed;
-            update_only(&layout_);
-        }
-    }
-    if (any_ui_changed) {
+    auto mark_non_ui_stale = [&](bool cursor_changed) {
         for (auto& [id, e] : entries_) {
             if (e.panel.primitive == blueprint::Primitive::ui) continue;
             if (!layout_.find(id)) continue;
             if (e.generation == 0 &&
                 (!e.panel.options.references.empty() || !e.panel.entities.empty() ||
-                 (any_cursor_changed && panel_uses_live_source(e.panel)))) {
+                 (cursor_changed && panel_uses_live_source(e.panel)))) {
                 e.stale = true;
             }
         }
+    };
+    std::vector<std::size_t> ui_indices;
+    for (std::size_t i = 0; i < layout_.panels.size(); ++i) {
+        if (is_ui_panel(layout_.panels[i])) ui_indices.push_back(i);
+    }
+    const std::map<std::string, caliper_draw::DrawStatus> empty_statuses;
+    bool needs_update = false;
+    bool pending_cursor_changed = false;
+    for (std::size_t k = 0; k < ui_indices.size(); ++k) {
+        bool panel_changed = false;
+        bool panel_cursor_changed = false;
+        draw_layout_panel(layout_.panels[ui_indices[k]], empty_statuses, &panel_changed, &panel_cursor_changed);
+        if (panel_changed || panel_cursor_changed) {
+            needs_update = true;
+            pending_cursor_changed = pending_cursor_changed || panel_cursor_changed;
+            if (k + 1 < ui_indices.size()) {
+                mark_non_ui_stale(pending_cursor_changed);
+                update_only(&layout_);
+                needs_update = false;
+                pending_cursor_changed = false;
+            }
+        }
+    }
+    if (needs_update) {
+        mark_non_ui_stale(pending_cursor_changed);
         update_only(&layout_);
     }
 

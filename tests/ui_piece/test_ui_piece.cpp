@@ -3157,27 +3157,16 @@ return {
             CHECK(t[12].get<double>() == 1.0);
             CHECK(t[13].get<double>() == 0.0);
 
-            REQUIRE(res.cursor_writes.size() == 4);
+            // Multiple cursor.* writes in one frame coalesce into a single effective write.
+            REQUIRE(res.cursor_writes.size() == 1);
             CHECK(res.cursor_writes[0].kind == caliper_ui::UiCursorWrite::Kind::set);
-            CHECK(res.cursor_writes[0].step == std::optional<std::int64_t>{22});
-            CHECK(res.cursor_writes[0].live == std::optional<bool>{false});
+            CHECK_FALSE(res.cursor_writes[0].step.has_value());
+            CHECK(res.cursor_writes[0].live == std::optional<bool>{true});
             CHECK(res.cursor_writes[0].playing == std::optional<bool>{false});
-
-            CHECK(res.cursor_writes[1].kind == caliper_ui::UiCursorWrite::Kind::step_delta);
-            CHECK(res.cursor_writes[1].delta == -1);
-
-            CHECK(res.cursor_writes[2].kind == caliper_ui::UiCursorWrite::Kind::set);
-            CHECK(res.cursor_writes[2].step == std::optional<std::int64_t>{30});
-            CHECK(res.cursor_writes[2].live == std::optional<bool>{false});
-            CHECK(res.cursor_writes[2].playing == std::optional<bool>{true});
-            CHECK(res.cursor_writes[2].speed == std::optional<double>{25.0});
-
-            CHECK(res.cursor_writes[3].kind == caliper_ui::UiCursorWrite::Kind::set);
-            CHECK(res.cursor_writes[3].live == std::optional<bool>{true});
-            CHECK(res.cursor_writes[3].playing == std::optional<bool>{false});
+            CHECK(res.cursor_writes[0].speed == std::optional<double>{25.0});
         }
 
-        // Verify UiPanelHost::draw forwards cursor_writes as well.
+        // Verify UiPanelHost::draw forwards coalesced cursor_writes as well.
         HeadlessImGui ui;
         const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
         caliper_ui::UiPanelHost host;
@@ -3201,6 +3190,125 @@ return {
         ImGui::End();
         ui.end_frame();
         REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
-        CHECK(out.cursor_writes.size() == 4);
+        CHECK(out.cursor_writes.size() == 1);
+    }
+
+    SUBCASE("cursor writes do not consume kCommandsPerFrameMax and coalesce 1000 loop calls") {
+        // (a) cursor.set / cursor.step / cursor.follow + 8 cmd.run calls in the same frame succeed.
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        cursor.set(10)
+        cursor.step(1)
+        cursor.set({ playing = true, speed = 20 })
+        cursor.follow()
+        for i = 1, 8 do
+            cmd.run("session.ping", { idx = i })
+        end
+    end,
+}
+)luau";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+            caliper_ui::UiFrameInput in;
+            in.viewer_only = false;
+            in.cursor.step = 40;
+            in.cursor.first = 10;
+            in.cursor.latest = 40;
+            in.cursor.live = true;
+            in.cursor.has_history = true;
+            in.cursor.steps = {10, 20, 30, 40};
+
+            RecordingBackend backend;
+            const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK(res.commands.size() == caliper_ui::limits::kCommandsPerFrameMax);
+            REQUIRE(res.cursor_writes.size() == 1);
+            CHECK(res.cursor_writes[0].live == std::optional<bool>{true});
+            CHECK(res.cursor_writes[0].playing == std::optional<bool>{false});
+            CHECK(res.cursor_writes[0].speed == std::optional<double>{20.0});
+        }
+
+        // (b) 1,000 cursor.set calls in one frame coalesce to O(1) host storage and land on final step.
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        for i = 1, 999 do
+            cursor.set(10 + ((i % 4) * 10))
+        end
+        cursor.set(20)
+        local final_cur = cursor.get()
+        state.set("final_step", final_cur.step)
+        state.set("final_live", final_cur.live)
+    end,
+}
+)luau";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+            caliper_ui::UiFrameInput in;
+            in.cursor.step = 40;
+            in.cursor.first = 10;
+            in.cursor.latest = 40;
+            in.cursor.live = true;
+            in.cursor.has_history = true;
+            in.cursor.steps = {10, 20, 30, 40};
+
+            RecordingBackend backend;
+            const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK(res.peak_memory_bytes < caliper_ui::limits::kMemoryBytesMax);
+            REQUIRE(res.cursor_writes.size() == 1);
+            CHECK(res.cursor_writes[0].kind == caliper_ui::UiCursorWrite::Kind::set);
+            CHECK(res.cursor_writes[0].step == std::optional<std::int64_t>{20});
+            CHECK(res.cursor_writes[0].live == std::optional<bool>{false});
+            CHECK(res.cursor_writes[0].playing == std::optional<bool>{false});
+            REQUIRE(res.state_writes.size() == 2);
+            CHECK(res.state_writes[0].value.get<double>() == 20.0);
+            CHECK(res.state_writes[1].value.get<bool>() == false);
+        }
+
+        // (c) Empty history ignores hold/step mutations without detaching live.
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        cursor.set(10)
+        cursor.step(-1)
+        cursor.set({ playing = true })
+        local cur = cursor.get()
+        state.set("empty_live", cur.live)
+        state.set("empty_playing", cur.playing)
+        state.set("empty_step", cur.step)
+    end,
+}
+)luau";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+            caliper_ui::UiFrameInput in;
+            in.cursor.step = 0;
+            in.cursor.first = 0;
+            in.cursor.latest = 0;
+            in.cursor.live = true;
+            in.cursor.playing = false;
+            in.cursor.has_history = false;
+            in.cursor.steps = {};
+
+            RecordingBackend backend;
+            const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK(res.cursor_writes.empty());
+            REQUIRE(res.state_writes.size() == 3);
+            CHECK(res.state_writes[0].value.get<bool>() == true);
+            CHECK(res.state_writes[1].value.get<bool>() == false);
+            CHECK(res.state_writes[2].value.get<double>() == 0.0);
+        }
     }
 }
