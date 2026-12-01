@@ -218,14 +218,6 @@ add_executable(caliper_ui_tests test_main.cpp ui_piece/test_ui_piece.cpp test_st
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
-add_custom_command(TARGET caliper_ui_tests POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/assets/fonts/CaliperDisplay-Regular.otf"
-        "${CMAKE_SOURCE_DIR}/assets/fonts/COPYRIGHT-caliperdisplay.txt"
-        "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts"
-    COMMENT "Copying Caliper Display font next to caliper_ui_tests"
-)
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
 

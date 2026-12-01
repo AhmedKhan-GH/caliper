@@ -83,9 +83,6 @@ add_custom_command(
     VERBATIM
 )
 
-set(_bundle_display_font "${CMAKE_SOURCE_DIR}/assets/fonts/CaliperDisplay-Regular.otf")
-set(_bundle_display_copyright "${CMAKE_SOURCE_DIR}/assets/fonts/COPYRIGHT-caliperdisplay.txt")
-
 set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_bundle_app}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory
@@ -100,7 +97,7 @@ set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_icns}" "${_bundle_contents}/Resources/Caliper.icns"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_install_script}" "${_bundle_contents}/Resources/install.sh"
     COMMAND /bin/chmod 0755 "${_bundle_contents}/Resources/install.sh"
-    COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_font_files} "${_bundle_display_font}" "${_bundle_display_copyright}" "${_bundle_contents}/Resources/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_font_files} "${_bundle_contents}/Resources/fonts"
 )
 
 if(TARGET caliper-mcp)
@@ -176,8 +173,7 @@ set(_bundle_deps
     "${_bundle_pkginfo}"
     "${_bundle_icns}"
     "${_bundle_install_script}"
-    "${_bundle_display_font}"
-    "${_bundle_display_copyright}"
+    ${_bundle_font_files}
 )
 if(TARGET caliper-mcp)
     list(APPEND _bundle_deps caliper-mcp)
@@ -233,7 +229,5 @@ unset(_bundle_icon_256)
 unset(_bundle_icon_512)
 unset(_bundle_icon_1024)
 unset(_bundle_font_files)
-unset(_bundle_display_font)
-unset(_bundle_display_copyright)
 unset(_bundle_web_files)
 unset(_bundle_commands)

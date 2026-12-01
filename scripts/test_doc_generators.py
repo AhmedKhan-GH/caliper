@@ -188,7 +188,7 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
 class PackagesGeneratorTest(unittest.TestCase):
     GLFW_SHA = "3d89365fdb7449487993515156cf81011dc6121c"
     DUCKDB_SHA = "069cc9f9b5be802405797faecc284961b07c70ef"
-    TOKENS_SHA = "f88dc88a2223cdeb029625639d23be1ab5755f95"
+    TOKENS_SHA = "2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -239,7 +239,7 @@ set(CALIPER_NLOHMANN_JSON_VERSION 3.11.3)
 set(CALIPER_NLOHMANN_JSON_SHA256 d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
 set(CALIPER_DOCTEST_TAG v2.4.11)
 set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
-set(STERNBILD_TOKENS_TAG design-v2.0.0)
+set(STERNBILD_TOKENS_TAG design-v2.1.0)
 set(STERNBILD_TOKENS_COMMIT {self.TOKENS_SHA})
 
 FetchContent_Declare(tomlplusplus
@@ -342,7 +342,7 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
         self.assertNotIn("examples/mnist/train.py", rendered)
         self.assertIn(f"`{self.GLFW_SHA}`", rendered)
         self.assertIn(f"`{self.DUCKDB_SHA}` (branch `v1.5-variegata`)", rendered)
-        self.assertIn("`design-v2.0.0` (commit `%s`)" % self.TOKENS_SHA, rendered)
+        self.assertIn("`design-v2.1.0` (commit `%s`)" % self.TOKENS_SHA, rendered)
         self.assertIn("`v3.11.3` (`SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d`)", rendered)
         self.assertIn("`8.11.1` (tag `curl-8_11_1`)", rendered)
         self.assertIn("`vulkan-sdk-1.3.290.0`", rendered)
