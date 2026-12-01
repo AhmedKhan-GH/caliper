@@ -84,7 +84,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="landing.css?v=202612011000">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
-<link rel="stylesheet" href="player.css?v=202612011500">
+<link rel="stylesheet" href="player.css?v=202612012000">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -97,7 +97,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="unet.js?v=202612011200"></script>
 <script type="module" src="notebook.js?v=202611302030"></script>
 <script type="module" src="attribution.js?v=202611302300"></script>
-<script type="module" src="player.js?v=202612011500"></script>
+<script type="module" src="player.js?v=202612012000"></script>
 </head>
 <body>
 <div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="https://ahmedkhan-gh.github.io/organization/assets/sternbild-lockup.svg" width="161" height="29" alt="Sternbild"></a><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a><span class="sb-join is-disabled" role="link" aria-disabled="true" title="Opens soon">Join Org</span></div></div>
@@ -116,7 +116,6 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     <div class="pl-ctl" role="group" aria-label="Demo player">
       <button type="button" class="pl-btn" data-player-play data-state="play" aria-label="Play the demo" aria-pressed="false"><svg class="i-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5h2.6v9H2.5zM6.9 1.5h2.6v9H6.9z" fill="currentColor"/></svg></button>
       <button type="button" class="pl-btn" data-player-reset aria-label="Restart the demo from the top"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2a4 4 0 1 1-3.46 2H1.2L3.2 1.6 5.2 4H3.7A2.8 2.8 0 1 0 6 3.2V2z" fill="currentColor"/></svg></button>
-      <span class="pl-now" data-player-now>Overview</span>
     </div>
     <div class="cal-actions">
       <a class="cal-demo" href="#download">Download</a>
@@ -406,26 +405,40 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     <div class="inner">
       <p class="demo-index">Version 0.1.0</p>
       <h2 class="start-title" id="download-title">Download</h2>
-      <p class="dl-lead">Caliper 0.1.0 runs on Apple Silicon Macs with macOS 14 Sonoma or later. The Windows build with NVIDIA CUDA is in preparation.</p>
-      <div class="dl-grid">
-        <article class="dl-card">
-          <h3>Disk Image</h3>
-          <p>Drag Caliper.app to Applications. On first open, Caliper offers to set up the caliper command and its private Python environment.</p>
-          <span class="dl-file">Caliper-macos-arm64.dmg · 65 MB</span>
-          <a class="btn btn-solid" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.dmg">Download</a>
-          <p class="dl-note">Caliper is not signed yet. If macOS stops the first open, follow <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/#first-open-without-signing">First Open Without Signing</a>.</p>
-        </article>
+      <p class="dl-lead">Caliper 0.1.0 runs on Apple Silicon Macs with macOS 14 Sonoma or later. Windows and Linux follow.</p>
+      <div class="dl-rows">
         <article class="dl-card">
           <h3>Install Script</h3>
-          <p>For developers and CI. The script checks the release checksums, then installs Caliper.app, the caliper command and the private Python environment.</p>
+          <p>Run this command in a terminal to install Caliper.</p>
           <div class="dl-cmd"><code>curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code><button type="button" class="dl-copy" data-copy>Copy</button></div>
         </article>
-        <article class="dl-card">
-          <h3>Python Package</h3>
-          <p>Caliper Python on its own, for Python 3.12 on Apple Silicon.</p>
-          <span class="dl-file">caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl · 36 MB</span>
+        <article class="dl-card dl-row">
+          <div class="dl-body">
+            <h3>Python Package</h3>
+            <p>Caliper Python on its own, for Python 3.12 on Apple Silicon.</p>
+            <span class="dl-file">caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl · 36 MB</span>
+          </div>
           <a class="btn btn-outline" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl">Download</a>
         </article>
+        <div class="dl-grid">
+          <article class="dl-card">
+            <h3>macOS</h3>
+            <p>Apple Silicon with macOS 14 Sonoma or later. Drag Caliper.app to Applications. On first open, Caliper offers to set up the caliper command and its private Python environment.</p>
+            <span class="dl-file">Caliper-macos-arm64.dmg · 65 MB</span>
+            <a class="btn btn-solid" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.dmg">Download</a>
+            <p class="dl-note">Caliper is not signed yet. If macOS stops the first open, follow <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/#first-open-without-signing">First Open Without Signing</a>.</p>
+          </article>
+          <article class="dl-card is-soon" aria-disabled="true">
+            <h3>Windows</h3>
+            <p>Windows with NVIDIA CUDA.</p>
+            <span class="btn btn-outline is-disabled" role="link" aria-disabled="true">In Preparation</span>
+          </article>
+          <article class="dl-card is-soon" aria-disabled="true">
+            <h3>Linux</h3>
+            <p>Linux on arm64.</p>
+            <span class="btn btn-outline is-disabled" role="link" aria-disabled="true">Planned</span>
+          </article>
+        </div>
       </div>
       <p class="dl-more">The release also holds the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.tar.gz">app archive</a> (61 MB) and the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/SHA256SUMS">checksums</a>, on its <a href="https://github.com/AhmedKhan-GH/caliper/releases/tag/v0.1.0">release page</a>. The <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/">installation guide</a> covers every option.</p>
     </div>

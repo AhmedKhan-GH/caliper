@@ -489,3 +489,12 @@ features:
     branches: [playground-m6]
     docs: docs/reference/wire-protocol-3-2.md#piece-form
     issue: null
+
+  - id: STR-58
+    title: Caliper C++
+    status: planned
+    scope: core
+    summary: "M13 (Caliper C++) delivers one CMake package (Caliper) with Caliper::Caliper for headless streaming, run control, GPU programs, and LibTorch caliper::watch. Caliper::Embed shows live views inside a host window or offscreen through Caliper Embed."
+    depends_on: [EMB-07, STR-02]
+    docs: docs/roadmap/milestones.md#later-milestones
+    issue: null

@@ -1726,14 +1726,15 @@ entries:
   - SPC-15
   - SPC-53
 - page: docs/roadmap/milestones.md#later-milestones
-  item: Reordered M11 through M20 sequence for Live Linked Views, M14 Component Kit, M16 Saved Instruments, and
-    deferred packages, Time Axis, and WebAssembly modules.
+  item: Reordered M11 through M21 sequence for Live Linked Views, M13 Caliper C++, M15 Component Kit, M17 Saved
+    Instruments, and deferred packages, Time Axis, and WebAssembly modules.
   ids:
   - SPC-21
   - SPC-54
+  - STR-58
 - page: docs/development/ui-pieces.md
   item: UI pieces architecture for ui.luau format, ImGui and ImPlot interface, sandbox limits, Luau type checks,
-    WebAssembly builds, and M14 library mapping.
+    WebAssembly builds, and M15 library mapping.
   ids:
   - SPC-15
   - SPC-54
