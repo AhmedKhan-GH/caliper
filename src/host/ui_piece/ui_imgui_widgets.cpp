@@ -122,6 +122,7 @@ bool ImGuiUiBackend::scroll_begin(std::string_view id, float w, float h) {
 }
 
 void ImGuiUiBackend::scroll_end() {
+    finish_open_canvas_for_imgui();
     if (!flow_stack_.empty())
         flow_stack_.pop_back();
     ImGui::EndChild();
@@ -186,24 +187,28 @@ void ImGuiUiBackend::table_setup_column(std::string_view label, float width) {
 }
 
 void ImGuiUiBackend::table_headers_row() {
+    finish_open_canvas_for_imgui();
     if (open_table_depth_ <= 0)
         return;
     ImGui::TableHeadersRow();
 }
 
 void ImGuiUiBackend::table_next_row() {
+    finish_open_canvas_for_imgui();
     if (open_table_depth_ <= 0)
         return;
     ImGui::TableNextRow();
 }
 
 bool ImGuiUiBackend::table_next_column() {
+    finish_open_canvas_for_imgui();
     if (open_table_depth_ <= 0)
         return false;
     return ImGui::TableNextColumn();
 }
 
 void ImGuiUiBackend::end_table() {
+    finish_open_canvas_for_imgui();
     if (open_table_depth_ <= 0)
         return;
     ImGui::EndTable();
@@ -335,15 +340,18 @@ bool ImGuiUiBackend::begin_tab_bar(std::string_view id) {
 }
 
 bool ImGuiUiBackend::begin_tab_item(std::string_view label) {
+    finish_open_canvas_for_imgui();
     const std::string label_str = label.empty() ? std::string("##tab_item") : std::string(label);
     return ImGui::BeginTabItem(label_str.c_str());
 }
 
 void ImGuiUiBackend::end_tab_item() {
+    finish_open_canvas_for_imgui();
     ImGui::EndTabItem();
 }
 
 void ImGuiUiBackend::end_tab_bar() {
+    finish_open_canvas_for_imgui();
     if (!flow_stack_.empty())
         flow_stack_.pop_back();
     ImGui::EndTabBar();

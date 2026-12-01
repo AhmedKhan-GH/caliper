@@ -3322,10 +3322,10 @@ copies = [
 
 [limit.piece_ui_canvas_primitives_max]
 summary = "Maximum clipped 2-D canvas draw primitives permitted during one UI piece panel frame."
-source = "Estimate of 4,096 canvas draw primitives per frame in src/host/ui_piece/ui_limits.h to bound Dear ImGui ImDrawList vertex buffers."
+source = "Matches kVectorPrimitivesMax (65,536) in src/host/ui_piece/ui_vector.h and src/host/ui_piece/ui_limits.h, based on measured 35,840 mixed-primitive 60 fps capacity and 16,384-triangle VtxOffset chunks."
 status = "active"
 class = "input_safety"
-value = 4096
+value = 65536
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPrimitivesMax = (?P<value>\d+);' },
 ]

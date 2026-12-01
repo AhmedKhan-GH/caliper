@@ -67,7 +67,12 @@ ImGuiUiBackend::ImGuiUiBackend(
       panel_max_(panel_max),
       widgets_(widgets) {}
 
+ImGuiUiBackend::~ImGuiUiBackend() {
+    vector_surface_.unwind();
+}
+
 void ImGuiUiBackend::before_item() {
+    finish_open_canvas_for_imgui();
     if (manual_same_line_pending_) {
         manual_same_line_pending_ = false;
         if (!flow_stack_.empty())
@@ -98,6 +103,7 @@ void ImGuiUiBackend::record_rect_item(const char* kind, const std::string& label
 UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2 /*rmax*/) const {
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
+    const bool activated = ImGui::IsItemActivated();
     const bool deactivated = ImGui::IsItemDeactivated();
     const bool owns_wheel_y = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     const bool owns_wheel_x = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
@@ -113,17 +119,37 @@ UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2
     inp.dx = (hovered || active) ? io.MouseDelta.x : 0.0f;
     inp.dy = (hovered || active) ? io.MouseDelta.y : 0.0f;
 
-    if (active) {
+    if (active || deactivated) {
         ImGuiMouseButton btn = ImGuiMouseButton_Left;
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
-            btn = ImGuiMouseButton_Left;
-        else if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
-            btn = ImGuiMouseButton_Right;
-        else if (ImGui::IsMouseDown(ImGuiMouseButton_Middle))
-            btn = ImGuiMouseButton_Middle;
-        const ImVec2 drag = ImGui::GetMouseDragDelta(btn, 0.0f);
-        inp.drag_x = drag.x;
-        inp.drag_y = drag.y;
+        if (active) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                btn = ImGuiMouseButton_Left;
+            else if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
+                btn = ImGuiMouseButton_Right;
+            else if (ImGui::IsMouseDown(ImGuiMouseButton_Middle))
+                btn = ImGuiMouseButton_Middle;
+        } else {
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                btn = ImGuiMouseButton_Left;
+            else if (ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+                btn = ImGuiMouseButton_Right;
+            else if (ImGui::IsMouseReleased(ImGuiMouseButton_Middle))
+                btn = ImGuiMouseButton_Middle;
+        }
+        if (ImGui::IsMousePosValid(&io.MouseClickedPos[btn])) {
+            inp.origin_x = io.MouseClickedPos[btn].x - rmin.x;
+            inp.origin_y = io.MouseClickedPos[btn].y - rmin.y;
+            if (valid_mouse) {
+                inp.drag_x = io.MousePos.x - io.MouseClickedPos[btn].x;
+                inp.drag_y = io.MousePos.y - io.MouseClickedPos[btn].y;
+            }
+        } else {
+            inp.origin_x = inp.x;
+            inp.origin_y = inp.y;
+        }
+    } else {
+        inp.origin_x = inp.x;
+        inp.origin_y = inp.y;
     }
 
     inp.wheel = (owns_wheel_y && (hovered || active)) ? io.MouseWheel : 0.0f;
@@ -132,6 +158,14 @@ UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2
     inp.down.left = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     inp.down.right = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Right);
     inp.down.middle = (hovered || active) && ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+
+    const bool press_focus = hovered || active || activated;
+    inp.pressed.left = press_focus && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    inp.pressed.right = press_focus && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    inp.pressed.middle = press_focus && ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+
+    inp.dragging = inp.down.left &&
+        (inp.active || (inp.drag_x * inp.drag_x + inp.drag_y * inp.drag_y) > 0.0f);
 
     auto is_clicked = [&](ImGuiMouseButton btn) -> bool {
         return deactivated && hovered && ImGui::IsMouseReleased(btn) &&

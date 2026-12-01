@@ -4,6 +4,8 @@ An agent that uses only Caliper MCP (`caliper-mcp`) can write the graphics of an
 
 The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
+A piece can also add a fourth file, `ui.luau`, for interactive panels over Dear ImGui, ImPlot, and a 2-D vector `canvas` surface ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`.
+
 ## Piece Folder
 
 A piece is a folder with the manifest `piece.toml` and up to three WGSL files. The file `common.wgsl` holds structs, constants and functions that both halves include. The file `derive.wgsl` holds the entry points of the derive half, and `draw.wgsl` holds the entry points of the draw half. The optional folder `sample/` holds one file `sample/<input>.bin` for each input that the manifest names in `sample`. Caliper App reads no other file name.
