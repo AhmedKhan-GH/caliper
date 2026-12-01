@@ -67,6 +67,7 @@ MACOS_ONLY = {
     "tests/test_live.cpp",
     "tests/test_live_net.cpp",
     "tests/test_live_views.cpp",
+    "cpp/tests/test_cpp_producer.cpp",
 }
 # Translation units the Windows lane does not compile because the builder is off
 # there: CALIPER_WITH_BUILDER defaults to OFF on Windows (CMakeLists.txt), and

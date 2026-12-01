@@ -110,7 +110,7 @@ derive = { rule = "ram_share", share = 0.001 }
 env = "CALIPER_CONTROL_QUEUE_BYTES"
 copies = [
     { file = "src/host/machine_budget.h", pattern = 'kControlQueueBudgetRule\{\s*0\.001,\s*16ull << 20,\s*caliper_env::kControlQueueBytes' },
-    { file = "python/src/_netio.cpp", pattern = 'caliper_host::control_queue_budget_bytes\(\)' },
+    { file = "src/host/net/net_sender.h", pattern = 'caliper_host::control_queue_budget_bytes\(\)' },
     { file = "python/caliper/_machine_budget.py", pattern = 'CONTROL_QUEUE_BUDGET_RULE = BudgetShareRule\(\s*0\.001,\s*16 << 20,\s*CALIPER_CONTROL_QUEUE_BYTES\b' },
     { file = "python/caliper/_net.py", pattern = '^MAX_CONTROL_BYTES = control_queue_bytes\(\)$' },
 ]
@@ -1125,6 +1125,7 @@ value = 64
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_MAX_SOURCES\s+(?P<value>\d+)u' },
     { file = "python/caliper/_wire_frame.py", pattern = '^MAX_SOURCES = (?P<value>\d+)$' },
+    { file = "cpp/include/caliper/torch.hpp", pattern = '^constexpr size_t kWatchMaxSources = (?P<value>\d+);$' },
 ]
 
 [limit.wire_max_dims]
@@ -1285,7 +1286,7 @@ value = 256
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_MAX_QUEUED_EVENTS\s+(?P<value>\d+)u' },
     { file = "python/caliper/_wire_frame.py", pattern = '^MAX_QUEUED_EVENTS = (?P<value>\d+)$' },
-    { file = "python/src/_netio.cpp", pattern = 'kMaxControlPerConn = (?P<value>\d+);' },
+    { file = "src/host/net/net_sender.h", pattern = 'kMaxControlPerConn = (?P<value>\d+);' },
 ]
 
 [limit.wire_max_params]
@@ -2023,6 +2024,7 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'inline constexpr std::size_t kParams = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'inline constexpr std::size_t kParams = (?P<value>\d+);' },
     { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kParamsMax = (?P<value>\d+);' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kProgramMaxParams = (?P<value>\d+);$' },
 ]
 
 [limit.program_builtin_max]
@@ -2966,6 +2968,7 @@ value = 16
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = '\bkFields = (?P<value>\d+);' },
     { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kFields = (?P<value>\d+);' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kPieceMaxFields = (?P<value>\d+);$' },
 ]
 
 [limit.piece_buffer_count_max]
@@ -2999,6 +3002,7 @@ value = 8
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kDerivePasses = (?P<value>\d+);' },
     { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kDerivePasses = (?P<value>\d+);' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kPieceMaxPasses = (?P<value>\d+);$' },
 ]
 
 [limit.piece_max_draw_passes]
@@ -4483,6 +4487,7 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kTimeMsDefault = (?P<value>\d+)\.0;' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
     { file = "src/builder/include/caliper_builder/session/program_host.h", pattern = 'double frame_limit_ms = (?P<value>\d+);' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr double kProgramDefaultTimeMs = (?P<value>\d+)\.0;$' },
 ]
 
 [limit.program_default_memory_mb]
@@ -4494,6 +4499,7 @@ value = 64
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kMemoryMbDefault = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kDrawMemoryMbDefault = (?P<value>\d+);' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr uint64_t kProgramDefaultMemoryMb = (?P<value>\d+);$' },
 ]
 
 [limit.webgpu_spare_pool_count]
@@ -4830,7 +4836,7 @@ class = "tuning"
 value = 50
 copies = [
     { file = "src/host/live/live_net_source.mm", pattern = 'constexpr int kPollMs = (?P<value>\d+);' },
-    { file = "python/src/_netio.cpp", pattern = 'constexpr int kMaxPollMs = (?P<value>\d+);' },
+    { file = "src/host/net/net_sender.h", pattern = 'constexpr int kMaxPollMs = (?P<value>\d+);' },
 ]
 
 [limit.live_net_max_outgoing]
@@ -5141,6 +5147,7 @@ copies = [
     { file = "python/caliper/_programs.py", pattern = '^PART_BYTES = 8 << 20$' },
     { file = "python/caliper/_scene_pieces.py", pattern = '_wire\.resource_parts\(r, next\(_programs\._VERSIONS\), _programs\.PART_BYTES\)' },
     { file = "python/caliper/_programs_pieces.py", pattern = '_wire\.resource_parts\(msg, next\(_VERSIONS\), _mod\.PART_BYTES\)' },
+    { file = "cpp/src/scene_packer.cpp", pattern = '^constexpr size_t kResourcePartBytes = size_t\(8\) << 20;' },
 ]
 
 [limit.py_scene_split_update]
@@ -5162,9 +5169,11 @@ floor = "4096 samples"
 value = 1048576
 copies = [
     { file = "python/caliper/_net.py", pattern = '^SERIES_RETAIN = 1 << 20\b' },
-    { file = "python/src/_netio.cpp", pattern = 'size_t retain = 1 << 20;' },
+    { file = "src/host/net/net_sender.h", pattern = 'size_t retain = 1 << 20;' },
     { file = "python/caliper/_net_ring.py", pattern = '^SERIES_CAPACITY = 4096\b' },
     { file = "python/caliper/_convert.py", pattern = '^SERIES_CAPACITY = 4096$' },
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr size_t kSeriesLocalCapacity = 4096;$' },
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr size_t kSeriesNetworkRetain = size_t\(1\) << 20;$' },
 ]
 
 [limit.py_producer_broadcast_backpressure]
@@ -5176,8 +5185,8 @@ derive = { rule = "backpressure", formula = "in-place state coalescing plus 64 K
 copies = [
     { file = "python/caliper/_net.py", pattern = '^WRITE_LIMIT = 1 << 16\b' },
     { file = "python/caliper/_net.py", pattern = '^def _coalesce_key\(frame\) -> tuple \| None:$' },
-    { file = "python/src/_netio.cpp", pattern = '^constexpr size_t kRoom = 64 \* 1024;' },
-    { file = "python/src/_netio.cpp", pattern = 'static std::string coalesce_key\(const caliper_net::Bytes& b\) \{' },
+    { file = "src/host/net/net_sender.h", pattern = '^constexpr size_t kRoom = 64 \* 1024;' },
+    { file = "src/host/net/net_sender.cpp", pattern = 'std::string NetSender::coalesce_key\(const caliper_net::Bytes& b\) \{' },
 ]
 
 [limit.py_program_resource_outbox]
@@ -5214,8 +5223,8 @@ status = "active"
 class = "wait"
 derive = { rule = "exponential_backoff", base = "500 ms", cap = "30 s" }
 copies = [
-    { file = "python/src/_netio.cpp", pattern = 'int backoff_ms = 500;' },
-    { file = "python/src/_netio.cpp", pattern = 'backoff_ms = std::min\(backoff_ms \* 2, 30000\);' },
+    { file = "src/host/net/net_sender.cpp", pattern = 'int backoff_ms = 500;' },
+    { file = "src/host/net/net_sender.cpp", pattern = 'backoff_ms = std::min\(backoff_ms \* 2, 30000\);' },
 ]
 
 [limit.py_flush_timeout_s]
@@ -5281,7 +5290,7 @@ status = "active"
 class = "wait"
 value = 1000
 copies = [
-    { file = "python/src/_netio.cpp", pattern = 'caliper_net::monotonic_ms\(\) \+ (?P<value>\d+);' },
+    { file = "src/host/net/net_sender.cpp", pattern = 'caliper_net::monotonic_ms\(\) \+ (?P<value>\d+);' },
 ]
 
 [limit.py_net_wait_connected_s]
@@ -5293,6 +5302,7 @@ value = 10.0
 copies = [
     { file = "python/caliper/_net_native.py", pattern = 'def wait_connected\(self, timeout: float = (?P<value>[0-9.]+)\) -> bool:' },
     { file = "python/caliper/live.py", pattern = 'def wait_attached\(self, timeout: float = (?P<value>[0-9.]+)\) -> bool:' },
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr int kDefaultWaitConnectedMs = 10000;$' },
 ]
 
 [limit.py_managed_flush_s]
@@ -5493,6 +5503,7 @@ class = "input_safety"
 value = 64
 copies = [
     { file = "python/caliper/_net.py", pattern = '^MAX_CONNECTIONS = (?P<value>\d+)$' },
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr int kDefaultMaxConnections = (?P<value>\d+);$' },
 ]
 
 [limit.py_net_max_control_frames]
@@ -5503,7 +5514,7 @@ class = "input_safety"
 value = 65536
 copies = [
     { file = "python/caliper/_net.py", pattern = '^MAX_CONTROL_FRAMES = (?P<value>\d+)$' },
-    { file = "python/src/_netio.cpp", pattern = '^constexpr size_t kMaxControlFrames = (?P<value>\d+);$' },
+    { file = "src/host/net/net_sender.h", pattern = '^constexpr size_t kMaxControlFrames = (?P<value>\d+);$' },
 ]
 
 [limit.py_net_max_control_per_conn]
@@ -5513,7 +5524,7 @@ status = "active"
 class = "input_safety"
 value = 256
 copies = [
-    { file = "python/src/_netio.cpp", pattern = '^constexpr size_t kMaxControlPerConn = (?P<value>\d+);' },
+    { file = "src/host/net/net_sender.h", pattern = '^constexpr size_t kMaxControlPerConn = (?P<value>\d+);' },
 ]
 
 [limit.py_net_script_name_max]
@@ -5534,7 +5545,7 @@ class = "input_safety"
 value = 2
 copies = [
     { file = "python/caliper/_net_scene.py", pattern = '^NATIVE_BACKLOG = (?P<value>\d+)\b' },
-    { file = "python/src/_netio.cpp", pattern = '^constexpr size_t kSceneBacklog = (?P<value>\d+);$' },
+    { file = "src/host/net/net_sender.h", pattern = '^constexpr size_t kSceneBacklog = (?P<value>\d+);$' },
 ]
 
 [limit.py_dataview_request_bytes]
@@ -6299,6 +6310,7 @@ copies = [
     { file = "python/caliper/_ring.py", pattern = '^DEFAULT_RATE_HZ = (?P<value>[0-9.]+)$' },
     { file = "python/caliper/_scene.py", pattern = '^DEFAULT_RATE_HZ = (?P<value>[0-9.]+)$' },
     { file = "python/caliper/_inproc.py", pattern = '^_FRAME_INTERVAL = 1\.0 / 60\.0$' },
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr double kDefaultRateHz = (?P<value>[0-9.]+);$' },
 ]
 
 [limit.py_cadence_program_share]
@@ -6485,7 +6497,7 @@ status = "active"
 class = "tuning"
 value = 50
 copies = [
-    { file = "python/src/_netio.cpp", pattern = '^constexpr int kMaxPollMs = (?P<value>\d+);$' },
+    { file = "src/host/net/net_sender.h", pattern = '^constexpr int kMaxPollMs = (?P<value>\d+);$' },
 ]
 
 [limit.py_net_ring_stage_sets]
@@ -6584,6 +6596,31 @@ class = "tuning"
 value = 10.0
 copies = [
     { file = "python/caliper/_watch_run.py", pattern = '^SCENE_RATE_HZ = (?P<value>[0-9.]+)$' },
+    { file = "cpp/include/caliper/torch.hpp", pattern = '^constexpr double kWatchSceneRateHz = (?P<value>[0-9.]+);$' },
+]
+
+[limit.cpp_default_histogram_bins]
+summary = "Default histogram bin count in the Caliper C++ sending API."
+source = "Matches the 64-bin default of `caliper.histogram(bins=64)` in `python/caliper/__init__.py`."
+status = "active"
+class = "tuning"
+value = 64
+copies = [
+    { file = "cpp/include/caliper/caliper.hpp", pattern = '^constexpr int kDefaultHistogramBins = (?P<value>\d+);$' },
+]
+
+[limit.cpp_poll_cadence]
+summary = "Polling intervals in milliseconds for Caliper C++ run controls, connection waits, scene backlog draining, and GPU reaping."
+source = "Short sleep cadences matching Python control, scene-drain (`0.004` s in `_net_scene.py`), and reaping polls."
+status = "active"
+class = "tuning"
+derive = { rule = "derived", order_poll_ms = 5, pause_poll_ms = 25, wait_connected_poll_ms = 10, scene_drain_poll_ms = 4, reaper_poll_ms = 10 }
+copies = [
+    { file = "cpp/src/controls_state.cpp", pattern = '^constexpr int kControlsOrderPollMs = 5;$' },
+    { file = "cpp/src/controls_state.cpp", pattern = '^constexpr int kControlsPausePollMs = 25;$' },
+    { file = "cpp/src/session_impl.cpp", pattern = '^constexpr int kWaitConnectedPollMs = 10;$' },
+    { file = "cpp/src/session_impl.cpp", pattern = '^constexpr int kSceneDrainPollMs = 4;$' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr int kReaperPollMs = 10;$' },
 ]
 
 [limit.py_interp_node_cap]

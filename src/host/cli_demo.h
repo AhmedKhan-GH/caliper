@@ -3,7 +3,9 @@
 // cli_demo.h: Demo Manager catalog loader, local install/update/remove engine,
 // and `caliper demo` CLI entry point, shared with the app settings surface.
 // ============================================================================
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <ostream>
 #include <string>
@@ -108,6 +110,10 @@ struct DemoInstallOptions {
     std::string host_version;        // empty defaults to kHostVersionStr
     std::istream* input = nullptr;
     bool input_is_tty = false;
+    // Optional async cancellation & live progress hooks (used by the Settings UI).
+    const std::atomic<bool>* cancel = nullptr;
+    std::function<void(std::int64_t)> on_child_pid;
+    std::function<void(const std::string&)> on_progress;
 };
 
 // Installs an external demo into <runtime_dir>/demos/<id>/. Returns 0 on success.

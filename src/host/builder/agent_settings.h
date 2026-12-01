@@ -64,6 +64,7 @@
 // ============================================================================
 #include "../env_gen.h"
 #include "builder/widget_surface.h"   // WidgetRect, WidgetMeasure, WidgetFont
+#include "cli_demo.h"
 #include "cli_setup.h"
 #include "progress_watchdog.h"
 
@@ -217,6 +218,26 @@ struct AgentSettingsMetrics {
     static AgentSettingsMetrics for_text_scale(float s);
 };
 
+struct DemoRowLayoutInput {
+    std::string title;
+    std::string meta;              // e.g. "External · ~14.5 GB · Apache-2.0, ..."
+    std::string status;            // "Built in", "Not installed", "Installed", "Update available", or ""
+    std::string primary_action;    // "Install", "Update", "Unavailable", "Installing...", "Updating...", "Removing...", or ""
+    std::string secondary_action;  // "Remove" or ""
+    std::string license_prompt;    // non-empty when inline license confirmation is open on this row
+};
+
+struct DemoRowLayout {
+    WidgetRect label;              // title + wrapped metadata line
+    WidgetRect status;             // status text
+    WidgetRect primary_button;     // Install / Update / Unavailable / active badge
+    WidgetRect secondary_button;   // Remove
+    WidgetRect license_box;        // inline license confirmation box (empty when closed)
+    WidgetRect license_text;       // wrapped "License: ..." text inside license_box
+    WidgetRect license_accept;     // "Accept & Install" button
+    WidgetRect license_cancel;     // "Cancel" button
+};
+
 struct AgentSettingsLayoutInput {
     WidgetRect area;                       // the work area the popup sits in
     std::vector<std::string> presets;      // the presets' names
@@ -235,12 +256,17 @@ struct AgentSettingsLayoutInput {
     bool permissions = false;              // the Permissions section
     int rules = 0;                         // its saved rules (at most kMaxRulesShown are laid out)
     std::string perm_note;                 // the note of a failed save, wrapped under the title; "" for none
-    std::vector<std::string> feature_titles;     // setup & optional Python feature titles; empty hides the section
-    std::vector<std::string> feature_summaries;  // short feature descriptions or plain-text change summaries
-    std::vector<std::string> feature_actions;    // "Installed", "Installing...", "Setting up...", "Unavailable", "Set Up", or "Install"
-    std::vector<bool> feature_wrap_summary;      // when true for row i, wrap summary below title across the label column
-    bool feature_actions_enabled = true;         // false while an install runs or uv is missing
-    std::string feature_note;                    // error or unavailability note wrapped under the title
+    std::vector<std::string> feature_titles;            // setup & optional Python feature titles; empty hides the section
+    std::vector<std::string> feature_summaries;         // short feature descriptions or plain-text change summaries
+    std::vector<std::string> feature_actions;           // "Installed", "Installing...", "Removing...", "Setting up...", "Unavailable", "Set Up", or "Install"
+    std::vector<std::string> feature_secondary_actions; // optional second action per row (e.g. "Remove"); "" for none
+    std::vector<bool> feature_wrap_summary;             // when true for row i, wrap summary below title across the label column
+    bool feature_actions_enabled = true;                // false while an install/remove/demo task runs or uv is missing
+    std::string feature_note;                           // error or unavailability note wrapped under the title
+    bool show_demos = false;                            // show the Demos section
+    std::string demo_note;                              // catalog or action error note wrapped under Demos title
+    std::string demo_progress;                          // live status/output line wrapped under Demos title while active
+    std::vector<DemoRowLayoutInput> demos;              // demo rows
 };
 
 struct AgentSettingsLayout {
@@ -282,6 +308,12 @@ struct AgentSettingsLayout {
     WidgetRect features_note;
     std::vector<WidgetRect> feature_labels;
     std::vector<WidgetRect> feature_buttons;
+    std::vector<WidgetRect> feature_secondary_buttons;
+    // Demos: across the window beneath Python Features when setup/demos are active.
+    WidgetRect demos_title;
+    WidgetRect demos_note;
+    WidgetRect demos_progress;
+    std::vector<DemoRowLayout> demo_rows;
 };
 
 // The most saved rules the section lists; the rest fold into "+N".
@@ -368,6 +400,9 @@ public:
         std::string setup_home_dir;
         // Persisted skip choices (first-launch.json); empty disables persistence.
         std::string first_launch_path;
+        // Demo catalog JSON override; empty uses CALIPER_DEMO_CATALOG / bundled
+        // demos.json / compiled-in catalog when setup/demos are active.
+        std::string demo_catalog_path;
     };
 
     AgentSettings();
@@ -430,12 +465,31 @@ public:
     const std::vector<SetupFeatureStatus>& python_features() const;
     const std::string& installing_step() const { return installing_step_; }
     const std::string& installing_feature() const { return installing_feature_; }
+    const std::string& removing_feature() const { return removing_feature_; }
     const std::string& feature_note() const { return feature_note_; }
     bool features_busy() const;
     void refresh_features();
     bool install_cli();
     bool install_runtime();
     bool install_feature(const std::string& id);
+    bool remove_feature(const std::string& id);
+
+    // ---- Demos section (built-in and external demo environments)
+    bool has_demos() const;
+    const DemoCatalogState& demos_state() const { return demos_state_; }
+    const std::string& active_demo_id() const { return active_demo_id_; }
+    const std::string& active_demo_verb() const { return active_demo_verb_; }
+    const std::string& demo_progress() const { return demo_progress_; }
+    const std::string& demo_note() const { return demo_note_; }
+    const std::string& pending_license_demo_id() const { return pending_license_demo_id_; }
+    bool demos_busy() const;
+    void refresh_demos();
+    bool request_install_demo(const std::string& id);
+    void cancel_demo_license();
+    bool confirm_install_demo();
+    bool install_demo(const std::string& id);
+    bool update_demo(const std::string& id);
+    bool remove_demo(const std::string& id);
 
     bool has_first_launch_offer() const;
     bool cli_skipped() const { return cli_skipped_; }
@@ -502,6 +556,11 @@ private:
     std::string first_launch_runtime_action_text() const;
     std::string first_launch_close_label() const;
     std::string feature_action_text(const SetupFeatureStatus& feature) const;
+    bool feature_removable(const SetupFeatureStatus& feature) const;
+    bool has_demos_source() const;
+    bool setup_or_demo_busy() const;
+    const DemoStatus* find_demo_status(const std::string& id) const;
+    bool start_demo_action(const DemoStatus& target, int kind_code, const std::string& verb);
 
     Options options_;
     AgentSettingsData data_;
@@ -535,11 +594,21 @@ private:
     bool first_launch_shown_ = false;
     std::string installing_step_;
     std::string installing_feature_;
+    std::string removing_feature_;
     std::string feature_note_;
     struct FeatureProbeShared;
     std::shared_ptr<FeatureProbeShared> feature_probe_;
     struct FeatureInstallShared;
     std::shared_ptr<FeatureInstallShared> feature_install_;
+    DemoCatalogState demos_state_;
+    bool demos_probed_ = false;
+    std::string active_demo_id_;
+    std::string active_demo_verb_;
+    std::string demo_progress_;
+    std::string demo_note_;
+    std::string pending_license_demo_id_;
+    struct DemoActionShared;
+    std::shared_ptr<DemoActionShared> demo_action_;
     struct Runner;
     std::unique_ptr<Runner> runner_;
 };
