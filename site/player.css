@@ -9,8 +9,6 @@
 .pl-btn .i-pause { display: none; }
 .pl-btn[data-state="pause"] .i-play { display: none; }
 .pl-btn[data-state="pause"] .i-pause { display: block; }
-.pl-now { min-width: 0; max-width: 180px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-          font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--secondary); }
 
 .pl-line { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: rgba(75, 73, 69, .55); cursor: pointer; }
 .pl-line::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
@@ -20,26 +18,17 @@
 /* A marker is a break in the bar, as tall as the bar, cut in the header's own colour. */
 .pl-mark::before { content: ""; position: absolute; left: 7px; top: 7px; width: 3px; height: 3px; background: var(--ground); }
 .pl-mark:focus-visible { outline: none; }
-.pl-tip { position: absolute; top: 20px; left: 50%; padding: 6px 9px; transform: translateX(-50%); background: #181715; border: 1px solid var(--rule);
-          font: 11px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--parchment);
-          opacity: 0; pointer-events: none; transition: opacity .12s; }
-.pl-mark.is-start .pl-tip { left: 0; transform: none; }
-.pl-mark.is-end .pl-tip { left: auto; right: 0; transform: none; }
-.pl-mark:hover .pl-tip, .pl-mark:focus-visible .pl-tip { opacity: 1; }
+.pl-mark:focus-visible::before { background: var(--bronze-hover); }
 
 button.btn { border: 0; cursor: pointer; }
 button.btn-outline { border: 1px solid var(--bronze); }
 .hero-actions .btn svg { width: 11px; height: 11px; flex: none; }
 
-@media (min-width: 761px) and (max-width: 1100px) {
-  .pl-now { display: none; }
-}
 /* On a phone the header has no room, so play and reset float at the lower right, clear of the panels' captions. */
 @media (max-width: 760px) {
   .pl-ctl { position: fixed; right: 12px; bottom: 12px; z-index: 20; gap: 6px; margin: 0; padding: 6px; background: rgba(24, 23, 21, .94); border: 1px solid var(--rule); }
   .cal-head .pl-ctl ~ .cal-actions { margin-left: auto; }
   .pl-btn { width: 38px; height: 38px; }
-  .pl-now { display: none; }
 }
 
 /* The narrowest phones fit the nav row by showing Source as its icon. A stray pixel of overflow no longer scrolls the
