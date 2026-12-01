@@ -51,6 +51,25 @@ set_target_properties(caliper_ui_vm PROPERTIES
 )
 
 if(TARGET caliper::ui_stack)
+    add_library(caliper_ui_vector STATIC
+        ui_vector.cpp
+    )
+    target_include_directories(caliper_ui_vector PUBLIC
+        ${_CALIPER_UI_PIECE_ROOT}/src
+        ${_CALIPER_UI_PIECE_ROOT}/src/host
+    )
+    target_link_libraries(caliper_ui_vector PUBLIC
+        caliper::ui_stack
+    )
+    if(EMSCRIPTEN)
+        target_compile_options(caliper_ui_vector PUBLIC -fwasm-exceptions)
+    endif()
+    set_target_properties(caliper_ui_vector PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        POSITION_INDEPENDENT_CODE ON
+    )
+
     add_library(caliper_ui_imgui STATIC
         ui_imgui.cpp
         ui_imgui_widgets.cpp
@@ -58,6 +77,7 @@ if(TARGET caliper::ui_stack)
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm
+        caliper_ui_vector
         caliper::ui_stack
         sternbild::tokens
     )
@@ -73,6 +93,25 @@ if(TARGET caliper::ui_stack)
         POSITION_INDEPENDENT_CODE ON
     )
 elseif(TARGET caliper_view_layer)
+    add_library(caliper_ui_vector STATIC
+        ui_vector.cpp
+    )
+    target_include_directories(caliper_ui_vector PUBLIC
+        ${_CALIPER_UI_PIECE_ROOT}/src
+        ${_CALIPER_UI_PIECE_ROOT}/src/host
+    )
+    target_link_libraries(caliper_ui_vector PUBLIC
+        caliper_view_layer
+    )
+    if(EMSCRIPTEN)
+        target_compile_options(caliper_ui_vector PUBLIC -fwasm-exceptions)
+    endif()
+    set_target_properties(caliper_ui_vector PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        POSITION_INDEPENDENT_CODE ON
+    )
+
     add_library(caliper_ui_imgui STATIC
         ui_imgui.cpp
         ui_imgui_widgets.cpp
@@ -80,6 +119,7 @@ elseif(TARGET caliper_view_layer)
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm
+        caliper_ui_vector
         caliper_view_layer
         sternbild::tokens
     )

@@ -3315,6 +3315,56 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_vector_primitives_max]
+summary = "Maximum 2-D vector surface draw primitives emitted during one UI piece frame."
+source = "Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorPrimitivesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_vector_path_points_max]
+summary = "Maximum flattened vertices permitted in one 2-D vector surface path."
+source = "Estimate of 16,384 flattened path points in src/host/ui_piece/ui_vector.h to bound adaptive curve subdivision and triangulation time."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorPathPointsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_vector_subpaths_max]
+summary = "Maximum subpaths permitted in one 2-D vector surface path."
+source = "Estimate of 256 subpaths in src/host/ui_piece/ui_vector.h to bound multi-contour hole classification and bridging."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorSubpathsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_vector_transform_depth_max]
+summary = "Maximum nested transform pushes permitted on a 2-D vector surface."
+source = "Estimate of 64 nested transform states in src/host/ui_piece/ui_vector.h to prevent unbounded transform stack growth."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorTransformDepthMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_vector_batch_triangles_max]
+summary = "Maximum triangles submitted in one ImDrawList::PrimReserve call from a 2-D vector surface."
+source = "16,384 triangles (at most 49,152 vertices) in src/host/ui_piece/ui_vector.h stays safely below the 16-bit ImDrawIdx 65,535 ceiling while AllowVtxOffset splits batches."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorBatchTrianglesMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."
