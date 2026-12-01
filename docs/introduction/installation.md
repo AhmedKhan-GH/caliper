@@ -51,6 +51,13 @@ sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only
 
 Run the install script again to upgrade in place with the same result. An upgrade keeps your workspace, databases, and settings in the [app-data folder](../reference/folders-and-environment.md#app-data-folder). Pass `--features <list>` (such as `--features torch,interp`) to add optional Python stacks after base setup. Pass `--no-modify-path` to leave `~/.zprofile` unchanged.
 
+Pass `--demos <list>` (such as `--demos mnist,circuit-trace`) to install demos after base setup. When you pass `mnist`, the script installs the `examples` Python feature, while external demo IDs run `caliper demo install`. Add `--accept-license` to confirm external demo licenses without a prompt in scripts or CI. Add `--no-models` to skip model downloads for external demos.
+
+```sh
+sh install.sh --demos mnist,circuit-trace --accept-license
+sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only --demos circuit-trace --accept-license --no-models
+```
+
 | Component | Default Location | Prefix Location (`--prefix <dir>`) | Contents |
 |---|---|---|---|
 | **Caliper App** | `/Applications/Caliper.app` if `/Applications` is writable, else `~/Applications/Caliper.app` | `<prefix>/Applications/Caliper.app` | Bundle identifier `ai.caliperapp.caliper`. Holds `caliper`, `caliper-mcp`, house fonts, `Contents/PlugIns/`, and `Contents/Resources/install.sh`. |
@@ -107,6 +114,8 @@ caliper demo remove circuit-trace
 
 External demos and their model weights carry separate licenses. In an interactive terminal, `caliper demo install` and `caliper demo update` print the license terms and ask for confirmation before downloads start. Pass `--accept-license` to confirm those terms in scripts or CI without a prompt. Pass `--no-models` to stop after repository checkout and environment setup, before model downloads start. Run `caliper demo update` to move an installed demo to the commit that the active Caliper version pins. Pass `<id>` to update one demo, or omit `<id>` to update every installed external demo.
 
+You can also select demos at install time with `install.sh --demos <list>`. Pass `--accept-license` and `--no-models` with `--demos` for non-interactive setup in scripts or CI. Built-in `mnist` installs the `examples` Python feature, while external demo IDs install into `<app_data>/demos/<id>/`.
+
 On macOS, each external demo installs into its own folder at `~/Library/Application Support/Caliper/demos/<id>/`. That path maps to `<app_data>/demos/<id>/` and follows `CALIPER_DATA_DIR` ([App-Data Folder](../reference/folders-and-environment.md#app-data-folder)). Each demo folder holds three isolated subdirectories:
 
 - `repo/`: The demo repository at the commit that Caliper pins.
@@ -149,7 +158,7 @@ If `Caliper.app` lives in `~/Applications`, run `sh ~/Applications/Caliper.app/C
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
 
-`--uninstall` removes `Caliper.app`, `~/.local/bin/caliper`, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every user file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, the folder path, and the removal command.
+`--uninstall` removes `Caliper.app`, `~/.local/bin/caliper`, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every user file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, `demos/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, the folder path, and the removal command.
 
 To also delete the verified app-data folder and all user data inside it, add `--purge` to either route:
 

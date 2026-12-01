@@ -96,6 +96,18 @@ def _build_synthetic_bundle(bundle_dir: Path) -> None:
         "    fi\n"
         '    printf "setup ok: %s\\n" "$*"\n'
         "    ;;\n"
+        "  demo)\n"
+        "    shift\n"
+        '    if [ -n "${CALIPER_DATA_DIR:-}" ]; then\n'
+        '      mkdir -p "$CALIPER_DATA_DIR"\n'
+        '      printf "demo:%s\\n" "$*" >> "$CALIPER_DATA_DIR/demo-calls.log"\n'
+        "    fi\n"
+        '    if [ "${CALIPER_STUB_DEMO_FAIL:-0}" = "1" ] || [ "${2:-}" = "broken-demo" ]; then\n'
+        '      printf "caliper: demo install failed: %s\\n" "$*" >&2\n'
+        "      exit 1\n"
+        "    fi\n"
+        '    printf "demo ok: %s\\n" "$*"\n'
+        "    ;;\n"
         "  *)\n"
         '    printf "unexpected command: %s\\n" "$*" >&2\n'
         "    exit 2\n"
@@ -282,6 +294,10 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("--app-dir", help_proc.stdout)
         self.assertIn("--cli-only", help_proc.stdout)
         self.assertIn("--runtime-only", help_proc.stdout)
+        self.assertIn("--features", help_proc.stdout)
+        self.assertIn("--demos", help_proc.stdout)
+        self.assertIn("--accept-license", help_proc.stdout)
+        self.assertIn("--no-models", help_proc.stdout)
         self.assertIn("--uninstall", help_proc.stdout)
         self.assertIn("--purge", help_proc.stdout)
 
@@ -833,10 +849,20 @@ class InstallScriptTest(unittest.TestCase):
 
         cases = [
             (["--cli-only", "--runtime-only"], "--cli-only and --runtime-only cannot be used together"),
+            (["--cli-only", "--demos", "circuit-trace"], "--cli-only cannot be combined with --demos"),
+            (["--cli-only", "--accept-license"], "--cli-only cannot be combined with --accept-license"),
+            (["--cli-only", "--no-models"], "--cli-only cannot be combined with --no-models"),
             (["--uninstall", "--cli-only"], "--uninstall cannot be combined with --cli-only"),
             (["--uninstall", "--runtime-only"], "--uninstall cannot be combined with --runtime-only"),
             (["--uninstall", "--from", str(self.bundle_src)], "--uninstall cannot be combined with --from"),
             (["--uninstall", "--features", "torch"], "--uninstall cannot be combined with --features"),
+            (["--uninstall", "--demos", "circuit-trace"], "--uninstall cannot be combined with --demos"),
+            (["--uninstall", "--accept-license"], "--uninstall cannot be combined with --accept-license"),
+            (["--uninstall", "--no-models"], "--uninstall cannot be combined with --no-models"),
+            (["--demos"], "--demos requires a demo list"),
+            (["--demos="], "--demos requires a non-empty demo list"),
+            (["--demos", ""], "--demos requires a non-empty demo list"),
+            (["--demos", " , "], "--demos requires a non-empty demo list"),
             (
                 ["--prefix", str(self.root / "p"), "--app-dir", str(self.root / "a")],
                 "--prefix and --app-dir cannot be combined",
@@ -845,8 +871,166 @@ class InstallScriptTest(unittest.TestCase):
         for args, expected_err in cases:
             with self.subTest(args=args):
                 proc = self._run_install(args, env)
-                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(proc.returncode, 1)
                 self.assertIn(expected_err, proc.stderr)
+
+    def test_demos_forwarding_and_builtin_mnist_mapping(self) -> None:
+        # Case 1: Single external demo via --demos <id> with --prefix.
+        home1 = self.root / "home-demo-single"
+        home1.mkdir()
+        prefix1 = self.root / "prefix-demo-single"
+        proc1 = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(prefix1),
+                "--demos",
+                "circuit-trace",
+            ],
+            self._base_env(home1),
+        )
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        rt1 = prefix1 / "share" / "caliper"
+        self.assertEqual(
+            (rt1 / "demo-calls.log").read_text(encoding="utf-8").splitlines(),
+            ["demo:install circuit-trace"],
+        )
+        self.assertFalse((rt1 / "setup-calls.log").exists())
+
+        # Case 2: Comma-separated list with built-in mnist + external demo, plus --accept-license and --no-models.
+        home2 = self.root / "home-demo-comma"
+        home2.mkdir()
+        prefix2 = self.root / "prefix-demo-comma"
+        proc2 = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(prefix2),
+                "--demos",
+                "mnist,circuit-trace",
+                "--accept-license",
+                "--no-models",
+            ],
+            self._base_env(home2),
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        rt2 = prefix2 / "share" / "caliper"
+        self.assertEqual(
+            (rt2 / "setup-calls.log").read_text(encoding="utf-8").splitlines(),
+            ["setup:examples"],
+        )
+        self.assertEqual(
+            (rt2 / "demo-calls.log").read_text(encoding="utf-8").splitlines(),
+            ["demo:install circuit-trace --accept-license --no-models"],
+        )
+
+        # Case 3: Repeated --demos, --demos= syntax, space-separated list, and ai.caliperapp.mnist alias
+        # under --runtime-only with an explicit CALIPER_DATA_DIR override.
+        home3 = self.root / "home-demo-repeat"
+        home3.mkdir()
+        custom_data = self.root / "custom-demo-data"
+        installed_app = self.root / "demo-apps" / "Caliper.app"
+        shutil.copytree(self.bundle_src, installed_app, symlinks=True)
+        proc3 = self._run_install(
+            [
+                "--runtime-only",
+                "--from",
+                str(installed_app),
+                "--demos=ai.caliperapp.mnist",
+                "--demos",
+                "alpha beta",
+                "--demos=gamma",
+                "--accept-license",
+            ],
+            self._base_env(home3, extra={"CALIPER_DATA_DIR": str(custom_data)}),
+        )
+        self.assertEqual(proc3.returncode, 0, proc3.stderr)
+        self.assertEqual(
+            (custom_data / "setup-calls.log").read_text(encoding="utf-8").splitlines(),
+            ["setup:examples"],
+        )
+        self.assertEqual(
+            (custom_data / "demo-calls.log").read_text(encoding="utf-8").splitlines(),
+            [
+                "demo:install alpha --accept-license",
+                "demo:install beta --accept-license",
+                "demo:install gamma --accept-license",
+            ],
+        )
+
+        # Case 4: --no-models alone without --accept-license.
+        home4 = self.root / "home-demo-nomodels"
+        home4.mkdir()
+        prefix4 = self.root / "prefix-demo-nomodels"
+        proc4 = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(prefix4),
+                "--demos=circuit-trace",
+                "--no-models",
+            ],
+            self._base_env(home4),
+        )
+        self.assertEqual(proc4.returncode, 0, proc4.stderr)
+        self.assertEqual(
+            (prefix4 / "share" / "caliper" / "demo-calls.log").read_text(encoding="utf-8").splitlines(),
+            ["demo:install circuit-trace --no-models"],
+        )
+
+    def test_demos_install_failure_exits_nonzero(self) -> None:
+        home = self.root / "home-demo-fail"
+        home.mkdir()
+        prefix = self.root / "prefix-demo-fail"
+        proc = self._run_install(
+            [
+                "--from",
+                str(self.dist_dir),
+                "--prefix",
+                str(prefix),
+                "--demos",
+                "broken-demo",
+                "--accept-license",
+            ],
+            self._base_env(home),
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("demo install failed", proc.stderr)
+
+    def test_purge_recognizes_installed_demos_marker(self) -> None:
+        home = self.root / "home-demo-purge"
+        home.mkdir()
+        prefix = self.root / "prefix-demo-purge"
+
+        # Custom-named data folder holding only an installed demo receipt is recognized and purged.
+        demo_data = self.root / "custom-data-with-demos"
+        receipt = demo_data / "demos" / "fixture-demo" / "demo.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text('{"id": "fixture-demo"}\n', encoding="utf-8")
+
+        purge_ok = self._run_install(
+            ["--uninstall", "--purge", "--prefix", str(prefix)],
+            self._base_env(home, extra={"CALIPER_DATA_DIR": str(demo_data)}),
+        )
+        self.assertEqual(purge_ok.returncode, 0, purge_ok.stderr)
+        self.assertFalse(demo_data.exists())
+
+        # An unrelated custom folder with a plain demos/ directory (no demo.json) is still refused.
+        unrelated_demos = self.root / "my-unrelated-demos"
+        (unrelated_demos / "demos").mkdir(parents=True, exist_ok=True)
+        keep_file = unrelated_demos / "demos" / "readme.txt"
+        keep_file.write_text("keep me\n", encoding="utf-8")
+
+        purge_refused = self._run_install(
+            ["--uninstall", "--purge", "--prefix", str(prefix)],
+            self._base_env(home, extra={"CALIPER_DATA_DIR": str(unrelated_demos)}),
+        )
+        self.assertEqual(purge_refused.returncode, 1)
+        self.assertIn("cannot be identified as Caliper's", purge_refused.stderr)
+        self.assertTrue(keep_file.is_file())
 
 
 if __name__ == "__main__":

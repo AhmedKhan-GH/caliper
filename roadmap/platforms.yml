@@ -194,7 +194,7 @@ features:
     title: Demo Manager
     status: planned
     scope: core
-    summary: M16 Demo Manager (started early) lists, installs, removes, and updates external demos through Caliper CLI, the install script, and Settings. It installs each external demo into its own environment and cache folder, and thus removal deletes everything.
+    summary: M16 Demo Manager (started early) lists, installs, removes, and updates external demos through Caliper CLI, install.sh --demos, and Settings. It installs each external demo into its own environment and cache folder, and thus removal deletes everything.
     depends_on: [PLT-20]
-    docs: docs/roadmap/milestones.md#later-milestones
+    docs: docs/introduction/installation.md#demo-setup
     issue: null

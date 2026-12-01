@@ -18,6 +18,9 @@ FROM_PATH=""
 PREFIX=""
 APP_DIR_ARG=""
 FEATURES=""
+DEMOS=""
+ACCEPT_LICENSE=0
+NO_MODELS=0
 MODIFY_PATH=1
 CLI_ONLY=0
 RUNTIME_ONLY=0
@@ -51,6 +54,12 @@ Options:
                        an installed or specified Caliper.app bundle.
   --features <list>    Comma- or space-separated optional features to install
                        after base setup (for example: torch,interp).
+  --demos <list>       Comma- or space-separated demos to install after base
+                       setup (for example: mnist,circuit-trace).
+  --accept-license     Accept external demo and model licenses without
+                       prompting (used with --demos).
+  --no-models          Skip model downloads when installing external demos
+                       (used with --demos).
   --no-modify-path     Do not update $HOME/.zprofile.
   --uninstall          Remove Caliper, its private runtime, caches, and profile
                        block while keeping user data in the app-data folder.
@@ -181,6 +190,34 @@ parse_args() {
         fi
         shift
         ;;
+      --demos)
+        [ "$#" -ge 2 ] || die "--demos requires a demo list"
+        [ -n "$2" ] || die "--demos requires a non-empty demo list"
+        if [ -n "$DEMOS" ]; then
+          DEMOS="${DEMOS} $2"
+        else
+          DEMOS="$2"
+        fi
+        shift 2
+        ;;
+      --demos=*)
+        _dval="${1#--demos=}"
+        [ -n "$_dval" ] || die "--demos requires a non-empty demo list"
+        if [ -n "$DEMOS" ]; then
+          DEMOS="${DEMOS} ${_dval}"
+        else
+          DEMOS="$_dval"
+        fi
+        shift
+        ;;
+      --accept-license)
+        ACCEPT_LICENSE=1
+        shift
+        ;;
+      --no-models)
+        NO_MODELS=1
+        shift
+        ;;
       --no-modify-path)
         MODIFY_PATH=0
         shift
@@ -209,6 +246,30 @@ parse_args() {
   if [ "$CLI_ONLY" -eq 1 ] && [ "$RUNTIME_ONLY" -eq 1 ]; then
     die "--cli-only and --runtime-only cannot be used together"
   fi
+  if [ -n "$DEMOS" ]; then
+    _check_demos="$(printf '%s' "$DEMOS" | tr ',' ' ')"
+    _has_demo=0
+    set -f
+    for _d in $_check_demos; do
+      if [ -n "$_d" ]; then
+        _has_demo=1
+        break
+      fi
+    done
+    set +f
+    [ "$_has_demo" -eq 1 ] || die "--demos requires a non-empty demo list"
+  fi
+  if [ "$CLI_ONLY" -eq 1 ]; then
+    if [ -n "$DEMOS" ]; then
+      die "--cli-only cannot be combined with --demos"
+    fi
+    if [ "$ACCEPT_LICENSE" -eq 1 ]; then
+      die "--cli-only cannot be combined with --accept-license"
+    fi
+    if [ "$NO_MODELS" -eq 1 ]; then
+      die "--cli-only cannot be combined with --no-models"
+    fi
+  fi
   if [ "$UNINSTALL" -eq 1 ]; then
     if [ "$CLI_ONLY" -eq 1 ]; then
       die "--uninstall cannot be combined with --cli-only"
@@ -221,6 +282,15 @@ parse_args() {
     fi
     if [ -n "$FEATURES" ]; then
       die "--uninstall cannot be combined with --features"
+    fi
+    if [ -n "$DEMOS" ]; then
+      die "--uninstall cannot be combined with --demos"
+    fi
+    if [ "$ACCEPT_LICENSE" -eq 1 ]; then
+      die "--uninstall cannot be combined with --accept-license"
+    fi
+    if [ "$NO_MODELS" -eq 1 ]; then
+      die "--uninstall cannot be combined with --no-models"
     fi
   fi
   if [ -n "$PREFIX" ] && [ -n "$APP_DIR_ARG" ]; then
@@ -388,6 +458,50 @@ run_features() {
   fi
 }
 
+run_demos() {
+  _caliper_exe="$1"
+  _raw_demos="$(printf '%s' "$DEMOS" | tr ',' ' ')"
+  _demo_count=0
+  set -f
+  for _demo in $_raw_demos; do
+    if [ -n "$_demo" ]; then
+      _demo_count=$((_demo_count + 1))
+    fi
+  done
+  set +f
+  if [ "$_demo_count" -eq 0 ]; then
+    return 0
+  fi
+  [ -x "$_caliper_exe" ] || die "cannot install demos: caliper executable not found at $_caliper_exe"
+
+  set -f
+  for _demo in $_raw_demos; do
+    [ -n "$_demo" ] || continue
+    case "$_demo" in
+      mnist|ai.caliperapp.mnist)
+        set +f
+        log "installing built-in demo $_demo (examples Python feature)"
+        CALIPER_DATA_DIR="$RUNTIME_DIR" "$_caliper_exe" setup examples
+        set -f
+        ;;
+      *)
+        set -- demo install "$_demo"
+        if [ "$ACCEPT_LICENSE" -eq 1 ]; then
+          set -- "$@" --accept-license
+        fi
+        if [ "$NO_MODELS" -eq 1 ]; then
+          set -- "$@" --no-models
+        fi
+        set +f
+        log "installing demo: $_demo"
+        CALIPER_DATA_DIR="$RUNTIME_DIR" "$_caliper_exe" "$@"
+        set -f
+        ;;
+    esac
+  done
+  set +f
+}
+
 clean_managed_runtime_dir() {
   _rt_dir="$1"
   if [ ! -d "$_rt_dir" ]; then
@@ -539,6 +653,14 @@ is_identifiable_caliper_dir() {
   if [ -d "$_cand/workspace" ]; then
     for _bp in "$_cand/workspace"/*.blueprint.toml "$_cand/workspace"/*/*.blueprint.toml; do
       if [ -f "$_bp" ]; then
+        return 0
+      fi
+    done
+  fi
+
+  if [ -d "$_cand/demos" ]; then
+    for _demo_receipt in "$_cand/demos"/*/demo.json; do
+      if [ -f "$_demo_receipt" ]; then
         return 0
       fi
     done
@@ -765,6 +887,10 @@ do_runtime_only() {
     run_features "$_rt_src_bundle/Contents/MacOS/caliper"
   fi
 
+  if [ -n "$DEMOS" ]; then
+    run_demos "$_rt_src_bundle/Contents/MacOS/caliper"
+  fi
+
   if [ -n "$UV_CACHE_TO_CLEAN" ] && [ -d "$UV_CACHE_TO_CLEAN" ]; then
     rm -rf "$UV_CACHE_TO_CLEAN"
     UV_CACHE_TO_CLEAN=""
@@ -795,6 +921,10 @@ do_install() {
 
   if [ -n "$FEATURES" ]; then
     run_features "$CLI_LINK"
+  fi
+
+  if [ -n "$DEMOS" ]; then
+    run_demos "$CLI_LINK"
   fi
 
   if [ -n "$UV_CACHE_TO_CLEAN" ] && [ -d "$UV_CACHE_TO_CLEAN" ]; then
