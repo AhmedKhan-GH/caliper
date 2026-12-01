@@ -4,11 +4,11 @@ An agent that uses only Caliper MCP (`caliper-mcp`) can write the graphics of an
 
 The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
-A piece can also add a fourth file, `ui.luau`, for interactive panels over Dear ImGui, ImPlot, and a 2-D vector `canvas` surface ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`.
+A piece can add `ui.luau` for interactive panels over Dear ImGui, ImPlot, and a 2-D vector surface through `canvas` ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`.
 
 ## Piece Folder
 
-A piece is a folder with the manifest `piece.toml` and up to three WGSL files. The file `common.wgsl` holds structs, constants and functions that both halves include. The file `derive.wgsl` holds the entry points of the derive half, and `draw.wgsl` holds the entry points of the draw half. The optional folder `sample/` holds one file `sample/<input>.bin` for each input that the manifest names in `sample`. Caliper App reads no other file name.
+A piece is a folder with the manifest `piece.toml`, up to three WGSL files, and an optional `ui.luau` script. The file `common.wgsl` holds structs, constants and functions that both halves include. The file `derive.wgsl` holds the entry points of the derive half, and `draw.wgsl` holds the entry points of the draw half. The file `ui.luau` holds the optional UI script of the piece. The optional folder `sample/` holds one file `sample/<input>.bin` for each input that the manifest names in `sample`. Caliper App reads no other file name.
 
 A workspace piece lives in `<workspace>/pieces/<name>/<version>/`. A name matches `[a-z][a-z0-9_]{0,31}`, and a version is a whole number from 1 to 1,000,000. Thus no path that Caliper App builds can leave the folder `pieces/`. The app refuses a link anywhere in a piece folder, and it opens a file only when its real path lies inside `pieces/`. Each WGSL file holds at most 64 KiB. The samples of one piece hold at most 1 MiB together. A breach gives `piece.bad_path`.
 
