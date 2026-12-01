@@ -7,9 +7,10 @@
 // their labels, and a panel's view_camera starts the scene's camera as in the app. Needs WebGPU.
 
 import { test, expect, type JSHandle, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mockApp, openBlueprint, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
+import { mockApp, openBlueprint, ready, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { REPO } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
@@ -277,4 +278,532 @@ test('a resource replacement at the same step changes the dashboard pixels', asy
   } finally {
     await before.dispose();
   }
+});
+
+// ---- Continuous Channel: page-local state.set -> WGSL params and cursor scrubbing ----
+
+const CHANNEL_PROBE_MANIFEST = {
+  draw: {
+    camera: 'pan_zoom',
+    passes: [
+      {
+        blend: 'opaque',
+        depth: 'none',
+        fragment: 'quad_fs',
+        kind: 'render',
+        vertex: 'quad_vs',
+        vertices: 6,
+      },
+    ],
+  },
+  name: 'channel_probe',
+  params: [
+    { default: 0.5, max: 1, min: 0, name: 'gain' },
+    { max: 1, min: 0, name: 'invert', type: 'u32' },
+  ],
+  resources: [
+    { count: 1, element: 'vec4<f32>', id: 'swatch', keep: 16, kind: 'buffer' },
+  ],
+  version: 1,
+};
+
+const CHANNEL_PROBE_DRAW_WGSL = `struct QuadOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn quad_vs(@builtin(vertex_index) v: u32) -> QuadOut {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    var out: QuadOut;
+    out.position = vec4<f32>(pos[min(v, 5u)], 0.0, 1.0);
+    out.uv = uvs[min(v, 5u)];
+    return out;
+}
+
+@fragment
+fn quad_fs(in: QuadOut) -> @location(0) vec4<f32> {
+    if (in.uv.x < 0.5) {
+        var rgb = swatch[0].rgb * params.gain;
+        if (params.invert != 0u) {
+            rgb = vec3<f32>(1.0, 1.0, 1.0) - rgb;
+        }
+        return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+    let cur = clamp(f32(caliper_view.step.x) / 40.0, 0.0, 1.0);
+    let res = clamp(f32(caliper_view.step.z) / 40.0, 0.0, 1.0);
+    let live = select(0.0, 1.0, caliper_view.step.w != 0u);
+    return vec4<f32>(cur, res, live, 1.0);
+}
+`;
+
+function channelPieceHash(manifest: Json, drawWgsl: string): string {
+  const canonical = JSON.stringify(manifest);
+  const body = `caliper-piece/1\n${canonical}\n--- draw.wgsl ${Buffer.byteLength(drawWgsl, 'utf8')}\n${drawWgsl}`;
+  return `sha256:${createHash('sha256').update(body, 'utf8').digest('hex')}`;
+}
+
+function swatchResource(step: number, rgba: [number, number, number, number], version: string): Json {
+  const bytes = Buffer.from(new Float32Array(rgba).buffer);
+  return {
+    resource: 'swatch',
+    step,
+    version,
+    count: 1,
+    stride: 16,
+    width: 0,
+    height: 0,
+    format: '',
+    elements: null,
+    base64: bytes.toString('base64'),
+  };
+}
+
+async function sampleSceneRgb(page: Page, panel: string, fracX: number, fracY: number): Promise<[number, number, number]> {
+  const cap = await pixels(page, panel);
+  try {
+    return await cap.evaluate((img, [fx, fy]) => {
+      const x = Math.max(0, Math.min(img.w - 1, Math.floor(img.w * fx)));
+      const y = Math.max(0, Math.min(img.h - 1, Math.floor(img.h * fy)));
+      const i = 4 * (y * img.w + x);
+      return [img.px[i], img.px[i + 1], img.px[i + 2]] as [number, number, number];
+    }, [fracX, fracY] as [number, number]);
+  } finally {
+    await cap.dispose();
+  }
+}
+
+async function clickUiWidget(page: Page, panel: string, label: string): Promise<void> {
+  const target = await page.evaluate(([panelId, widgetLabel]) => {
+    const bp = (window as any).caliperBlueprint;
+    const stats = bp.debugState().uiPieces[panelId]?.stats;
+    const w = stats?.widgets?.find((item: any) => item.label === widgetLabel);
+    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
+    if (!w || !canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    return { x: r.left + w.rect[0] + w.rect[2] * 0.5, y: r.top + w.rect[1] + w.rect[3] * 0.5 };
+  }, [panel, label] as [string, string]);
+  expect(target, `widget "${label}" in UI panel "${panel}"`).not.toBeNull();
+  await page.mouse.click(target!.x, target!.y, { delay: 40 });
+  await page.mouse.move(1, 1);
+}
+
+test('page-local UI state.set updates WGSL numeric and boolean params on the next frame with zero HTTP writes', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+
+  const drawHash = channelPieceHash(CHANNEL_PROBE_MANIFEST, CHANNEL_PROBE_DRAW_WGSL);
+  const uiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local raw_gain = state.get("gain")
+    local g = if type(raw_gain) == "number" then raw_gain else 0.5
+    local raw_inv = state.get("invert")
+    local inv = if type(raw_inv) == "boolean" then raw_inv else false
+    ui.text_mono(string.format("gain=%.2f inv=%s", g, tostring(inv)))
+    if ui.button("Max Gain", 140, 28) then
+        state.set("gain", 1.0)
+    end
+    if ui.button("Invert On", 140, 28) then
+        state.set("invert", true)
+    end
+end
+return { draw = draw }
+`;
+
+  const instId = 'channel_state_params';
+  const blueprint: Json = {
+    caliper_blueprint: 4,
+    instrument: { title: 'Continuous State to WGSL Params' },
+    state: [
+      { id: 'gain', type: 'number', default: 0.5, min: 0.0, max: 1.0 },
+      { id: 'invert', type: 'boolean', default: false },
+    ],
+    panel: [
+      { id: 'ctrl', primitive: 'ui', title: 'Controls' },
+      { id: 'view', primitive: 'scene', title: 'Scene' },
+    ],
+    program: [
+      {
+        id: 'ctrl_prog',
+        panel: 'ctrl',
+        piece: { name: 'state_ctrl', version: 1, from: 'inline', hash: 'sha256:' + 'a'.repeat(64) },
+      },
+      {
+        id: 'probe',
+        panel: 'view',
+        piece: { name: 'channel_probe', version: 1, from: 'inline', hash: drawHash },
+        params: {
+          gain: { state: 'gain', default: 0.5 },
+          invert: { state: 'invert', default: 0 },
+        },
+      },
+    ],
+    layout: { split: 'horizontal', ratio: 0.4, children: ['ctrl', 'view'] },
+  };
+
+  const ctrlData = ready('ctrl', 'ui', {
+    series: {},
+    tensors: {},
+    tables: {},
+    states: { gain: 0.5, invert: false },
+    step: 10,
+    cursor_info: { step: 10, first: 10, latest: 10, live: true, playing: false, speed: 10, has_history: true, steps: [10] },
+    ui_piece: {
+      id: 'ctrl_prog',
+      title: 'Controls',
+      piece: { name: 'state_ctrl', version: 1, from: 'inline', hash: 'sha256:' + 'a'.repeat(64) },
+      state: 'ready',
+      error: null,
+      frame_ms: 16.0,
+      params: {},
+      source: uiScript,
+      resources: {},
+      selections: {},
+    },
+  });
+
+  const viewData = ready('view', 'scene', {
+    scene: null,
+    cursor_info: { step: 10, first: 10, latest: 10, live: true, playing: false, speed: 10, has_history: true, steps: [10] },
+    programs: [
+      {
+        id: 'probe',
+        title: 'Channel Probe',
+        piece: { name: 'channel_probe', version: 1, from: 'inline' },
+        state: 'ready',
+        error: null,
+        params: { gain: 0.5, invert: 0 },
+        instance: {
+          op: 'set',
+          id: 'probe',
+          piece: { name: 'channel_probe', version: 1, hash: drawHash, from: 'inline' },
+          manifest: CHANNEL_PROBE_MANIFEST,
+          bind: {},
+          params: { gain: 0.5, invert: 0 },
+          panel: 'view',
+          segments: [],
+          common: '',
+          draw: CHANNEL_PROBE_DRAW_WGSL,
+        },
+        resources: [swatchResource(10, [1.0, 0.0, 0.0, 1.0], 'v10')],
+      },
+    ],
+  });
+
+  const app: MockApp = {
+    blueprints: { [instId]: blueprint },
+    data: { [instId]: { ctrl: ctrlData, view: viewData } },
+    requests: [],
+  };
+  await mockApp(page, app, WASM);
+  await page.setViewportSize({ width: 960, height: 540 });
+  await openBlueprint(page, instId);
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const ui = s?.uiPieces?.ctrl?.stats;
+    const prog = s?.programs?.view?.programs?.[0];
+    return Boolean(ui) && ui.state === 'ready' && !ui.errorCard && ui.frames >= 2 &&
+      Boolean(prog) && prog.module === 'running' && prog.frames >= 2;
+  }, null, { timeout: 60_000, polling: 100 });
+
+  // Initial: red * 0.5 => (~128, 0, 0).
+  await expect.poll(async () => sampleSceneRgb(page, 'view', 0.25, 0.5), { timeout: 10_000 })
+    .toEqual([expect.any(Number), expect.any(Number), expect.any(Number)]);
+  const rgb0 = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  expect(rgb0[0]).toBeGreaterThan(100);
+  expect(rgb0[0]).toBeLessThan(160);
+  expect(rgb0[1]).toBeLessThan(15);
+  expect(rgb0[2]).toBeLessThan(15);
+
+  // 1. Click "Max Gain" -> state.set("gain", 1.0) updates WGSL params.gain to 1.0 on the next animation frame.
+  await clickUiWidget(page, 'ctrl', 'Max Gain');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.localState?.gain === 1 && s?.programs?.view?.programs?.[0]?.params?.gain === 1;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const rgbGain = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  expect(rgbGain[0]).toBeGreaterThan(235);
+  expect(rgbGain[1]).toBeLessThan(15);
+  expect(rgbGain[2]).toBeLessThan(15);
+
+  // 2. Click "Invert On" -> boolean state.set("invert", true) converts to 1 and flips red -> cyan (~0, 255, 255).
+  await clickUiWidget(page, 'ctrl', 'Invert On');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.localState?.invert === true && s?.programs?.view?.programs?.[0]?.params?.invert === 1;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const rgbInv = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  expect(rgbInv[0]).toBeLessThan(15);
+  expect(rgbInv[1]).toBeGreaterThan(235);
+  expect(rgbInv[2]).toBeGreaterThan(235);
+
+  // Zero HTTP write commands sent to server (only viewer reads and WASM asset fetches).
+  expect(app.requests.every((r) =>
+    r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+  ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
+
+test('page-local UI cursor.set, cursor.step, and cursor.follow scrub WebPrograms kept steps with zero HTTP writes', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+
+  const drawHash = channelPieceHash(CHANNEL_PROBE_MANIFEST, CHANNEL_PROBE_DRAW_WGSL);
+  const scrubUiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local cur = cursor.get()
+    if not cur.has_history or cur.first ~= 10 or cur.latest ~= 30 or #cur.steps ~= 3 then
+        error(string.format("unexpected cursor info first=%d latest=%d len=%d", cur.first, cur.latest, #cur.steps))
+    end
+    ui.text_mono(string.format("step=%d live=%s", cur.step, tostring(cur.live)))
+    if ui.button("Step 10", 120, 26) then
+        cursor.set(10)
+    end
+    if ui.button("Step +1", 120, 26) then
+        cursor.step(1)
+    end
+    if ui.button("Follow Live", 120, 26) then
+        cursor.follow()
+    end
+end
+return { draw = draw }
+`;
+
+  const mirrorUiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local cur = cursor.get()
+    ui.text_mono(string.format("mirror step=%d live=%s", cur.step, tostring(cur.live)))
+end
+return { draw = draw }
+`;
+
+  const instId = 'channel_cursor_scrub';
+  const cursorInfo = {
+    step: 30,
+    first: 10,
+    latest: 30,
+    live: true,
+    playing: false,
+    speed: 10,
+    has_history: true,
+    steps: [10, 20, 30],
+  };
+
+  const blueprint: Json = {
+    caliper_blueprint: 4,
+    instrument: { title: 'Continuous Cursor Scrubbing' },
+    panel: [
+      { id: 'scrubber', primitive: 'ui', title: 'Scrubber' },
+      { id: 'mirror', primitive: 'ui', title: 'Mirror' },
+      { id: 'view', primitive: 'scene', title: 'Scene' },
+    ],
+    program: [
+      {
+        id: 'scrub_prog',
+        panel: 'scrubber',
+        piece: { name: 'cursor_scrub', version: 1, from: 'inline', hash: 'sha256:' + 'b'.repeat(64) },
+      },
+      {
+        id: 'mirror_prog',
+        panel: 'mirror',
+        piece: { name: 'cursor_mirror', version: 1, from: 'inline', hash: 'sha256:' + 'c'.repeat(64) },
+      },
+      {
+        id: 'probe',
+        panel: 'view',
+        piece: { name: 'channel_probe', version: 1, from: 'inline', hash: drawHash },
+        params: { gain: 1.0, invert: 0 },
+      },
+    ],
+    layout: {
+      split: 'horizontal',
+      ratio: 0.45,
+      children: [
+        { split: 'vertical', ratio: 0.65, children: ['scrubber', 'mirror'] },
+        'view',
+      ],
+    },
+  };
+
+  const scrubberData = ready('scrubber', 'ui', {
+    series: {},
+    tensors: {},
+    tables: {},
+    states: {},
+    step: 30,
+    cursor_info: cursorInfo,
+    ui_piece: {
+      id: 'scrub_prog',
+      title: 'Scrubber',
+      piece: { name: 'cursor_scrub', version: 1, from: 'inline', hash: 'sha256:' + 'b'.repeat(64) },
+      state: 'ready',
+      error: null,
+      frame_ms: 16.0,
+      params: {},
+      source: scrubUiScript,
+      resources: {},
+      selections: {},
+    },
+  });
+
+  const mirrorData = ready('mirror', 'ui', {
+    series: {},
+    tensors: {},
+    tables: {},
+    states: {},
+    step: 30,
+    cursor_info: cursorInfo,
+    ui_piece: {
+      id: 'mirror_prog',
+      title: 'Mirror',
+      piece: { name: 'cursor_mirror', version: 1, from: 'inline', hash: 'sha256:' + 'c'.repeat(64) },
+      state: 'ready',
+      error: null,
+      frame_ms: 16.0,
+      params: {},
+      source: mirrorUiScript,
+      resources: {},
+      selections: {},
+    },
+  });
+
+  // Step 10 = red, step 20 = green, step 30 = blue.
+  const viewData = ready('view', 'scene', {
+    scene: null,
+    cursor_info: cursorInfo,
+    programs: [
+      {
+        id: 'probe',
+        title: 'Channel Probe',
+        piece: { name: 'channel_probe', version: 1, from: 'inline' },
+        state: 'ready',
+        error: null,
+        params: { gain: 1.0, invert: 0 },
+        instance: {
+          op: 'set',
+          id: 'probe',
+          piece: { name: 'channel_probe', version: 1, hash: drawHash, from: 'inline' },
+          manifest: CHANNEL_PROBE_MANIFEST,
+          bind: {},
+          params: { gain: 1.0, invert: 0 },
+          panel: 'view',
+          segments: [],
+          common: '',
+          draw: CHANNEL_PROBE_DRAW_WGSL,
+        },
+        resources: [
+          swatchResource(10, [1.0, 0.0, 0.0, 1.0], 'v10'),
+          swatchResource(20, [0.0, 1.0, 0.0, 1.0], 'v20'),
+          swatchResource(30, [0.0, 0.0, 1.0, 1.0], 'v30'),
+        ],
+      },
+    ],
+  });
+
+  const app: MockApp = {
+    blueprints: { [instId]: blueprint },
+    data: { [instId]: { scrubber: scrubberData, mirror: mirrorData, view: viewData } },
+    requests: [],
+  };
+  await mockApp(page, app, WASM);
+  await page.setViewportSize({ width: 960, height: 540 });
+  await openBlueprint(page, instId);
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const sc = s?.uiPieces?.scrubber?.stats;
+    const mi = s?.uiPieces?.mirror?.stats;
+    const prog = s?.programs?.view?.programs?.[0];
+    return Boolean(sc) && sc.state === 'ready' && !sc.errorCard && sc.frames >= 2 &&
+      Boolean(mi) && mi.state === 'ready' && !mi.errorCard && mi.frames >= 2 &&
+      Boolean(prog) && prog.module === 'running' && prog.frames >= 2;
+  }, null, { timeout: 60_000, polling: 100 });
+
+  // Initial live state (step 30): left half blue (0, 0, 255), right half (30/40, 30/40, live=1).
+  const initialUi = await page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.scrubber.stats);
+  expect(initialUi.cursorState).toMatchObject({ step: 30, first: 10, latest: 30, live: true, has_history: true, steps: [10, 20, 30] });
+  const left30 = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const right30 = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(left30[0]).toBeLessThan(15);
+  expect(left30[1]).toBeLessThan(15);
+  expect(left30[2]).toBeGreaterThan(235);
+  expect(right30[0]).toBeGreaterThan(175);
+  expect(right30[1]).toBeGreaterThan(175);
+  expect(right30[2]).toBeGreaterThan(235);
+
+  // 1. Click "Step 10" -> cursor.set(10): scene switches to red (step 10) and sibling mirror updates to step 10.
+  await clickUiWidget(page, 'scrubber', 'Step 10');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 10 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === false &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.step === 10 &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.live === false &&
+      s?.programs?.view?.programs?.[0]?.step === 10;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const left10 = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const right10 = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(left10[0]).toBeGreaterThan(235);
+  expect(left10[1]).toBeLessThan(15);
+  expect(left10[2]).toBeLessThan(15);
+  expect(Math.abs(right10[0] - 64)).toBeLessThan(15);
+  expect(Math.abs(right10[1] - 64)).toBeLessThan(15);
+  expect(right10[2]).toBeLessThan(15);
+
+  // 2. Click "Step +1" -> cursor.step(1): advances to step 20 (green) on the next frame.
+  await clickUiWidget(page, 'scrubber', 'Step +1');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 20 &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.step === 20 &&
+      s?.programs?.view?.programs?.[0]?.step === 20;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const left20 = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const right20 = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(left20[0]).toBeLessThan(15);
+  expect(left20[1]).toBeGreaterThan(235);
+  expect(left20[2]).toBeLessThan(15);
+  expect(Math.abs(right20[0] - 128)).toBeLessThan(15);
+  expect(Math.abs(right20[1] - 128)).toBeLessThan(15);
+  expect(right20[2]).toBeLessThan(15);
+
+  // 3. Click "Follow Live" -> cursor.follow(): returns to live step 30 (blue, live=1).
+  await clickUiWidget(page, 'scrubber', 'Follow Live');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 30 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === true &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.step === 30 &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.live === true &&
+      s?.programs?.view?.programs?.[0]?.step === 30;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const leftFollow = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const rightFollow = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(leftFollow[0]).toBeLessThan(15);
+  expect(leftFollow[1]).toBeLessThan(15);
+  expect(leftFollow[2]).toBeGreaterThan(235);
+  expect(rightFollow[0]).toBeGreaterThan(175);
+  expect(rightFollow[1]).toBeGreaterThan(175);
+  expect(rightFollow[2]).toBeGreaterThan(235);
+
+  // Zero HTTP write commands sent to server (only viewer reads and WASM asset fetches).
+  expect(app.requests.every((r) =>
+    r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+  ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
+  expect(pageErrors).toEqual([]);
 });
