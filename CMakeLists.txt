@@ -334,6 +334,7 @@ add_library(caliper_net STATIC
     src/host/net/hub_viewer.cpp
     src/host/net/hub_flow.cpp
     src/host/net/hub_scene.cpp
+    src/host/net/net_sender.cpp
 )
 target_include_directories(caliper_net PUBLIC
     ${CMAKE_SOURCE_DIR}/src/host
