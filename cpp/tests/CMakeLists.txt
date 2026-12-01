@@ -194,19 +194,36 @@ if(TARGET caliper_cpp_embed)
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
     )
+    set(_embed_test_rpaths "$<TARGET_FILE_DIR:caliper_cpp>;$<TARGET_FILE_DIR:caliper_embed>")
+    if(CALIPER_WITH_TORCH)
+        list(APPEND _embed_test_rpaths "${LIBTORCH_DIR}/lib")
+    endif()
     if(APPLE)
         set_target_properties(caliper_cpp_embed_tests PROPERTIES
             OBJCXX_STANDARD 17
             OBJCXX_STANDARD_REQUIRED ON
-            BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>;$<TARGET_FILE_DIR:caliper_embed>"
+            BUILD_RPATH "${_embed_test_rpaths}"
         )
     elseif(UNIX)
         set_target_properties(caliper_cpp_embed_tests PROPERTIES
-            BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>;$<TARGET_FILE_DIR:caliper_embed>"
+            BUILD_RPATH "${_embed_test_rpaths}"
         )
     endif()
 
-    add_test(NAME caliper_cpp_embed_tests COMMAND caliper_cpp_embed_tests)
+    # CPU/ABI lifecycle tests run unconditionally without GPU skip masking so a
+    # failure in embed/abi can never be masked as Skipped on a GPU-less runner.
+    add_test(NAME caliper_cpp_embed_abi_tests
+        COMMAND caliper_cpp_embed_tests -tc=embed/abi*
+    )
+    set_tests_properties(caliper_cpp_embed_abi_tests PROPERTIES
+        LABELS "cpp;embed"
+        TIMEOUT 120
+        ENVIRONMENT "CALIPER_DATA_DIR=${_cpp_test_scratch}/embed_abi_app_data"
+    )
+
+    add_test(NAME caliper_cpp_embed_tests
+        COMMAND caliper_cpp_embed_tests -tc=embed/offscreen*,embed/live-*,embed/window-*
+    )
     set_tests_properties(caliper_cpp_embed_tests PROPERTIES
         LABELS "cpp;embed;gpu"
         TIMEOUT 180
@@ -222,8 +239,16 @@ if(TARGET caliper_cpp_embed)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_FILE:caliper_embed> $<TARGET_FILE_DIR:caliper_cpp_embed_tests>
             COMMENT "Copying caliper_cpp.dll and caliper_embed.dll next to caliper_cpp_embed_tests")
-        set_tests_properties(caliper_cpp_embed_tests PROPERTIES
+        set_tests_properties(caliper_cpp_embed_abi_tests caliper_cpp_embed_tests PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>;PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_embed>")
+    endif()
+    if(MSVC AND CALIPER_WITH_TORCH)
+        add_custom_command(TARGET caliper_cpp_embed_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSRC_DIR=${LIBTORCH_DIR}/lib"
+                "-DDST_DIR=$<TARGET_FILE_DIR:caliper_cpp_embed_tests>"
+                -P "${CMAKE_SOURCE_DIR}/cmake/copy_torch_dlls.cmake"
+            COMMENT "Copying PyTorch DLLs to caliper_cpp_embed_tests directory")
     endif()
 endif()

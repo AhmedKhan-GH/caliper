@@ -124,10 +124,23 @@ inline bool to_caliper_device(caliper::DeviceType dev, CaliperDeviceKind* out) n
     }
 }
 
+inline bool checked_rgba_bytes(int width, int height, size_t* out_bytes, int* out_stride = nullptr) noexcept {
+    if (width <= 0 || height <= 0) return false;
+    const uint64_t w64 = static_cast<uint64_t>(width);
+    const uint64_t h64 = static_cast<uint64_t>(height);
+    if (w64 > static_cast<uint64_t>((std::numeric_limits<int>::max)()) / 4ull) return false;
+    const uint64_t row64 = w64 * 4ull;
+    const uint64_t max_sz = static_cast<uint64_t>((std::numeric_limits<size_t>::max)());
+    if (h64 > max_sz / row64) return false;
+    *out_bytes = static_cast<size_t>(h64 * row64);
+    if (out_stride != nullptr) *out_stride = static_cast<int>(row64);
+    return true;
+}
+
 inline bool to_caliper_tensor(const caliper::TensorView& tv, CaliperTensor* out, uint64_t* out_offset,
                               std::string* err) {
     CaliperTensor t{};
-    t.struct_size = sizeof(CaliperTensor);
+    t.struct_size = static_cast<uint32_t>(sizeof(CaliperTensor));
     if (!to_caliper_dtype(tv.dtype, &t.dtype)) {
         if (err) *err = std::string("unsupported tensor dtype: ") + caliper::dtype_name(tv.dtype);
         return false;
@@ -142,13 +155,23 @@ inline bool to_caliper_tensor(const caliper::TensorView& tv, CaliperTensor* out,
     }
     t.ndim = static_cast<int32_t>(tv.shape.size());
     for (int32_t i = 0; i < t.ndim; ++i) {
-        t.shape[i] = tv.shape[static_cast<size_t>(i)];
+        const int64_t dim = tv.shape[static_cast<size_t>(i)];
+        if (dim < 0) {
+            if (err) *err = "tensor shape dimensions must be non-negative";
+            return false;
+        }
+        t.shape[i] = dim;
     }
     if (tv.strides.empty()) {
         int64_t st = 1;
         for (int32_t i = t.ndim - 1; i >= 0; --i) {
             t.strides[i] = st;
-            st *= t.shape[i];
+            const int64_t dim = t.shape[i] == 0 ? 1 : t.shape[i];
+            if (st > (std::numeric_limits<int64_t>::max)() / dim) {
+                if (err) *err = "tensor stride calculation overflowed int64";
+                return false;
+            }
+            st *= dim;
         }
     } else if (tv.strides.size() != tv.shape.size()) {
         if (err) *err = "tensor strides length does not match shape length";
@@ -228,7 +251,8 @@ inline std::vector<uint8_t> encode_png(const uint8_t* rgba, int width, int heigh
     }
 
     constexpr size_t kMaxStoredBlock = 65535u;
-    const size_t num_blocks = (raw.size() + kMaxStoredBlock - 1u) / kMaxStoredBlock;
+    const size_t num_blocks = raw.size() / kMaxStoredBlock + 1u;
+    if (raw.size() > max_size - 6u || num_blocks > (max_size - 6u - raw.size()) / 5u) return {};
     std::vector<uint8_t> zlib_stream;
     zlib_stream.reserve(2u + raw.size() + num_blocks * 5u + 4u);
     zlib_stream.push_back(0x78u);  // CMF: deflate, 32 KiB window
@@ -297,17 +321,20 @@ struct RgbaImage {
     std::vector<uint8_t> pixels;
 
     bool empty() const noexcept {
-        if (width <= 0 || height <= 0) return true;
-        const size_t need = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+        size_t need = 0;
+        if (!detail::checked_rgba_bytes(width, height, &need)) return true;
         return pixels.size() < need;
     }
 
-    int stride_bytes() const noexcept { return width > 0 ? width * 4 : 0; }
+    int stride_bytes() const noexcept {
+        size_t need = 0;
+        int stride = 0;
+        return detail::checked_rgba_bytes(width, height, &need, &stride) ? stride : 0;
+    }
 
     size_t pixel_count() const noexcept {
-        return (width > 0 && height > 0)
-                   ? static_cast<size_t>(width) * static_cast<size_t>(height)
-                   : 0u;
+        size_t need = 0;
+        return detail::checked_rgba_bytes(width, height, &need) ? (need / 4u) : 0u;
     }
 
     const uint8_t* data() const noexcept { return pixels.data(); }
@@ -357,6 +384,36 @@ struct LivePointsOptions : LiveApplyOptions {
     int32_t label_count = 0;
 };
 
+namespace detail {
+
+struct CoreCallbackState {
+    std::function<void(int, const char*)> on_log;
+    std::function<void(const char*, const char*)> on_crash;
+};
+
+extern "C" inline void caliper_embed_cpp_log_trampoline(void* userdata, int level, const char* message) noexcept {
+    if (userdata == nullptr) return;
+    const auto* cb = static_cast<const CoreCallbackState*>(userdata);
+    if (!cb->on_log) return;
+    try {
+        cb->on_log(level, message != nullptr ? message : "");
+    } catch (...) {
+    }
+}
+
+extern "C" inline void caliper_embed_cpp_crash_trampoline(void* userdata, const char* instrument_id,
+                                                          const char* fault) noexcept {
+    if (userdata == nullptr) return;
+    const auto* cb = static_cast<const CoreCallbackState*>(userdata);
+    if (!cb->on_crash) return;
+    try {
+        cb->on_crash(instrument_id != nullptr ? instrument_id : "", fault != nullptr ? fault : "");
+    } catch (...) {
+    }
+}
+
+}  // namespace detail
+
 // ---- Move-only RAII wrapper over CaliperCore* -------------------------------
 
 class Core {
@@ -370,19 +427,19 @@ public:
     }
 
     static std::optional<Core> try_create(const CoreOptions& opts = {}) {
-        std::unique_ptr<CallbackState> cb;
+        std::unique_ptr<detail::CoreCallbackState> cb;
         CaliperCoreDesc desc{};
-        desc.struct_size = sizeof(CaliperCoreDesc);
+        desc.struct_size = static_cast<uint32_t>(sizeof(CaliperCoreDesc));
         desc.renderer = opts.renderer;
         desc.data_dir = opts.data_dir.empty() ? nullptr : opts.data_dir.c_str();
         desc.instruments_dir = opts.instruments_dir.empty() ? nullptr : opts.instruments_dir.c_str();
         if (opts.on_log || opts.on_crash) {
-            cb = std::make_unique<CallbackState>();
+            cb = std::make_unique<detail::CoreCallbackState>();
             cb->on_log = opts.on_log;
             cb->on_crash = opts.on_crash;
             desc.userdata = cb.get();
-            if (cb->on_log) desc.log_fn = &Core::log_trampoline;
-            if (cb->on_crash) desc.crash_fn = &Core::crash_trampoline;
+            if (cb->on_log) desc.log_fn = &detail::caliper_embed_cpp_log_trampoline;
+            if (cb->on_crash) desc.crash_fn = &detail::caliper_embed_cpp_crash_trampoline;
         }
         CaliperCore* raw_core = caliper_core_create(&desc);
         if (raw_core == nullptr) {
@@ -402,6 +459,8 @@ public:
           live_attached_(other.live_attached_),
           canvas_width_(other.canvas_width_),
           canvas_height_(other.canvas_height_),
+          rendered_width_(other.rendered_width_),
+          rendered_height_(other.rendered_height_),
           content_scale_(other.content_scale_),
           local_error_(std::move(other.local_error_)) {
         other.core_ = nullptr;
@@ -410,6 +469,8 @@ public:
         other.live_attached_ = false;
         other.canvas_width_ = 0;
         other.canvas_height_ = 0;
+        other.rendered_width_ = 0;
+        other.rendered_height_ = 0;
         other.content_scale_ = 1.0f;
     }
 
@@ -423,6 +484,8 @@ public:
             live_attached_ = other.live_attached_;
             canvas_width_ = other.canvas_width_;
             canvas_height_ = other.canvas_height_;
+            rendered_width_ = other.rendered_width_;
+            rendered_height_ = other.rendered_height_;
             content_scale_ = other.content_scale_;
             local_error_ = std::move(other.local_error_);
             other.core_ = nullptr;
@@ -431,6 +494,8 @@ public:
             other.live_attached_ = false;
             other.canvas_width_ = 0;
             other.canvas_height_ = 0;
+            other.rendered_width_ = 0;
+            other.rendered_height_ = 0;
             other.content_scale_ = 1.0f;
         }
         return *this;
@@ -454,6 +519,8 @@ public:
         canvas_offscreen_ = false;
         canvas_width_ = 0;
         canvas_height_ = 0;
+        rendered_width_ = 0;
+        rendered_height_ = 0;
         content_scale_ = 1.0f;
         local_error_.clear();
     }
@@ -469,7 +536,7 @@ public:
         if (core_ == nullptr) return false;
         local_error_.clear();
         CaliperCanvasDesc desc{};
-        desc.struct_size = sizeof(CaliperCanvasDesc);
+        desc.struct_size = static_cast<uint32_t>(sizeof(CaliperCanvasDesc));
         desc.mode = CALIPER_CANVAS_WINDOW;
         desc.width = width;
         desc.height = height;
@@ -481,6 +548,8 @@ public:
         canvas_offscreen_ = false;
         canvas_width_ = width;
         canvas_height_ = height;
+        rendered_width_ = 0;
+        rendered_height_ = 0;
         content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
         return true;
     }
@@ -489,7 +558,7 @@ public:
         if (core_ == nullptr) return false;
         local_error_.clear();
         CaliperCanvasDesc desc{};
-        desc.struct_size = sizeof(CaliperCanvasDesc);
+        desc.struct_size = static_cast<uint32_t>(sizeof(CaliperCanvasDesc));
         desc.mode = CALIPER_CANVAS_OFFSCREEN;
         desc.width = width;
         desc.height = height;
@@ -501,6 +570,8 @@ public:
         canvas_offscreen_ = true;
         canvas_width_ = width;
         canvas_height_ = height;
+        rendered_width_ = 0;
+        rendered_height_ = 0;
         content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
         return true;
     }
@@ -522,6 +593,10 @@ public:
             }
         }
         caliper_core_frame(core_);
+        if (canvas_attached_) {
+            rendered_width_ = canvas_width_;
+            rendered_height_ = canvas_height_;
+        }
     }
 
     void pump_frames(int count) {
@@ -532,7 +607,7 @@ public:
 
     void event(CaliperInputEvent ev) {
         if (core_ == nullptr) return;
-        ev.struct_size = sizeof(CaliperInputEvent);
+        ev.struct_size = static_cast<uint32_t>(sizeof(CaliperInputEvent));
         if (canvas_attached_) {
             if (ev.type == CALIPER_EVENT_RESIZE && ev.width > 0 && ev.height > 0) {
                 canvas_width_ = ev.width;
@@ -544,7 +619,7 @@ public:
         caliper_core_event(core_, &ev);
     }
 
-    void resize(int width, int height, float scale = 1.0f) {
+    void resize(int width, int height, float scale = 0.0f) {
         if (scale > 0.0f) {
             CaliperInputEvent sc{};
             sc.type = CALIPER_EVENT_CONTENT_SCALE;
@@ -697,7 +772,7 @@ public:
 
     CaliperLiveStatus live_status(bool reset_window = false) {
         CaliperLiveStatus st{};
-        st.struct_size = sizeof(CaliperLiveStatus);
+        st.struct_size = static_cast<uint32_t>(sizeof(CaliperLiveStatus));
         if (core_ != nullptr) {
             local_error_.clear();
             caliper_core_live_status(core_, &st, reset_window ? 1 : 0);
@@ -721,7 +796,7 @@ public:
             if (!resolve_colormap(opts.cmap, &cmap_id)) return false;
         }
         CaliperViewDesc desc{};
-        desc.struct_size = sizeof(CaliperViewDesc);
+        desc.struct_size = static_cast<uint32_t>(sizeof(CaliperViewDesc));
         desc.name = name.c_str();
         desc.tensor = &ct;
         desc.byte_offset = byte_offset;
@@ -781,6 +856,10 @@ public:
         if (xyz.device.is_cpu() && xyz.dtype == caliper::DType::F32 && xyz.shape.size() == 2u &&
             xyz.shape[1] == 2 && xyz.shape[0] > 0 && xyz.data != nullptr && xyz.is_contiguous()) {
             const int64_t n = xyz.shape[0];
+            if (static_cast<uint64_t>(n) > static_cast<uint64_t>((std::numeric_limits<size_t>::max)()) / 3ull) {
+                local_error_ = "show_points: point count overflowed size_t";
+                return false;
+            }
             padded_xyz.assign(static_cast<size_t>(n) * 3u, 0.0f);
             const auto* src = static_cast<const uint8_t*>(xyz.data) + xyz.byte_offset;
             for (int64_t i = 0; i < n; ++i) {
@@ -871,16 +950,26 @@ public:
     // ---- Readback, inspection & PNG export ----------------------------------
 
     RgbaImage read_pixels() const {
-        if (core_ == nullptr || !canvas_attached_ || !canvas_offscreen_ || canvas_width_ <= 0 ||
-            canvas_height_ <= 0) {
+        if (core_ == nullptr || !canvas_attached_ || !canvas_offscreen_) {
+            local_error_ = "read_pixels: requires an attached offscreen canvas";
+            return {};
+        }
+        if (rendered_width_ <= 0 || rendered_height_ <= 0) {
+            local_error_ = "read_pixels: no offscreen frame rendered yet";
+            return {};
+        }
+        size_t total_bytes = 0;
+        int stride = 0;
+        if (!detail::checked_rgba_bytes(rendered_width_, rendered_height_, &total_bytes, &stride)) {
+            local_error_ = "read_pixels: frame dimensions overflowed buffer size";
             return {};
         }
         local_error_.clear();
         RgbaImage img;
-        img.width = canvas_width_;
-        img.height = canvas_height_;
-        img.pixels.resize(static_cast<size_t>(canvas_width_) * static_cast<size_t>(canvas_height_) * 4u, 0u);
-        if (caliper_core_read_pixels(core_, img.pixels.data(), canvas_width_ * 4) != 1) {
+        img.width = rendered_width_;
+        img.height = rendered_height_;
+        img.pixels.resize(total_bytes, 0u);
+        if (caliper_core_read_pixels(core_, img.pixels.data(), stride) != 1) {
             return {};
         }
         return img;
@@ -910,7 +999,7 @@ public:
         if (core_ == nullptr) return std::nullopt;
         local_error_.clear();
         CaliperViewInfo vi{};
-        vi.struct_size = sizeof(CaliperViewInfo);
+        vi.struct_size = static_cast<uint32_t>(sizeof(CaliperViewInfo));
         if (caliper_core_view_info(core_, name.c_str(), &vi) != 1) {
             return std::nullopt;
         }
@@ -920,10 +1009,12 @@ public:
     RgbaImage view_readback(const std::string& name) const {
         const auto info = view_info(name);
         if (!info || info->width <= 0 || info->height <= 0) return {};
+        size_t total_bytes = 0;
+        if (!detail::checked_rgba_bytes(info->width, info->height, &total_bytes)) return {};
         RgbaImage img;
         img.width = info->width;
         img.height = info->height;
-        img.pixels.resize(static_cast<size_t>(info->width) * static_cast<size_t>(info->height) * 4u, 0u);
+        img.pixels.resize(total_bytes, 0u);
         if (caliper_core_view_readback(core_, name.c_str(), img.pixels.data(), img.pixels.size()) != 1) {
             return {};
         }
@@ -934,7 +1025,7 @@ public:
         if (core_ == nullptr) return std::nullopt;
         local_error_.clear();
         CaliperLiveViewInfo vi{};
-        vi.struct_size = sizeof(CaliperLiveViewInfo);
+        vi.struct_size = static_cast<uint32_t>(sizeof(CaliperLiveViewInfo));
         if (caliper_core_live_view_info(core_, name.c_str(), &vi) != 1) {
             return std::nullopt;
         }
@@ -944,10 +1035,12 @@ public:
     RgbaImage live_view_readback(const std::string& name) const {
         const auto info = live_view_info(name);
         if (!info || info->width <= 0 || info->height <= 0) return {};
+        size_t total_bytes = 0;
+        if (!detail::checked_rgba_bytes(info->width, info->height, &total_bytes)) return {};
         RgbaImage img;
         img.width = info->width;
         img.height = info->height;
-        img.pixels.resize(static_cast<size_t>(info->width) * static_cast<size_t>(info->height) * 4u, 0u);
+        img.pixels.resize(total_bytes, 0u);
         if (caliper_core_live_view_readback(core_, name.c_str(), img.pixels.data(), img.pixels.size()) != 1) {
             return {};
         }
@@ -1000,33 +1093,8 @@ public:
     int live_view_count() const { return core_ != nullptr ? caliper_core_live_view_count(core_) : 0; }
 
 private:
-    struct CallbackState {
-        std::function<void(int, const char*)> on_log;
-        std::function<void(const char*, const char*)> on_crash;
-    };
-
-    Core(CaliperCore* raw_core, std::unique_ptr<CallbackState> callbacks) noexcept
+    Core(CaliperCore* raw_core, std::unique_ptr<detail::CoreCallbackState> callbacks) noexcept
         : core_(raw_core), callbacks_(std::move(callbacks)) {}
-
-    static void log_trampoline(void* userdata, int level, const char* message) noexcept {
-        if (userdata == nullptr) return;
-        const auto* cb = static_cast<const CallbackState*>(userdata);
-        if (!cb->on_log) return;
-        try {
-            cb->on_log(level, message != nullptr ? message : "");
-        } catch (...) {
-        }
-    }
-
-    static void crash_trampoline(void* userdata, const char* instrument_id, const char* fault) noexcept {
-        if (userdata == nullptr) return;
-        const auto* cb = static_cast<const CallbackState*>(userdata);
-        if (!cb->on_crash) return;
-        try {
-            cb->on_crash(instrument_id != nullptr ? instrument_id : "", fault != nullptr ? fault : "");
-        } catch (...) {
-        }
-    }
 
     bool resolve_colormap(const std::string& cmap_name, int32_t* out) {
         try {
@@ -1046,7 +1114,7 @@ private:
             if (!resolve_colormap(opts.cmap, &cmap_id)) return false;
         }
 
-        snap->struct_size = sizeof(CaliperLiveSnapshot);
+        snap->struct_size = static_cast<uint32_t>(sizeof(CaliperLiveSnapshot));
         snap->name = name.c_str();
         snap->kind = kind;
         snap->data = data;
@@ -1093,12 +1161,14 @@ private:
     }
 
     CaliperCore* core_ = nullptr;
-    std::unique_ptr<CallbackState> callbacks_;
+    std::unique_ptr<detail::CoreCallbackState> callbacks_;
     bool canvas_attached_ = false;
     bool canvas_offscreen_ = false;
     bool live_attached_ = false;
     int canvas_width_ = 0;
     int canvas_height_ = 0;
+    int rendered_width_ = 0;
+    int rendered_height_ = 0;
     float content_scale_ = 1.0f;
     mutable std::string local_error_;
 };

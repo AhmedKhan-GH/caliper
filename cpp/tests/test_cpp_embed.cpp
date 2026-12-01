@@ -10,6 +10,9 @@
 //      attach_session) on macOS.
 //   4. Hidden native window mode (CALIPER_CANVAS_WINDOW on macOS) with CPU and
 //      zero-copy MTLBuffer views and zero visible screen footprint.
+#ifndef _CRT_SECURE_NO_WARNINGS
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -558,14 +561,33 @@ TEST_CASE("embed/offscreen: all live view kinds, hello-world instrument, resize,
     CHECK(core.remove_live_view("hm"));
     CHECK(core.live_view_count() == before_remove - 1);
 
-    // Resize updates cached offscreen dimensions and read_pixels returns new size
+    // Resize preserves HiDPI scale by default, and read_pixels before frame()
+    // safely reads the previously rendered dimensions (640x480) without buffer overflow.
+    core.resize(640, 480, 2.0f);
+    CHECK(core.content_scale() == doctest::Approx(2.0f));
+    core.resize(320, 240);
+    CHECK(core.content_scale() == doctest::Approx(2.0f));
+    CHECK(core.canvas_width() == 320);
+    CHECK(core.canvas_height() == 240);
+
+    const caliper::embed::RgbaImage pre_frame = core.read_pixels();
+    REQUIRE_FALSE(pre_frame.empty());
+    CHECK(pre_frame.width == W);
+    CHECK(pre_frame.height == H);
+
     core.resize(320, 240, 1.0f);
+    CHECK(core.content_scale() == doctest::Approx(1.0f));
     core.pump_frames(2);
     const caliper::embed::RgbaImage resized = core.read_pixels();
     REQUIRE_FALSE(resized.empty());
     CHECK(resized.width == 320);
     CHECK(resized.height == 240);
     CHECK(resized.pixels.size() == static_cast<size_t>(320) * 240u * 4u);
+
+    // Negative shape dimensions and stride overflow are rejected cleanly
+    std::vector<float> dummy(4, 1.0f);
+    CHECK_FALSE(core.view_tensor("neg_dim", caliper::TensorView::from_cpu(dummy.data(), caliper::DType::F32, {-2, 2})));
+    CHECK_FALSE(core.last_error().empty());
 
     core.unload_instrument();
 }
