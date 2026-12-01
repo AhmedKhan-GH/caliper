@@ -1158,3 +1158,368 @@ return { draw = draw }
   ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
   expect(pageErrors).toEqual([]);
 });
+
+// ---- Embedded GPU scene views inside UI panels (scene.* and [draw] programs on ui panels) ----
+
+async function sampleUiSceneRgb(
+  page: Page,
+  panel: string,
+  sceneId: string,
+  fracX: number,
+  fracY: number,
+): Promise<[number, number, number]> {
+  return page.evaluate(([panelId, sid, fx, fy]) => new Promise<[number, number, number]>((done, fail) => {
+    const bp = (window as any).caliperBlueprint;
+    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
+    const stats = bp.debugState().uiPieces?.[panelId]?.stats;
+    const widget = stats?.widgets?.find((w: any) => w.kind === 'scene' && w.label === sid);
+    if (!canvas || !widget) {
+      fail(new Error(`missing UI canvas or scene widget "${sid}" in panel "${panelId}"`));
+      return;
+    }
+    const raf = window.requestAnimationFrame.bind(window);
+    raf(() => raf(() => {
+      const r = canvas.getBoundingClientRect();
+      const probe = document.createElement('canvas');
+      probe.width = canvas.width;
+      probe.height = canvas.height;
+      const g = probe.getContext('2d', { willReadFrequently: true })!;
+      g.drawImage(canvas, 0, 0);
+      const scaleX = canvas.width / Math.max(1, r.width);
+      const scaleY = canvas.height / Math.max(1, r.height);
+      const cx = (widget.rect[0] + widget.rect[2] * fx) * scaleX;
+      const cy = (widget.rect[1] + widget.rect[3] * fy) * scaleY;
+      const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(cx)));
+      const py = Math.max(0, Math.min(canvas.height - 1, Math.floor(cy)));
+      const d = g.getImageData(px, py, 1, 1).data;
+      done([d[0], d[1], d[2]]);
+    }));
+  }), [panel, sceneId, fracX, fracY] as [string, string, number, number]);
+}
+
+async function clickUiSceneFrac(
+  page: Page,
+  panel: string,
+  sceneId: string,
+  fracX: number,
+  fracY: number,
+): Promise<void> {
+  const target = await page.evaluate(([panelId, sid, fx, fy]) => {
+    const bp = (window as any).caliperBlueprint;
+    const stats = bp.debugState().uiPieces?.[panelId]?.stats;
+    const w = stats?.widgets?.find((item: any) => item.kind === 'scene' && item.label === sid);
+    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
+    if (!w || !canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: r.left + w.rect[0] + w.rect[2] * fx,
+      y: r.top + w.rect[1] + w.rect[3] * fy,
+    };
+  }, [panel, sceneId, fracX, fracY] as [string, string, number, number]);
+  expect(target, `scene widget "${sceneId}" in UI panel "${panel}"`).not.toBeNull();
+  await page.mouse.click(target!.x, target!.y, { delay: 40 });
+  await page.mouse.move(1, 1);
+}
+
+test('embedded scene.points, scene.lines, scene.draw_* overlay, and GPU click inp.pick work inside a UI panel', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+
+  const uiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local raw_idx = state.get("picked_idx")
+    local idx = if type(raw_idx) == "number" then raw_idx else -1
+    local raw_ent = state.get("picked_ent")
+    local ent = if type(raw_ent) == "string" then raw_ent else ""
+    ui.text_mono(string.format("pick=%s:%d", ent, idx))
+    if scene.begin("tour", 320, 240, { interactive = false, half_height = 1.0 }) then
+        scene.points("pts", {
+            xs = { 0.0 },
+            ys = { 0.0 },
+            colors = { theme.rgba(255, 40, 40, 255) },
+            size = 24,
+        })
+        scene.lines("seg", {
+            xs = { 0.4, 0.9 },
+            ys = { 0.0, 0.0 },
+            color = theme.rgba(40, 230, 70, 255),
+            width = 10,
+        })
+        local ox, oy = scene.world_to_pixels(-0.5, 0.0)
+        scene.draw_circle_filled(ox, oy, 14, theme.rgba(40, 120, 255, 255))
+        local inp = scene.finish()
+        if inp.pick then
+            state.set("picked_idx", inp.pick.index or -1)
+            state.set("picked_ent", inp.pick.entity or "")
+        end
+    end
+end
+return { draw = draw }
+`;
+
+  const instId = 'ui_embedded_scene_pick';
+  const blueprint: Json = {
+    caliper_blueprint: 4,
+    instrument: { title: 'UI Embedded Scene Pick' },
+    state: [
+      { id: 'picked_idx', type: 'integer', default: -1 },
+      { id: 'picked_ent', type: 'text', default: '' },
+    ],
+    panel: [
+      { id: 'viewer', primitive: 'ui', title: 'Embedded Scene' },
+    ],
+    program: [
+      {
+        id: 'viewer_ui',
+        panel: 'viewer',
+        piece: { name: 'scene_tour_ui', version: 1, from: 'inline', hash: 'sha256:' + 'f'.repeat(64) },
+      },
+    ],
+    layout: 'viewer',
+  };
+
+  const viewerData = ready('viewer', 'ui', {
+    series: {},
+    tensors: {},
+    tables: {},
+    states: { picked_idx: -1, picked_ent: '' },
+    step: 0,
+    ui_piece: {
+      id: 'viewer_ui',
+      title: 'Embedded Scene',
+      piece: { name: 'scene_tour_ui', version: 1, from: 'inline', hash: 'sha256:' + 'f'.repeat(64) },
+      state: 'ready',
+      error: null,
+      frame_ms: 16.0,
+      params: {},
+      source: uiScript,
+      resources: {},
+      selections: {},
+    },
+  });
+
+  const app: MockApp = {
+    blueprints: { [instId]: blueprint },
+    data: { [instId]: { viewer: viewerData } },
+    requests: [],
+  };
+  await mockApp(page, app, WASM);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await openBlueprint(page, instId);
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const ui = s?.uiPieces?.viewer?.stats;
+    return Boolean(ui) && ui.state === 'ready' && !ui.errorCard && ui.frames >= 2 &&
+      ui.sceneViewsDrawn === 1 &&
+      Array.isArray(ui.widgets) && ui.widgets.some((w: any) => w.kind === 'scene' && w.label === 'tour');
+  }, null, { timeout: 60_000, polling: 100 });
+
+  // 1. Center (world 0, 0): red GPU points@1 disc.
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'viewer', 'tour', 0.5, 0.5);
+    return r > 180 && g < 90 && b < 90;
+  }, { timeout: 15_000, message: 'red GPU points@1 disc at viewport center' }).toBe(true);
+
+  // 2. Right side (world 0.65, 0 -> fracX = (0.65 / (4/3) + 1) / 2 = 0.74375): green GPU lines@1 segment.
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'viewer', 'tour', 0.74375, 0.5);
+    return g > 160 && r < 100 && b < 110;
+  }, { timeout: 10_000, message: 'green GPU lines@1 segment at world (0.65, 0)' }).toBe(true);
+
+  // 3. Left side (world -0.5, 0 -> fracX = (-0.5 / (4/3) + 1) / 2 = 0.3125): blue scene.draw_circle_filled overlay.
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'viewer', 'tour', 0.3125, 0.5);
+    return b > 180 && r < 90 && g > 70 && g < 170;
+  }, { timeout: 10_000, message: 'blue scene.draw_circle_filled overlay at world (-0.5, 0)' }).toBe(true);
+
+  // 4. Click viewport center -> WebGPU FramePick resolves inp.pick (index == 0, entity == "pts").
+  await clickUiSceneFrac(page, 'viewer', 'tour', 0.5, 0.5);
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const sv = s?.uiPieces?.viewer?.stats?.stateValues;
+    return sv?.picked_idx === 0 && sv?.picked_ent === 'pts' &&
+      s?.localState?.picked_idx === 0 && s?.localState?.picked_ent === 'pts';
+  }, null, { timeout: 15_000, polling: 50 });
+
+  const finalUi = await page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.viewer.stats);
+  expect(finalUi.errorCard).toBe(false);
+  expect(finalUi.commandsQueued).toBe(0);
+  expect(app.requests.every((r) =>
+    r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+  ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
+
+test('embedded [draw] program targeting a UI panel responds immediately to local state.set and cursor.set', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+
+  const drawHash = channelPieceHash(CHANNEL_PROBE_MANIFEST, CHANNEL_PROBE_DRAW_WGSL);
+  const uiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local raw_gain = state.get("gain")
+    local g: number = if type(raw_gain) == "number" then raw_gain else 0.5
+    local cur = cursor.get()
+    ui.text_mono(string.format("gain=%.2f step=%d", g, cur.step))
+    if ui.button("Max Gain", 120, 26) then
+        state.set("gain", 1.0)
+    end
+    ui.same_line()
+    if ui.button("Step 10", 120, 26) then
+        cursor.set(10)
+    end
+    if scene.begin("shader_vp", 320, 200, { interactive = false, program = "probe" }) then
+        scene.finish()
+    end
+end
+return { draw = draw }
+`;
+
+  const instId = 'ui_embedded_draw_program';
+  const cursorInfo = {
+    step: 20,
+    first: 10,
+    latest: 20,
+    live: true,
+    playing: false,
+    speed: 10,
+    has_history: true,
+    steps: [10, 20],
+  };
+  const blueprint: Json = {
+    caliper_blueprint: 4,
+    instrument: { title: 'UI Embedded Draw Program' },
+    state: [
+      { id: 'gain', type: 'number', default: 0.5, min: 0.0, max: 1.0 },
+    ],
+    panel: [
+      { id: 'combo', primitive: 'ui', title: 'Combo Panel' },
+    ],
+    program: [
+      {
+        id: 'combo_ui',
+        panel: 'combo',
+        piece: { name: 'combo_ui_piece', version: 1, from: 'inline', hash: 'sha256:' + '1'.repeat(64) },
+      },
+      {
+        id: 'probe',
+        panel: 'combo',
+        piece: { name: 'channel_probe', version: 1, from: 'inline', hash: drawHash },
+        params: {
+          gain: { state: 'gain', default: 0.5 },
+          invert: 0,
+        },
+      },
+    ],
+    layout: 'combo',
+  };
+
+  // Step 10 = green swatch, step 20 = red swatch.
+  const comboData = ready('combo', 'ui', {
+    series: {},
+    tensors: {},
+    tables: {},
+    states: { gain: 0.5 },
+    step: 20,
+    cursor_info: cursorInfo,
+    ui_piece: {
+      id: 'combo_ui',
+      title: 'Combo Panel',
+      piece: { name: 'combo_ui_piece', version: 1, from: 'inline', hash: 'sha256:' + '1'.repeat(64) },
+      state: 'ready',
+      error: null,
+      frame_ms: 16.0,
+      params: {},
+      source: uiScript,
+      resources: {},
+      selections: {},
+    },
+    programs: [
+      {
+        id: 'probe',
+        title: 'Channel Probe',
+        piece: { name: 'channel_probe', version: 1, from: 'inline' },
+        state: 'ready',
+        error: null,
+        params: { gain: 0.5, invert: 0 },
+        instance: {
+          op: 'set',
+          id: 'probe',
+          piece: { name: 'channel_probe', version: 1, hash: drawHash, from: 'inline' },
+          manifest: CHANNEL_PROBE_MANIFEST,
+          bind: {},
+          params: { gain: 0.5, invert: 0 },
+          panel: 'combo',
+          segments: [],
+          common: '',
+          draw: CHANNEL_PROBE_DRAW_WGSL,
+        },
+        resources: [
+          swatchResource(10, [0.0, 1.0, 0.0, 1.0], 'v10'),
+          swatchResource(20, [1.0, 0.0, 0.0, 1.0], 'v20'),
+        ],
+      },
+    ],
+  });
+
+  const app: MockApp = {
+    blueprints: { [instId]: blueprint },
+    data: { [instId]: { combo: comboData } },
+    requests: [],
+  };
+  await mockApp(page, app, WASM);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await openBlueprint(page, instId);
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const ui = s?.uiPieces?.combo?.stats;
+    const prog = s?.uiPieces?.combo?.programs?.[0];
+    return Boolean(ui) && ui.state === 'ready' && !ui.errorCard && ui.frames >= 2 &&
+      ui.sceneViewsDrawn === 1 &&
+      Boolean(prog) && prog.module === 'running' && prog.frames >= 2;
+  }, null, { timeout: 60_000, polling: 100 });
+
+  // Initial: step 20 red * 0.5 => (~128, 0, 0) on the left half of shader_vp.
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'combo', 'shader_vp', 0.25, 0.5);
+    return r > 100 && r < 160 && g < 15 && b < 15;
+  }, { timeout: 10_000, message: 'initial embedded shader renders red * 0.5' }).toBe(true);
+
+  // 1. Click "Max Gain" -> state.set("gain", 1.0) updates embedded WebGPU shader pixels to full red (~255, 0, 0).
+  await clickUiWidget(page, 'combo', 'Max Gain');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.localState?.gain === 1 && s?.uiPieces?.combo?.programs?.[0]?.params?.gain === 1;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'combo', 'shader_vp', 0.25, 0.5);
+    return r > 235 && g < 15 && b < 15;
+  }, { timeout: 10_000, message: 'state.set(gain, 1.0) updates embedded shader pixels to full red' }).toBe(true);
+
+  // 2. Click "Step 10" -> same-WASM-instance cursor.set(10) scrubs embedded shader immediately to green (~0, 255, 0).
+  await clickUiWidget(page, 'combo', 'Step 10');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.combo?.stats?.cursorState?.step === 10 &&
+      s?.uiPieces?.combo?.stats?.cursorState?.live === false &&
+      s?.uiPieces?.combo?.programs?.[0]?.step === 10;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'combo', 'shader_vp', 0.25, 0.5);
+    return r < 15 && g > 235 && b < 15;
+  }, { timeout: 10_000, message: 'cursor.set(10) scrubs embedded shader pixels to green' }).toBe(true);
+
+  const finalUi = await page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.combo.stats);
+  expect(finalUi.errorCard).toBe(false);
+  expect(finalUi.commandsQueued).toBe(0);
+  expect(app.requests.every((r) =>
+    r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+  ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
