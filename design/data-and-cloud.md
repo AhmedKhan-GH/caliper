@@ -19,7 +19,7 @@ These features are planned for Caliper App after Phase 1 and after the streaming
 
 - **Run history.** The app keeps the runs that the metrics and artifacts stores record and shows them as a history that outlives each session.
 - **Run comparison.** The app shows two or more runs from that history side by side.
-- **Recording and replay.** The app records a session to a file and replays it later with no server, and thus a user can reopen or share a session file. The recording format shares its snapshots with Caliper Wire Protocol (`docs/reference/wire-protocol.md`), which explains why this work follows the streaming work.
+- **Recording and replay.** The app records a session to a file and replays it later with no server, and thus a user can reopen or share a session file. The recording format shares its snapshots with Caliper Protocol (`docs/reference/wire-protocol.md`), which explains why this work follows the streaming work.
 
 ## Caliper Cloud and Caliper Web
 
@@ -30,7 +30,7 @@ Caliper Cloud and Caliper Web offer the same workflows online, and they are plan
 - Hosted storage
 - Hosted compute sessions that reach a browser through network streaming (`docs/python/network-streaming.md`), drawn by Caliper Web
 
-Both are separate, later products, and they live outside this repository. They use the same database schema, the same recording format, and Caliper Wire Protocol as the app. As a result, app data moves to them unchanged and the app needs no changes for them.
+Both are separate, later products, and they live outside this repository. They use the same database schema, the same recording format, and Caliper Protocol as the app. As a result, app data moves to them unchanged and the app needs no changes for them.
 
 ## Security
 

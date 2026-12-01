@@ -4,7 +4,7 @@ kind: procedure
 
 # Hub Streams
 
-`caliper serve` runs a standalone [Caliper Wire Protocol](../reference/wire-protocol.md) hub for multiple training scripts. It relays streams to Caliper Web, notebook widgets, Caliper Viewer, and Caliper App. Because the hub runs in its own process, browser tabs stay open while scripts start, restart, or finish.
+`caliper serve` runs a standalone [Caliper Protocol](../reference/wire-protocol.md) hub for multiple training scripts. It relays streams to Caliper JS, notebook widgets, Caliper Viewer, and Caliper App. Because the hub runs in its own process, browser tabs stay open while scripts start, restart, or finish.
 
 ```mermaid
 flowchart LR
@@ -16,7 +16,7 @@ flowchart LR
 
 ## Hub Startup with Browser Assets
 
-`caliper serve` listens on `127.0.0.1` port `7340` by default and needs no window or GPU. Pass `--assets` with the folder that holds `index.html`, `caliper-view.js`, and the optional WebAssembly views. The hub then serves the Caliper Web viewer page directly:
+`caliper serve` listens on `127.0.0.1` port `7340` by default and needs no window or GPU. Pass `--assets` with the folder that holds `index.html`, `caliper-view.js`, and the optional WebAssembly views. The hub then serves the Caliper JS viewer page directly:
 
 ```sh
 ASSETS=$(python3 -c 'import caliper, os; print(os.path.join(os.path.dirname(caliper.__file__), "_web"))')

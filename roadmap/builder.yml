@@ -188,7 +188,7 @@ features:
     title: WebAssembly and Third-Party Instruments
     status: decision
     scope: core
-    summary: M9 (UI Piece Runtime) settles agent-written UI as Luau UI pieces (SPC-15) for Caliper App and Caliper Web. Compiled WebAssembly Modules stays deferred for heavy computation, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
+    summary: M9 (UI Piece Runtime) settles agent-written UI as Luau UI pieces (SPC-15) for Caliper App and Caliper JS. Compiled WebAssembly Modules stays deferred for heavy computation, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
     depends_on: []
     issue: null
 

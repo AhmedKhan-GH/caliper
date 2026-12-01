@@ -4,7 +4,7 @@ kind: procedure
 
 # Windowless Mode
 
-Caliper Embed renders instruments and tensor views with `CALIPER_CANVAS_OFFSCREEN`. That mode opens no window, no Dock icon, no menu bar, and no taskbar button. Use windowless mode for automated tests, headless image export, and CI checks on machines with a GPU.
+The Caliper C++ view part renders instruments and tensor views with `CALIPER_CANVAS_OFFSCREEN`. That mode opens no window, no Dock icon, no menu bar, and no taskbar button. Use windowless mode for automated tests, headless image export, and CI checks on machines with a GPU.
 
 ```mermaid
 flowchart LR
@@ -90,7 +90,7 @@ int main(void) {
 
 ## Pixel and View Readback
 
-Caliper Embed provides two RGBA8 readback calls on the frame thread:
+The Caliper C++ view part provides two RGBA8 readback calls on the frame thread:
 
 - **`caliper_core_read_pixels(core, buf, stride)`** copies the last offscreen canvas frame into `buf` (`stride >= width * 4`). It returns `1` on success. It returns `0` when the canvas is not offscreen, `buf` is `NULL`, or `stride` is too small.
 - **`caliper_core_view_readback(core, name, buf, buf_bytes)`** copies one tensor view texture directly (`width * height * 4` bytes) with no ImGui overlay. Query the texture size first with `caliper_core_view_info(core, name, &info)`.
@@ -118,7 +118,7 @@ The binary prints the embed library version and routes core and instrument logs 
 
 ## Renderer Refusals and CI Verification
 
-Caliper Embed has no CPU or OpenGL fallback renderer. If Metal or Vulkan cannot start a GPU device, `caliper_core_attach_canvas()` returns `0`. `caliper_core_last_error(core)` then names the backend and reason ([Renderer Refusals](../reference/refusal-messages.md#renderer-refusals)). `CALIPER_RENDERER=gl` causes `caliper_core_create()` to return `NULL`.
+The Caliper C++ view part has no CPU or OpenGL fallback renderer. If Metal or Vulkan cannot start a GPU device, `caliper_core_attach_canvas()` returns `0`. `caliper_core_last_error(core)` then names the backend and reason ([Renderer Refusals](../reference/refusal-messages.md#renderer-refusals)). `CALIPER_RENDERER=gl` causes `caliper_core_create()` to return `NULL`.
 
 The CTest target `caliper_embed_install` (`tests/embed_install/run.cmake`, label `embed`) installs `--component embed` into an isolated folder. On macOS, it checks exported symbols. It then builds `examples/embed_host` outside the tree and runs it offscreen on `ai.caliperapp.hello-world`:
 

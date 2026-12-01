@@ -1,6 +1,6 @@
 # UI Pieces
 
-UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper Web. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, and a clipped 2-D draw list. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
+UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper JS. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, and a clipped 2-D draw list. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
 
 ```mermaid
 flowchart LR
@@ -9,7 +9,7 @@ flowchart LR
     comp --> vm["Sandboxed Luau VM"]
     vm --> bind["ImGui, ImPlot, and Draw List"]
     bind --> app["Caliper App (Metal or Vulkan)"]
-    bind --> web["Caliper Web (caliper-views.wasm)"]
+    bind --> web["Caliper JS (caliper-views.wasm)"]
     vm --> out["Outbound Command Buffer"]
     out --> queue["CommandQueue"]
 ```
@@ -473,11 +473,11 @@ Two internal C++17 static libraries separate headless script validation from Dea
 1. **Headless Luau core target:** Links `Luau.Ast`, `Luau.Bytecode`, `Luau.Compiler`, `Luau.Config`, `Luau.Analysis`, and `Luau.VM` with zero Dear ImGui, GLFW, Metal, Vulkan, or LibTorch dependencies. It implements strict type checks, AST guards, bytecode compilation, the sandboxed VM, custom allocator limits, interrupt step budgets, and the frame watchdog. Headless validation in `src/builder/` and CPU unit tests link only this target.
 2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd` C++ bindings, `UiCheckpoint` stack recovery, and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
 
-Caliper Web runs the exact same C++ Luau runtime and ImGui/ImPlot bindings with zero JavaScript widget reimplementation. `web/wasm/` (`caliper-views.wasm`, pinned to Emscripten `6.0.13` in `web/wasm/emscripten-version.txt`) already compiles Dear ImGui, ImPlot, embedded Sternbild fonts (`web/wasm/src/fonts.cpp`), `web/wasm/src/web_input.cpp`, `src/host/ui/sternbild_theme.cpp`, and `src/host/renderer/webgpu_renderer.cpp`. In `blueprint.html` (`web/src/blueprint/`), each `primitive = "ui"` panel mounts a WebAssembly surface over its layout rectangle beside scene piece views (`web/src/blueprint/programs.ts`). When `navigator.gpu` is absent, the Canvas 2D fallback displays a clear WebGPU-required state notice inside the panel rectangle.
+Caliper JS runs the exact same C++ Luau runtime and ImGui/ImPlot bindings with zero JavaScript widget reimplementation. `web/wasm/` (`caliper-views.wasm`, pinned to Emscripten `6.0.13` in `web/wasm/emscripten-version.txt`) already compiles Dear ImGui, ImPlot, embedded Sternbild fonts (`web/wasm/src/fonts.cpp`), `web/wasm/src/web_input.cpp`, `src/host/ui/sternbild_theme.cpp`, and `src/host/renderer/webgpu_renderer.cpp`. In `blueprint.html` (`web/src/blueprint/`), each `primitive = "ui"` panel mounts a WebAssembly surface over its layout rectangle beside scene piece views (`web/src/blueprint/programs.ts`). When `navigator.gpu` is absent, the Canvas 2D fallback displays a clear WebGPU-required state notice inside the panel rectangle.
 
 Emscripten builds require native WebAssembly exceptions across Luau and every C++ binding unit. `Luau.VM`, `Luau.Compiler`, `Luau.Analysis`, and the binding library in `web/wasm/CMakeLists.txt` compile and link with `-fwasm-exceptions`. With `-fwasm-exceptions`, `luaL_error`, `LUA_ERRMEM`, and `Luau::ParseError` unwind cleanly and run C++ RAII destructors (such as `UiCheckpoint`) without WebAssembly module aborts.
 
-Panel style rules in `web/wasm/` keep blueprint mounts distinct from standalone `<caliper-view>` cards. Standalone live-view embeds call `apply_page_style()` (`web/wasm/src/page_style.cpp`), which paints `kPlate` over window and plot backgrounds for web cards. Blueprint UI mounts skip standalone card overrides and use Sternbild `ground` style (`sternbild::apply_style()` in `src/host/ui/sternbild_theme.h`) so Caliper Web matches Caliper App.
+Panel style rules in `web/wasm/` keep blueprint mounts distinct from standalone `<caliper-view>` cards. Standalone live-view embeds call `apply_page_style()` (`web/wasm/src/page_style.cpp`), which paints `kPlate` over window and plot backgrounds for web cards. Blueprint UI mounts skip standalone card overrides and use Sternbild `ground` style (`sternbild::apply_style()` in `src/host/ui/sternbild_theme.h`) so Caliper JS matches Caliper App.
 
 ## Pinned Luau Version and License
 
@@ -594,4 +594,4 @@ NanoVG (`ce3bf745eb2d`) uses the zlib license and adds `+18,363 B` raw (`+8,002 
 
 Rive C++ Runtime (`9002816d0f81`) uses an MIT license, but it targets retained `.riv` artboards instead of immediate-mode draw calls. Its build relies on Premake5, offline shader compilation, and separate HarfBuzz and SheenBidi text libraries. On Vulkan, Rive requires pixel-local storage (PLS) and interlock extensions absent in `src/host/renderer/vulkan_renderer.cpp`. Its published WebAssembly package (`@rive-app/webgl2@2.55.1`) ships a `2,542,044 B` raw (`1,054,648 B` gzip-9) module.
 
-Caliper selects `caliper_ui::VectorSurface` (`src/host/ui_piece/ui_vector.h`), a C++17 vector surface over Dear ImGui `ImDrawList`. Each flush submits at most `16,384` triangles (`49,152` vertices) through `ImDrawList::PrimReserve` while `ImGuiBackendFlags_RendererHasVtxOffset` splits larger meshes cleanly. This chunk limit preserves the 16-bit `ImDrawIdx` ABI across Caliper App, Caliper Web, and Caliper SDK without a second GPU device. As a result, UI pieces share Sternbild fonts, one native GPU pipeline, fast analytical hit tests, and a `+13,351 B` gzip-9 WebAssembly delta.
+Caliper selects `caliper_ui::VectorSurface` (`src/host/ui_piece/ui_vector.h`), a C++17 vector surface over Dear ImGui `ImDrawList`. Each flush submits at most `16,384` triangles (`49,152` vertices) through `ImDrawList::PrimReserve` while `ImGuiBackendFlags_RendererHasVtxOffset` splits larger meshes cleanly. This chunk limit preserves the 16-bit `ImDrawIdx` ABI across Caliper App, Caliper JS, and Caliper SDK without a second GPU device. As a result, UI pieces share Sternbild fonts, one native GPU pipeline, fast analytical hit tests, and a `+13,351 B` gzip-9 WebAssembly delta.

@@ -12,15 +12,15 @@ flowchart LR
 
 ## Setup and Conventions
 
-New contributors begin with local environment setup and shared repository rules. [Setup and Build](setup-and-build.md) covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper Web bundles, WebAssembly views, shader generation, and documentation checks. [Code Conventions](code-conventions.md) states product naming, shared terminology, library boundaries, refusal codes, generated assets, and documentation standards across all languages. [UI Principles](ui-principles.md) defines the structural layout and text rules that govern Caliper App and every instrument.
+New contributors begin with local environment setup and shared repository rules. [Setup and Build](setup-and-build.md) covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper JS bundles, WebAssembly views, shader generation, and documentation checks. [Code Conventions](code-conventions.md) states product naming, shared terminology, library boundaries, refusal codes, generated assets, and documentation standards across all languages. [UI Principles](ui-principles.md) defines the structural layout and text rules that govern Caliper App and every instrument.
 
 ## Architecture
 
-Five architecture pages explain how Caliper divides work across processes, libraries, threads, GPU pipelines, and scripted panels. [System Architecture](system-architecture.md) connects the five execution surfaces, library boundaries, and process boundaries. [Module Map](module-map.md) inventories every source directory, native target, Python module, Caliper Web bundle, and Rust crate. [Data Flow and Threads](data-flow-and-threads.md) traces live view streams, command queues, and interpretability RPC across threads and locks. [Graphics and Pieces](graphics-and-pieces.md) documents `caliper_gfx`, integer-key colormaps, shader translation, `ScenePieces`, `DrawRuntime`, and the WGSL piece sandbox. [UI Pieces](ui-pieces.md) specifies the `ui.luau` piece format, immediate-mode ImGui and ImPlot interface, sandbox limits, Luau type-check step, and native and WebAssembly builds.
+Five architecture pages explain how Caliper divides work across processes, libraries, threads, GPU pipelines, and scripted panels. [System Architecture](system-architecture.md) connects the five execution surfaces, library boundaries, and process boundaries. [Module Map](module-map.md) inventories every source directory, native target, Python module, Caliper JS bundle, and Rust crate. [Data Flow and Threads](data-flow-and-threads.md) traces live view streams, command queues, and interpretability RPC across threads and locks. [Graphics and Pieces](graphics-and-pieces.md) documents `caliper_gfx`, integer-key colormaps, shader translation, `ScenePieces`, `DrawRuntime`, and the WGSL piece sandbox. [UI Pieces](ui-pieces.md) specifies the `ui.luau` piece format, immediate-mode ImGui and ImPlot interface, sandbox limits, Luau type-check step, and native and WebAssembly builds.
 
 ## Extensions
 
-Six standalone guides document contributor workflows for the main extension points in the codebase. [Library Piece Addition](library-piece-addition.md) explains standalone library pieces, entity overrides, scene routes, and WGSL sandbox caps. [Command Addition](command-addition.md) describes command table rows, schema limits, approvals, and reference generation. [Control Kind Addition](control-kind-addition.md) covers declarative blueprint controls and Caliper Wire Protocol controls.
+Six standalone guides document contributor workflows for the main extension points in the codebase. [Library Piece Addition](library-piece-addition.md) explains standalone library pieces, entity overrides, scene routes, and WGSL sandbox caps. [Command Addition](command-addition.md) describes command table rows, schema limits, approvals, and reference generation. [Control Kind Addition](control-kind-addition.md) covers declarative blueprint controls and Caliper Protocol controls.
 
 The remaining three guides cover panel primitives, data ingestion, and interpretability backends. [Panel Primitive Addition](panel-primitive-addition.md) maps a new `blueprint::Primitive` across C++, JSON Schema, Python, and TypeScript. [Data Source Addition](data-source-addition.md) covers workspace Python loaders, native C++ readers, catalog providers, live transports, telemetry feeds, and named tensor publication. [Model Family Addition](model-family-addition.md) explains how model families, sparse dictionary adapters, memory guards, probes, feature indexes, attribution graphs, and wire RPC plug into `python/caliper/interp/`.
 
@@ -30,12 +30,12 @@ Verification and platform pages explain how changes stay portable, fast, and com
 
 ## Automated Workflows
 
-Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Caliper Web, shaders, the WGSL library, interpretability fixtures, and documentation. Each workflow runs on targeted path triggers to give fast feedback without unnecessary rebuilds. Pull requests trigger build, browser, shader, interpretability, and documentation gates before merge. Pushes to the default branch also build the Caliper Python wheel and publish the documentation site.
+Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Caliper JS, shaders, the WGSL library, interpretability fixtures, and documentation. Each workflow runs on targeted path triggers to give fast feedback without unnecessary rebuilds. Pull requests trigger build, browser, shader, interpretability, and documentation gates before merge. Pushes to the default branch also build the Caliper Python wheel and publish the documentation site.
 
 | Workflow | File | Platforms | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper Embed probes, Caliper Python modules, acceptance, draw parity |
-| `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper Web Playwright suites, bundle check, wheel |
+| Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper C++ probes, Caliper Python modules, acceptance, draw parity |
+| `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper JS Playwright suites, bundle check, wheel |
 | Shaders | `.github/workflows/shaders.yml` | `ubuntu-24.04` | Pinned `naga-driver` check, SPIR-V validation, header syntax |
 | WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest` | Static `caliper-wgsl` Rust build, tests, release publish |
 | Interpretability | `.github/workflows/interp.yml` | `macos-15`, `windows-latest` | Offline CPU fixture tests for TransformerLens and pieces |

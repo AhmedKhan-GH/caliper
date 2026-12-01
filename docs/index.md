@@ -28,7 +28,7 @@ Both forms open in the same workspace and attach to a live model run or inspect 
 
 ## Backends
 
-Caliper draws GPU tensors on native backends. As a result, values reach the screen without a CPU round trip. On macOS, Metal reads PyTorch MPS buffers directly in place. On Windows, Vulkan receives CUDA tensor updates straight into device images. In a web browser, Caliper Web draws snapshots with WebGPU when available and Canvas 2D otherwise.
+Caliper draws GPU tensors on native backends. As a result, values reach the screen without a CPU round trip. On macOS, Metal reads PyTorch MPS buffers directly in place. On Windows, Vulkan receives CUDA tensor updates straight into device images. In a web browser, Caliper JS draws snapshots with WebGPU when available and Canvas 2D otherwise.
 
 Caliper App provides no native fallback renderer. When neither Metal nor Vulkan starts, the app refuses with the backend name and cause ([No Fallback Renderer](instruments/rendering.md#no-fallback-renderer)). The app reports the active transfer path on every image and claims zero-copy only when that path ran ([Rendering](instruments/rendering.md)).
 
@@ -40,10 +40,10 @@ Readers pick one path from the table below based on their goal. Every user insta
 |---|---|---|
 | Watch a recorded run in the browser | [First Look](introduction/first-look.md) | Live replay of the first MNIST training epoch with step controls |
 | Build Caliper App and Caliper Python | [Installation](introduction/installation.md) | Platform requirements, source builds, wheel extras, and checks |
-| Understand the layers and rules | [Architecture](introduction/architecture.md) | Downward dependency rule, frame loop, and Caliper Embed |
+| Understand the layers and rules | [Architecture](introduction/architecture.md) | Downward dependency rule, frame loop, and the Caliper C++ view part |
 | Stream tensors from PyTorch | [Caliper Python](python/index.md) | View calls, live sessions, notebooks, and Caliper Web |
-| Display live runs or replays in a browser | [Caliper Web](web/index.md) | Custom elements, static replays, `caliper serve`, and WebGPU |
-| Embed the core in a native program | [Caliper Embed](embed/index.md) | Shared library, C interface, frame loop, and host services |
+| Display live runs or replays in a browser | [Caliper JS](web/index.md) | Custom elements, static replays, `caliper serve`, and WebGPU |
+| Embed the core in a native program | [Caliper C++ View Part](embed/index.md) | Shared library, C interface, frame loop, and host services |
 | Run the full MNIST workflow | [MNIST](examples/mnist.md) | Desktop, browser, notebook, and agent intervention runs |
 | Build a C++ instrument | [Hello World](instruments/hello-world.md) | Minimal C++ instrument against Caliper SDK |
 | Train MNIST inside a C++ instrument | [MNIST Example](instruments/mnist-example.md) | LibTorch C++ instrument with live views and controls |

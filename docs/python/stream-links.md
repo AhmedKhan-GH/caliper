@@ -18,7 +18,7 @@ sequenceDiagram
     S->>F: remove file at close
 ```
 
-Viewers attach to a single script or a hub with the same Caliper Wire Protocol links and command-line flags.
+Viewers attach to a single script or a hub with the same Caliper Protocol links and command-line flags.
 
 ## Single-Script Server
 
@@ -158,7 +158,7 @@ Slow viewers do not disconnect with close code 1008 when producer data or state 
 
 ### Wire Protocol 3.3 Backpressure
 
-Caliper Wire Protocol 3.2 handles backpressure locally through socket drain waits, latest-wins state updates, and retained rings. Wire-level flow control requires a new protocol minor version and stays deferred to Caliper Wire Protocol 3.3:
+Caliper Protocol 3.2 handles backpressure locally through socket drain waits, latest-wins state updates, and retained rings. Wire-level flow control requires a new protocol minor version and stays deferred to Caliper Protocol 3.3:
 
 - Receiver-granted flow-control credits per subscription that let a viewer pace multi-frame bundles before transmission.
 - Loss-free producer pause handshakes when a slow subscriber falls behind the retained series or text ring capacity.

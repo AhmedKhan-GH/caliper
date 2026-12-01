@@ -16,7 +16,7 @@ Service id `caliper.jobs.v1` provides background compute with progress and cance
 
 ## Semantics
 
-**Threading.** Job functions do not run on the frame thread. You call `submit(label, fn, user)` from `on_frame` or from any other place, and Caliper App runs `fn` on a **host worker thread**. Your frame stays fluid while the work runs. Job functions are **trusted code**. The app runs each one under its crash guard, the same best-effort containment it uses for `frame()` (see [Trust Model](../trust-model.md)). The guard is not a sandbox, and other hosts, such as the fixture host or a Caliper Embed host, can run jobs with no guard at all. Keep job code disciplined.
+**Threading.** Job functions do not run on the frame thread. You call `submit(label, fn, user)` from `on_frame` or from any other place, and Caliper App runs `fn` on a **host worker thread**. Your frame stays fluid while the work runs. Job functions are **trusted code**. The app runs each one under its crash guard, the same best-effort containment it uses for `frame()` (see [Trust Model](../trust-model.md)). The guard is not a sandbox, and other hosts, such as the fixture host or a Caliper C++ view part host, can run jobs with no guard at all. Keep job code disciplined.
 
 **A job that faults or throws fails.** Under Caliper App, a signal (`SIGSEGV`, `SIGBUS`, `SIGFPE`, or `SIGILL`, which includes a stack overflow) ends only that job. A C++ exception that escapes `fn` also ends only that job. Then `is_running` returns `false` and `progress_of` keeps the last reported value. The jobs tray marks the job `FAILED` with the reason and keeps it there, across Home, until you clear finished jobs. Activity logs a `job failed` row, and the app prints one line on stderr:
 
@@ -33,7 +33,7 @@ Service id `caliper.jobs.v1` provides background compute with progress and cance
 |---|---|
 | an instrument entry point (`create`, `initialize`, `frame`, `cleanup`, `destroy`), or another job submitted from one | The job fails, and the app quarantines the instrument before its next `frame()` call or teardown. Its status reads `crashed in background job "{label}": {fault}` (see [Refusal Messages](../../reference/refusal-messages.md#quarantined-messages)). A job that threw leaves the instrument restartable with `⌘R Restart`. A job that took a signal needs an app restart. |
 | a thread the instrument started itself | The job fails. The instrument keeps running. |
-| a Caliper Embed caller, through `caliper_core_get_service` | The job fails. No instrument is quarantined. |
+| a Caliper C++ view part caller, through `caliper_core_get_service` | The job fails. No instrument is quarantined. |
 
 A `frame()` that already runs when its job faults finishes before the quarantine takes effect. Every shipped instrument submits from `initialize()` or `frame()`. Thus the app attributes all of their jobs.
 

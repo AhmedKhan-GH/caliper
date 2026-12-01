@@ -6,8 +6,8 @@ nav:
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md
   - Caliper Python: python
-  - Caliper Web: web
-  - Caliper Embed: embed
+  - Caliper JS: web
+  - Caliper C++ View Part: embed
   - Examples: examples
   - Instruments: instruments
   - Builder: builder

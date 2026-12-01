@@ -4,12 +4,12 @@ Caliper Python adds live tensor views, run control, and model interpretability t
 
 ## Package Architecture
 
-Every view call in the package snapshots a tensor on its compute device and offers that snapshot to each open route. A local live session writes into POSIX shared memory on macOS Metal, while an in-process window renders on a background thread. A network stream sends snapshots over a loopback WebSocket to Caliper Web, a notebook widget, Caliper App, or a `caliper serve` hub.
+Every view call in the package snapshots a tensor on its compute device and offers that snapshot to each open route. A local live session writes into POSIX shared memory on macOS Metal, while an in-process window renders on a background thread. A network stream sends snapshots over a loopback WebSocket to Caliper JS, a notebook widget, Caliper App, or a `caliper serve` hub.
 
 ```mermaid
 flowchart LR
     script["Training Script"] -->|shared memory| viewer["Caliper App or Caliper Viewer"]
-    script -->|WebSocket| browser["Caliper Web or Widget"]
+    script -->|WebSocket| browser["Caliper JS or Widget"]
     script -->|WebSocket| hub["Hub"]
     hub -->|WebSocket| browser
     browser -->|controls| script
