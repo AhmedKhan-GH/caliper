@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=schema.json
 pillar: EMB
-title: Caliper Web and Caliper Embed
+title: Caliper JS and Caliper C++
 proposed: false
 candidates:
   - key: webgl-scene-path

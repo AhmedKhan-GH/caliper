@@ -32,7 +32,7 @@ features:
     title: Release Tags and Changelog
     status: planned
     scope: supporting
-    summary: The tags mark only releases, with the leftover rebase backup tags deleted, version tags for Caliper App, Caliper SDK, Caliper Python, and Caliper Embed, and a CHANGELOG that records each release.
+    summary: The tags mark only releases, with the leftover rebase backup tags deleted, version tags for Caliper App, Caliper SDK, Caliper Python, and Caliper C++, and a CHANGELOG that records each release.
     depends_on: []
     issue: null
 

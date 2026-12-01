@@ -79,21 +79,21 @@ features:
     issue: null
 
   - id: PLT-09
-    title: Caliper Web and Notebooks on Windows
+    title: Caliper JS and Notebooks on Windows
     status: planned
     scope: supporting
-    summary: Caliper Web is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
+    summary: Caliper JS is checked in Chrome and Edge and the notebook widget in JupyterLab and Visual Studio Code on Windows.
     depends_on: [EMB-01, PLT-07, PLT-08, STR-07]
-    design: design/windows-parity.md#5-caliper-web-and-notebooks
+    design: design/windows-parity.md#5-caliper-js-and-notebooks
     issue: null
 
   - id: PLT-10
-    title: Caliper Embed on Windows
+    title: Caliper C++ View Part on Windows
     status: planned
     scope: supporting
     summary: The installed caliper-embed package runs on Windows hardware with Win32 hosting in a window and offscreen, and it gains hosting examples for WPF, WinForms and Qt.
     depends_on: [EMB-07, PLT-05, PLT-17]
-    design: design/windows-parity.md#6-caliper-embed
+    design: design/windows-parity.md#6-caliper-c-view-part
     issue: null
 
   - id: PLT-11
@@ -150,7 +150,7 @@ features:
     title: WinUI 3 Hosting
     status: decision
     scope: supporting
-    summary: This decision sets whether Caliper Embed is hosted in WinUI 3, which expects a DXGI swap chain, through Vulkan and DXGI interop or through the Dawn fallback.
+    summary: This decision sets whether the Caliper C++ view part is hosted in WinUI 3, which expects a DXGI swap chain, through Vulkan and DXGI interop or through the Dawn fallback.
     depends_on: []
     issue: null
 

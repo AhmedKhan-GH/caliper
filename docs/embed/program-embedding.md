@@ -1,7 +1,7 @@
 # Program Embedding
 
 A program that owns its own window runs Caliper instruments inside a view of
-that window through Caliper Embed. It links the `caliper-embed` package, a
+that window through the Caliper C++ view part. It links the `caliper-embed` package, a
 shared library with a C interface, and drives the core with five calls from its
 own event loop. This guide builds that program outside this repository, from the
 package to a first windowless run.
@@ -9,14 +9,14 @@ package to a first windowless run.
 ```mermaid
 flowchart LR
     pkg["caliper-embed Package"] -->|link| host["Host Program"]
-    host -->|create core and attach canvas| core["Caliper Embed Core"]
+    host -->|create core and attach canvas| core["Caliper C++ View Part Core"]
     core -->|load instrument| instrument["Instrument"]
     host -->|one frame per tick| core
 ```
 
 The embedding program links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
 
-The contract behind each step is in [Caliper Embed Reference](embedding-api.md).
+The contract behind each step is in [Caliper C++ View Part Reference](embedding-api.md).
 `examples/embed_host` is a complete program that follows this guide.
 For deeper task walkthroughs, see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 

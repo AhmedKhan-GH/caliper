@@ -4,7 +4,7 @@ kind: reference
 
 # Data View Messages
 
-This page lists the [Caliper Wire Protocol](wire-protocol.md) version 3 messages for data-view requests and the rules for data views.
+This page lists the [Caliper Protocol](wire-protocol.md) version 3 messages for data-view requests and the rules for data views.
 
 Each message gives the keys of its metadata. Keys marked optional may be absent. The header of every message follows the [frame layout](wire-frames.md#frame-layout). The [message types](wire-protocol.md#message-types) table gives the type id of each message. All the messages on this page have no section.
 

@@ -5,7 +5,7 @@ figure: none
 
 # Routes and Inspection
 
-Caliper Python sends each view call to every open route. It also provides calls to open and close routes and to inspect the in-process Caliper Embed core.
+Caliper Python sends each view call to every open route. It also provides calls to open and close routes and to inspect the in-process Caliper C++ view part core.
 
 ## Routing
 

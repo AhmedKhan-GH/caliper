@@ -4,7 +4,7 @@ kind: reference
 
 # Linked Selection Messages
 
-This page defines the message and rules for linked selection in [Caliper Wire Protocol](wire-protocol.md) version 3.1.
+This page defines the message and rules for linked selection in [Caliper Protocol](wire-protocol.md) version 3.1.
 
 ## Linked Selection
 

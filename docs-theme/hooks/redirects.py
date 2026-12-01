@@ -10,7 +10,7 @@ from mkdocs.structure.files import File
 # (old_page_slug, new_page_slug, target_title)
 REDIRECTS: tuple[tuple[str, str, str], ...] = (
     ("web/program-embedding", "embed/program-embedding", "Program Embedding"),
-    ("web/embedding-api", "embed/embedding-api", "Caliper Embed Reference"),
+    ("web/embedding-api", "embed/embedding-api", "Caliper C++ View Part Reference"),
 )
 
 

@@ -1,12 +1,12 @@
 # System Architecture
 
-Caliper operates as a multi-process, multi-language system across five execution surfaces in C++, Objective-C++, Python, TypeScript, WebAssembly, and Rust. Caliper App, Caliper Embed, the headless builder, Caliper Python, and Caliper Web cooperate across strict library and process boundaries. Everything that users or agents build stays declarative data rather than native code inside the Caliper App process.
+Caliper operates as a multi-process, multi-language system across five execution surfaces in C++, Objective-C++, Python, TypeScript, WebAssembly, and Rust. Caliper App, Caliper C++, the headless builder, Caliper Python, and Caliper JS cooperate across strict library and process boundaries. Everything that users or agents build stays declarative data rather than native code inside the Caliper App process.
 
 ```mermaid
 flowchart TB
     subgraph desktop["Caliper App Process"]
         host["Caliper App (src/main.cpp, src/host/)"]
-        embed["Caliper Embed (include/caliper/, src/host/embed/)"]
+        embed["Caliper C++ View Part (include/caliper/, src/host/embed/)"]
         builder["Headless Builder (src/builder/)"]
         runner["ModelRunner (src/host/runner/)"]
         host --> embed
@@ -26,28 +26,28 @@ flowchart TB
     end
 
     subgraph browser["Browser Process"]
-        web["Caliper Web and WebAssembly (web/src/, web/wasm/)"]
+        web["Caliper JS and WebAssembly (web/src/, web/wasm/)"]
     end
 
     acp -->|"ACP v1 stdio"| host
     mcp -->|"Caliper API /v0"| host
     acp -->|"Caliper API /v0"| host
     runner -->|"Child Process Contract"| py
-    py -->|"Caliper Wire Protocol 3.2 or Shared Memory"| host
-    host -->|"Caliper Wire Protocol 3.2 and /v0/blueprint"| web
+    py -->|"Caliper Protocol 3.2 or Shared Memory"| host
+    host -->|"Caliper Protocol 3.2 and /v0/blueprint"| web
 ```
 
 ## Execution Surfaces
 
-Five execution surfaces divide window control, embedding, declarative blueprint creation, model execution, and browser rendering into separate components. Each surface owns a narrow responsibility and communicates through Instrument ABI, C interfaces, JSON schemas, or Caliper Wire Protocol frames.
+Five execution surfaces divide window control, embedding, declarative blueprint creation, model execution, and browser rendering into separate components. Each surface owns a narrow responsibility and communicates through Instrument ABI, C interfaces, JSON schemas, or Caliper Protocol frames.
 
 ### Caliper App
 
-Caliper App lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs Caliper API (`src/host/api/`) and the Caliper Wire Protocol hub (`src/host/net/`). The app displays instruments written in C++, live streams, and instruments written as blueprints on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
+Caliper App lives in `src/main.cpp` and `src/host/` and compiles into the `caliper` executable. It owns the GLFW window, Metal or Vulkan renderer, ImGui and ImPlot contexts, DuckDB stores, instrument loader, and frame loop. It also runs Caliper API (`src/host/api/`) and the Caliper Protocol hub (`src/host/net/`). The app displays instruments written in C++, live streams, and instruments written as blueprints on dedicated pages. It links neither LibTorch nor the CUDA toolkit and holds zero model weights, tokenizers, or sparse dictionaries.
 
-### Caliper Embed
+### Caliper C++ View Part
 
-Caliper Embed lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the instrument loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. Caliper App (`caliper`), Caliper Viewer (`caliper-viewer`), `examples/embed_host`, and Caliper Python (`caliper._native`) all embed this same core.
+The Caliper C++ view part lives in `include/caliper/` and `src/host/embed/` and builds as static `libcaliper` and shared `caliper_embed`. It exposes the instrument loader, service registry, `HostRenderer`, tensor bridge, and typed live views without a host window. Public C headers in `include/caliper/embed.h`, `include/caliper/live.h`, `include/caliper/live_views.h`, and `include/caliper/live_net.h` define this interface. Caliper App (`caliper`), Caliper Viewer (`caliper-viewer`), `examples/embed_host`, and Caliper Python (`caliper._native`) all embed this same core.
 
 ### Headless Builder
 
@@ -59,9 +59,9 @@ Caliper Python lives in `python/caliper/`, `python/caliper/interp/`, and `src/ho
 
 The interpretability runtime in `python/caliper/interp/` connects live instruments to `transformer-lens`, `circuit-tracer`, and `sae-lens` on the model device. `Backend` loads `HookedTransformer` or `TransformerLensReplacementModel` checkpoints with weight fold and center flags disabled so forward logits match reference outputs. `DictionaryView` wraps `TranscoderSet` and `SAE` dictionaries with lazy decoder lookup, while `FeatureIndex` reads prebuilt disk indexes or queries live examples. `Tracer` delegates attribution and graph trim steps directly to `circuit-tracer` and publishes fixed-capacity graph tensors under `live:trace.*`. `Output` compares baseline and intervened token distributions and generates greedy continuations, while `python/caliper/interp/_hosted.py` runs complete interactive inference loops under `ModelRunner`.
 
-### Caliper Web and WebAssembly Views
+### Caliper JS and WebAssembly Views
 
-Caliper Web spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone browser page, and the `/v0/blueprint` dashboard page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
+Caliper JS spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone browser page, and the `/v0/blueprint` dashboard page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
 
 ## Library Boundaries
 
@@ -93,7 +93,7 @@ Caliper separates host UI rendering, agent work, model computation, and untruste
 | Managed training run | `ModelRunner` (`src/host/runner/`) | Wire protocol version 3.2 WebSocket on `127.0.0.1`, `CALIPER_RUN_*` env | PyTorch model, optimizer, checkpoints, `caliper_producer` GPU state |
 | Managed inference run | `ModelRunner` (`caliper.interp._entry`) | Wire protocol version 3.2 WebSocket with `interpretation` and `text_params` | TransformerLens model, tokenizer, sparse dictionary, index, tracer |
 | Python loader worker | `src/builder/loaders/python_loader.cpp` | Subprocess arguments and temporary Arrow or tensor files | Workspace loader script execution (`python/caliper/loader_host.py`) |
-| Caliper Web | Default browser or Jupyter | HTTP `/v0/blueprint`, WebSocket `/v3/stream`, `panel.data` | WebGPU or Canvas 2D surfaces, decoded snapshots, piece resources |
+| Caliper JS | Default browser or Jupyter | HTTP `/v0/blueprint`, WebSocket `/v3/stream`, `panel.data` | WebGPU or Canvas 2D surfaces, decoded snapshots, piece resources |
 
 `ModelRunner` in `src/host/runner/` manages child run lifetimes for both training scripts (`kind = "script"`) and hosted inference runs (`kind = "inference"`). For a training run, `ModelRunner` launches the workspace Python interpreter on the verified workspace script path. For an inference run, `ModelRunner` launches `python/caliper/interp/_entry.py` with `-E -P -u` flags. That entry point calls `python/caliper/interp/_hosted.py` and loads the requested model and sparse dictionary inside the child process. Every managed child receives `CALIPER_RUN_ID`, `CALIPER_RUN_DIR`, `CALIPER_RUN_LINK_FILE`, `CALIPER_RUN_APP_PID`, and optional parameter, prompt, resume, or intervention variables. Output writes to `<run dir>/output.log` and rotates to `output.log.1` at 8 MiB.
 

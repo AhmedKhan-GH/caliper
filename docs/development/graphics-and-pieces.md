@@ -1,6 +1,6 @@
 # Graphics and Pieces Architecture
 
-Caliper separates native and Caliper Web graphics into four internal layers that external C++ instruments never call. The graphics layer (`caliper_gfx`) wraps platform graphics backends behind a WebGPU-shaped interface. Build-time shader tools and a runtime WGSL sandbox translate shaders through Naga into Metal Shading Language (MSL) and SPIR-V. Above them, the scene core, `ScenePieces`, and `DrawRuntime` execute declarative graphics pieces from the built-in library and user specifications. External instrument authors read [Rendering](../instruments/rendering.md) for `HostRenderer` and `caliper.tensor_bridge.v1` rules. Piece authors read [Pieces](../agents/pieces.md) and [Piece Format](../reference/piece-format.md).
+Caliper separates native and Caliper JS graphics into four internal layers that external C++ instruments never call. The graphics layer (`caliper_gfx`) wraps platform graphics backends behind a WebGPU-shaped interface. Build-time shader tools and a runtime WGSL sandbox translate shaders through Naga into Metal Shading Language (MSL) and SPIR-V. Above them, the scene core, `ScenePieces`, and `DrawRuntime` execute declarative graphics pieces from the built-in library and user specifications. External instrument authors read [Rendering](../instruments/rendering.md) for `HostRenderer` and `caliper.tensor_bridge.v1` rules. Piece authors read [Pieces](../agents/pieces.md) and [Piece Format](../reference/piece-format.md).
 
 ```mermaid
 flowchart LR
@@ -16,7 +16,7 @@ flowchart LR
 [](){#backends}
 ## Graphics Layer
 
-The graphics layer in `src/host/gfx/` defines the internal C++17 namespace `caliper_gfx` (`src/host/gfx/gfx.h`). Its resource model and default limits match WebGPU, and none of its types cross Instrument ABI. Caliper Web draws every resource through this layer. Native scene and points views draw through it on Metal.
+The graphics layer in `src/host/gfx/` defines the internal C++17 namespace `caliper_gfx` (`src/host/gfx/gfx.h`). Its resource model and default limits match WebGPU, and none of its types cross Instrument ABI. Caliper JS draws every resource through this layer. Native scene and points views draw through it on Metal.
 
 Every public method on `caliper_gfx::Backend` validates inputs once inside `src/host/gfx/core.cpp` before it invokes a protected backend hook. Typed 64-bit handles (`Buffer`, `Texture`, `Sampler`, `Program`, `Pipeline`, `BindGroup`, `Readback`) pack a 24-bit slot index, a 36-bit generation, and a 4-bit kind. When a caller releases a handle, the core retires that handle immediately. The backend destroys the GPU object only after the last submit (`Serial`) completes. If a slot wraps its generation counter, the core retires that slot permanently so an old identifier never matches a new resource.
 
@@ -71,7 +71,7 @@ Run `python3 tools/shaders/generate.py` from the repository root after WGSL edit
 
 ## Runtime WGSL Sandbox and Piece Composition
 
-Runtime programmable graphics shares one compiler and validator stack across the blueprint editor, Caliper Python, Caliper App, and Caliper Web. The Rust static library `tools/shaders/caliper-wgsl/` wraps Naga `=30.0.2` behind the C header `tools/shaders/caliper-wgsl/include/caliper/wgsl.h` (`CALIPER_WGSL_ABI_VERSION` = 4). It parses, validates, compacts, reflects, and translates WGSL into MSL or SPIR-V, and it catches Rust panics at the C boundary (`CALIPER_WGSL_ERROR_INTERNAL`).
+Runtime programmable graphics shares one compiler and validator stack across the blueprint editor, Caliper Python, Caliper App, and Caliper JS. The Rust static library `tools/shaders/caliper-wgsl/` wraps Naga `=30.0.2` behind the C header `tools/shaders/caliper-wgsl/include/caliper/wgsl.h` (`CALIPER_WGSL_ABI_VERSION` = 4). It parses, validates, compacts, reflects, and translates WGSL into MSL or SPIR-V, and it catches Rust panics at the C boundary (`CALIPER_WGSL_ERROR_INTERNAL`).
 
 Because Metal lacks hardware robust buffer access, runtime translation enables bounds checks by default (`CALIPER_WGSL_BOUNDS_CHECKED`). Out-of-range reads from uniform buffers, storage buffers, or `textureLoad` return zero, and out-of-range buffer stores do nothing (`ReadZeroSkipWrite`). Fixed-size arrays, vectors, and matrices clamp out-of-range indices to the last element (`Restrict`), while Metal and Vulkan discard out-of-range texture stores. Runtime-sized storage arrays check bounds against the Metal sizes buffer at index 15 (`OpArrayLength` in SPIR-V). The Metal backend binds one byte size there for each storage binding in `(group, binding)` order.
 
@@ -96,7 +96,7 @@ For workspace and inline pieces, frames over 250 ms of GPU time in a row that pa
 [](){#scene-core}
 ## Scene Core and Scene View
 
-The scene stack separates CPU scene state from GPU piece execution. Headless tests, Caliper App, and Caliper Web thus share identical geometry math, camera matrices, picking, and label layout.
+The scene stack separates CPU scene state from GPU piece execution. Headless tests, Caliper App, and Caliper JS thus share identical geometry math, camera matrices, picking, and label layout.
 
 The plain C++17 library `caliper_scene` (`src/host/scene/`) owns CPU scene state. `SceneTree` (`src/host/scene/scene.h`, `src/host/scene/scene_tree.cpp`) holds a 2-D or 3-D space, one up axis, a unit string, 1,024 entities, and 2,048 batches. Those 1,024 entities comprise the root plus 1,023 paths of 1 to 16 segments up to 255 bytes. The class table holds up to 4,096 entries (IDs 0 through 65,535) and uses the 16-color categorical palette by default. Each transform, pinhole camera, and primitive batch keeps separate stamped and static layers so a normal clear keeps static setup. `SceneTree::update()` composes double-precision world matrices across dirty subtrees, hides subtrees with non-finite poses, and puts camera children in camera pixel space.
 
@@ -109,7 +109,7 @@ Label layout (`src/host/scene/label_layout.cpp`) and scale bars (`src/host/scene
 [](){#scene-view}
 ### Scene View and Piece Runtime
 
-`SceneView` (`src/host/live/live_scene.h`, `src/host/live/live_scene.cpp`) implements live view kind 6 in both the app and Caliper Web. It applies scene updates, transforms, clears, and class tables in message order. It reads piece-form resources through `src/host/live/scene_piece_form.cpp` and saved per-shape streams through `src/host/live/scene_legacy.cpp` ([Piece Form](../reference/wire-protocol-3-2.md#piece-form)). While paused, it coalesces queued updates per entity part and layer, and it requests a fresh subscription state above 8,192 queued messages. Orbit starts at azimuth 0.95 rad and elevation 0.42 rad with a 1.15 fit distance multiplier. `F` or double click refits bounds, `U` cycles the up axis, and right click opens the camera menu.
+`SceneView` (`src/host/live/live_scene.h`, `src/host/live/live_scene.cpp`) implements live view kind 6 in both the app and Caliper JS. It applies scene updates, transforms, clears, and class tables in message order. It reads piece-form resources through `src/host/live/scene_piece_form.cpp` and saved per-shape streams through `src/host/live/scene_legacy.cpp` ([Piece Form](../reference/wire-protocol-3-2.md#piece-form)). While paused, it coalesces queued updates per entity part and layer, and it requests a fresh subscription state above 8,192 queued messages. Orbit starts at azimuth 0.95 rad and elevation 0.42 rad with a 1.15 fit distance multiplier. `F` or double click refits bounds, `U` cycles the up axis, and right click opens the camera menu.
 
 `ScenePieces` (`src/host/draw/scene_pieces.h`, `src/host/draw/scene_pieces.cpp`) implements `DrawFeed` to bind `SceneTree` batches to built-in library pieces. It relays received piece resources or converts CPU arrays, applies `PieceBatch` overrides (such as `surface@1` or `path@1`), and assigns stable `0x40000000` pick IDs. For selections, `marks()` dims the picture with `image@1` and draws selected rows again over color only in the `0x60000000` pick range. Invalid batch shapes, exceeded capacities, or stopped pieces surface as structured `SceneInputError` notes on the view.
 

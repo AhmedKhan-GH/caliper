@@ -1,13 +1,13 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Nine workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
+Caliper builds and checks code on GitHub Actions. Nine workflows validate native binaries, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
 
 ## Workflows
 
 | Workflow | File | Triggers | Scope |
 |---|---|---|---|
 | Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Python, builder, parity, packaged install, and Caliper SDK targets on macOS and Windows. |
-| `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper Web at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
+| `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper JS at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
 | WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
 | Interpretability | `.github/workflows/interp.yml` | Pull requests and pushes to `main` that change `python/`, `tools/interp/`, `tests/interp/`, library pieces, or `pyproject.toml`, plus manual runs | Runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. |
@@ -100,9 +100,9 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 - `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests. The site examples tests run in the Site workflow.
 - `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of both sites, and generates [Packages and Dependencies](../reference/packages-and-dependencies.md) through `mkdocs-gen-files`.
 
-## Caliper Web Tests
+## Caliper JS Tests
 
-The Caliper Web Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
+The Caliper JS Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
 
 The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing blueprints, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
 
@@ -148,7 +148,7 @@ An object with a cache write error misses once on the next run and then caches n
 
 - Release tarballs for `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
 - Git clones of `tomlplusplus` and `doctest` on both lanes.
-- A Git clone of the Sternbild design token repository pinned in `cmake/SternbildTokens.cmake` for jobs that configure Caliper App, Caliper Web, the wheel, or the WGSL library.
+- A Git clone of the Sternbild design token repository pinned in `cmake/SternbildTokens.cmake` for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
 
 `cmake/SternbildTokens.cmake` pins both `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`. Configure queries the remote tag with `git ls-remote` and stops if the network is unreachable or if the tag moved. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. Existing build directories that hold the pinned commit skip network checks.
 
