@@ -26,7 +26,7 @@ flowchart LR
 
 ## Examples and Workflow
 
-Install Caliper App and Caliper SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against Caliper App with `caliper check`, and `caliper dev` opens the build folder directly.
+Install Caliper App and Caliper Instrument SDK first, as [Installation](../introduction/installation.md) shows. A C++ instrument builds in its own folder against the installed `caliper-sdk` CMake package with `caliper_add_instrument()`. Then Caliper CLI validates the manifest and library against Caliper App with `caliper check`, and `caliper dev` opens the build folder directly.
 
 Two worked examples show the full workflow:
 

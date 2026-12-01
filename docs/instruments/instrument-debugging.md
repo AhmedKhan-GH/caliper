@@ -13,7 +13,7 @@ Breakpoints in the instrument bind only after you open the instrument, because C
 
 ## Debugger Attachment
 
-Build both Caliper App and your instrument with debug info. The app builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start Caliper App with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
+Build both Caliper App and your instrument with debug info. The app builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper Instrument SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start Caliper App with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
 
 Attach to the active process and do not launch Caliper App under the debugger. Then you skip the startup of the app.
 

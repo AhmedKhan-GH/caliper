@@ -29,7 +29,7 @@ Scripts import Caliper Python to publish live tensors, scenes, and run controls.
 
 ## Packages and Dependencies
 
-Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper Embed, and Caliper SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
+Caliper ships Caliper App, Caliper Python, Caliper Web, Caliper Embed, and Caliper Instrument SDK. [Packages and Dependencies](packages-and-dependencies.md) lists each shipped deliverable, every Python extra, and every pinned external dependency.
 
 ## Registries
 

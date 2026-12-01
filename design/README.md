@@ -21,7 +21,7 @@ mkdocs serve -f design/mkdocs.yml -a 127.0.0.1:8001
 |---|---|
 | [Instruments Outside the Core](instruments-outside-the-core.md) | External instrument repository extraction, bundle storage, hot reload, URL install, and macOS code signatures |
 | [Data and Cloud](data-and-cloud.md) | Local run history, run comparison, session recordings, and the boundary with Caliper Cloud and Caliper Web |
-| [Platform Candidates](platform-candidates.md) | Candidate Caliper App and Caliper SDK capabilities identified during external instrument development |
+| [Platform Candidates](platform-candidates.md) | Candidate Caliper App and Caliper Instrument SDK capabilities identified during external instrument development |
 | [Instrument Registry](registry.md) | Public instrument index at `caliperapp.ai`, Browse tab, SHA-256 verification, and pull-request publication |
 | [Renderer Core](renderer-core.md) | Remaining `caliper_gfx` texture migration, single-version graphics services, `HostRenderer` reduction, and Vulkan parity |
 | [Scenes](scenes.md) | Additive scene primitives, `text` and `bars` views, shared-memory scene arenas, data views, and `caliper.scene.v1` |

@@ -2,7 +2,7 @@
 
 Caliper Embed packages the Caliper runtime core as a shared C library (`caliper/embed.h`). Another native program links it to draw instruments inside its own window or offscreen canvas. Use Caliper Embed when your desktop application owns the process event loop and window chrome. Your program then runs instruments, tensor views, live sessions, and DuckDB services inside a view it supplies.
 
-Caliper Embed fits alongside Caliper App, Caliper Python, and Caliper SDK. The `caliper` executable of Caliper App is the first embedder of the same core (`libcaliper`). Caliper Python links `libcaliper` inside its torch-free native extensions (`caliper._native` and `caliper._live`) so Python can load its own PyTorch runtime beside the core. Caliper SDK (`caliper-sdk`) targets instrument authors with [Instrument ABI](../instruments/instrument-contract.md), while Caliper Embed (`caliper-embed`) targets host developers on a separate include root (`include/caliper-embed`).
+Caliper Embed fits alongside Caliper App, Caliper Python, and Caliper Instrument SDK. The `caliper` executable of Caliper App is the first embedder of the same core (`libcaliper`). Caliper Python links `libcaliper` inside its torch-free native extensions (`caliper._native` and `caliper._live`) so Python can load its own PyTorch runtime beside the core. Caliper Instrument SDK (`caliper-sdk`) targets instrument authors with [Instrument ABI](../instruments/instrument-contract.md), while Caliper Embed (`caliper-embed`) targets host developers on a separate include root (`include/caliper-embed`).
 
 ```mermaid
 flowchart LR

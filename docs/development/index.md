@@ -1,6 +1,6 @@
 # Development
 
-This section serves contributors who build, modify, and test Caliper from source across `src/`, `include/`, `sdk/`, `python/`, `web/`, and `tools/`. Users who want to install and run Caliper start at [Installation](../introduction/installation.md). External C++ instrument authors build shared libraries against the installed `caliper-sdk` package instead of this source tree. Those authors start at [Instruments](../instruments/index.md) for tutorials, Caliper SDK headers, and service references. Core contributors follow the sections below from setup through conventions, architecture, extensions, verification, and platforms.
+This section serves contributors who build, modify, and test Caliper from source across `src/`, `include/`, `sdk/`, `python/`, `web/`, and `tools/`. Users who want to install and run Caliper start at [Installation](../introduction/installation.md). External C++ instrument authors build shared libraries against the installed `caliper-sdk` package instead of this source tree. Those authors start at [Instruments](../instruments/index.md) for tutorials, Caliper Instrument SDK headers, and service references. Core contributors follow the sections below from setup through conventions, architecture, extensions, verification, and platforms.
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ The remaining three guides cover panel primitives, data ingestion, and interpret
 
 ## Testing, CI, and Platforms
 
-Verification and platform pages explain how changes stay portable, fast, and compatible across macOS and Windows. [Testing](testing.md) lists C++, Python, agent, interpretability, browser, and shader test suites together with GPU skip rules and environment variables. [CI](ci.md) details every GitHub Actions workflow trigger, cache key, and failure artifact. [Platform and Memory](platform-and-memory.md) covers Metal unified memory, Windows Vulkan and CUDA interoperability, live shared-memory sessions, DuckDB sizing, and interpretability memory budgets. [Compatibility and Epochs](compatibility-and-epochs.md) explains independent version rules for Instrument ABI, host services, Caliper SDK, instruments, and stored data.
+Verification and platform pages explain how changes stay portable, fast, and compatible across macOS and Windows. [Testing](testing.md) lists C++, Python, agent, interpretability, browser, and shader test suites together with GPU skip rules and environment variables. [CI](ci.md) details every GitHub Actions workflow trigger, cache key, and failure artifact. [Platform and Memory](platform-and-memory.md) covers Metal unified memory, Windows Vulkan and CUDA interoperability, live shared-memory sessions, DuckDB sizing, and interpretability memory budgets. [Compatibility and Epochs](compatibility-and-epochs.md) explains independent version rules for Instrument ABI, host services, Caliper Instrument SDK, instruments, and stored data.
 
 ## Automated Workflows
 
@@ -34,7 +34,7 @@ Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Cal
 
 | Workflow | File | Platforms | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper Embed probes, Caliper Python modules, acceptance, draw parity |
+| Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper Instrument SDK and Caliper Embed probes, Caliper Python modules, acceptance, draw parity |
 | `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper Web Playwright suites, bundle check, wheel |
 | Shaders | `.github/workflows/shaders.yml` | `ubuntu-24.04` | Pinned `naga-driver` check, SPIR-V validation, header syntax |
 | WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest` | Static `caliper-wgsl` Rust build, tests, release publish |

@@ -77,7 +77,7 @@ caliper(ENV "CALIPER_SDK_DIR=${prefix}" ${compiler_env} ARGS build "${WORK_DIR}/
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "caliper build failed (exit ${rc}):\n${out}")
 endif()
-if(NOT out MATCHES "using the Caliper SDK in [^\n]*prefix\n")
+if(NOT out MATCHES "using the Caliper Instrument SDK in [^\n]*prefix\n")
     message(FATAL_ERROR "caliper build did not name the SDK it used:\n${out}")
 endif()
 if(NOT out MATCHES "READY +com\\.example\\.built +0\\.1\\.0 .*1 of 1 instruments pass the checks")
@@ -107,11 +107,11 @@ endif()
 
 # The clear errors.
 caliper(ENV "CALIPER_SDK_DIR=${WORK_DIR}/home" ARGS build "${WORK_DIR}/no-sdk")
-expect_fail("CALIPER_SDK_DIR without an SDK" "CALIPER_SDK_DIR is [^\n]*, which holds no Caliper SDK")
+expect_fail("CALIPER_SDK_DIR without an SDK" "CALIPER_SDK_DIR is [^\n]*, which holds no Caliper Instrument SDK")
 caliper(ENV "CALIPER_CMAKE=${WORK_DIR}/no-cmake" ARGS build "${WORK_DIR}/no-sdk")
 expect_fail("CALIPER_CMAKE that is not a program" "CALIPER_CMAKE is [^\n]*no-cmake, which is not a program")
 caliper(ENV ${compiler_env} ARGS build "${WORK_DIR}/no-sdk")
-expect_fail("no SDK anywhere" "no Caliper SDK in .*caliper: no Caliper SDK was found")
+expect_fail("no SDK anywhere" "no Caliper Instrument SDK in .*caliper: no Caliper Instrument SDK was found")
 caliper(ENV "CALIPER_SDK_DIR=${prefix}" "CXX=${WORK_DIR}/no-such-compiler" ARGS build "${WORK_DIR}/no-compiler")
 expect_fail("a compiler that does not exist" "caliper: CMake found no working C\\+\\+ compiler")
 

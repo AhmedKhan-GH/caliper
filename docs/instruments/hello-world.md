@@ -10,14 +10,14 @@ Caliper App owns the window, renderer, ImGui context, frame loop, job system, st
 
 ```mermaid
 flowchart LR
-    core["Core build"] -->|"installs"| sdk["Caliper SDK"]
+    core["Core build"] -->|"installs"| sdk["Caliper Instrument SDK"]
     sdk -->|"caliper new"| project["Instrument project"]
     project -->|"cmake build"| lib["Library and manifest"]
     lib -->|"caliper check"| ready["READY"]
     ready -->|"caliper dev"| run["Running instrument"]
 ```
 
-The complete **Hello World** instrument lives in `examples/hello_world/`, installs under `share/caliper-sdk/examples/hello_world/` in Caliper SDK, and serves as the embedded template for `caliper new`:
+The complete **Hello World** instrument lives in `examples/hello_world/`, installs under `share/caliper-sdk/examples/hello_world/` in Caliper Instrument SDK, and serves as the embedded template for `caliper new`:
 
 ```text
 examples/hello_world/
@@ -34,13 +34,13 @@ Install platform toolchains and build Caliper App first, as [Installation](../in
 
 | Library | Source | Link Target | Notes |
 |---|---|---|---|
-| Caliper SDK headers | Installed `caliper-sdk` package (`sdk/include/`) | `caliper::sdk` | Header-only INTERFACE target for Instrument ABI, services, sugar, and adapters. |
+| Caliper Instrument SDK headers | Installed `caliper-sdk` package (`sdk/include/`) | `caliper::sdk` | Header-only INTERFACE target for Instrument ABI, services, sugar, and adapters. |
 | ImGui, ImPlot, ImPlot3D, FileDialog | Pinned sources inside `caliper-sdk` | `caliper::ui_stack` | Compiled in the instrument build without a graphics backend. Do not supply another copy because the pin is part of Instrument ABI ([Compatibility and Epochs](../development/compatibility-and-epochs.md)). |
-| LibTorch | Prebuilt archive named by Caliper SDK | `caliper_add_instrument(... TORCH)` | Links the LibTorch version of Caliper App and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
+| LibTorch | Prebuilt archive named by Caliper Instrument SDK | `caliper_add_instrument(... TORCH)` | Links the LibTorch version of Caliper App and records it in the manifest. `caliper` and `libcaliper` do not link LibTorch ([Architecture](../introduction/architecture.md#design-decisions)). |
 | curl, zlib | Platform system libraries | `CURL::libcurl`, `ZLIB::ZLIB` | Optional for instruments that download or decompress data. |
 | DuckDB | Host-internal | Not exposed | No DuckDB type crosses Instrument ABI. Use `caliper.metrics.v1`, `caliper.artifacts.v1`, and `caliper.data.v1` instead. |
 
-[Caliper SDK Package](sdk-package.md) describes the installed package layout in full.
+[Caliper Instrument SDK Package](sdk-package.md) describes the installed package layout in full.
 
 ## Manifest
 
@@ -91,7 +91,7 @@ if (playing_) phase_ += (float)f.delta_sec;
 
 ## Build
 
-Build C++ instruments against the installed Caliper SDK in a folder outside the Caliper repository. First build Caliper App and install the package from the checkout ([Installation](../introduction/installation.md)):
+Build C++ instruments against the installed Caliper Instrument SDK in a folder outside the Caliper repository. First build Caliper App and install the package from the checkout ([Installation](../introduction/installation.md)):
 
 ```bash
 cmake --preset release
@@ -117,14 +117,14 @@ The `CMakeLists.txt` file calls `find_package(caliper-sdk)` and `caliper_add_ins
 --8<-- "examples/hello_world/CMakeLists.txt"
 ```
 
-For an ML instrument that links LibTorch, see `examples/mnist/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the Caliper SDK version and UI-stack hash ([Caliper SDK Package](sdk-package.md)).
+For an ML instrument that links LibTorch, see `examples/mnist/CMakeLists.txt` in [MNIST Example](mnist-example.md#manifest-and-build), which passes `TORCH` to `caliper_add_instrument()`. Outside the repository, `find_package(caliper-sdk)` provides `caliper_add_instrument()`, links `caliper::sdk` and `caliper::ui_stack`, and validates the manifest at configure time. It also writes a stamped manifest beside the library with the Caliper Instrument SDK version and UI-stack hash ([Caliper Instrument SDK Package](sdk-package.md)).
 
 ## Development Loop
 
 Use `caliper new` to create a fresh instrument project instead of a copy of `examples/hello_world`:
 
 ```bash
-# 1. Once, in the Caliper checkout: build Caliper App and install Caliper SDK
+# 1. Once, in the Caliper checkout: build Caliper App and install Caliper Instrument SDK
 cmake --preset release
 cmake --build --preset release
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
@@ -154,7 +154,7 @@ CALIPER_AUTOLAUNCH=dev.example.my-viewer "$CALIPER" dev build/instruments
 
 Set `CALIPER_EXIT_AFTER=<sec>` for timed automated exits. In CLion, open the instrument folder as its own project and add `-DCMAKE_PREFIX_PATH=<sdk prefix>` to CMake options. Put downloads, caches, and scratch files inside `host.data_dir()`, which `CALIPER_DATA_DIR` relocates ([Folders and Environment](../reference/folders-and-environment.md)).
 
-Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs Caliper SDK and builds repository instruments standalone against it.
+Inside the Caliper repository, the core build compiles no instruments unless `CALIPER_BUILD_INSTRUMENTS=ON`, except the `examples/hello_world` and `examples/mnist` test fixtures. `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]` installs Caliper Instrument SDK and builds repository instruments standalone against it.
 
 ## Instrument Loading
 

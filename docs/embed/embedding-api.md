@@ -4,7 +4,7 @@ Caliper Embed is the framework core. It holds the instrument loader, the service
 
 The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). Start with [Program Embedding](program-embedding.md), then see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
-This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
+This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper Instrument SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper Instrument SDK. Install the two packages into separate prefixes for full separation.
 
 Caliper Embed runs with Metal on Apple Silicon and with Vulkan and an `HWND` on Windows. `CALIPER_EMBED_API_VERSION` is 2, and the interface version is `2.0.0` (`CALIPER_EMBED_VERSION_MAJOR = 2`, `MINOR = 0`, `PATCH = 0`, as [Versions](#versions) explains).
 
@@ -245,12 +245,12 @@ The header defines these feature macros and client flags:
 
 ## `caliper-embed` Package
 
-`cmake --install <build> --prefix <prefix> --component embed` installs the `caliper-embed` CMake package on macOS and Windows. It installs separately from Caliper SDK (`--component sdk`) and goes into the Caliper SDK prefix or a prefix of its own.
+`cmake --install <build> --prefix <prefix> --component embed` installs the `caliper-embed` CMake package on macOS and Windows. It installs separately from Caliper Instrument SDK (`--component sdk`) and goes into the Caliper Instrument SDK prefix or a prefix of its own.
 
 | Installed path | Contents |
 |---|---|
 | `lib/libcaliper_embed.dylib` (macOS), `bin/caliper_embed.dll` and `lib/caliper_embed.lib` (Windows) | The embed library. |
-| `include/caliper-embed/caliper/` | `embed.h`, `live.h`, and `live_views.h`, with copies of the Caliper SDK C headers they include and of the service tables that `caliper_core_get_service` returns: `tensor.h`, `arrow_c.h`, and `services/`. |
+| `include/caliper-embed/caliper/` | `embed.h`, `live.h`, and `live_views.h`, with copies of the Caliper Instrument SDK C headers they include and of the service tables that `caliper_core_get_service` returns: `tensor.h`, `arrow_c.h`, and `services/`. |
 | `lib/cmake/caliper-embed/` | `caliper-embed-config.cmake`, its version file and the exported target. |
 | `share/caliper-embed/` | `LICENSE` and `NOTICE`. |
 
@@ -273,7 +273,7 @@ cmake -S <work>/embed_host -B <work>/embed_host-build -DCMAKE_PREFIX_PATH=<prefi
 cmake --build <work>/embed_host-build
 ```
 
-The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project`, and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with Caliper SDK. It links the same target in both builds. The frameworks serve the window code of the embedding program:
+The `CMakeLists.txt` of `examples/embed_host` calls `cmake_minimum_required`, `project`, and `find_package(caliper-embed 2.0 CONFIG REQUIRED)` only when it is the top-level project, as `examples/hello_world` does with Caliper Instrument SDK. It links the same target in both builds. The frameworks serve the window code of the embedding program:
 
 ```cmake
 target_link_libraries(embed_host PRIVATE
@@ -303,7 +303,7 @@ In a torch-free build the core carries no libtorch at all. The libtorch row of t
 | Option | Default | Effect |
 |---|---|---|
 | `CALIPER_WITH_TORCH` | ON | OFF skips the PyTorch dependency block (no download, no `find_package(Torch)`) and every target that links torch: `examples/mnist`, `caliper_torch_tests`, and the MSVC torch-DLL copy. No binary carries a libtorch rpath. |
-| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist`) inside the core build. Each also builds on its own against the installed Caliper SDK. |
+| `CALIPER_BUILD_INSTRUMENTS` | OFF | Also builds the example instruments (`examples/hello_world` and, when torch is ON, `examples/mnist`) inside the core build. Each also builds on its own against the installed Caliper Instrument SDK. |
 | `CALIPER_BUILD_PYTHON` | OFF | Adds the nanobind extensions `caliper._native` and `caliper._live`. The wheel build sets it ON. |
 | `CALIPER_BUILD_VIEWER` | ON | Builds Caliper Viewer (`caliper-viewer`), the live viewer process (Apple only). The wheel ships it as `caliper/bin/caliper-viewer`. |
 | `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Builds the builder, which `libcaliper` does not link and no package installs. It also links the DuckDB json extension into core DuckDB, thus `libcaliper`, the embed library, and the `caliper` executable carry that extension. The wheel sets it OFF. |
