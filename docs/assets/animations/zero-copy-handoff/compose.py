@@ -476,7 +476,7 @@ def build_plate2_svg(tr: dict, resolved: dict[str, dict]):
     # --- Five Lane Headers and Track Backgrounds ---
     lane_defs = [
         ("TRAINING THREAD", "CPU · Python, torch on MPS"),
-        ("FRAME THREAD", "CPU · Caliper Embed host"),
+        ("FRAME THREAD", "CPU · Caliper C++"),
         ("TORCH'S QUEUE", "GPU · MTLCommandQueue"),
         ("CALIPER'S QUEUE", "GPU · MTLCommandQueue"),
         ("DISPLAY", "scan-out (display asleep)" if display_asleep else "scan-out"),

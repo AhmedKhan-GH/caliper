@@ -41,7 +41,7 @@ Apple Silicon uses unified memory, where CPU and GPU share one physical RAM pool
 
 The animation replays a 20 ms frame trace from `docs/assets/animations/zero-copy-handoff/record.py` on an Apple M5 Max with PyTorch 2.15.0. Playback runs at 1/471 speed across the frame and 34 times slower inside two magnified handoff bands. Bronze marks GPU compute and Caliper zero-copy spans, while teal marks the Display Engine and the `CAMetalDrawable` frame. A worker thread trains the MNIST model on MPS while the 60 Hz host imports `fc1.weight` (4.50 MiB) without `torch.mps.synchronize()`. Across 200 recorded frames, the CPU view call takes a median of 21.2 µs and queues an `MTLSharedEvent` signal and wait. On Caliper's GPU queue, the event wait takes a median of 99.8 µs, `cmap_f32` takes 10.0 µs, and ImGui draw takes 9.7 µs.
 
-The Metal renderer reads 4.50 MiB and writes 4.50 MiB per update with 0 copies and 0 bytes of CPU touch. Because the host display slept during capture, `MTLDrawable.presentedTime` returned zero, and thus VSYNC scan-out appears without a number. CUDA and Vulkan paths get figures when someone traces them on real hardware.
+The Metal renderer reads 4.50 MiB and writes 4.50 MiB per update with 0 copies and 0 bytes of CPU touch. Because the Mac Studio's display slept during capture, `MTLDrawable.presentedTime` returned zero, and thus VSYNC scan-out appears without a number. CUDA and Vulkan paths get figures when someone traces them on real hardware.
 
 ### Windows NVIDIA Path
 

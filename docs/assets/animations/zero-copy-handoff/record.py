@@ -2012,7 +2012,7 @@ def main() -> int:
         measured_hz = (1000.0 / statistics.median(vsync_intervals_ms)) if vsync_intervals_ms else None
 
         trace = {
-            "what": "Real 5-lane Metal zero-copy frame trace: concurrent PyTorch MPS MNIST training and 60 Hz Caliper Embed Metal host using stream-ordered MTLSharedEvent handoff",
+            "what": "Real 5-lane Metal zero-copy frame trace: concurrent PyTorch MPS MNIST training and 60 Hz Caliper C++ Metal host using stream-ordered MTLSharedEvent handoff",
             "recorded": time.strftime("%Y-%m-%d"),
             "machine": machine_info(),
             "commit": git_commit(repo_root),
@@ -2066,7 +2066,7 @@ def main() -> int:
                 "cpu_touches_bytes": 0,
             },
             "route": {
-                "call": "Caliper Embed view call (caliper_core_view_tensor) + caliper_core_frame",
+                "call": "Caliper C++ view call (caliper_core_view_tensor) + caliper_core_frame",
                 "path": last_fr["path"],
                 "imported": bool(last_fr["imported"]),
                 "updates": last_fr["updates"],

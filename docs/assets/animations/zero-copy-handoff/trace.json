@@ -1,5 +1,5 @@
 {
- "what": "Real 5-lane Metal zero-copy frame trace: concurrent PyTorch MPS MNIST training and 60 Hz Caliper Embed Metal host using stream-ordered MTLSharedEvent handoff",
+ "what": "Real 5-lane Metal zero-copy frame trace: concurrent PyTorch MPS MNIST training and 60 Hz Caliper C++ Metal host using stream-ordered MTLSharedEvent handoff",
  "recorded": "2026-12-01",
  "machine": {
   "chip": "Apple M5 Max",
@@ -79,7 +79,7 @@
   "cpu_touches_bytes": 0
  },
  "route": {
-  "call": "Caliper Embed view call (caliper_core_view_tensor) + caliper_core_frame",
+  "call": "Caliper C++ view call (caliper_core_view_tensor) + caliper_core_frame",
   "path": "compute-imported",
   "imported": true,
   "updates": 240,
