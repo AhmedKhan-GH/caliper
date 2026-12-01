@@ -104,8 +104,41 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - package import fallback
     from scripts.registry_examples import validate_examples, validate_examples_paths
 
+try:
+    from registry_demos import (
+        DEMOS_HEADER_REL,
+        DEMOS_JSON_REL,
+        DEMOS_PYTHON_REL,
+        check_demos_copies,
+        render_demos_header,
+        render_demos_json,
+        render_demos_python,
+        validate_demos,
+        validate_demos_paths,
+    )
+except ModuleNotFoundError:  # pragma: no cover - package import fallback
+    from scripts.registry_demos import (
+        DEMOS_HEADER_REL,
+        DEMOS_JSON_REL,
+        DEMOS_PYTHON_REL,
+        check_demos_copies,
+        render_demos_header,
+        render_demos_json,
+        render_demos_python,
+        validate_demos,
+        validate_demos_paths,
+    )
+
 REGISTRY_DIR_REL = "registry"
-KNOWN_REGISTRIES: tuple[str, ...] = ("versions", "env", "names", "limits", "examples", "codes")
+KNOWN_REGISTRIES: tuple[str, ...] = (
+    "versions",
+    "env",
+    "names",
+    "limits",
+    "examples",
+    "codes",
+    "demos",
+)
 
 ALLOWED_CAPTURE_GROUPS: frozenset[str] = frozenset({"value", "major", "minor", "patch"})
 VALID_STATUSES: frozenset[str] = frozenset({"active", "retired"})
@@ -144,6 +177,8 @@ ENV_SKIP_REL_FILES: frozenset[str] = frozenset(
         CODES_HEADER_REL,
         CODES_PYTHON_REL,
         CODES_TS_REL,
+        DEMOS_HEADER_REL,
+        DEMOS_PYTHON_REL,
     }
 )
 ENV_LITERAL_TOKEN_RE = re.compile(r"\b(CALIPER_[A-Z0-9_]*)\b")
@@ -2737,6 +2772,17 @@ HANDLERS: dict[str, RegistryHandler] = {
             FullTarget(rel=CODES_DOC_REL, render=render_codes_doc),
         ),
         check_copies=check_codes,
+    ),
+    "demos": RegistryHandler(
+        name="demos",
+        validate=validate_demos,
+        full_targets=(
+            FullTarget(rel=DEMOS_HEADER_REL, render=render_demos_header),
+            FullTarget(rel=DEMOS_JSON_REL, render=render_demos_json),
+            FullTarget(rel=DEMOS_PYTHON_REL, render=render_demos_python),
+        ),
+        check_copies=check_demos_copies,
+        validate_paths=validate_demos_paths,
     ),
 }
 

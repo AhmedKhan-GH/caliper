@@ -26,6 +26,7 @@ The generator writes these bound code files:
 - From `registry/env.toml`, `scripts/registry.py` generates `src/host/env_gen.h`, `python/caliper/_env_gen.py`, and `web/src/env.gen.ts`.
 - From `registry/names.toml`, `scripts/registry.py` generates `src/host/names_gen.h`, `python/caliper/_names_gen.py`, and `web/src/names.gen.ts`.
 - From `registry/codes.toml`, `scripts/registry.py` generates `src/caliper_codes.gen.h`, `python/caliper/_codes_gen.py`, and `web/src/codes.gen.ts`.
+- From `registry/demos.toml`, `scripts/registry.py` generates `src/host/demos_gen.h`, `src/host/demos.gen.json`, and `python/caliper/_demos_gen.py`.
 
 Drift verification protects both generated files and standalone literal copies during local work and continuous integration.
 In check mode, `scripts/registry.py` renders every full generated file, every marked Markdown block, and this index page in memory.
@@ -46,6 +47,7 @@ Each row below links to the canonical source file on GitHub, lists its generated
 | Product Limits | [`registry/limits.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/limits.toml) | Runtime memory budgets, progress watchdogs, streaming rules, input bounds, and tuning constants. | [Product Limits](limits.md) | Edit `registry/limits.toml`, then run `python scripts/registry.py --write`. |
 | Examples | [`registry/examples.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/examples.toml) | External example repositories, pinned commits, system requirements, run steps, and media paths. | [Examples](../examples/index.md) | Edit `registry/examples.toml`. The MkDocs and Pages builds generate the docs and site pages. |
 | Diagnostic and Refusal Codes | [`registry/codes.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/codes.toml) | Stable error, refusal, and diagnostic codes across commands, loaders, and pieces. | [Refusal Codes](refusal-codes.md) | Edit `registry/codes.toml`, then run `python scripts/registry.py --write`. |
+| Demo Catalog | [`registry/demos.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/demos.toml) | Built-in and external demos, pinned commits, Python features, licenses, and asset downloads. | None (verified in place) | Edit `registry/demos.toml`, then run `python scripts/registry.py --write`. |
 
 ## Generated Reference Pages
 
