@@ -100,6 +100,7 @@ target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_widgets.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_graphics.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_vector.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_widgets.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_graphics.cpp)

@@ -83,32 +83,6 @@
   .btn-ghost:hover { background: var(--caliper-plate-hover); border-color: var(--caliper-faint); }
   .btn .gh { width: 16px; height: 16px; flex: none; margin-top: -1px; }
 
-  /* Navigation */
-  nav {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    background: rgba(18, 17, 15, .86);
-    backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--caliper-rule-faint);
-  }
-  nav .wrap { display: flex; align-items: center; gap: 30px; height: 64px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 36px; height: 36px; }
-  .brand span { font: 17px/1 var(--caliper-display); letter-spacing: .22em; padding-top: 2px; }
-  nav .links {
-    display: flex;
-    gap: 26px;
-    margin-left: auto;
-    color: var(--caliper-secondary);
-    font: 13px/1 var(--caliper-text);
-    letter-spacing: .18em;
-    text-transform: uppercase;
-  }
-  nav .links a, nav .links .soon { white-space: nowrap; }
-  nav .links a:hover, nav .links a[aria-current="page"] { color: var(--caliper-parchment); }
-  nav .links .soon { opacity: .45; cursor: not-allowed; }
-
   /* Page Header */
   header.page-head {
     background: linear-gradient(180deg, var(--caliper-night) 0%, var(--caliper-ground) 100%);
@@ -301,9 +275,6 @@
     .card-aside { border-left: 0; padding-left: 0; border-top: 1px solid var(--caliper-rule-faint); padding-top: 20px; }
   }
   @media (max-width: 520px) {
-    nav .wrap { gap: 14px; }
-    nav .links { gap: 14px; }
-    .brand span { display: none; }
     header.page-head { padding: 48px 0 28px; }
     section.gallery { padding-bottom: 64px; }
     section.gallery > .wrap { padding-top: 32px; }
@@ -312,20 +283,20 @@
     .wrap { padding: 0 18px; }
   }
 </style>
+<script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-bar.js"></script>
+<script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-product-header.js"></script>
 </head>
 <body>
+<sternbild-bar variant="product"><a href="https://AhmedKhan-GH.github.io/organization/">Sternbild</a></sternbild-bar>
 
-<nav>
-  <div class="wrap">
-    <a class="brand" href="../"><img src="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals.svg" alt=""><span>CALIPER</span></a>
-    <div class="links">
-      <a href="./" aria-current="page">Examples</a>
-      <a href="../docs/">Docs</a>
-      <a href="https://github.com/AhmedKhan-GH/caliper">GitHub</a>
-      <span class="soon" title="Download in preparation">Download</span>
-    </div>
-  </div>
-</nav>
+
+<sternbild-product-header name="Caliper" font="caliper" home="../" icon="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-web.svg">
+  <a href="./" aria-current="page">Examples</a>
+  <a href="https://AhmedKhan-GH.github.io/caliper/docs/">Docs</a>
+  <a href="https://github.com/AhmedKhan-GH/caliper" data-icon="github" aria-label="Source">Source</a>
+  <a href="../#download" data-style="outline">Download</a>
+  <span data-style="filled" role="link" aria-disabled="true" title="Opens soon">Contact Sales</span>
+</sternbild-product-header>
 
 <header class="page-head">
   <div class="wrap">

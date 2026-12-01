@@ -125,6 +125,8 @@ body { background: transparent; }
 
 /* Python integration: a staged editor window, scrubbed by scroll (editor.js). The markup is the final state. */
 .editor { --editor-top: 61px; position: relative; z-index: 1; height: calc(2 * (100svh - var(--editor-top)) + 300vh); }
+/* The frame scales up a little as it enters, past the viewport edge on a phone; clip, unlike hidden, keeps the stage sticky. */
+.editor { overflow-x: clip; }
 .editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; }
 .editor-frame { flex: 1; min-height: 0; display: flex; width: 100%; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
 .editor-window { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }

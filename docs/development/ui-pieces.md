@@ -411,6 +411,11 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Canvas primitive cap per frame | `4,096` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | Estimate (`limits::kCanvasPrimitivesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`) |
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
+| Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
+| Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
+| Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
+| Transform depth cap | `64` levels | Counter checked in `VectorSurface::push_transform` | Estimate (`vector_limits::kVectorTransformDepthMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_transform_depth_max` in `registry/limits.toml`) |
+| Batch triangle chunk | `16,384` triangles | Batch flush in `caliper_ui::VectorSurface` before `ImDrawList::PrimReserve` | `vector_limits::kVectorBatchTrianglesMax` (`src/host/ui_piece/ui_vector.h`, `piece_ui_vector_batch_triangles_max` in `registry/limits.toml`, bounds chunks below 16-bit `ImDrawIdx` 65,535 limit) |
 | Tensor values cap per frame | `65,536` values | Checked when encoding and exposing `sources.tensor(slot)` | Estimate (`limits::kTensorValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_tensor_values_max` in `registry/limits.toml`) |
 | Table row cap per frame | `1,024` rows | Checked when encoding and exposing `sources.table(slot)` | Estimate (`limits::kTableRowsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_table_rows_max` in `registry/limits.toml`) |
 | Resource element cap per frame | `4,096` elements | Checked when decoding published resources for `sources.resource(name)` | `limits::kResourceElementsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_resource_elements_max` in `registry/limits.toml`, matches `kResourceKeepMax`) |
@@ -520,7 +525,7 @@ Between M11 and M17, M12 adds a GPU 2-D vector surface and a command for custom 
 
 ## Alternatives
 
-Caliper runs sandboxed Luau scripts over Dear ImGui and ImPlot in place of five alternative panel designs. Each alternative trades away frame determinism, GPU integration, static safety, or fast edit loops.
+Caliper runs sandboxed Luau scripts over Dear ImGui and ImPlot in place of five alternative panel designs. Each panel design trades away frame determinism, GPU integration, static safety, or fast edit loops. For 2-D vector graphics, Caliper extends Dear ImGui `ImDrawList` instead of three external vector libraries.
 
 ### Embedded Web Views
 
@@ -545,3 +550,32 @@ Python UI code inside the training script runs with full OS privileges and no sa
 ### Guest WebAssembly and Live C++
 
 Guest WebAssembly modules and live C++ plugins run near native speed, but both place a compiler inside every edit loop. Each panel edit needs an external toolchain such as `clang`, `rustc`, or Emscripten before Caliper loads the panel. External toolchains add build latency, setup failures, and binary compatibility hazards across macOS, Windows, and browsers. Luau avoids external compilers because `check_and_compile_ui_piece` checks and compiles `ui.luau` in memory in under a millisecond inside Caliper App and `caliper-views.wasm`.
+
+### Vector Surface Renderers
+
+Caliper evaluated four 2-D vector renderers on Apple M5 Max and Emscripten `6.0.13` with `-O3 -fwasm-exceptions`. Each native Metal test rendered a `1600x1200` physical RGBA8 target (`800x600` logical pixels at `2x` scale) with full GPU synchronization per frame. The benchmark scene mixed filled concave stars, stroked Bezier curves, and rotated rectangles and ellipses. Cubic curve strokes tested miter, bevel, and round joins across butt, round, and square caps. WebAssembly deltas measured compiled size above the baseline WebAssembly module.
+
+| Dimension | Extended `ImDrawList` (`caliper_ui::VectorSurface`) | ThorVG (`v1.1.4`) | NanoVG (`ce3bf745eb2d`) | Rive C++ Runtime (`9002816d0f81`) |
+|---|---|---|---|---|
+| License and build | Apache-2.0 in-tree over MIT Dear ImGui, CMake (C++17) | MIT, Meson (no CMake) | zlib, Premake4 or manual C | MIT, Premake5 and offline shaders |
+| Backends | Native Metal, Vulkan, WebGPU | CPU `SwCanvas`, OpenGL, `WgCanvas` (`wgpu-native`) | OpenGL only upstream | Metal, Vulkan with PLS and interlock, WebGPU |
+| WASM delta (raw / gzip-9) | `+30,575 B` / `+13,351 B` | Sw `+148,179 B` / `+57,359 B`, Wg `+180,062 B` / `+58,878 B` | `+18,363 B` / `+8,002 B` (core only) | `2,542,044 B` / `1,054,648 B` total (`@rive-app/webgl2@2.55.1`) |
+| 60 fps capacity (`<= 16.67 ms`) | `35,840` (`16.55 ms`, `3.43M` verts, `59` draws, load `3.15`) | `6,144` 4-thread (`16.14 ms`, load `2.13`), `1,792` 1-thread | `24,576` (`16.44 ms`, `49,152` draws, load `2.05`) | Not benchmarked (retained `.riv` artboards) |
+| `4.0 ms` panel capacity | `~7,800` (`4,096` in `1.94 ms`, load `3.76`) | `640` 4-thread (`3.71 ms`, load `1.88`) | `~5,100` (`4,096` in `3.03 ms`, load `1.53`) | Not benchmarked |
+| Hit tests (`32,768` shapes) | `0.030 ms` (`0.90 ns` per shape), analytical CPU | `0.290 ms` (`8.84 ns` per shape), post-sync integer pixels | None built-in | Retained `Artboard::hitTest` |
+| Text atlas | Shared Sternbild atlas (`ImDrawList`) | Separate `tvg::Text` SFNT loader | Separate `fontstash` and `stb_truetype` | Separate HarfBuzz and SheenBidi |
+| Visual parity (`1600x1200`) | `39.02 dB` PSNR vs NanoVG, `35.52 dB` vs ThorVG | Reference CPU anti-aliasing | `39.02 dB` PSNR vs `ImDrawList` | Retained PLS anti-aliasing |
+
+Extended `ImDrawList` through `caliper_ui::VectorSurface` builds under CMake (Apache-2.0 in-tree over MIT Dear ImGui) and runs natively on Metal, Vulkan, and WebGPU. Text shares the Sternbild font atlas with Dear ImGui.
+
+At 60 fps, `caliper_ui::VectorSurface` drew `35,840` mixed primitives in `16.55 ms` across `3.43M` vertices and `59` draws at load `3.15`. Within a panel budget of `4.0 ms`, it reached about `7,800` primitives and rendered `4,096` primitives in `1.94 ms` at load `3.76`. Its WebAssembly module added `+30,575 B` raw (`+13,351 B` gzip-9) over the baseline WebAssembly module. Analytical hit tests on the CPU scanned `32,768` shapes in `0.030 ms` (`0.90 ns` per shape) with no prior rasterization. Test cards matched NanoVG at `39.02 dB` PSNR and ThorVG at `35.52 dB` PSNR.
+
+ThorVG `v1.1.4` uses an MIT license and a Meson build without CMake support. It lacks native Metal and Vulkan backends, thus desktop `WgCanvas` requires `wgpu-native` beside `MTLDevice` and `VkDevice`. ThorVG `Paint::intersects` queries require a completed sync and inspect integer pixels.
+
+Without file loaders, `SwCanvas` added `+148,179 B` raw (`+57,359 B` gzip-9) to WebAssembly, and `WgCanvas` added `+180,062 B` raw (`+58,878 B` gzip-9). On four-thread NEON `SwCanvas`, 60 fps capacity stopped at `6,144` primitives (`16.14 ms`, load `2.13`) and dropped to `1,792` single-threaded. Within `4.0 ms`, `SwCanvas` drew `640` primitives (`3.71 ms`, load `1.88`) because CPU rasterization and a `0.96-1.25 ms` upload floor capped throughput. Hit queries through `Paint::intersects` took `0.290 ms` across `32,768` shapes.
+
+NanoVG (`ce3bf745eb2d`) uses the zlib license and adds `+18,363 B` raw (`+8,002 B` gzip-9) for its WebAssembly core alone. Upstream NanoVG targets OpenGL only and provides no Metal, Vulkan, or WebGPU backend and no built-in hit tests. Its stencil-then-cover pipeline emits two draw calls per primitive. On Metal, NanoVG reached `24,576` primitives at 60 fps (`16.44 ms`, load `2.05`) and about `5,100` within `4.0 ms`. At `24,576` primitives, that pipeline issued `49,152` draws and raised CPU encode cost.
+
+Rive C++ Runtime (`9002816d0f81`) uses an MIT license, but it targets retained `.riv` artboards instead of immediate-mode draw calls. Its build relies on Premake5, offline shader compilation, and separate HarfBuzz and SheenBidi text libraries. On Vulkan, Rive requires pixel-local storage (PLS) and interlock extensions absent in `src/host/renderer/vulkan_renderer.cpp`. Its published WebAssembly package (`@rive-app/webgl2@2.55.1`) ships a `2,542,044 B` raw (`1,054,648 B` gzip-9) module.
+
+Caliper selects `caliper_ui::VectorSurface` (`src/host/ui_piece/ui_vector.h`), a C++17 vector surface over Dear ImGui `ImDrawList`. Each flush submits at most `16,384` triangles (`49,152` vertices) through `ImDrawList::PrimReserve` while `ImGuiBackendFlags_RendererHasVtxOffset` splits larger meshes cleanly. This chunk limit preserves the 16-bit `ImDrawIdx` ABI across Caliper App, Caliper Web, and Caliper Instrument SDK without a second GPU device. As a result, UI pieces share Sternbild fonts, one native GPU pipeline, fast analytical hit tests, and a `+13,351 B` gzip-9 WebAssembly delta.
