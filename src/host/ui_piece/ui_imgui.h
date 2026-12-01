@@ -86,7 +86,38 @@ struct UiPanelDrawOutput {
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
+    std::size_t scene_views_drawn = 0;
     std::vector<UiWidgetRect> widgets;
+};
+
+// Abstract GPU scene viewport provider injected into UiPanelHost / ImGuiUiBackend
+// so caliper_ui_imgui stays free of SceneView and caliper_gfx link dependencies.
+class UiSceneProvider {
+public:
+    virtual ~UiSceneProvider() = default;
+
+    struct BeginResult {
+        bool ok = false;
+        UiSceneInput input;
+    };
+
+    virtual BeginResult begin_viewport(
+        std::string_view panel_id,
+        std::string_view viewport_id,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        const UiSceneOpts& opts,
+        const UiCanvasInput& canvas_input,
+        const UiLookColors& look) = 0;
+
+    virtual void stage_points(std::string_view part_id, const UiScenePoints& pts) = 0;
+    virtual void stage_lines(std::string_view part_id, const UiSceneLines& lines) = 0;
+
+    virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
+    virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
+
+    virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
+    virtual void abort_viewport() = 0;
 };
 
 class UiPanelHost {
@@ -95,6 +126,8 @@ public:
     ~UiPanelHost();
     UiPanelHost(const UiPanelHost&) = delete;
     UiPanelHost& operator=(const UiPanelHost&) = delete;
+
+    void set_scene_provider(UiSceneProvider* provider);
 
     void set_piece(
         std::string program_id,

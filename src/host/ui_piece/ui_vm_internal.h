@@ -47,8 +47,10 @@ struct UiVm::Impl {
     std::size_t canvas_primitives_drawn = 0;
     std::size_t heatmap_cells_drawn = 0;
     std::size_t image_pixels_drawn = 0;
+    std::size_t scene_views_drawn = 0;
     std::size_t commands_count = 0;
     bool plot_open = false;
+    bool scene_open = false;
     bool canvas_reserved = false;
     int table_depth = 0;
     int tab_bar_depth = 0;
@@ -74,6 +76,8 @@ struct UiVm::Impl {
     void consume_canvas_primitives(lua_State* state, std::size_t count = 1);
     void consume_heatmap_cells(lua_State* state, std::size_t count);
     void consume_image_pixels(lua_State* state, std::size_t count);
+    void consume_scene_view(lua_State* state);
+    void check_scene_batch_points(lua_State* state, std::size_t count);
     void consume_command(lua_State* state);
 
     static void step_interrupt(lua_State* state, int gc);
@@ -91,6 +95,7 @@ void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg*
 void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0);
 bool validate_ui_numeric_format(std::string_view fmt);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
+void push_scene_input_table(lua_State* state, const UiSceneInput& inp);
 DecodedUiImage parse_and_rasterize_ui_image(
     lua_State* state,
     UiVm::Impl* self,

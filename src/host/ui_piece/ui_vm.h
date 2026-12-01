@@ -117,6 +117,8 @@ struct UiFrameLimits {
     std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
     std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
     std::size_t max_image_pixels = limits::kImagePixelsMax;
+    std::size_t max_scene_views = limits::kSceneViewsMax;
+    std::size_t max_scene_points = limits::kScenePointsMax;
 };
 
 struct UiFrameInput {
@@ -258,6 +260,72 @@ struct UiPlotLimits {
     double x_max = 1.0;
     double y_min = 0.0;
     double y_max = 1.0;
+};
+
+struct UiPickData {
+    std::optional<std::string> entity;
+    std::optional<std::int64_t> index;
+    std::optional<std::int64_t> row_id;
+    std::optional<std::int64_t> row;
+    std::optional<std::int64_t> column;
+    std::optional<double> x;
+    std::optional<double> y;
+    std::optional<double> z;
+    std::optional<double> value;
+    std::optional<std::int64_t> step;
+    std::optional<std::string> annotation;
+    std::optional<std::string> program;
+    std::optional<std::int64_t> item;
+    std::map<std::string, double> fields;
+};
+
+struct UiSceneOpts {
+    std::string camera;                         // "", "pan_zoom", "orbit"
+    std::optional<bool> interactive;
+    std::optional<bool> y_down;
+    std::optional<double> center_x;
+    std::optional<double> center_y;
+    std::optional<double> half_height;
+    bool lock_view = false;
+    std::optional<std::array<double, 3>> target;
+    std::optional<double> distance;
+    std::optional<double> azimuth;              // degrees
+    std::optional<double> elevation;            // degrees
+    std::string up;                             // "", "y", "z"
+    std::optional<bool> axes;
+    std::optional<bool> labels;
+    std::optional<bool> scale_bar;
+    std::string program;
+    std::string panel;
+    std::string live_scene;
+};
+
+struct UiScenePoints {
+    const float* xs = nullptr;
+    const float* ys = nullptr;
+    const float* zs = nullptr;                  // nullptr -> z = 0
+    std::size_t count = 0;
+    const std::uint32_t* colors = nullptr;      // nullptr -> uniform color
+    std::optional<std::uint32_t> color;         // packed IM_COL32 (r | g<<8 | b<<16 | a<<24)
+    const float* radii = nullptr;               // nullptr -> screen-pixel size
+    std::optional<float> size;                  // screen pixels
+};
+
+struct UiSceneLines {
+    const float* xs = nullptr;
+    const float* ys = nullptr;
+    const float* zs = nullptr;                  // nullptr -> z = 0
+    std::size_t count = 0;
+    const std::uint32_t* colors = nullptr;      // nullptr -> uniform color
+    std::optional<std::uint32_t> color;         // packed IM_COL32 (r | g<<8 | b<<16 | a<<24)
+    std::optional<float> width;                 // screen pixels
+    bool strip = false;
+};
+
+struct UiSceneInput {
+    UiCanvasInput canvas;
+    std::optional<UiPickData> pick;
+    std::optional<UiPickData> hover_pick;
 };
 
 struct UiThemeTokens {
@@ -532,6 +600,64 @@ public:
         const std::uint32_t* /*rgba_pixels*/,
         bool /*border*/) {}
 
+    // Embedded GPU scene viewports.
+    virtual bool scene_begin(
+        std::string_view /*id*/,
+        float /*w*/,
+        float /*h*/,
+        const UiSceneOpts& /*opts*/) {
+        return true;
+    }
+    virtual void scene_points(std::string_view /*id*/, const UiScenePoints& /*pts*/) {}
+    virtual void scene_lines(std::string_view /*id*/, const UiSceneLines& /*lines*/) {}
+    virtual UiCanvasRect scene_rect() const { return UiCanvasRect{}; }
+    virtual UiSceneInput scene_input() const { return UiSceneInput{}; }
+    virtual std::pair<float, float> scene_world_to_pixels(double x, double y, double /*z*/) const {
+        return {static_cast<float>(x), static_cast<float>(y)};
+    }
+    virtual std::tuple<double, double, double> scene_pixels_to_world(float px, float py, double z) const {
+        return {static_cast<double>(px), static_cast<double>(py), z};
+    }
+    virtual void scene_draw_line(
+        float /*x1*/,
+        float /*y1*/,
+        float /*x2*/,
+        float /*y2*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void scene_draw_rect(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void scene_draw_rect_filled(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        std::uint32_t /*color*/) {}
+    virtual void scene_draw_circle(
+        float /*cx*/,
+        float /*cy*/,
+        float /*r*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/) {}
+    virtual void scene_draw_circle_filled(
+        float /*cx*/,
+        float /*cy*/,
+        float /*r*/,
+        std::uint32_t /*color*/) {}
+    virtual void scene_draw_text(
+        float /*x*/,
+        float /*y*/,
+        std::string_view /*text*/,
+        std::uint32_t /*color*/,
+        bool /*mono*/) {}
+    virtual UiSceneInput scene_finish() { return UiSceneInput{}; }
+    virtual void scene_abort() {}
+
     // Phase 2 theme tokens and built-in colormaps.
     virtual UiThemeTokens theme_tokens() const { return UiThemeTokens{}; }
     virtual bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const;
@@ -559,6 +685,7 @@ struct UiFrameResult {
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
+    std::size_t scene_views_drawn = 0;
     bool ok() const { return error.ok(); }
 };
 
