@@ -228,19 +228,19 @@ export async function mountCaliperViews(container, options = {}) {
       module._free(j);
       return ok;
     },
-    // feed 'page': one PROGRAM of an instance of a piece, as an object. True
+    // feed 'page' or 'ui': one PROGRAM of an instance of a piece, as an object. True
     // when the module took it to check; a refusal shows in stats.programs.
     feedProgram(program) {
-      if (destroyed || feed !== 'page') return false;
+      if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui')) return false;
       const p = module.stringToNewUTF8(JSON.stringify(program));
       const ok = module._caliper_views_feed_program(p) === 1;
       module._free(p);
       return ok;
     },
-    // feed 'page': one version of a published resource and its bytes (a
+    // feed 'page' or 'ui': one version of a published resource and its bytes (a
     // Uint8Array of count * stride bytes).
     feedResource(r, bytes) {
-      if (destroyed || feed !== 'page' || !(bytes instanceof Uint8Array)) return false;
+      if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui') || !(bytes instanceof Uint8Array)) return false;
       const uint32 = (n) => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
       if (!uint32(r.count) || !uint32(r.stride) || !uint32(r.width || 0) || !uint32(r.height || 0) ||
           !Number.isSafeInteger(r.step) || r.step < 0 || r.count * r.stride !== bytes.length ||
@@ -264,10 +264,10 @@ export async function mountCaliperViews(container, options = {}) {
       module._free(format);
       return ok;
     },
-    // feed 'page': the linked selection that every program reads, from the
+    // feed 'page' or 'ui': the linked selection that every program reads, from the
     // page's picks: [{program, item, index, newest}].
     select(picks) {
-      if (destroyed || feed !== 'page') return false;
+      if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui')) return false;
       const p = module.stringToNewUTF8(JSON.stringify(Array.from(picks || [])));
       const ok = module._caliper_views_select(p) === 1;
       module._free(p);
@@ -282,16 +282,18 @@ export async function mountCaliperViews(container, options = {}) {
       module._free(p);
       return ok;
     },
-    // feed 'page': moves the page-local step cursor for scrubbing kept resource versions.
+    // feed 'page' or 'ui': moves the page-local step cursor for scrubbing kept resource versions.
     setCursor(step, live) {
-      if (destroyed || feed !== 'page' || typeof module._caliper_views_set_cursor !== 'function') return false;
+      if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui') ||
+          typeof module._caliper_views_set_cursor !== 'function') return false;
       const n = Number(step);
       if (!Number.isFinite(n)) return false;
       return module._caliper_views_set_cursor(n, live ? 1 : 0) === 1;
     },
-    // feed 'page': clears kept resource rings on run restart.
+    // feed 'page' or 'ui': clears kept resource rings on run restart.
     clearResources() {
-      if (destroyed || feed !== 'page' || typeof module._caliper_views_clear_resources !== 'function') return false;
+      if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui') ||
+          typeof module._caliper_views_clear_resources !== 'function') return false;
       return module._caliper_views_clear_resources() === 1;
     },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
