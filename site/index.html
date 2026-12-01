@@ -29,16 +29,6 @@ a { color: inherit; text-decoration: none; }
 img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 
-.sb-bar { background: var(--deep); border-bottom: 1px solid var(--rule-faint); }
-.sb-bar .wrap { height: 52px; padding: 0 48px; display: flex; align-items: center; }
-.sb-brand { display: inline-flex; align-items: center; }
-.sb-brand img { height: 29px; width: auto; flex: none; }
-.sb-cta { margin-left: auto; display: inline-flex; align-items: center; height: 30px; padding: 0 14px; border: 1px solid var(--parchment); color: var(--parchment); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; transition: background .15s; }
-.sb-cta:hover, .sb-cta:focus-visible { background: rgba(232, 224, 208, .1); }
-.sb-join { display: inline-flex; align-items: center; height: 30px; padding: 0 14px; background: var(--parchment); color: var(--deep); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
-.sb-join.is-disabled { opacity: .45; cursor: not-allowed; user-select: none; }
-.sb-cta + .sb-join { margin-left: 10px; }
-
 .cal-head { position: sticky; top: 0; z-index: 10; background: var(--ground); border-bottom: 1px solid var(--rule-faint); }
 .cal-head .wrap { height: 60px; padding: 0 32px; display: flex; align-items: center; gap: 56px; }
 .cal-brand { display: inline-flex; align-items: center; gap: 10px; }
@@ -65,21 +55,11 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   .cal-nav { gap: 28px; }
 }
 @media (max-width: 760px) {
-  .sb-bar .wrap { padding: 0 16px; }
-  .sb-cta { height: 30px; padding: 0 12px; }
-  .sb-join { height: 30px; padding: 0 12px; }
-  .sb-cta + .sb-join { margin-left: 8px; }
   .cal-head .wrap { height: auto; flex-wrap: wrap; gap: 0; padding: 10px 16px 0; }
   .cal-cta { padding: 0 12px; }
   .cal-nav { order: 3; flex-basis: 100%; margin-top: 10px; height: 40px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
   .cal-actions .cal-demo { display: none; }
   .cal-nav .cal-demo { display: inline-flex; margin-left: auto; padding: 0 12px; }
-}
-@media (max-width: 460px) {
-  .sb-bar .wrap { height: auto; flex-wrap: wrap; padding: 6px 16px 12px; }
-  .sb-brand { flex-basis: 100%; height: 44px; }
-  .sb-join, .sb-cta { flex: 1; justify-content: center; margin-top: 4px; }
-  .sb-cta { margin-left: 0; }
 }
 </style>
 <link rel="stylesheet" href="landing.css?v=202612011000">
@@ -98,9 +78,11 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="notebook.js?v=202612012300"></script>
 <script type="module" src="attribution.js?v=202611302300"></script>
 <script type="module" src="player.js?v=202612012000"></script>
+<script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
 </head>
 <body>
-<div class="sb-bar"><div class="wrap"><a class="sb-brand" href="https://ahmedkhan-gh.github.io/organization/"><img src="https://ahmedkhan-gh.github.io/organization/assets/sternbild-lockup.svg" width="161" height="29" alt="Sternbild"></a><a class="sb-cta" href="https://ahmedkhan-gh.github.io/organization/">Learn More</a><span class="sb-join is-disabled" role="link" aria-disabled="true" title="Opens soon">Join Org</span></div></div>
+<sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
+
 <header class="cal-head">
   <div class="wrap">
     <a class="cal-brand" href="./">
