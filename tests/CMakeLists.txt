@@ -219,6 +219,14 @@ set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_R
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
 
+# Standalone C++17 2-D vector surface core tests (src/host/ui_piece/ui_vector.*):
+# headless, no GPU, runs on macOS and Windows even when CALIPER_WITH_BUILDER=OFF.
+add_executable(caliper_ui_vector_tests test_main.cpp ui_piece/test_ui_vector.cpp)
+target_link_libraries(caliper_ui_vector_tests PRIVATE caliper_ui_vector doctest::doctest)
+set_target_properties(caliper_ui_vector_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_ui_vector_tests COMMAND caliper_ui_vector_tests)
+set_tests_properties(caliper_ui_vector_tests PROPERTIES LABELS "ui;ui_parity")
+
 # Login-shell environment loader at startup (src/host/login_shell_env.h):
 # tests Finder-like minimal env, shell banner filtering, caller precedence, and hang guard.
 add_executable(caliper_login_shell_tests test_main.cpp test_login_shell_env.cpp ${CMAKE_SOURCE_DIR}/src/host/login_shell_env.cpp)
