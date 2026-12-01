@@ -78,3 +78,4 @@ New documentation and user text must not use a retired name. Use the replacement
 | `Browser View` | `Caliper Web` | 2026-11-28 | — | Former name for the Caliper Web browser package. |
 | `the host` | `Caliper App` | 2026-11-28 | — | Informal phrase that replaces `Caliper App` in prose. |
 | `dev.caliper.` | `ai.caliperapp.` | 2026-11-28 | `tests/test_loader.cpp`, `tests/test_manifest.cpp` | Former reverse-domain prefix for instrument identifiers before `ai.caliperapp.`. |
+| `Caliper SDK` | `Caliper Instrument SDK` | 2026-12-01 | — | Former name for the Caliper Instrument SDK. |

@@ -498,3 +498,14 @@ copies = [
     { file = "tests/test_loader.cpp", pattern = 'Dev\.Caliper\.Hello' },
     { file = "tests/test_manifest.cpp", pattern = 'Dev\.Caliper\.X' },
 ]
+
+[retired.caliper_sdk]
+term = "Caliper SDK"
+retired_on = "2026-12-01"
+case_sensitive = true
+allowed_paths = []
+summary = "Former name for the Caliper Instrument SDK."
+source = "The product was renamed so that it is not confused with Caliper C++, the client library."
+status = "retired"
+replaced_by = "Caliper Instrument SDK"
+copies = []
