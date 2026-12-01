@@ -6,7 +6,7 @@ The C interface of the view part (`caliper/embed.h`, `caliper/live.h`, and `cali
 
 Caliper C++ stays separate from [Caliper SDK](../instruments/sdk-package.md) (`caliper-sdk`). Caliper SDK builds loadable library instruments that run inside Caliper App through [Instrument ABI](../instruments/instrument-contract.md). Caliper C++ instruments external applications and embeds Caliper views inside native hosts.
 
-Inside a repository build (or through `add_subdirectory`), link `Caliper::Caliper` for headless streaming and `Caliper::Embed` for C++17 embedded views. To embed the shared C view library from an external project, install `--component embed` and link `caliper::embed` with `find_package(caliper-embed 2.0 CONFIG REQUIRED)`.
+Inside a Caliper repository build (CMake `3.20` or later), link `Caliper::Caliper` for headless streaming and `Caliper::Embed` for C++17 embedded views. From an out-of-tree host project, install the `caliper-embed` package (`--component embed`) and link `caliper::embed` with `find_package(caliper-embed 2.0 CONFIG REQUIRED)`.
 
 ## Architecture
 

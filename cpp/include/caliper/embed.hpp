@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -306,7 +307,7 @@ inline bool write_png(const std::string& path, const uint8_t* rgba, int width, i
     if (path.empty()) return false;
     const std::vector<uint8_t> png = encode_png(rgba, width, height, stride_bytes);
     if (png.empty()) return false;
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    std::ofstream out(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
     if (!out) return false;
     out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
     out.flush();
@@ -612,6 +613,8 @@ public:
             if (ev.type == CALIPER_EVENT_RESIZE && ev.width > 0 && ev.height > 0) {
                 canvas_width_ = ev.width;
                 canvas_height_ = ev.height;
+                rendered_width_ = 0;
+                rendered_height_ = 0;
             } else if (ev.type == CALIPER_EVENT_CONTENT_SCALE && ev.scale > 0.0f) {
                 content_scale_ = ev.scale;
             }
@@ -856,7 +859,7 @@ public:
         if (xyz.device.is_cpu() && xyz.dtype == caliper::DType::F32 && xyz.shape.size() == 2u &&
             xyz.shape[1] == 2 && xyz.shape[0] > 0 && xyz.data != nullptr && xyz.is_contiguous()) {
             const int64_t n = xyz.shape[0];
-            if (static_cast<uint64_t>(n) > static_cast<uint64_t>((std::numeric_limits<size_t>::max)()) / 3ull) {
+            if (static_cast<uint64_t>(n) > static_cast<uint64_t>(padded_xyz.max_size() / 3u)) {
                 local_error_ = "show_points: point count overflowed size_t";
                 return false;
             }
@@ -955,7 +958,7 @@ public:
             return {};
         }
         if (rendered_width_ <= 0 || rendered_height_ <= 0) {
-            local_error_ = "read_pixels: no offscreen frame rendered yet";
+            local_error_ = "caliper::embed::Core::read_pixels: no frame rendered since attach or resize";
             return {};
         }
         size_t total_bytes = 0;

@@ -78,7 +78,7 @@ Read the current sorted, deduplicated indices with `space.selection()`, update t
 
 Control rules match Caliper Python across every transport:
 
-| Transport | Default Control Policy | How to Change |
+| Transport | Default Control Policy | Configuration |
 |---|---|---|
 | `open_local()` | View-only (no control channel) | Add `serve()` or `connect()` |
 | `serve()` | Allowed for loopback clients with token | Set `ServeOptions::control = false` |

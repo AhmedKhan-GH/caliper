@@ -27,7 +27,7 @@ opts.data_view_json = R"({"tile":"filter"})";
 caliper::show(tv, "conv1.filters", opts);
 ```
 
-A 3-D `(H, W, 3)` or `(H, W, 4)` `U8` tensor displays automatically as an RGBA image. Pass `ShowOptions::raw = true` to skip color-space conversion on linear values.
+A 3-D `(H, W, 3)` or `(H, W, 4)` `U8` tensor displays automatically as an RGBA image. Set `ShowOptions::raw = true` to pass `CALIPER_NET_SNAP_RAW` and `CALIPER_LIVE_SNAP_RAW`. Viewers then draw the heatmap or image 1:1 at canvas origin `(0, 0)` with no window chrome for byte-exact tests.
 
 ## Scalar Series
 

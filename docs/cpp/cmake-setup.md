@@ -20,22 +20,16 @@ cmake --build cmake-build-notorch --target caliper_cpp caliper_embed
 cmake --build cmake-build-notorch --target caliper_cpp
 ```
 
-Both `Caliper::Caliper` (`caliper_cpp`) and `Caliper::Embed` (`caliper_cpp_embed`, which links `caliper_embed` and `Caliper::Caliper`) are CMake alias targets exposed by `cpp/CMakeLists.txt`.
+Both `Caliper::Caliper` (`caliper_cpp`) and `Caliper::Embed` (`caliper_cpp_embed`, which links `caliper_embed` and `Caliper::Caliper`) are repository-build CMake alias targets defined in `cpp/CMakeLists.txt`. The repository build requires CMake `3.20` (`cmake_minimum_required(VERSION 3.20)`) and resolves internal paths from the repository root. Out-of-tree hosts outside this repository use the installed `caliper-embed` package (`--component embed`) below.
 
 ## Headless Target Configuration
 
-Include the Caliper repository with `add_subdirectory(...)` (or add a target inside this repository) and link `Caliper::Caliper`. This target requires C++17, adds `cpp/include` for `<caliper/caliper.hpp>`, and links no GPU, window, or LibTorch frameworks:
+Add a C++17 target inside the Caliper repository build and link `Caliper::Caliper`. This target requires C++17, adds `cpp/include` for `<caliper/caliper.hpp>`, and links no GPU, window, or LibTorch frameworks:
 
 ```cmake
-cmake_minimum_required(VERSION 3.18)
-project(my_trainer LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-add_subdirectory(path/to/caliper caliper_build)
-
+# Inside a subdirectory of the Caliper repository (root requires CMake 3.20):
 add_executable(my_trainer main.cpp)
+target_compile_features(my_trainer PRIVATE cxx_std_17)
 target_link_libraries(my_trainer PRIVATE Caliper::Caliper)
 ```
 
@@ -56,26 +50,20 @@ target_link_libraries(torch_trainer PRIVATE Caliper::Caliper "${TORCH_LIBRARIES}
 
 ## Embed Target Configuration
 
-Link `Caliper::Embed` when your C++17 program draws live views in a native window or offscreen target. `Caliper::Embed` links both `Caliper::Caliper` and `caliper_embed` and provides `<caliper/embed.hpp>`:
+Link `Caliper::Embed` in a repository-build C++17 target when your program draws live views in a native window or offscreen target. `Caliper::Embed` links both `Caliper::Caliper` and `caliper_embed` and provides `<caliper/embed.hpp>`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.18)
-project(my_viewer LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-add_subdirectory(path/to/caliper caliper_build)
-
+# Inside a subdirectory of the Caliper repository (root requires CMake 3.20):
 add_executable(my_viewer main.cpp)
+target_compile_features(my_viewer PRIVATE cxx_std_17)
 target_link_libraries(my_viewer PRIVATE Caliper::Embed)
 ```
 
-On macOS, add `OBJCXX` to `project(...)` if your own code opens an `NSWindow` or `NSView`. Link only the Apple frameworks your window code calls, because `libcaliper_embed.dylib` carries its own framework links.
+On macOS, enable `OBJCXX` if your own code opens an `NSWindow` or `NSView`. Link only the Apple frameworks your window code calls, because `libcaliper_embed.dylib` carries its own framework links.
 
 ## Standalone View Package
 
-For external projects that link only the C view library (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`), install `--component embed` into a prefix folder:
+For out-of-tree hosts outside the Caliper repository, install the standalone `caliper-embed` package (`--component embed`) into a prefix folder. This package provides the C view library (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`):
 
 ```sh
 cmake --install cmake-build-notorch --prefix <prefix> --component embed

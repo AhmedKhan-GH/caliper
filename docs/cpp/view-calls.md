@@ -19,7 +19,7 @@ Publishes a 2-D or higher tensor as a heatmap or RGBA image. A 0-D tensor expand
 |---|---|---|---|
 | `cmap` | `std::string` | `"viridis"` | Palette name passed to `colormap_index()` |
 | `vmin`, `vmax` | `std::optional<double>` | unset | Fixed colormap bounds (auto-range when unset) |
-| `raw` | `bool` | `false` | Keep linear pixel values with no tone conversion |
+| `raw` | `bool` | `false` | Set `CALIPER_NET_SNAP_RAW` / `CALIPER_LIVE_SNAP_RAW` to draw the heatmap or image 1:1 at canvas origin `(0, 0)` with no window chrome (for byte-exact tests) |
 | `rate_hz` | `std::optional<double>` | unset | Per-view rate limit in Hz (`0.0` snapshots every call, default `60.0`) |
 | `dims` | `std::vector<std::string>` | empty | Dimension names that match tensor rank (or rank minus 1 for images) |
 | `data_view_json` | `std::string` | empty | JSON default data view (`index`, `reduce`, `tile`, `budget`) |

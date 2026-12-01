@@ -87,7 +87,7 @@ bool live_attached() const noexcept;
 CaliperLiveStatus live_status(bool reset_window = false);
 ```
 
-`attach(session)` attaches to `session.stream_url()` when `session.serving()` is `true`, or to `session.local_session()` when `session.local_open()` is `true`. It returns `false` with `last_error()` set if neither route is open.
+`attach(session)` attaches to `session.stream_url()` when `session.serving()` is `true`, or to `session.local_session()` when `session.local_open()` is `true`. It returns `false` with `last_error()` set if neither route is open. Live stream attachment runs on macOS and returns `false` on Windows.
 
 ## Direct Views, Readback, and PNG Export
 

@@ -561,28 +561,47 @@ TEST_CASE("embed/offscreen: all live view kinds, hello-world instrument, resize,
     CHECK(core.remove_live_view("hm"));
     CHECK(core.live_view_count() == before_remove - 1);
 
-    // Resize preserves HiDPI scale by default, and read_pixels before frame()
-    // safely reads the previously rendered dimensions (640x480) without buffer overflow.
+    // Resize preserves HiDPI scale by default and invalidates offscreen readback
+    // until frame() renders at the resized dimensions.
     core.resize(640, 480, 2.0f);
     CHECK(core.content_scale() == doctest::Approx(2.0f));
-    core.resize(320, 240);
+    core.frame();
+
+    // Height-growing resize (640x480 -> 320x960) preserves HiDPI scale and refuses
+    // read_pixels() before frame() rather than overflowing the previous frame buffer.
+    core.resize(320, 960);
     CHECK(core.content_scale() == doctest::Approx(2.0f));
+    CHECK(core.canvas_width() == 320);
+    CHECK(core.canvas_height() == 960);
+
+    const caliper::embed::RgbaImage pre_tall = core.read_pixels();
+    CHECK(pre_tall.empty());
+    CHECK_FALSE(core.last_error().empty());
+
+    core.frame();
+    const caliper::embed::RgbaImage tall = core.read_pixels();
+    REQUIRE_FALSE(tall.empty());
+    CHECK(tall.width == 320);
+    CHECK(tall.height == 960);
+    CHECK(tall.pixels.size() == static_cast<size_t>(320) * 960u * 4u);
+
+    // Shrinking resize (320x960 -> 320x240) likewise refuses read_pixels() before
+    // frame() and returns valid pixels at the shrunk dimensions after frame().
+    core.resize(320, 240, 1.0f);
+    CHECK(core.content_scale() == doctest::Approx(1.0f));
     CHECK(core.canvas_width() == 320);
     CHECK(core.canvas_height() == 240);
 
-    const caliper::embed::RgbaImage pre_frame = core.read_pixels();
-    REQUIRE_FALSE(pre_frame.empty());
-    CHECK(pre_frame.width == W);
-    CHECK(pre_frame.height == H);
+    const caliper::embed::RgbaImage pre_shrink = core.read_pixels();
+    CHECK(pre_shrink.empty());
+    CHECK_FALSE(core.last_error().empty());
 
-    core.resize(320, 240, 1.0f);
-    CHECK(core.content_scale() == doctest::Approx(1.0f));
-    core.pump_frames(2);
-    const caliper::embed::RgbaImage resized = core.read_pixels();
-    REQUIRE_FALSE(resized.empty());
-    CHECK(resized.width == 320);
-    CHECK(resized.height == 240);
-    CHECK(resized.pixels.size() == static_cast<size_t>(320) * 240u * 4u);
+    core.frame();
+    const caliper::embed::RgbaImage shrunk = core.read_pixels();
+    REQUIRE_FALSE(shrunk.empty());
+    CHECK(shrunk.width == 320);
+    CHECK(shrunk.height == 240);
+    CHECK(shrunk.pixels.size() == static_cast<size_t>(320) * 240u * 4u);
 
     // Negative shape dimensions and stride overflow are rejected cleanly
     std::vector<float> dummy(4, 1.0f);

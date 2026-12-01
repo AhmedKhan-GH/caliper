@@ -90,6 +90,9 @@ Call `core.shutdown()` (or let `core` leave scope) before you destroy the native
 On macOS, connect `Core` to an in-process or external `caliper::Session` with `core.attach(session)`. `attach()` uses WebSocket when `session.serving()` is true, and it uses POSIX shared memory when `session.local_open()` is true:
 
 ```cpp
+#include <chrono>
+#include <thread>
+
 caliper::Session session;
 session.serve();
 
@@ -98,8 +101,16 @@ core.attach_offscreen(800, 600);
 core.attach(session);
 
 session.series(0.5, "loss");
-core.pump_frames(4);
-core.render_png("session.png");
+for (int i = 0; i < 200; ++i) {
+    core.frame();
+    if (core.live_view_count() > 0) {
+        break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+if (core.live_view_count() > 0) {
+    core.render_png("session.png");
+}
 ```
 
 When a live stream attaches, every `core.frame()` call polls new snapshots before it renders. Call `core.attach_url()` or `core.attach_session()` to watch a separate C++ or Python process, and call `core.detach()` when finished.
