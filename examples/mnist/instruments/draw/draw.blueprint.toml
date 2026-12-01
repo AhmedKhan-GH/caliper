@@ -111,7 +111,7 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:a64baa1180865babe3cfcfdee82456fb046e54fb93c8fada19c10dadb8f62717", name = "digit_draw_pad", version = 1 }
+piece = { from = "workspace", hash = "sha256:0f9e354b2a3eec1268ad2f88936878cfd26e27fd0221f3cd28b5c95d8089da00", name = "digit_draw_pad", version = 1 }
 panel = "draw_pad"
 
 [[program]]
@@ -129,7 +129,7 @@ panel = "pool_inspector"
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:6a72e8bef6dde81df43d95aa0f1a1a286a49fc4cc823d97dc73f55263a22f389", name = "dense_layer_response", version = 1 }
+piece = { from = "workspace", hash = "sha256:d987bde1eb2b11309251836e396630506725d0a63760e374438813f1be35464b", name = "dense_layer_response", version = 1 }
 panel = "dense_layers"
 
 [layout]

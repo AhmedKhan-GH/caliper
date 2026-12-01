@@ -81,7 +81,7 @@ local sweep_stage = "idle" -- "idle" | "need_coarse" | "wait_coarse" | "need_fin
 local pending_batch = 0
 local pending_alphas: { number } = {}
 local next_sweep_alphas: { number } = {}
-local pending_fp: { number } = table.create(16, 0.0)
+local pending_fp: { number } = table.create(48, 0.0)
 local pending_wait_frames = 0
 local last_cur_alpha = -1.0
 local last_sent_live_alpha = -1.0
@@ -306,11 +306,16 @@ local function submit_batch_eval(live_alpha: number, sweep_alphas: { number }, m
     local total_b = 1 + n_sweep
     local buf: { number } = table.create(total_b * 784, 0.0)
     write_morphed(live_alpha, mode, buf, 0, true)
-    for i = 1, 16 do
-        pending_fp[i] = buf[FP_IDX[i]]
-    end
     for k = 1, n_sweep do
         write_morphed(sweep_alphas[k], mode, buf, k * 784, true)
+    end
+    local mid_off = math.floor(total_b / 2) * 784
+    local last_off = (total_b - 1) * 784
+    for i = 1, 16 do
+        local idx = FP_IDX[i]
+        pending_fp[i] = buf[idx]
+        pending_fp[16 + i] = buf[mid_off + idx]
+        pending_fp[32 + i] = buf[last_off + idx]
     end
     pending_batch = total_b
     pending_alphas = sweep_alphas
@@ -326,12 +331,20 @@ local function submit_live_eval(live_alpha: number, mode: string): ()
 end
 
 local function fp_matches(eval_in_vals: { number }): boolean
-    if #eval_in_vals < 784 then
+    if pending_batch < 1 or #eval_in_vals ~= pending_batch * 784 then
         return false
     end
+    local mid_off = math.floor(pending_batch / 2) * 784
+    local last_off = (pending_batch - 1) * 784
     for i = 1, 16 do
-        local d = math.abs(eval_in_vals[FP_IDX[i]] - pending_fp[i])
-        if d > 0.03 then
+        local idx = FP_IDX[i]
+        if math.abs(eval_in_vals[idx] - pending_fp[i]) > 0.03 then
+            return false
+        end
+        if math.abs(eval_in_vals[mid_off + idx] - pending_fp[16 + i]) > 0.03 then
+            return false
+        end
+        if math.abs(eval_in_vals[last_off + idx] - pending_fp[32 + i]) > 0.03 then
             return false
         end
     end
@@ -449,7 +462,7 @@ local function publish_flip_states(): ()
         state.set("flip_prob", f.prob)
         state.set("flip_slope", f.slope)
     else
-        state.set("flip_alpha", -1.0)
+        state.set("flip_alpha", -0.25)
         state.set("flip_from", -1)
         state.set("flip_to", -1)
         state.set("flip_prob", 0.0)

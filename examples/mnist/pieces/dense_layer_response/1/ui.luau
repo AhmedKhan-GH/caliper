@@ -56,6 +56,18 @@ local function sample_layer(vals: { number }?, stride: number): (number, number,
     return sum_pos / count, peak, (active / count) * 100.0
 end
 
+local function tensor_sig(t: TensorData?, min_len: number): string
+    if not t or not t.values or #t.values < min_len then
+        return "0"
+    end
+    local v = t.values
+    local n = #v
+    local i1 = math.floor(n * 0.17) + 1
+    local i2 = math.floor(n * 0.43) + 1
+    local i3 = math.floor(n * 0.71) + 1
+    return string.format("1:%d:%.5f:%.5f:%.5f:%.5f:%.5f", n, v[1], v[i1], v[i2], v[i3], v[n])
+end
+
 return {
     draw = function(_ctx: UiContext): ()
         local act_mode = read_text_state("act_mode", "relu")
@@ -77,11 +89,21 @@ return {
 
         local sig = act_mode
         if has_probs and probs then
-            sig = string.format("%s|%.6f|%.6f|%.6f", act_mode, probs.values[1], probs.values[4], probs.values[8])
+            sig = string.format("%s|p:%.6f:%.6f:%.6f", sig, probs.values[1], probs.values[4], probs.values[8])
+        else
+            sig = sig .. "|p:0"
         end
         if has_fc2 and fc2 then
-            sig = sig .. string.format("|%.5f|%.5f", fc2.values[2], fc2.values[10])
+            sig = sig .. string.format("|f2:%.5f:%.5f", fc2.values[2], fc2.values[10])
+        else
+            sig = sig .. "|f2:0"
         end
+        sig = sig
+            .. "|c1:" .. tensor_sig(c1, 1)
+            .. "|c2:" .. tensor_sig(c2, 1)
+            .. "|p1:" .. tensor_sig(p1, 1)
+            .. "|f1:" .. tensor_sig(fc1_post, 128)
+            .. "|fp:" .. tensor_sig(fc1_pre, 128)
 
         if sig ~= last_sig then
             last_sig = sig

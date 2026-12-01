@@ -28,6 +28,7 @@ local function submit_eval(): ()
     end
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
+    adopted_initial = true
     awaiting_own_eval = true
     idle_time = 0.0
 end
@@ -228,7 +229,7 @@ return {
         local ev_in = sources.tensor("eval_input")
         if ev_in and ev_in.values and #ev_in.values >= 784 then
             local sig = compute_sig(ev_in.values)
-            if not adopted_initial then
+            if not adopted_initial and eval_count == 0 and not is_stroke then
                 adopt_input(ev_in.values)
                 last_seen_sig = sig
                 adopted_initial = true
