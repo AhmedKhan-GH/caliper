@@ -1488,7 +1488,21 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
     input.viewer_only = viewer_only;
     if (history) {
         const caliper_builder::CursorState cur = history->cursor();
-        if (!history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
+        const std::vector<std::int64_t> kept = history->kept_steps();
+        input.cursor.step = cur.step;
+        input.cursor.first = cur.first;
+        input.cursor.latest = cur.latest;
+        input.cursor.live = cur.live;
+        input.cursor.playing = cur.playing;
+        input.cursor.speed = cur.speed;
+        input.cursor.has_history = !kept.empty();
+        if (kept.size() > caliper_ui::limits::kResourceElementsMax) {
+            const std::size_t start = kept.size() - caliper_ui::limits::kResourceElementsMax;
+            input.cursor.steps.assign(kept.begin() + static_cast<std::ptrdiff_t>(start), kept.end());
+        } else {
+            input.cursor.steps = kept;
+        }
+        if (!kept.empty() || cur.latest > 0 || cur.step > 0)
             input.step = cur.live ? cur.latest : cur.step;
         const std::int64_t rstep = cur.live ? std::numeric_limits<std::int64_t>::max() : cur.step;
         const std::string own_prefix = prog.id + "/";
@@ -1880,6 +1894,119 @@ void sync_program_pick(const std::string& panel, const caliper_builder::ValueSto
     note_program_pick(panel, ev);
 }
 
+bool same_cursor_state(const caliper_builder::CursorState& a, const caliper_builder::CursorState& b) {
+    return a.step == b.step && a.first == b.first && a.latest == b.latest &&
+           a.live == b.live && a.playing == b.playing && std::fabs(a.speed - b.speed) <= 1e-12;
+}
+
+bool apply_ui_state_writes(const blueprint::Blueprint* shown,
+                           const std::vector<caliper_ui::UiStateWrite>& writes,
+                           caliper_builder::ValueStore* values,
+                           caliper_builder::EventSink* events) {
+    if (!values || writes.empty()) return false;
+    bool changed = false;
+    for (const caliper_ui::UiStateWrite& w : writes) {
+        if (shown) {
+            const blueprint::StateVar* st = shown->find_state(w.id);
+            if (!st || !blueprint::state_value_problem(*st, w.value).empty()) continue;
+        }
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = w.id;
+        const std::uint64_t ver_before = values->version(ref);
+        const caliper_builder::Error err =
+            values->set_state(w.id, w.value, "ui_piece", caliper_builder::CommandOrigin::ui, events);
+        if (err.ok() && values->version(ref) != ver_before) changed = true;
+    }
+    return changed;
+}
+
+bool apply_ui_pick_write(const std::string& panel_id, const caliper_ui::UiPickWrite& pick,
+                         caliper_builder::ValueStore* values, caliper_builder::EventSink* events) {
+    if (!values) return false;
+    if (pick.clear) {
+        values->clear_pick(panel_id);
+        if (events) {
+            caliper_builder::Event ev;
+            ev.kind = caliper_builder::EventKind::select;
+            ev.panel = panel_id;
+            ev.origin = "ui";
+            ev.fields = {{"entities", nlohmann::json::array()}, {"truncated", false}};
+            events->push(std::move(ev));
+        }
+    } else {
+        const caliper_builder::PickFields pf = pick_fields_from_ui_write(panel_id, pick.fields);
+        if (events) {
+            caliper_builder::Event ev;
+            ev.kind = caliper_builder::EventKind::pick;
+            ev.panel = panel_id;
+            ev.origin = "ui";
+            ev.fields = caliper_builder::pick_fields_json(pf);
+            events->push(std::move(ev));
+        }
+        values->record_pick(panel_id, pf, caliper_builder::CommandOrigin::ui, events);
+    }
+    sync_program_pick(panel_id, values);
+    return true;
+}
+
+bool apply_ui_cursor_writes(const std::vector<caliper_ui::UiCursorWrite>& writes,
+                            caliper_builder::StepHistory* history,
+                            caliper_builder::ValueStore* values,
+                            caliper_builder::EventSink* events) {
+    if (!history || writes.empty()) return false;
+    const caliper_builder::CursorState start = history->cursor();
+    const bool has_kept = !history->kept_steps().empty();
+    bool any_step_set = false;
+    for (const caliper_ui::UiCursorWrite& cw : writes) {
+        if (cw.kind == caliper_ui::UiCursorWrite::Kind::step_delta) {
+            if (!has_kept || cw.delta == 0) continue;
+            history->step_cursor(static_cast<int>(cw.delta));
+            any_step_set = true;
+            continue;
+        }
+        caliper_builder::CursorState want = history->cursor();
+        if (cw.speed) want.speed = *cw.speed;
+        if (cw.step) want.step = *cw.step;
+        if (cw.playing) want.playing = *cw.playing;
+        if (cw.step && !cw.live.has_value()) {
+            want.live = false;
+            if (!cw.playing.has_value()) want.playing = false;
+        } else if (cw.playing && *cw.playing && !cw.live.has_value()) {
+            want.live = false;
+        }
+        if (cw.live) want.live = *cw.live;
+        if (want.live) want.playing = false;
+        const bool holds_or_moves =
+            cw.step.has_value() || cw.playing.has_value() || (cw.live.has_value() && !*cw.live);
+        if (holds_or_moves && !want.live && !has_kept) continue;
+        if (cw.step) any_step_set = true;
+        history->set_cursor(want);
+    }
+    const caliper_builder::CursorState after = history->cursor();
+    if (same_cursor_state(start, after)) return false;
+    if (values) values->set_cursor(after);
+    give_program_cursor(history);
+    if (events) {
+        const char* change = "moved";
+        if (after.live && !start.live) change = "live";
+        else if (after.playing && !start.playing) change = "playing";
+        else if (after.step != start.step || any_step_set) change = "moved";
+        else if ((!after.live && start.live) || (!after.playing && start.playing)) change = "held";
+        caliper_builder::Event ev;
+        ev.kind = caliper_builder::EventKind::cursor;
+        ev.origin = "ui";
+        ev.fields = {{"change", change},
+                     {"step", after.step},
+                     {"first", after.first},
+                     {"latest", after.latest},
+                     {"playing", after.playing},
+                     {"speed", after.speed}};
+        events->push(std::move(ev));
+    }
+    return true;
+}
+
 bool same_starting(const caliper_scene::StartingCamera& a, const caliper_scene::StartingCamera& b) {
     auto vec = [](const std::optional<caliper_scene::Vec3>& x, const std::optional<caliper_scene::Vec3>& y) {
         return x.has_value() == y.has_value() && (!x || (x->x == y->x && x->y == y->y && x->z == y->z));
@@ -2095,6 +2222,7 @@ struct BlueprintRuntime::UiPanelStates {
     std::map<std::string, ImRect> foreign_approve_rects;
     std::vector<caliper_ui::UiStateWrite> pending_writes;
     std::vector<UiPanelPickWrite> pending_picks;
+    std::vector<caliper_ui::UiCursorWrite> pending_cursor_writes;
     std::vector<UiPanelCommand> pending_commands;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
     std::uint64_t frame_counter = 0;
@@ -2361,6 +2489,7 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->foreign_approve_rects.clear();
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
+    ui_states_->pending_cursor_writes.clear();
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
     ++ui_states_->blueprint_gen;
@@ -2529,33 +2658,16 @@ std::map<std::string, ImRect> BlueprintRuntime::foreign_approve_rects() const {
 void BlueprintRuntime::flush_ui_state_writes() {
     auto writes = take_ui_state_writes();
     auto picks = take_ui_pick_writes();
-    if (!values_) return;
-    for (const auto& w : writes) {
-        values_->set_state(w.id, w.value, "ui_piece", caliper_builder::CommandOrigin::ui, events_);
+    std::vector<caliper_ui::UiCursorWrite> cursors;
+    cursors.swap(ui_states_->pending_cursor_writes);
+    const blueprint::Blueprint* shown =
+        blueprint_preview_ ? &*blueprint_preview_ : blueprint_ ? &*blueprint_ : nullptr;
+    if (values_) {
+        apply_ui_state_writes(shown, writes, values_, events_);
+        for (const auto& pw : picks) apply_ui_pick_write(pw.panel_id, pw.pick, values_, events_);
     }
-    for (const auto& pw : picks) {
-        if (pw.pick.clear) {
-            values_->clear_pick(pw.panel_id);
-            if (events_) {
-                caliper_builder::Event ev;
-                ev.kind = caliper_builder::EventKind::select;
-                ev.panel = pw.panel_id;
-                ev.origin = "ui";
-                ev.fields = {{"entities", nlohmann::json::array()}, {"truncated", false}};
-                events_->push(std::move(ev));
-            }
-        } else {
-            const caliper_builder::PickFields pf = pick_fields_from_ui_write(pw.panel_id, pw.pick.fields);
-            if (events_) {
-                caliper_builder::Event ev;
-                ev.kind = caliper_builder::EventKind::pick;
-                ev.panel = pw.panel_id;
-                ev.origin = "ui";
-                ev.fields = caliper_builder::pick_fields_json(pf);
-                events_->push(std::move(ev));
-            }
-            values_->record_pick(pw.panel_id, pf, caliper_builder::CommandOrigin::ui, events_);
-        }
+    if (history_) {
+        apply_ui_cursor_writes(cursors, history_, values_, events_);
     }
 }
 
@@ -2684,6 +2796,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     textures_.collect();
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
+    ui_states_->pending_cursor_writes.clear();
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
     ui_states_->foreign_approve_rects.clear();
@@ -2719,16 +2832,43 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const double run_elapsed = caliper_builder::progress_elapsed_seconds(run_prog);
     const std::string run_state = run_prog.is_object() ? run_prog.value("state", std::string()) : std::string();
     const bool run_active = !run_state.empty() && run_state != "ready" && run_state != "idle";
-    const auto draw_statuses = !shown.programs.empty() ? program_host().host.status()
-                                                       : std::map<std::string, caliper_draw::DrawStatus>{};
-    for (const auto& t : layout_.tabs) draw_tabs(t, L);
-    for (const auto& lp : layout_.panels) {
+
+    auto is_ui_panel = [&](const BlueprintLayoutPanel& lp) -> bool {
+        if (lp.control) return false;
+        if (const auto pv = previews_.find(lp.id); pv != previews_.end())
+            return pv->second.panel.primitive == blueprint::Primitive::ui;
+        if (const blueprint::Panel* sp = shown.find_panel(lp.id))
+            return sp->primitive == blueprint::Primitive::ui;
+        return false;
+    };
+
+    auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
+        auto is_live = [&](const std::string& binding) -> bool {
+            const std::string src_id = binding.substr(0, binding.find('.'));
+            const blueprint::Source* src = shown.find_source(src_id);
+            for (int hop = 0; src && hop < 64; ++hop) {
+                if (src->catalog && src->catalog->compare(0, 5, "live:") == 0) return true;
+                src = src->from ? shown.find_source(*src->from) : nullptr;
+            }
+            return false;
+        };
+        for (const auto& [slot, bs] : p.bind)
+            for (const std::string& b : bs.bindings)
+                if (is_live(b)) return true;
+        for (const blueprint::Entity& ent : p.entities)
+            if (ent.source && is_live(*ent.source)) return true;
+        return false;
+    };
+
+    auto draw_layout_panel = [&](const BlueprintLayoutPanel& lp,
+                                 const std::map<std::string, caliper_draw::DrawStatus>& draw_statuses,
+                                 bool* out_changed, bool* out_cursor_changed) {
         if (lp.control) {
             // A control leaf (blueprint version 1): its widget, drawn by blueprint_controls.cpp.
             const blueprint::Control* c = shown.find_control(lp.id);
             const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
             if (c && r.GetWidth() >= 1.0f && r.GetHeight() >= 1.0f) draw_control(*c, r, L);
-            continue;
+            return;
         }
         auto pv = previews_.find(lp.id);
         const bool preview = pv != previews_.end();
@@ -2762,7 +2902,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 whole = &e;
             }
         }
-        if (!preview && !whole && it == entries_.end()) continue;
+        if (!preview && !whole && it == entries_.end()) return;
         Entry& e = preview ? pv->second : whole ? *whole : it->second;
         e.view.key = &key_;
         e.view.show_title = !lp.tab;
@@ -2849,7 +2989,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             }
         }
         const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
-        if (r.GetWidth() < 1.0f || r.GetHeight() < 1.0f) continue;
+        if (r.GetWidth() < 1.0f || r.GetHeight() < 1.0f) return;
         // The band an overlay keeps under the strip, asked before the content.
         float band = 0.0f;
         if (reserve_) {
@@ -2874,7 +3014,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui](
+                e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
+                             out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const blueprint::Program* prog = find_ui_program(shown, panel_id);
                     if (!prog) {
@@ -2927,9 +3068,26 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         }
                     }
                     if (!input.viewer_only) {
-                        for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
-                        if (out.pick_write.has_value())
-                            ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
+                        if (values_ != nullptr) {
+                            if (apply_ui_state_writes(&shown, out.state_writes, values_, events_) && out_changed)
+                                *out_changed = true;
+                            if (out.pick_write.has_value()) {
+                                if (apply_ui_pick_write(panel_id, *out.pick_write, values_, events_) && out_changed)
+                                    *out_changed = true;
+                            }
+                        } else {
+                            for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
+                            if (out.pick_write.has_value())
+                                ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
+                        }
+                        if (history_ != nullptr) {
+                            if (apply_ui_cursor_writes(out.cursor_writes, history_, values_, events_)) {
+                                if (out_changed) *out_changed = true;
+                                if (out_cursor_changed) *out_cursor_changed = true;
+                            }
+                        } else {
+                            for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
+                        }
                         for (const auto& cmd : out.commands)
                             ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, prog->id, cmd});
                     }
@@ -2978,6 +3136,45 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             ImGui::PopStyleVar(2);
         }
         ImGui::EndChild();
+    };
+
+    // Pass 1: draw UI piece panels first so same-frame state, pick, and cursor writes reach
+    // sibling scene/data panels regardless of layout order.
+    const std::map<std::string, caliper_draw::DrawStatus> empty_statuses;
+    bool any_ui_changed = false;
+    bool any_cursor_changed = false;
+    for (const auto& lp : layout_.panels) {
+        if (!is_ui_panel(lp)) continue;
+        bool panel_changed = false;
+        bool panel_cursor_changed = false;
+        draw_layout_panel(lp, empty_statuses, &panel_changed, &panel_cursor_changed);
+        if (panel_changed || panel_cursor_changed) {
+            any_ui_changed = true;
+            any_cursor_changed = any_cursor_changed || panel_cursor_changed;
+            update_only(&layout_);
+        }
+    }
+    if (any_ui_changed) {
+        for (auto& [id, e] : entries_) {
+            if (e.panel.primitive == blueprint::Primitive::ui) continue;
+            if (!layout_.find(id)) continue;
+            if (e.generation == 0 &&
+                (!e.panel.options.references.empty() || !e.panel.entities.empty() ||
+                 (any_cursor_changed && panel_uses_live_source(e.panel)))) {
+                e.stale = true;
+            }
+        }
+        update_only(&layout_);
+    }
+
+    for (const auto& t : layout_.tabs) draw_tabs(t, L);
+
+    // Pass 2: draw all non-UI panels and controls with updated values, cursor, and resolved data.
+    const auto draw_statuses = !shown.programs.empty() ? program_host().host.status()
+                                                       : std::map<std::string, caliper_draw::DrawStatus>{};
+    for (const auto& lp : layout_.panels) {
+        if (is_ui_panel(lp)) continue;
+        draw_layout_panel(lp, draw_statuses, nullptr, nullptr);
     }
 }
 

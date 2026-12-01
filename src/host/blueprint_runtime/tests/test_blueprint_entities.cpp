@@ -2136,6 +2136,9 @@ return {
             -- Out-of-bounds and wrong-type writes must be safely refused without corrupting ValueStore.
             state.set("gain", 99.0)
             state.set("gain", "not_a_number")
+        elseif ctx.frame == 33 then
+            -- Rewriting the identical value must not spam redundant state events.
+            state.set("gain", 1.0)
         end
         local g = state.get("gain")
         ui.text("gain=" .. tostring(g))
@@ -2248,6 +2251,14 @@ children = )") + (ui_first ? "[\"ctrl\", \"view\"]" : "[\"view\", \"ctrl\"]") + 
             CHECK(std::abs(got_b - exp_b) <= 2);
         }
 
+        // Frame 33 rewrites the identical gain = 1.0: verify zero redundant state events.
+        const std::uint64_t seq_after_drag =
+            ses->events().read(0, caliper_builder::EventFilter{{caliper_builder::EventKind::state}, {}}, 1024).cursor;
+        render(640, 320, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+        const auto noop_state_events =
+            ses->events().read(seq_after_drag, caliper_builder::EventFilter{{caliper_builder::EventKind::state}, {}}, 64);
+        CHECK(noop_state_events.events.empty());
+
         CHECK(ses->registry().pending_approvals().empty());
         CHECK(journal_event_count(*ses) == journal_before);
         CHECK(ses->registry().history_state(1000).undo.size() == undo_before);
@@ -2278,6 +2289,9 @@ return {
         elseif ctx.frame == 6 then
             cursor.set(40)
         elseif ctx.frame == 7 then
+            cursor.follow()
+        elseif ctx.frame == 8 then
+            -- Redundant cursor.follow() while already live must emit zero cursor events.
             cursor.follow()
         end
         local c = cursor.get()
@@ -2437,6 +2451,16 @@ children = )") + (ui_first ? "[\"scrubber\", \"view\", \"probe\"]" : "[\"probe\"
             REQUIRE(probe->text.value_json.is_number());
             CHECK(probe->text.value_json.get<double>() == doctest::Approx(static_cast<double>(ex.step)));
         }
+
+        // Verify 5 cursor events emitted with origin "ui", and frame 8 no-op follow emits 0 more.
+        const auto scrub_events =
+            ses->events().read(0, caliper_builder::EventFilter{{caliper_builder::EventKind::cursor}, {}}, 64);
+        CHECK(scrub_events.events.size() == 5);
+        for (const auto& ev : scrub_events.events) CHECK(ev.origin == "ui");
+        render(900, 300, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+        const auto noop_cursor_events = ses->events().read(
+            scrub_events.cursor, caliper_builder::EventFilter{{caliper_builder::EventKind::cursor}, {}}, 64);
+        CHECK(noop_cursor_events.events.empty());
 
         CHECK(ses->registry().pending_approvals().empty());
         CHECK(journal_event_count(*ses) == journal_before);
