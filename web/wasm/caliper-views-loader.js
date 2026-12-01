@@ -22,6 +22,7 @@
 //     onFrame,      // feed 'frames': (bytes, handle) => {}, outgoing wire v3 frames from the viewer
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
+//     onUiCursor,   // feed 'ui': (cursor, panel) => {}, local cursor updates emitted by a UI piece
 //     scene,        // feed 'page': the scene view's {space, up, units, labels, scale_bar, view_camera, views}
 //     assetQuery,   // a query such as '?token=<token>' for the module's two files, when their server needs one
 //   });
@@ -91,7 +92,7 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
-          onFrame, onUiState, onUiPick, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
+          onFrame, onUiState, onUiPick, onUiCursor, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
 
@@ -138,6 +139,17 @@ export async function mountCaliperViews(container, options = {}) {
     }
     onUiPick(parsed, panel);
   };
+  const emitUiCursor = (panel, cursorJson) => {
+    if (!onUiCursor || destroyed) return;
+    if (view && panel !== view) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cursorJson);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed === 'object') onUiCursor(parsed, panel);
+  };
   let module;
   try {
     module = await factory({
@@ -160,11 +172,13 @@ export async function mountCaliperViews(container, options = {}) {
       onFrame: emitFrame,
       ['onUiState']: emitUiState,
       ['onUiPick']: emitUiPick,
+      ['onUiCursor']: emitUiCursor,
       print: () => {},
       printErr: (t) => console.warn('[caliper-views]', t),
     });
     module['onUiState'] = emitUiState;
     module['onUiPick'] = emitUiPick;
+    module['onUiCursor'] = emitUiCursor;
   } catch (e) {
     canvas.remove();
     throw e;
@@ -267,6 +281,18 @@ export async function mountCaliperViews(container, options = {}) {
       const ok = module._caliper_views_set_starting(p) === 1;
       module._free(p);
       return ok;
+    },
+    // feed 'page': moves the page-local step cursor for scrubbing kept resource versions.
+    setCursor(step, live) {
+      if (destroyed || feed !== 'page' || typeof module._caliper_views_set_cursor !== 'function') return false;
+      const n = Number(step);
+      if (!Number.isFinite(n)) return false;
+      return module._caliper_views_set_cursor(n, live ? 1 : 0) === 1;
+    },
+    // feed 'page': clears kept resource rings on run restart.
+    clearResources() {
+      if (destroyed || feed !== 'page' || typeof module._caliper_views_clear_resources !== 'function') return false;
+      return module._caliper_views_clear_resources() === 1;
     },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
     feedFrame(bytes) {

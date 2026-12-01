@@ -430,9 +430,10 @@ public:
         std::string sha256;   // 64 lowercase hex chars
     };
 
-    // Drains state.set writes emitted by UI piece scripts during the last draw().
+    // Drains un-applied state.set writes emitted by UI piece scripts during the last draw()
+    // (empty when ValueStore was bound and applied writes in-frame).
     std::vector<caliper_ui::UiStateWrite> take_ui_state_writes();
-    // Drains picks.select writes emitted by UI piece scripts during the last draw().
+    // Drains un-applied picks.select writes emitted by UI piece scripts during the last draw().
     std::vector<UiPanelPickWrite> take_ui_pick_writes();
     // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
     std::vector<UiPanelCommand> take_ui_commands();
@@ -440,8 +441,8 @@ public:
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
     // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.
     std::map<std::string, ImRect> foreign_approve_rects() const;
-    // Applies queued UI piece state writes and pick writes directly into the bound ValueStore
-    // (for standalone BlueprintOffscreen tests without a Session command queue).
+    // Applies any un-flushed UI piece state, pick, and cursor writes into the bound ValueStore
+    // and StepHistory (idempotent when already applied during draw()).
     void flush_ui_state_writes();
 
 private:

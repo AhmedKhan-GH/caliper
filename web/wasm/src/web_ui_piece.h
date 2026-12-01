@@ -36,12 +36,14 @@ public:
     bool feed_state(const char* state_json);
 
     // Executes and renders one frame inside [content_min, content_max], applies
-    // any emitted state and pick writes locally, populates state_writes_out and
-    // pick_write_out, and updates stats_json(). Returns true if published diagnostics changed.
+    // any emitted state, pick, and cursor writes locally, populates the output
+    // parameters, and updates stats_json(). Returns true if published diagnostics changed.
     bool draw(ImVec2 content_min, ImVec2 content_max, float dt,
               std::vector<caliper_ui::UiStateWrite>* state_writes_out,
-              std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr);
+              std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr,
+              std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out = nullptr);
 
+    std::string cursor_json() const;
     const std::string& stats_json() const { return stats_json_; }
     bool has_piece() const { return has_piece_; }
 
@@ -64,6 +66,7 @@ private:
     std::map<std::string, caliper_ui::UiTableData> tables_;
     std::map<std::string, caliper_ui::UiResourceData> resources_;
     std::optional<std::int64_t> step_;
+    caliper_ui::UiCursorInfo cursor_;
     caliper_ui::UiPanelDrawOutput last_output_;
     std::uint64_t rendered_frames_ = 0;
     bool has_drawn_ = false;

@@ -51,6 +51,8 @@ interface Handle {
   feedResource(r: Omit<ViewerResource, 'base64'> & { program: string }, bytes: Uint8Array): boolean;
   select(picks: { program: string; item: number; index: number[]; newest: boolean }[]): boolean;
   setStarting(scene: Record<string, unknown>): boolean;
+  setCursor?(step: number, live: boolean): boolean;
+  clearResources?(): boolean;
   destroy(): void;
 }
 interface Loader {
@@ -68,6 +70,29 @@ type Ref = { state?: string; selection?: string; control?: string; field?: strin
 // RGBA8 or R32 texels (kPublishedTextureBytesMax, docs/reference/piece-format.md). A published buffer
 // has the lower limit of 128 MiB (kPublishedResourceBytesMax).
 const MAX_RESOURCE_B64 = Math.ceil((256 * 1024 * 1024) / 3) * 4;
+const KEEP_DEFAULT = 256;
+const KEEP_MAX = 4096;
+
+function keepLimitOf(p: ViewerProgram, resource: string): number {
+  const manifest = (p.instance as { manifest?: { resources?: { id?: unknown; keep?: unknown }[] } } | null)?.manifest;
+  const res = Array.isArray(manifest?.resources) ? manifest.resources.find((r) => r?.id === resource) : undefined;
+  const raw = typeof res?.keep === 'number' && Number.isFinite(res.keep) ? Math.trunc(res.keep) : KEEP_DEFAULT;
+  return Math.max(1, Math.min(KEEP_MAX, raw));
+}
+
+function resourceToken(r: ViewerResource): string {
+  if (typeof r.version === 'string' && r.version.length > 0) return `v:${r.version}`;
+  const b64 = r.base64;
+  let h = 0x811c9dc5;
+  const stride = b64.length > 65536 ? Math.ceil(b64.length / 4096) : 1;
+  for (let i = 0; i < b64.length; i += stride) {
+    h ^= b64.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const head = b64.slice(0, 16);
+  const tail = b64.length > 16 ? b64.slice(-16) : '';
+  return `b:${b64.length}:${r.count}:${r.stride}:${h.toString(16)}:${head}:${tail}`;
+}
 
 function bytesOf(b64: string): Uint8Array | null {
   if (b64.length > MAX_RESOURCE_B64) return null;
@@ -101,12 +126,13 @@ class PanelMount {
   stageDone: number | null = null;
   stageTotal: number | null = null;
   startedAtMs = 0;
-  readonly fed = new Map<string, string>();       // program id -> pin hash it was set with
-  readonly params = new Map<string, string>();    // program id -> params JSON last sent
-  readonly versions = new Map<string, string>();  // program/resource -> step and length last sent
+  readonly fed = new Map<string, string>();                    // program id -> pin hash it was set with
+  readonly params = new Map<string, string>();                 // program id -> params JSON last sent
+  readonly versions = new Map<string, Map<number, string>>();  // program/resource -> (step -> lightweight version token)
   programs: ViewerProgram[] = [];
   pick: ProgramPick | null = null;
   camera = '';                                     // the starting camera last given, as JSON text
+  lastCursor = '';                                 // the cursor step:live last sent to the module
 
   constructor(readonly panel: string, area: HTMLElement) {
     this.box = document.createElement('div');
@@ -126,9 +152,39 @@ export class ProgramViews {
   /** Every pick the page saw, newest last (at most 32), for a test or a reader. */
   readonly picks: { panel: string; detail: ProgramPick }[] = [];
   private blueprint: Blueprint | null = null;
+  private cursor: { step: number; live: boolean } | null = null;
 
   constructor(private readonly area: HTMLElement, private readonly base: URL, private readonly token: string,
               private readonly onChange: () => void) {}
+
+  setCursor(step: number, live: boolean): void {
+    if (!Number.isFinite(step)) return;
+    const s = Math.trunc(step);
+    const lv = Boolean(live);
+    if (this.cursor && this.cursor.step === s && this.cursor.live === lv) return;
+    this.cursor = { step: s, live: lv };
+    for (const m of this.mounts.values()) this.feed(m);
+  }
+
+  clearCursor(): void {
+    this.cursor = null;
+    for (const m of this.mounts.values()) m.lastCursor = '';
+  }
+
+  clearResources(): void {
+    for (const m of this.mounts.values()) {
+      m.programs = m.programs.map((p) => ({ ...p, resources: [] }));
+      m.versions.clear();
+      m.handle?.clearResources?.();
+    }
+  }
+
+  private applyCursor(m: PanelMount): void {
+    if (!m.handle || !this.cursor || typeof m.handle.setCursor !== 'function') return;
+    const key = `${this.cursor.step}:${this.cursor.live ? 1 : 0}`;
+    if (m.lastCursor === key) return;
+    if (m.handle.setCursor(this.cursor.step, this.cursor.live)) m.lastCursor = key;
+  }
 
   setBlueprint(blueprint: Blueprint | null): void {
     this.blueprint = blueprint;
@@ -258,31 +314,51 @@ export class ProgramViews {
         if (h.feedProgram({ op: 'params', id: p.id, params })) m.params.set(p.id, JSON.stringify(params));
       }
       for (const r of p.resources) {
-        const key = `${p.id}/${r.resource}`, v = r.version ?? `${r.step} ${r.base64}`;
-        if (m.versions.get(key) === v) continue;
+        const resKey = `${p.id}/${r.resource}`;
+        let sent = m.versions.get(resKey);
+        if (!sent) {
+          sent = new Map<number, string>();
+          m.versions.set(resKey, sent);
+        }
+        const tok = resourceToken(r);
+        if (sent.get(r.step) === tok) continue;
         const bytes = bytesOf(r.base64);
         if (!bytes || bytes.length !== r.count * r.stride) continue;
         const { base64: _, ...meta } = r;
-        if (h.feedResource({ ...meta, program: p.id }, bytes)) m.versions.set(key, v);
+        if (h.feedResource({ ...meta, program: p.id }, bytes)) {
+          sent.set(r.step, tok);
+          const keep = keepLimitOf(p, r.resource);
+          while (sent.size > keep) {
+            let oldest = Infinity;
+            for (const s of sent.keys()) if (s < oldest) oldest = s;
+            if (!Number.isFinite(oldest)) break;
+            sent.delete(oldest);
+          }
+        }
       }
     }
+    this.applyCursor(m);
   }
 
   /** The values of a program's params that read the page's own picks and state. */
   private localParams(programId: string): Record<string, number> {
     const out: Record<string, number> = {};
-    const prog = (this.blueprint as { program?: { id: string; params?: Record<string, unknown> }[] } | null)?.program
-      ?.find((p) => p.id === programId);
+    const prog = this.blueprint?.program?.find((p) => p.id === programId);
     for (const [name, place] of Object.entries(prog?.params ?? {})) {
       if (!place || typeof place !== 'object') continue;
       const r = place as Ref;
       let v: unknown;
-      if (r.state !== undefined) v = this.localState[r.state];
-      else if (r.selection !== undefined) {
+      if (r.state === 'cursor' && this.cursor) {
+        if (r.field === 'live') v = this.cursor.live;
+        else if (!r.field || r.field === 'step') v = this.cursor.step;
+      } else if (r.state !== undefined) {
+        v = this.localState[r.state];
+      } else if (r.selection !== undefined) {
         const pick = this.localPicks[r.selection];
         v = pick ? (r.field ? pick.fields?.[r.field] : pick.item) : undefined;
       }
       if (typeof v === 'number' && Number.isFinite(v)) out[name] = v;
+      else if (typeof v === 'boolean') out[name] = v ? 1 : 0;
     }
     return out;
   }

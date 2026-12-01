@@ -143,6 +143,151 @@ bool bool_field(const nlohmann::json& obj, const char* key, bool fallback = fals
     return fallback;
 }
 
+std::int64_t snap_cursor_step(const std::vector<std::int64_t>& steps, std::int64_t target) {
+    if (steps.empty()) return target;
+    const auto hi = std::lower_bound(steps.begin(), steps.end(), target);
+    if (hi == steps.end()) return steps.back();
+    if (*hi == target || hi == steps.begin()) return *hi;
+    const std::int64_t below = *(hi - 1);
+    const std::uint64_t down = static_cast<std::uint64_t>(target) - static_cast<std::uint64_t>(below);
+    const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(target);
+    return down <= up ? below : *hi;
+}
+
+void apply_cursor_write(caliper_ui::UiCursorInfo& cur, const caliper_ui::UiCursorWrite& w) {
+    if (w.kind == caliper_ui::UiCursorWrite::Kind::step_delta) {
+        if (w.delta == 0 || !cur.has_history || cur.steps.empty()) return;
+        const std::int64_t n = static_cast<std::int64_t>(cur.steps.size());
+        std::int64_t target = 0;
+        if (w.delta < 0) {
+            const std::int64_t lo =
+                std::lower_bound(cur.steps.begin(), cur.steps.end(), cur.step) - cur.steps.begin();
+            target = lo + w.delta;
+        } else {
+            const std::int64_t up =
+                std::upper_bound(cur.steps.begin(), cur.steps.end(), cur.step) - cur.steps.begin();
+            target = up + w.delta - 1;
+        }
+        target = std::clamp<std::int64_t>(target, 0, n - 1);
+        cur.step = cur.steps[static_cast<std::size_t>(target)];
+        cur.live = false;
+        cur.playing = false;
+        return;
+    }
+    double next_speed = cur.speed;
+    if (w.speed.has_value() && std::isfinite(*w.speed) && *w.speed > 0.0) {
+        next_speed = std::clamp(*w.speed, 0.1, 1000.0);
+    }
+    bool want_live = cur.live;
+    bool want_playing = cur.playing;
+    if (w.step.has_value() && !w.live.has_value()) {
+        want_live = false;
+        if (!w.playing.has_value()) want_playing = false;
+    } else if (w.playing.has_value() && *w.playing && !w.live.has_value()) {
+        want_live = false;
+    }
+    if (w.playing.has_value()) want_playing = *w.playing;
+    if (w.live.has_value()) want_live = *w.live;
+    if (want_live) want_playing = false;
+
+    const bool holds_or_moves =
+        w.step.has_value() || w.playing.has_value() || (w.live.has_value() && !*w.live);
+    if (holds_or_moves && !want_live && !cur.has_history) {
+        return;
+    }
+
+    cur.speed = next_speed;
+    if (want_live) {
+        cur.live = true;
+        cur.playing = false;
+        cur.step = cur.latest;
+    } else {
+        cur.live = false;
+        cur.playing = want_playing;
+        if (w.step.has_value()) {
+            cur.step = snap_cursor_step(cur.steps, *w.step);
+        }
+    }
+}
+
+void decode_cursor_object(const nlohmann::json& obj, caliper_ui::UiCursorInfo* cur) {
+    if (!obj.is_object() || !cur) return;
+    const auto steps_it = obj.find("steps");
+    if (steps_it != obj.end() && steps_it->is_array()) {
+        std::vector<std::int64_t> steps;
+        steps.reserve(steps_it->size());
+        for (const auto& entry : *steps_it) {
+            if (entry.is_number_integer()) {
+                steps.push_back(entry.get<std::int64_t>());
+            } else if (entry.is_number_unsigned()) {
+                const std::uint64_t u = entry.get<std::uint64_t>();
+                if (u <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                    steps.push_back(static_cast<std::int64_t>(u));
+            } else if (entry.is_number_float()) {
+                const double d = entry.get<double>();
+                if (std::isfinite(d)) steps.push_back(static_cast<std::int64_t>(std::llround(d)));
+            }
+        }
+        std::sort(steps.begin(), steps.end());
+        steps.erase(std::unique(steps.begin(), steps.end()), steps.end());
+        if (steps.size() > caliper_ui::limits::kResourceElementsMax) {
+            steps.erase(steps.begin(),
+                        steps.begin() + static_cast<std::ptrdiff_t>(steps.size() - caliper_ui::limits::kResourceElementsMax));
+        }
+        cur->steps = std::move(steps);
+    }
+    if (const auto hit = obj.find("has_history"); hit != obj.end() && hit->is_boolean()) {
+        cur->has_history = hit->get<bool>();
+    } else if (steps_it != obj.end() && steps_it->is_array()) {
+        cur->has_history = !cur->steps.empty();
+    }
+    if (obj.contains("first")) {
+        cur->first = int64_field(obj, "first", cur->first);
+    } else if (!cur->steps.empty()) {
+        cur->first = cur->steps.front();
+    }
+    if (obj.contains("latest")) {
+        cur->latest = int64_field(obj, "latest", cur->latest);
+    } else if (!cur->steps.empty()) {
+        cur->latest = cur->steps.back();
+    }
+    if (const auto lit = obj.find("live"); lit != obj.end() && lit->is_boolean()) {
+        cur->live = lit->get<bool>();
+    }
+    if (const auto pit = obj.find("playing"); pit != obj.end() && pit->is_boolean()) {
+        cur->playing = pit->get<bool>();
+    }
+    if (const auto spit = obj.find("speed"); spit != obj.end() && spit->is_number()) {
+        const double d = spit->get<double>();
+        if (std::isfinite(d) && d > 0.0) cur->speed = std::clamp(d, 0.1, 1000.0);
+    }
+    if (cur->live) {
+        cur->playing = false;
+        cur->step = cur->latest;
+    } else if (obj.contains("step")) {
+        cur->step = snap_cursor_step(cur->steps, int64_field(obj, "step", cur->step));
+    } else if (!cur->steps.empty()) {
+        cur->step = snap_cursor_step(cur->steps, cur->step);
+    }
+}
+
+nlohmann::json cursor_info_json(const caliper_ui::UiCursorInfo& cur) {
+    nlohmann::json steps = nlohmann::json::array();
+    const std::size_t n = std::min<std::size_t>(cur.steps.size(), caliper_ui::limits::kResourceElementsMax);
+    const std::size_t start = cur.steps.size() > n ? (cur.steps.size() - n) : 0;
+    for (std::size_t i = start; i < cur.steps.size(); ++i) steps.push_back(cur.steps[i]);
+    return {
+        {"step", cur.step},
+        {"first", cur.first},
+        {"latest", cur.latest},
+        {"live", cur.live},
+        {"playing", cur.playing},
+        {"speed", cur.speed},
+        {"has_history", cur.has_history},
+        {"steps", std::move(steps)},
+    };
+}
+
 std::map<std::string, caliper_ui::UiResourceData> decode_resources_map(const nlohmann::json& obj) {
     std::map<std::string, caliper_ui::UiResourceData> out;
     if (!obj.is_object()) return out;
@@ -389,6 +534,23 @@ bool WebUiPieceController::feed_data(const char* data_json) {
         hovered_ = hov_it->is_object() ? *hov_it : nlohmann::json(nullptr);
     }
 
+    auto cur_it = j.find("cursor");
+    if (cur_it == j.end() || !cur_it->is_object()) {
+        cur_it = j.find("cursor_info");
+    }
+    if (cur_it != j.end() && cur_it->is_object()) {
+        decode_cursor_object(*cur_it, &cursor_);
+        if (cursor_.has_history || cursor_.latest > 0 || cursor_.step > 0) {
+            step_ = cursor_.live ? cursor_.latest : cursor_.step;
+        }
+    } else if (step_.has_value()) {
+        cursor_.step = *step_;
+        if (!cursor_.has_history) {
+            cursor_.first = *step_;
+            cursor_.latest = *step_;
+        }
+    }
+
     rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
     return true;
 }
@@ -412,11 +574,17 @@ bool WebUiPieceController::feed_state(const char* state_json) {
     return true;
 }
 
+std::string WebUiPieceController::cursor_json() const {
+    return cursor_info_json(cursor_).dump();
+}
+
 bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt,
                                 std::vector<caliper_ui::UiStateWrite>* state_writes_out,
-                                std::optional<caliper_ui::UiPickWrite>* pick_write_out) {
+                                std::optional<caliper_ui::UiPickWrite>* pick_write_out,
+                                std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out) {
     if (state_writes_out) state_writes_out->clear();
     if (pick_write_out) pick_write_out->reset();
+    if (cursor_writes_out) cursor_writes_out->clear();
     if (!has_piece_) return false;
 
     caliper_ui::UiFrameInput input;
@@ -435,6 +603,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.resources = resources_;
     input.selections = selections_.is_object() ? selections_ : nlohmann::json::object();
     input.hovered = hovered_;
+    input.cursor = cursor_;
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
     caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
@@ -461,6 +630,24 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
         }
         if (pick_write_out) {
             *pick_write_out = out.pick_write;
+        }
+    }
+
+    if (!out.cursor_writes.empty()) {
+        const caliper_ui::UiCursorInfo before = cursor_;
+        for (const auto& cw : out.cursor_writes) {
+            apply_cursor_write(cursor_, cw);
+        }
+        const bool cursor_changed =
+            cursor_.step != before.step || cursor_.live != before.live ||
+            cursor_.playing != before.playing || cursor_.speed != before.speed;
+        if (cursor_changed) {
+            if (cursor_.has_history || step_.has_value() || cursor_.step > 0 || cursor_.latest > 0) {
+                step_ = cursor_.live ? cursor_.latest : cursor_.step;
+            }
+            if (cursor_writes_out) {
+                *cursor_writes_out = out.cursor_writes;
+            }
         }
     }
 
@@ -514,6 +701,7 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"commandsQueued", out ? out->commands.size() : std::size_t(0)},
         {"errorCard", error_card},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
+        {"cursorState", cursor_info_json(cursor_)},
         {"pickValue", std::move(pick_value)},
         {"selections", selections_.is_object() ? selections_ : nlohmann::json::object()},
         {"widgets", std::move(widgets)},

@@ -226,6 +226,24 @@ export type PlotLimits = {
     y_max: number,
 }
 
+export type CursorInfo = {
+    step: number,
+    first: number,
+    latest: number,
+    live: boolean,
+    playing: boolean,
+    speed: number,
+    has_history: boolean,
+    steps: { number },
+}
+
+export type CursorSetOpts = {
+    step: number?,
+    live: boolean?,
+    playing: boolean?,
+    speed: number?,
+}
+
 declare ui: {
     row: (fn: () -> ()) -> (),
     same_line: (offset: number?, spacing: number?) -> (),
@@ -367,6 +385,13 @@ declare picks: {
     selection: (panel_id: string?) -> PickData?,
     hovered: () -> PickData?,
     select: (target: PickTarget?) -> (),
+}
+
+declare cursor: {
+    get: () -> CursorInfo,
+    set: (target: number | CursorSetOpts) -> (),
+    step: (delta: number) -> (),
+    follow: () -> (),
 }
 
 declare cmd: {

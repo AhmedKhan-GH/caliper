@@ -686,6 +686,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.frames = impl_->frames;
     out.state_writes = std::move(res.state_writes);
     out.pick_write = std::move(res.pick_write);
+    out.cursor_writes = std::move(res.cursor_writes);
     out.commands = std::move(res.commands);
     out.commands_queued = res.commands_queued;
     return out;
