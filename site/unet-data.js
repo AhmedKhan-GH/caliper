@@ -26,19 +26,42 @@ function makeContext(width, height) {
   return canvas.getContext('2d', { willReadFrequently: true });
 }
 
-function decodeBitmap(blob) {
-  return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+// Decodes an atlas without colour conversion where the browser allows it. A browser that rejects these
+// createImageBitmap options gets an image element instead, as the attribution and fine-tune loaders do.
+async function decodeBitmap(blob) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    } catch {
+      // Fall back to an image element below.
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
+// An image element has no close(), and its size is its natural size.
+const release = (image) => { if (typeof image.close === 'function') image.close(); };
+const sizeOf = (image) => [image.naturalWidth || image.width, image.naturalHeight || image.height];
+
 function checkSize(bitmap, atlas) {
-  if (bitmap.width !== atlas.width || bitmap.height !== atlas.height) {
-    throw new Error(`${atlas.file}: decoded ${bitmap.width}x${bitmap.height}, scene.json states ${atlas.width}x${atlas.height}`);
+  const [width, height] = sizeOf(bitmap);
+  if (width !== atlas.width || height !== atlas.height) {
+    throw new Error(`${atlas.file}: decoded ${width}x${height}, scene.json states ${atlas.width}x${atlas.height}`);
   }
 }
 
 // Keeps the R channel of each pixel, row-major from the top-left.
 function readCodes(bitmap) {
-  const { width, height } = bitmap;
+  const [width, height] = sizeOf(bitmap);
   const context = makeContext(width, height);
   context.drawImage(bitmap, 0, 0);
   const rgba = context.getImageData(0, 0, width, height).data;
@@ -90,18 +113,18 @@ async function fetchRecording(base) {
           atlas,
         };
       } finally {
-        bitmap.close();
+        release(bitmap);
       }
     }));
   } catch (err) {
-    x0Load.then((bitmap) => bitmap.close(), () => {});
+    x0Load.then(release, () => {});
     throw err;
   }
   const x0 = await x0Load;
   try {
     checkSize(x0, x0Atlas);
   } catch (err) {
-    x0.close();
+    release(x0);
     throw err;
   }
 
