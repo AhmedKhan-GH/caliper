@@ -1,6 +1,6 @@
-# Caliper SDK Package
+# Caliper Instrument SDK Package
 
-Caliper SDK installs as the `caliper-sdk` CMake package, version 0.3.0. An instrument builds against the package from its own folder with `find_package(caliper-sdk)` and `caliper_add_instrument()`. It needs nothing else from the Caliper source tree. Caliper App runs on macOS 14 (Sonoma) or later, and an instrument built against the package targets the same minimum unless its project chooses another. [Caliper SDK Version](../development/compatibility-and-epochs.md#caliper-sdk-version) describes how the Caliper SDK version relates to the Instrument ABI epoch.
+Caliper Instrument SDK installs as the `caliper-sdk` CMake package, version 0.3.0. An instrument builds against the package from its own folder with `find_package(caliper-sdk)` and `caliper_add_instrument()`. It needs nothing else from the Caliper source tree. Caliper App runs on macOS 14 (Sonoma) or later, and an instrument built against the package targets the same minimum unless its project chooses another. [Caliper Instrument SDK Version](../development/compatibility-and-epochs.md#caliper-instrument-sdk-version) describes how the Caliper Instrument SDK version relates to the Instrument ABI epoch.
 
 ## Installation
 
@@ -58,13 +58,13 @@ cmake --build build
 | `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of Caliper App. It holds no GLFW or ImGui backend. An instrument draws into the ImGui context of the app and never talks to a window or a graphics backend. |
 | `caliper::sdk_testing` | The fixture host and doctest, for the tests of an instrument without a window. See [C++ Sugar](cpp-sugar.md). |
 
-The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the Caliper SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
+The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the Caliper Instrument SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
 
 ### Variables
 
 | Variable | Value |
 |---|---|
-| `CALIPER_SDK_VERSION` | The Caliper SDK version, `0.3.0` |
+| `CALIPER_SDK_VERSION` | The Caliper Instrument SDK version, `0.3.0` |
 | `CALIPER_SDK_ABI_EPOCH` | The Instrument ABI epoch that the headers target, `4` |
 | `CALIPER_UI_STACK_HASH` | The [UI-stack hash](#ui-stack-hash) |
 | `CALIPER_TORCH_VERSION` | The libtorch version of Caliper App, or empty when the package builds without libtorch |

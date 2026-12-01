@@ -54,8 +54,8 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper App** | Native desktop application (`caliper`) that displays live runs and opens instruments | [Installation](docs/introduction/installation.md) |
 | **Caliper CLI** | Subcommands of the `caliper` executable (`caliper <verb>`) | [Caliper CLI](docs/reference/cli.md) |
 | **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
-| **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
-| **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
+| **Caliper Instrument SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper Instrument SDK Package](docs/instruments/sdk-package.md) |
+| **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper Instrument SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
 | **Caliper Embed** | Shared library (`caliper-embed`) with a C interface for native host programs | [Caliper Embed](docs/embed/index.md) |
 | **Caliper Web** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper Web](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
@@ -81,7 +81,7 @@ cmake --build --preset release
 
 Run `./init-submodules.sh`, not `git submodule update`, because some submodule pins need the script fallbacks. On Windows without Git Bash, run `init-submodules.bat` in Command Prompt. Run either script once on a fresh clone, because both scripts delete `third_party/` and local build folders (`cmake-build-*`, `build/`) before they initialize submodules.
 
-The core build compiles no instruments. C++ instruments build against Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [Hello World](docs/instruments/hello-world.md) describes the build steps, and [Caliper SDK Package](docs/instruments/sdk-package.md) describes the package.
+The core build compiles no instruments. C++ instruments build against Caliper Instrument SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), each in its own folder. [Hello World](docs/instruments/hello-world.md) describes the build steps, and [Caliper Instrument SDK Package](docs/instruments/sdk-package.md) describes the package.
 
 The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build-notorch/`. The presets need CMake 3.25 or later.
 
@@ -110,7 +110,7 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 | `USE_CUDA` | ON | Build the CUDA support. It turns itself OFF when no CUDA toolkit is found, and the `release-notorch` preset sets it OFF. |
 | `USE_MPS` | ON on macOS when the Metal compiler is found, otherwise OFF | Build the Metal Performance Shaders support |
 | `BUILD_TESTS` | OFF | Build the test suites. The `release`, `debug` and `release-notorch` presets set it ON. |
-| `CALIPER_WITH_TORCH` | ON | Resolve LibTorch for the adapter tests and for Caliper SDK, which names it for instruments that link it |
+| `CALIPER_WITH_TORCH` | ON | Resolve LibTorch for the adapter tests and for Caliper Instrument SDK, which names it for instruments that link it |
 | `CALIPER_TORCH_DIR` | Unset | Use a local LibTorch root or CMake prefix (for example `torch.utils.cmake_prefix_path` from pip, conda, or a source build) and skip all downloads |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` | Move the shared LibTorch cache folder shared across checkouts and worktrees |
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist`) inside the core build |
@@ -159,7 +159,7 @@ rm -rf ~/.cache/caliper/libtorch/2.5.1-*
 cmake --preset release -DUSE_CUDA=OFF
 ```
 
-To build without LibTorch, use the `release-notorch` preset or set `CALIPER_WITH_TORCH=OFF`. That skips the download and the torch tests. Caliper SDK installed from that build cannot build instruments that link LibTorch.
+To build without LibTorch, use the `release-notorch` preset or set `CALIPER_WITH_TORCH=OFF`. That skips the download and the torch tests. Caliper Instrument SDK installed from that build cannot build instruments that link LibTorch.
 
 At run time LibTorch chooses the device. The same archive runs on the CPU when no GPU backend is available, and a CUDA archive on a machine without a usable GPU or driver falls back to the CPU.
 
@@ -177,7 +177,7 @@ caliper/
 │   ├── Dependencies.cmake      # Dependency management and LibTorch selection
 │   └── wrappers/               # ImGui/ImPlot CMake wrappers
 ├── src/                        # Caliper App (main.cpp, src/host/), Caliper CLI, and builder
-├── sdk/                        # Caliper SDK: Instrument ABI headers, CMake package, test fixtures
+├── sdk/                        # Caliper Instrument SDK: Instrument ABI headers, CMake package, test fixtures
 ├── include/caliper/            # Caliper Embed and live-session C headers
 ├── examples/                   # hello_world, embed_host, and the MNIST examples
 ├── python/                     # Caliper Python and its extension
@@ -269,7 +269,7 @@ model.to(device);
 
 ## License
 
-Caliper is licensed under the [Apache License 2.0](LICENSE), Caliper App and Caliper SDK alike. Copyright 2026 Ahmed Khan; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
+Caliper is licensed under the [Apache License 2.0](LICENSE), Caliper App and Caliper Instrument SDK alike. Copyright 2026 Ahmed Khan; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
 
 ## Third-Party Licenses
 

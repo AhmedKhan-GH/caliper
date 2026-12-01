@@ -58,12 +58,12 @@ entries:
   ids:
   - COR-41
 - page: docs/reference/instrument-commands.md#caliper-build
-  item: caliper build configures and builds an instrument folder against the installed Caliper SDK and runs the
+  item: caliper build configures and builds an instrument folder against the installed Caliper Instrument SDK and runs the
     checks.
   ids:
   - COR-10
 - page: docs/reference/instrument-commands.md#caliper-info
-  item: caliper info prints the host version, Instrument ABI epoch, Caliper SDK version, libtorch version, UI-stack hash
+  item: caliper info prints the host version, Instrument ABI epoch, Caliper Instrument SDK version, libtorch version, UI-stack hash
     and every service the host serves.
   ids:
   - COR-40
@@ -762,11 +762,11 @@ entries:
   ids:
   - COR-05
 - page: docs/instruments/sdk-package.md#installation
-  item: Installing Caliper SDK from a core build folder.
+  item: Installing Caliper Instrument SDK from a core build folder.
   ids:
   - COR-04
 - page: docs/instruments/sdk-package.md#installed-files
-  item: What Caliper SDK installs.
+  item: What Caliper Instrument SDK installs.
   ids:
   - COR-04
 - page: docs/instruments/sdk-package.md#package-usage
@@ -1002,7 +1002,7 @@ entries:
   - AGT-03
   - AGT-05
 - page: docs/introduction/architecture.md#components
-  item: The layers of Caliper App, Caliper SDK and the instruments.
+  item: The layers of Caliper App, Caliper Instrument SDK and the instruments.
   ids:
   - COR-01
 - page: docs/introduction/architecture.md#design-decisions
@@ -1023,7 +1023,7 @@ entries:
   ids:
   - COR-02
 - page: docs/development/compatibility-and-epochs.md#versioning
-  item: Versioning of the Instrument ABI epoch, service revisions, Caliper SDK and instruments.
+  item: Versioning of the Instrument ABI epoch, service revisions, Caliper Instrument SDK and instruments.
   ids:
   - COR-02
   - COR-03

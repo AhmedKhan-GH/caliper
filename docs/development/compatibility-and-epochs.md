@@ -1,6 +1,6 @@
 # Compatibility and Epochs
 
-Caliper versions Instrument ABI, host services, Caliper SDK, instruments, and their stored data separately. Each layer changes without impact on instruments that already exist.
+Caliper versions Instrument ABI, host services, Caliper Instrument SDK, instruments, and their stored data separately. Each layer changes without impact on instruments that already exist.
 
 ```mermaid
 flowchart LR
@@ -67,7 +67,7 @@ Five layers are versioned separately, so a change in one rarely forces a change 
 | Layer | Scope | Scheme | Declaration |
 |---|---|---|---|
 | [Instrument ABI Epoch and Service Revisions](#instrument-abi-epoch-and-service-revisions) | Entry points, `CaliperHost` layout, UI-stack pin, and each service table | An integer epoch, 4 now, plus a service ID with a revision suffix | `[compat].abi_epoch` and `[services]` |
-| [Caliper SDK Version](#caliper-sdk-version) | The installed `caliper-sdk` package | Semver (`0.3.0`) | `[build].sdk`, written by the build |
+| [Caliper Instrument SDK Version](#caliper-instrument-sdk-version) | The installed `caliper-sdk` package | Semver (`0.3.0`) | `[build].sdk`, written by the build |
 | [Instrument Versions and Requirements](#instrument-versions-and-requirements) | The instrument and what it requires | Semver, chosen by the instrument's author | `[instrument].version`, `[compat]` and `[services]` |
 | [Stored Data Versions](#stored-data-versions) | The instrument's data folder | An integer of at least 1, chosen by the instrument's author | `[data].schema` |
 | [Blueprint Format](../builder/blueprint-format.md#version-rules) | Blueprint documents for `kind = "blueprint"` instruments | An integer version, `4` now (versions `0` to `3` are retired) | `caliper_blueprint` |
@@ -83,7 +83,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Surface | Current Value | Status | Summary |
 |---|---|---|---|
 | Instrument ABI Epoch | `4` | Active | Integer epoch that versions the Instrument ABI between Caliper App and library instruments. |
-| Caliper SDK | `0.3.0` | Active | Semantic version that tracks the caliper-sdk CMake package. |
+| Caliper Instrument SDK | `0.3.0` | Active | Semantic version that tracks the caliper-sdk CMake package. |
 | Caliper Embed API | `2` | Active | Major ABI version that governs the caliper-embed C library. |
 | Wire Protocol | `3.2` | Active | Latest version of the WebSocket protocol that carries live views, scenes, and programs. |
 | Wire Protocol (3.1 Baseline) | `3.1` | Active | Baseline version of the wire protocol that senders announce for controls and selection. |
@@ -114,21 +114,21 @@ These four rules let the contract grow without disruption to instruments that al
 
 Under these rules, an older instrument continues to run on a newer Caliper App. A new instrument checks for a newer ID and falls back when the app lacks it. The Instrument ABI tests pin every frozen layout.
 
-### Caliper SDK Version
+### Caliper Instrument SDK Version
 
-Caliper SDK is the installed `caliper-sdk` package (`0.3.0`), and it uses semver. From version 1.0 on, the three numbers have these meanings:
+Caliper Instrument SDK is the installed `caliper-sdk` package (`0.3.0`), and it uses semver. From version 1.0 on, the three numbers have these meanings:
 
-- A patch version fixes Caliper SDK without a change to what it offers.
+- A patch version fixes Caliper Instrument SDK without a change to what it offers.
 - A minor version adds services, sugar or build helpers within the same epoch.
 - The major version changes when the epoch changes, and only then.
 
 Thus each major version builds instruments for one epoch. Before 1.0, a minor version may also change the epoch.
 
-The package version file uses the CMake `SameMajorVersion` rule. The call `find_package(caliper-sdk <version>)` accepts an installed package with the same major version, at or above the requested one. Without a version, it accepts any installed package. While the major version is 0, a request for 0.3 also accepts a later 0.x release built for another epoch. Then `caliper_add_instrument()` stops the configure, because the `abi_epoch` of the manifest must equal the epoch of Caliper SDK.
+The package version file uses the CMake `SameMajorVersion` rule. The call `find_package(caliper-sdk <version>)` accepts an installed package with the same major version, at or above the requested one. Without a version, it accepts any installed package. While the major version is 0, a request for 0.3 also accepts a later 0.x release built for another epoch. Then `caliper_add_instrument()` stops the configure, because the `abi_epoch` of the manifest must equal the epoch of Caliper Instrument SDK.
 
 The build records how it built an instrument. `caliper_add_instrument()` copies the manifest that the author writes to the folder beside the built library and adds a `[build]` table to the copy ([Stamped Manifest](../instruments/sdk-package.md#stamped-manifest)). Nobody writes the `[build]` table by hand. It holds two keys:
 
-- `[build].sdk` is the Caliper SDK version that built the instrument. It is a record for diagnosis, and Caliper App never compares it. The epoch, the UI-stack hash, and service negotiation decide compatibility.
+- `[build].sdk` is the Caliper Instrument SDK version that built the instrument. It is a record for diagnosis, and Caliper App never compares it. The epoch, the UI-stack hash, and service negotiation decide compatibility.
 - `[build].ui_stack` is a hash of the ImGui version number, the checked-out commits of ImGui, ImPlot, ImPlot3D and ImGuiFileDialog, the `imconfig.h` and the UI-stack definitions that the instrument used ([UI-Stack Hash](../instruments/sdk-package.md#ui-stack-hash)). Uncommitted edits to those sources do not change it. The epoch number does not catch a mismatch such as a changed `imconfig`, and such a mismatch crashes the shared ImGui context. If the key is present and differs from the hash of the app, the app refuses the instrument before it opens the library. A manifest without the key, or a host built without a hash, is not checked.
 
 ### Instrument Versions and Requirements
@@ -143,11 +143,11 @@ The `[instrument].version` of an instrument is strict semver, chosen by its auth
 | Optional services | `[services].optional` | Always. The instrument probes these services at run time and falls back when one is missing. |
 | libtorch | `[compat].torch` | The value equals the LibTorch version that the app provides. Instruments that do not link LibTorch leave the key out. |
 
-A process loads one LibTorch, which Caliper App provides for every instrument in it (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). The LibTorch C++ binary interface differs between versions, thus an instrument that links LibTorch runs only beside the exact version from build time. A host that provides no LibTorch, such as one built with `CALIPER_WITH_TORCH=OFF`, refuses every instrument that sets `[compat].torch`. The call `caliper_add_instrument(... TORCH)` writes the key into the built manifest with the LibTorch version that Caliper SDK names.
+A process loads one LibTorch, which Caliper App provides for every instrument in it (see [Caliper Embed](../introduction/architecture.md#caliper-embed)). The LibTorch C++ binary interface differs between versions, thus an instrument that links LibTorch runs only beside the exact version from build time. A host that provides no LibTorch, such as one built with `CALIPER_WITH_TORCH=OFF`, refuses every instrument that sets `[compat].torch`. The call `caliper_add_instrument(... TORCH)` writes the key into the built manifest with the LibTorch version that Caliper Instrument SDK names.
 
 #### Several Copies of One Instrument
 
-Several copies of one instrument id can be installed at once, such as a shipped copy, a user copy and a development build. Caliper App loads one copy per ID. It takes the highest version whose library or blueprint is present and that passes every check made before opening. These checks are the requirements above, the [UI-stack hash](#caliper-sdk-version), and the [data schema](#stored-data-versions). If the app refuses the newest copy, it falls back to the next highest, and so on. The choice never runs instrument code. The landing screen lists every copy: a refused copy with its reason, and each other passing copy as `SHADOWED`, with the name of the chosen copy.
+Several copies of one instrument id can be installed at once, such as a shipped copy, a user copy and a development build. Caliper App loads one copy per ID. It takes the highest version whose library or blueprint is present and that passes every check made before opening. These checks are the requirements above, the [UI-stack hash](#caliper-instrument-sdk-version), and the [data schema](#stored-data-versions). If the app refuses the newest copy, it falls back to the next highest, and so on. The choice never runs instrument code. The landing screen lists every copy: a refused copy with its reason, and each other passing copy as `SHADOWED`, with the name of the chosen copy.
 
 The app searches in this order:
 
@@ -180,7 +180,7 @@ A promoted feature arrives as a new service id or as a new revision of an existi
 - An instrument that needs the feature declares the new service id. A host that lacks the service refuses the instrument when the id is in `[services].required`. The instrument falls back when the id is in `[services].optional`.
 - An instrument that bundles its own copy of the feature keeps working unchanged, because nothing it depends on changed. It can move to the service in a later release of its own.
 
-Sugar compiled into the instrument, such as the `caliper::viz` components, needs nothing from Caliper App at run time. It arrives in a minor version of Caliper SDK, changes no table, and reaches an instrument after a rebuild.
+Sugar compiled into the instrument, such as the `caliper::viz` components, needs nothing from Caliper App at run time. It arrives in a minor version of Caliper Instrument SDK, changes no table, and reaches an instrument after a rebuild.
 
 ## Load Negotiation
 

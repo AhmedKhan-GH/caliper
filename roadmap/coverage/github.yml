@@ -23,7 +23,7 @@ entries:
   ids:
   - PLT-03
 - pr: 13
-  item: 'Pull request 13 (merged) delivers roadmap Phase 1: Caliper SDK, a core that compiles no instruments,
+  item: 'Pull request 13 (merged) delivers roadmap Phase 1: Caliper Instrument SDK, a core that compiles no instruments,
     loading from outside, Caliper CLI, Caliper Embed as a package, and docs and plans.'
   ids:
   - COR-04

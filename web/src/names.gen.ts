@@ -9,7 +9,7 @@ export const PRODUCTS = {
   app: { title: "Caliper App", codeNames: ["caliper"] },
   cli: { title: "Caliper CLI", codeNames: ["caliper <verb>"] },
   python: { title: "Caliper Python", codeNames: ["import caliper"] },
-  sdk: { title: "Caliper SDK", codeNames: ["caliper-sdk"] },
+  sdk: { title: "Caliper Instrument SDK", codeNames: ["caliper-sdk"] },
   instrument_abi: { title: "Instrument ABI", codeNames: [] },
   embed: { title: "Caliper Embed", codeNames: ["caliper/embed.h"] },
   web: { title: "Caliper Web", codeNames: ["<caliper-view>"] },

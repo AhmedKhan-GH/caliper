@@ -115,7 +115,7 @@ features:
     title: Caliper MCP Resources
     status: shipped
     scope: core
-    summary: "Caliper MCP serves read-only resources: the documentation pages, Caliper SDK headers, the blueprint format JSON Schema, and the command table."
+    summary: "Caliper MCP serves read-only resources: the documentation pages, Caliper Instrument SDK headers, the blueprint format JSON Schema, and the command table."
     depends_on: [AGT-02]
     docs: docs/agents/mcp-server.md#resources
     issue: null

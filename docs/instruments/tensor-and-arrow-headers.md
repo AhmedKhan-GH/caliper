@@ -1,6 +1,6 @@
 # Tensor and Arrow Headers
 
-Caliper SDK provides two interchange headers: `caliper/tensor.h` for tensors and `caliper/arrow_c.h` for tables.
+Caliper Instrument SDK provides two interchange headers: `caliper/tensor.h` for tensors and `caliper/arrow_c.h` for tables.
 
 ## Tensor Header
 

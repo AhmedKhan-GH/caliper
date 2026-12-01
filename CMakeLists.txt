@@ -129,7 +129,7 @@ include(cmake/Dependencies.cmake)
 include(cmake/CaliperWgsl.cmake)
 
 # ============================================================================
-# Caliper SDK (installable package, in-tree source)
+# Caliper Instrument SDK (installable package, in-tree source)
 # ============================================================================
 
 # `cmake --install <build> --prefix <prefix> --component sdk` installs the

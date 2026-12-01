@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // caliper build <folder>: configures and builds an instrument folder against the
-// installed Caliper SDK with CMake, then runs the checks of `caliper check`
+// installed Caliper Instrument SDK with CMake, then runs the checks of `caliper check`
 // on the result (host_cli.h). It opens no window and starts no app.
 //
 //   cmake -S <folder> -B <folder>/build -DCMAKE_BUILD_TYPE=Release

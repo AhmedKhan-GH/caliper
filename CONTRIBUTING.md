@@ -74,8 +74,8 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 | Path | Contents |
 |---|---|
 | `src/`, `include/` | Caliper App, Caliper Embed, and their C interfaces |
-| `sdk/` | Caliper SDK: Instrument ABI, service headers, C++ sugar, adapters, test fixture host, and the `caliper-sdk` CMake package |
-| `examples/` | Tutorial, Caliper Embed, and MNIST examples. Each example instrument builds against the installed Caliper SDK, and the core build compiles none. |
+| `sdk/` | Caliper Instrument SDK: Instrument ABI, service headers, C++ sugar, adapters, test fixture host, and the `caliper-sdk` CMake package |
+| `examples/` | Tutorial, Caliper Embed, and MNIST examples. Each example instrument builds against the installed Caliper Instrument SDK, and the core build compiles none. |
 | `python/` | Caliper Python (`caliper`) |
 | `tests/` | Test suites, including the pixel-exact `tests/gfx` suite |
 | `docs/` | Documentation, published as the docs site (`mkdocs.yml`) |

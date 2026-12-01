@@ -60,9 +60,9 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `SternbildDisplay-Regular.otf`. |
 | `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |
 | `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper HTTP API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
-| `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
+| `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper Instrument SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
-| `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper SDK and skips the shared-cache download. |
+| `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper Instrument SDK and skips the shared-cache download. |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `path` | `~/.cache/caliper/libtorch` | Sets the shared LibTorch cache folder that CMake populates across checkouts and worktrees when `CALIPER_TORCH_DIR` is unset. |
 | `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
 | `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper Agent. |
