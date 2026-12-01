@@ -793,8 +793,7 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
         L.demos_title = {x0, y, fw_full, m.line};
         y += m.line + m.gap;
         if (!in.demo_note.empty()) {
-            const float width = measure(in.demo_note, WidgetFont::label);
-            const float lines = std::ceil(width / std::max(1.0f, fw_full)) + 1.0f;
+            const float lines = wrapped_lines(in.demo_note, fw_full);
             L.demos_note = {x0, y, fw_full, lines * m.line};
             y += lines * m.line + m.gap;
         }
@@ -3481,7 +3480,7 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
                                        dr.primary_button.y + (dr.primary_button.h - e.y) * 0.5f),
                                 L.faint, "Unavailable");
                     } else if (house_button(L, dl, dr.primary_button, ("##demo.update." + d.spec.id).c_str(),
-                                            "Update", idle, true)) {
+                                            "Update", idle, idle)) {
                         update_demo(d.spec.id);
                     }
                 }
