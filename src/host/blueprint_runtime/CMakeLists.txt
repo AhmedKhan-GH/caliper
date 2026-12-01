@@ -26,7 +26,8 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_entities.cpp
     blueprint_shortcuts.cpp
     blueprint_transport.cpp
-    blueprint_annotations.cpp)
+    blueprint_annotations.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/live/ui_scene_host.cpp)
 target_include_directories(caliper_blueprint_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_blueprint_runtime PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui caliper_ui_imgui)
 set_target_properties(caliper_blueprint_runtime PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

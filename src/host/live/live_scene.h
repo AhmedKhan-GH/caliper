@@ -293,6 +293,7 @@ public:
     const caliper_scene::SceneTree& tree() const { return tree_; }
     const caliper_scene::ViewCamera& camera() const { return camera_; }
     caliper_scene::ViewCamera& camera() { return camera_; }
+    bool normalized_program_camera() const;
     bool fitted() const { return fitted_; }
     SceneCounts counts() const;
     const SceneCost& cost() const { return cost_; }
@@ -408,7 +409,6 @@ private:
     bool active_external_draws() const;
     bool late_programs() const;        // a program of any kind has a late frame (DrawRuntime::late)
     bool program_pan_zoom() const;
-    bool normalized_program_camera() const;
     bool program_camera_active_ = false;
     caliper_draw::DrawFeed* slot_feed(const ProgramSlot& slot) const;
     caliper_draw::DrawFeed* draw_feed_ = nullptr;

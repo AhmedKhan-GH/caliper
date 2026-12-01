@@ -1432,7 +1432,8 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     const bool pan_zoom = program_pan_zoom();
     if (pan_zoom != program_camera_active_ || (pan_zoom && !std::holds_alternative<PanZoom>(camera_))) {
         program_camera_active_ = pan_zoom;
-        reset();
+        if (!(pan_zoom && std::holds_alternative<PanZoom>(camera_) && moved_))
+            reset();
     }
     // Back on the orbit after looking through a pinhole (the view's own camera, or a camera entity
     // looked through): the mode chosen meanwhile applies.
