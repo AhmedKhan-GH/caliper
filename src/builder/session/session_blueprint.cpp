@@ -27,6 +27,35 @@ std::string normalize_sha256_hex(const std::string& sha256) {
     return sha256;
 }
 
+constexpr std::size_t kViewerCursorStepsMax = 4096;
+
+json viewer_cursor_info(const StepHistory* history) {
+    if (!history) {
+        const CursorState cur;
+        return {{"step", cur.step},
+                {"first", cur.first},
+                {"latest", cur.latest},
+                {"live", cur.live},
+                {"playing", cur.playing},
+                {"speed", cur.speed},
+                {"has_history", false},
+                {"steps", json::array()}};
+    }
+    const CursorState cur = history->cursor();
+    const std::vector<std::int64_t> kept = history->kept_steps();
+    json steps = json::array();
+    const std::size_t start = kept.size() > kViewerCursorStepsMax ? (kept.size() - kViewerCursorStepsMax) : 0;
+    for (std::size_t i = start; i < kept.size(); ++i) steps.push_back(kept[i]);
+    return {{"step", cur.live ? cur.latest : cur.step},
+            {"first", cur.first},
+            {"latest", cur.latest},
+            {"live", cur.live},
+            {"playing", cur.playing},
+            {"speed", cur.speed},
+            {"has_history", !kept.empty()},
+            {"steps", std::move(steps)}};
+}
+
 json pair_field_or_value(const json& v, const std::optional<std::string>& field) {
     if (!field) return v;
     if (!v.is_array() || v.size() != 2) return nullptr;
@@ -534,13 +563,15 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json ui_piece;
     json ui_states;
     json ui_step;
+    json cursor_info;
     json text_fields;
     bool is_ui = false;
     bool is_bound_text = false;
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
-        generation ^= std::hash<std::string>{}(digest);
+        cursor_info = viewer_cursor_info(in.history);
+        generation ^= std::hash<std::string>{}(digest + "\n" + cursor_info.dump());
     } else if (panel->primitive == blueprint::Primitive::ui) {
         is_ui = true;
         ui_piece = viewer_ui_piece(s, id, in, &digest);
@@ -559,7 +590,9 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
             if (!in.history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
                 ui_step = cur.live ? cur.latest : cur.step;
         }
-        generation ^= std::hash<std::string>{}(digest + "\n" + ui_states.dump() + "\n" + ui_step.dump());
+        cursor_info = viewer_cursor_info(in.history);
+        generation ^= std::hash<std::string>{}(digest + "\n" + ui_states.dump() + "\n" + ui_step.dump() + "\n" +
+                                               cursor_info.dump());
     } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
         is_bound_text = true;
         text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
@@ -570,13 +603,17 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision);
     if (!programs.is_null()) {
         r["version"] = version;
-        if (r["data"].is_object()) r["data"]["programs"] = std::move(programs);
+        if (r["data"].is_object()) {
+            r["data"]["programs"] = std::move(programs);
+            r["data"]["cursor_info"] = std::move(cursor_info);
+        }
     } else if (is_ui) {
         r["version"] = version;
         if (r["data"].is_object()) {
             r["data"]["ui_piece"] = std::move(ui_piece);
             r["data"]["states"] = std::move(ui_states);
             r["data"]["step"] = std::move(ui_step);
+            r["data"]["cursor_info"] = std::move(cursor_info);
         }
     } else if (is_bound_text) {
         r["version"] = version;

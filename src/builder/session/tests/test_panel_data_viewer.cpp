@@ -878,28 +878,10 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
     ui_piece.name = "cursor_ui_test";
     ui_piece.version = 1;
     ui_piece.ui = sp::Ui{4.0};
-    sp::PieceParam ui_inv;
-    ui_inv.name = "invert";
-    ui_inv.type = sp::ParamType::u32;
-    ui_inv.default_value = 0.0;
-    ui_piece.params.push_back(ui_inv);
     ui_piece.files["ui.luau"] =
         "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"cursor\")\nend\nreturn { draw = draw }\n";
     const std::string ui_hash = programs::piece_hash(ui_piece);
-
-    const FoundPiece pts_found =
-        find_piece(PieceLibrary::builtin(), "", sp::Blueprint{}, sp::PieceFrom::library, "points", 1);
-    REQUIRE_FALSE(pts_found.error);
-    sp::Piece scene_piece = pts_found.piece;
-    scene_piece.name = "cursor_scene_test";
-    sp::PieceParam scene_inv;
-    scene_inv.name = "invert";
-    scene_inv.type = sp::ParamType::u32;
-    scene_inv.default_value = 0.0;
-    scene_piece.params.push_back(scene_inv);
-    scene_piece.hash.clear();
-    const std::string scene_hash = programs::piece_hash(scene_piece);
-    scene_piece.hash = scene_hash;
+    const std::string pts_hash = library_hash();
 
     sp::Blueprint bp;
     bp.version = 4;
@@ -909,12 +891,6 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
     live_src.catalog = "live:metric.scalar";
     live_src.history = 5000;
     bp.sources.push_back(live_src);
-
-    sp::StateVar inv_state;
-    inv_state.id = "invert_flag";
-    inv_state.type = sp::StateType::boolean;
-    inv_state.default_value = true;
-    bp.states.push_back(inv_state);
 
     sp::Panel ui_panel;
     ui_panel.id = "ctrl";
@@ -927,25 +903,19 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
     bp.panels.push_back(scene_panel);
 
     bp.pieces.push_back(ui_piece);
-    bp.pieces.push_back(scene_piece);
-
-    sp::Reference inv_ref;
-    inv_ref.kind = sp::Reference::Kind::state;
-    inv_ref.target = "invert_flag";
 
     sp::Program ui_prog;
     ui_prog.id = "ctrl_prog";
     ui_prog.piece = sp::PieceRef{"cursor_ui_test", 1, ui_hash, sp::PieceFrom::inline_piece};
     ui_prog.panel = "ctrl";
-    ui_prog.params["invert"] = inv_ref;
     bp.programs.push_back(ui_prog);
 
     sp::Program scene_prog;
     scene_prog.id = "dots";
-    scene_prog.piece = sp::PieceRef{"cursor_scene_test", 1, scene_hash, sp::PieceFrom::inline_piece};
+    scene_prog.piece = sp::PieceRef{"points", 1, pts_hash, sp::PieceFrom::library};
     scene_prog.panel = "world";
     scene_prog.bind["positions"] = "live:emb.act";
-    scene_prog.params["invert"] = inv_ref;
+    scene_prog.params["size"] = 3.0;
     bp.programs.push_back(scene_prog);
 
     const std::string ws = fresh_dir("cursor-info-panel-data") + "/workspace";
@@ -953,7 +923,7 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
     ok(*ses, "blueprint.new");
     ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(bp)}});
 
-    // 1. Before any steps are kept, cursor_info is present with has_history = false and boolean params coerce to 1.
+    // 1. Before any steps are kept, cursor_info is present with has_history = false on both ui and scene panels.
     const json ui0 = ok(*ses, "panel.data", {{"panel", "ctrl"}}, CommandOrigin::viewer);
     const json sc0 = ok(*ses, "panel.data", {{"panel", "world"}}, CommandOrigin::viewer);
     REQUIRE(ui0["data"].contains("cursor_info"));
@@ -968,8 +938,6 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
         CHECK((*ci)["has_history"] == false);
         CHECK((*ci)["steps"] == json::array());
     }
-    CHECK(ui0["data"]["ui_piece"]["params"]["invert"] == 1.0);
-    CHECK(sc0["data"]["programs"][0]["params"]["invert"] == 1.0);
 
     // 2. Appending kept steps [10, 20, 30] populates cursor_info and invalidates panel.data versions.
     ses->history().append_resource("dots", "points", 0, {}, version(10, 1));
@@ -1008,14 +976,7 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
         CHECK((*ci)["steps"] == json::array({10, 20, 30}));
     }
 
-    // 4. Setting boolean state to false coerces params to 0.
-    ok(*ses, "state.set", {{"id", "invert_flag"}, {"value", false}});
-    const json ui3 = ok(*ses, "panel.data", {{"panel", "ctrl"}, {"known", ui2["version"]}}, CommandOrigin::viewer);
-    const json sc3 = ok(*ses, "panel.data", {{"panel", "world"}, {"known", sc2["version"]}}, CommandOrigin::viewer);
-    CHECK(ui3["data"]["ui_piece"]["params"]["invert"] == 0.0);
-    CHECK(sc3["data"]["programs"][0]["params"]["invert"] == 0.0);
-
-    // 5. Kept steps array in cursor_info is capped at 4,096 entries (retaining the newest steps).
+    // 4. Kept steps array in cursor_info is capped at 4,096 entries (retaining the newest steps).
     TensorResult tr = TensorData::allocate(DType::f32, {1});
     REQUIRE(tr.error.ok());
     *reinterpret_cast<float*>(tr.tensor.mutable_data()) = 1.0f;
@@ -1029,4 +990,36 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
         CHECK((*ci)["steps"].size() == 4096);
         CHECK((*ci)["steps"].back() == 4249);
     }
+
+    // 5. Boolean state params coerce to 1.0 / 0.0 in viewer_programs and viewer_ui_piece (matching DrawHost).
+    sp::Blueprint bool_bp = bp;
+    sp::StateVar inv_state;
+    inv_state.id = "invert_flag";
+    inv_state.type = sp::StateType::boolean;
+    inv_state.default_value = true;
+    bool_bp.states.push_back(inv_state);
+
+    sp::Reference inv_ref;
+    inv_ref.kind = sp::Reference::Kind::state;
+    inv_ref.target = "invert_flag";
+    bool_bp.programs[0].params["invert"] = inv_ref;
+    bool_bp.programs[1].params["size"] = inv_ref;
+
+    ValueStore vals;
+    vals.reset(bool_bp);
+    ViewerInputs vin;
+    vin.library = &PieceLibrary::builtin();
+    vin.workspace = ws;
+    vin.values = &vals;
+    std::string digest;
+    const json ui_true = viewer_ui_piece(bool_bp, "ctrl", vin, &digest);
+    const json sc_true = viewer_programs(bool_bp, "world", vin, &digest);
+    CHECK(ui_true["params"]["invert"] == 1.0);
+    CHECK(sc_true[0]["params"]["size"] == 1.0);
+
+    REQUIRE(vals.set_state("invert_flag", json(false), "test", CommandOrigin::ui, nullptr).ok());
+    const json ui_false = viewer_ui_piece(bool_bp, "ctrl", vin, &digest);
+    const json sc_false = viewer_programs(bool_bp, "world", vin, &digest);
+    CHECK(ui_false["params"]["invert"] == 0.0);
+    CHECK(sc_false[0]["params"]["size"] == 0.0);
 }
