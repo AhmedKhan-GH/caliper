@@ -165,7 +165,7 @@ TEST_CASE("cli setup: parses setup subcommand, flags, operands and errors") {
 
     CHECK(parse({"info", "--list"}).error == "--list applies only to setup");
     CHECK(parse({"info", "--python"}).error == "--python applies only to setup");
-    CHECK(parse({"info", "--json"}).error == "--json applies only to setup");
+    CHECK(parse({"info", "--json"}).error == "--json applies only to setup and demo");
 
     CHECK(parse({"setup", "--instruments", "/x"}).error ==
           "--instruments applies only to starting the app, dev, list and shot");

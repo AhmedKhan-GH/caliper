@@ -25,6 +25,9 @@
 //   caliper setup [<feature>...] [--list] [--python] [--json]
 //   caliper setup --remove <feature>...
 //                                             manage optional Python features
+//   caliper demo [list | install <id> | update [<id>] | remove <id>]
+//                [--accept-license] [--no-models] [--json]
+//                                             manage built-in and external demos
 //   caliper --help                            print the usage
 //
 // `--instruments <dir>` (or `--instruments=<dir>`) adds a development folder to the
@@ -62,8 +65,8 @@
 // (workspace_choice below). A workspace that cannot be opened leaves the app
 // running without the builder and says why.
 //
-// On Windows, `serve`, `build`, `setup`, `--api` and `--url` are refused before
-// anything starts, with one message (windows_unavailable below).
+// On Windows, `serve`, `build`, `setup`, `demo`, `--api` and `--url` are
+// refused before anything starts, with one message (windows_unavailable below).
 //
 // Exit codes: 0 success; 1 a check failed, nothing was found, or a file
 // operation failed; 2 the command line is wrong (the usage goes to stderr).
@@ -89,6 +92,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <istream>
 #include <map>
 #include <ostream>
 #include <set>
@@ -104,7 +108,7 @@
 namespace caliper_host {
 
 struct CommandLine {
-    enum class Command { Run, Help, Dev, List, Check, Install, New, Build, Info, Shot, Serve, Setup };
+    enum class Command { Run, Help, Dev, List, Check, Install, New, Build, Info, Shot, Serve, Setup, Demo };
     Command command = Command::Run;
     std::vector<std::string> instrument_dirs;   // dev's folder, then --instruments, in order
     std::vector<std::string> operands;          // the subcommand's operands
@@ -117,6 +121,10 @@ struct CommandLine {
     bool setup_python = false;              // --python
     bool setup_json = false;                // --json
     bool setup_remove = false;              // --remove
+    // demo
+    bool demo_accept_license = false;       // --accept-license
+    bool demo_no_models = false;            // --no-models
+    bool demo_json = false;                 // --json (when command is Demo)
     // Caliper API (the app, dev and shot)
     bool api = false;                       // --api
     int api_port = -1;                      // --api-port; -1: caliper_api::kDefaultPort
@@ -151,6 +159,7 @@ inline const char* usage_text() {
            "       caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]\n"
            "       caliper setup [<feature>...] [--list] [--python] [--json]\n"
            "       caliper setup --remove <feature>...\n"
+           "       caliper demo [list | install <id> | update [<id>] | remove <id>] [--accept-license] [--no-models] [--json]\n"
            "       caliper --help\n";
 }
 
@@ -189,6 +198,7 @@ inline const char* windows_unavailable(const CommandLine& cl) {
     if (cl.command == C::Serve) return "caliper serve";
     if (cl.command == C::Build) return "caliper build";
     if (cl.command == C::Setup) return "caliper setup";
+    if (cl.command == C::Demo) return "caliper demo";
     if (cl.command != C::Run && cl.command != C::Dev && cl.command != C::Shot) return nullptr;
     if (cl.api) {
         static const std::string kApi = std::string(caliper_names::kProductHttpApiTitle) + " (--api)";
@@ -211,6 +221,8 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
     std::vector<std::string> shot_options;
     std::vector<std::string> serve_options;   // given, to refuse them elsewhere
     std::vector<std::string> setup_options;   // given, to refuse them elsewhere
+    std::vector<std::string> demo_options;    // given, to refuse them elsewhere
+    bool json_option = false;                 // --json (setup and demo)
     bool api_port_given = false;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i] ? argv[i] : "";
@@ -415,16 +427,24 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             serve_options.push_back(o);
         }
         if (serve_option) continue;
-        // The options of setup: --list, --python, --json, --remove.
+        // Shared option of setup and demo: --json.
+        if (arg == "--json") {
+            json_option = true;
+            continue;
+        }
+        if (arg.rfind("--json=", 0) == 0) {
+            cl.error = "--json takes no value";
+            return cl;
+        }
+        // The options of setup: --list, --python, --remove.
         bool setup_option = false;
-        for (const char* opt : {"--list", "--python", "--json", "--remove"}) {
+        for (const char* opt : {"--list", "--python", "--remove"}) {
             const std::string o = opt;
             if (arg == o) {
                 setup_option = true;
                 if (o == "--list") cl.setup_list = true;
                 else if (o == "--python") cl.setup_python = true;
-                else if (o == "--remove") cl.setup_remove = true;
-                else cl.setup_json = true;
+                else cl.setup_remove = true;
                 setup_options.push_back(o);
                 break;
             }
@@ -434,6 +454,23 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             }
         }
         if (setup_option) continue;
+        // The options of demo: --accept-license, --no-models.
+        bool demo_option = false;
+        for (const char* opt : {"--accept-license", "--no-models"}) {
+            const std::string o = opt;
+            if (arg == o) {
+                demo_option = true;
+                if (o == "--accept-license") cl.demo_accept_license = true;
+                else cl.demo_no_models = true;
+                demo_options.push_back(o);
+                break;
+            }
+            if (arg.rfind(o + "=", 0) == 0) {
+                cl.error = o + " takes no value";
+                return cl;
+            }
+        }
+        if (demo_option) continue;
         if (arg.size() > 1 && arg[0] == '-') {
             cl.error = "unknown option: " + arg;
             return cl;
@@ -450,6 +487,7 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             else if (arg == "shot") cl.command = C::Shot;
             else if (arg == "serve") cl.command = C::Serve;
             else if (arg == "setup") cl.command = C::Setup;
+            else if (arg == "demo") cl.command = C::Demo;
             else if (arg == "help") cl.command = C::Help;
             else {
                 cl.error = "unknown command: " + arg;
@@ -458,6 +496,11 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             continue;
         }
         cl.operands.push_back(arg);
+    }
+
+    if (json_option) {
+        if (cl.command == C::Setup) cl.setup_json = true;
+        else if (cl.command == C::Demo) cl.demo_json = true;
     }
 
     auto operands = [&](size_t lo, size_t hi, const char* name) {
@@ -525,11 +568,37 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
                 }
             }
             break;
+        case C::Demo:
+            if (cl.operands.empty() || cl.operands[0] == "list") {
+                if (cl.operands.size() > 1) {
+                    cl.error = "demo list takes no operands";
+                } else if (cl.demo_accept_license) {
+                    cl.error = "--accept-license applies only to demo install and demo update";
+                } else if (cl.demo_no_models) {
+                    cl.error = "--no-models applies only to demo install and demo update";
+                }
+            } else if (cl.operands[0] == "install") {
+                if (cl.operands.size() != 2) cl.error = "demo install takes one demo id";
+            } else if (cl.operands[0] == "update") {
+                if (cl.operands.size() > 2) cl.error = "demo update takes at most one demo id";
+            } else if (cl.operands[0] == "remove") {
+                if (cl.operands.size() != 2) {
+                    cl.error = "demo remove takes one demo id";
+                } else if (cl.demo_accept_license) {
+                    cl.error = "--accept-license applies only to demo install and demo update";
+                } else if (cl.demo_no_models) {
+                    cl.error = "--no-models applies only to demo install and demo update";
+                }
+            } else {
+                cl.error = "unknown demo action: " + cl.operands[0] +
+                           " (expected list, install, update or remove)";
+            }
+            break;
     }
     if (cl.error.empty() && !cl.instrument_dirs.empty() &&
         (cl.command == C::Check || cl.command == C::Install || cl.command == C::Build ||
          cl.command == C::New || cl.command == C::Info || cl.command == C::Serve ||
-         cl.command == C::Setup))
+         cl.command == C::Setup || cl.command == C::Demo))
         cl.error = "--instruments applies only to starting the app, dev, list and shot";
     if (cl.error.empty() && !shot_options.empty() && cl.command != C::Shot)
         cl.error = shot_options.front() + " applies only to shot";
@@ -537,6 +606,11 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
         cl.error = serve_options.front() + " applies only to serve";
     if (cl.error.empty() && !setup_options.empty() && cl.command != C::Setup)
         cl.error = setup_options.front() + " applies only to setup";
+    if (cl.error.empty() && !demo_options.empty() && cl.command != C::Demo)
+        cl.error = demo_options.front() + " applies only to demo";
+    if (cl.error.empty() && json_option && cl.command != C::Setup && cl.command != C::Demo &&
+        cl.command != C::Help)
+        cl.error = "--json applies only to setup and demo";
     if (cl.error.empty() && (cl.api || api_port_given) && cl.command != C::Run &&
         cl.command != C::Dev && cl.command != C::Shot && cl.command != C::Help)
         cl.error = std::string(cl.api ? "--api" : "--api-port") +
@@ -613,6 +687,10 @@ struct CliContext {
     std::string workspace_dir;
     // setup: runtime folder override for managed Python discovery ("" uses default).
     std::string setup_runtime_dir;
+    // demo: catalog file path override ("" uses env/bundle/built-in) and interactive input stream.
+    std::string demo_catalog_path;
+    std::istream* input = nullptr;
+    bool input_is_tty = false;
 };
 
 namespace cli_detail {
@@ -1255,6 +1333,10 @@ int run_build(const CommandLine& cl, const CliContext& ctx, std::ostream& out, s
 // Optional Python features in the managed runtime (cli_setup.h, cli_setup.cpp).
 int run_setup(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);
 
+// ---- caliper demo --------------------------------------------------------------
+// Built-in and external demo catalog and environments (cli_demo.h, cli_demo.cpp).
+int run_demo(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);
+
 // Runs a subcommand that needs no window. Not for Run, Dev or Help, which
 // main() handles.
 inline int run_subcommand(const CommandLine& cl, const CliContext& ctx,
@@ -1269,6 +1351,7 @@ inline int run_subcommand(const CommandLine& cl, const CliContext& ctx,
         case C::Info: return run_info(cl, ctx, out, err);
         case C::Serve: return run_serve(cl, ctx, out, err);
         case C::Setup: return run_setup(cl, ctx, out, err);
+        case C::Demo: return run_demo(cl, ctx, out, err);
         default: return 2;
     }
 }
