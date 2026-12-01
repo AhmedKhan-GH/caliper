@@ -2,6 +2,11 @@ site_name: Caliper Documentation
 site_url: https://ahmedkhan-gh.github.io/caliper/docs/
 docs_dir: docs
 site_dir: build/wiki-site
+# The animations' recorders, traces and HyperFrames sources stay in the repository; the site carries only the media
+# (docs/assets/animations/build.py).
+exclude_docs: |
+  assets/animations/*/
+  assets/animations/*.py
 # Broken anchors fail the strict build too, like broken links.
 validation:
   anchors: warn

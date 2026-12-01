@@ -19,7 +19,7 @@ entries:
   ids:
   - STR-01
 - heading: What is built and what is planned
-  item: Protocol v2 shared-memory session and Caliper Wire Protocol 3.1 with data views, events, controls and
+  item: Protocol v2 shared-memory session and Caliper Protocol 3.1 with data views, events, controls and
     linked selection.
   ids:
   - STR-04

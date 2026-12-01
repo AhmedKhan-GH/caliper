@@ -29,7 +29,7 @@ candidates:
     depends_on: [STR-10]
   - key: grpc-transport
     title: "gRPC Transport"
-    summary: "Caliper Wire Protocol is also offered over gRPC for tools that already speak it."
+    summary: "Caliper Protocol is also offered over gRPC for tools that already speak it."
     serves: "Existing robotics and serving stacks connect without a WebSocket client."
     origin: cut
     depends_on: [STR-05]

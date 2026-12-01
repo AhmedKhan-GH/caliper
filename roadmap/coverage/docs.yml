@@ -355,7 +355,7 @@ entries:
   ids:
   - AGT-01
 - page: docs/agents/http-api.md#wire-protocol-stream
-  item: GET /v3/stream serves Caliper Wire Protocol as a hub.
+  item: GET /v3/stream serves Caliper Protocol as a hub.
   ids:
   - AGT-01
   - STR-02
@@ -406,7 +406,7 @@ entries:
   - EMB-07
   - EMB-12
 - page: docs/embed/embedding-api.md#versions
-  item: Caliper Embed versions in major, minor and patch, now 1.4.0.
+  item: The Caliper C++ view part versions in major, minor and patch, now 1.4.0.
   ids:
   - EMB-07
 - page: docs/embed/embedding-api.md#host-service-access
@@ -438,7 +438,7 @@ entries:
   ids:
   - EMB-07
 - page: docs/embed/embedding-api.md#torch-free-build
-  item: Caliper Embed builds and runs with no libtorch, with a release-notorch preset.
+  item: The Caliper C++ view part builds and runs with no libtorch, with a release-notorch preset.
   ids:
   - EMB-26
 - page: docs/embed/embedding-api.md#header-listing
@@ -451,7 +451,7 @@ entries:
   - STR-07
   - STR-03
 - page: docs/reference/wire-protocol.md#roles-and-terms
-  item: Producer, hub and viewer roles of Caliper Wire Protocol.
+  item: Producer, hub and viewer roles of Caliper Protocol.
   ids:
   - STR-02
 - page: docs/reference/wire-protocol.md#connection-setup
@@ -962,7 +962,7 @@ entries:
   ids:
   - STR-04
 - page: docs/development/ci.md
-  item: Continuous integration workflows, caches and Caliper Web tests.
+  item: Continuous integration workflows, caches and Caliper JS tests.
   ids:
   - PLT-03
 - page: docs/python/script-control.md
@@ -1014,7 +1014,7 @@ entries:
   item: The frame loop never blocks on I/O.
   ids:
   - COR-01
-- page: docs/introduction/architecture.md#caliper-embed
+- page: docs/introduction/architecture.md#caliper-c-view-part
   item: The core as an embeddable library.
   ids:
   - EMB-07
@@ -1045,7 +1045,7 @@ entries:
   ids:
   - STR-04
 - page: docs/python/native-modules.md
-  item: The torch-free Caliper Embed and native modules behind Caliper Python.
+  item: The torch-free the Caliper C++ view part and native modules behind Caliper Python.
   ids:
   - EMB-26
 - page: docs/python/tensor-views.md
@@ -1079,7 +1079,7 @@ entries:
   - REN-03
   - PLT-01
 - page: docs/instruments/rendering.md#webgpu-backend
-  item: The WebGPU renderer draws Caliper Web views with a WGSL colormap pass and instanced quads for
+  item: The WebGPU renderer draws Caliper JS views with a WGSL colormap pass and instanced quads for
     points.
   ids:
   - EMB-02
@@ -1585,7 +1585,7 @@ entries:
   - PLT-02
   - PLT-03
 - page: docs/development/system-architecture.md
-  item: Execution surfaces across Caliper App, Caliper Embed, headless builder, Caliper Python producer,
+  item: Execution surfaces across Caliper App, Caliper C++, headless builder, Caliper Python producer,
     and Caliper Web.
   ids:
   - COR-01
@@ -1642,7 +1642,7 @@ entries:
   ids:
   - SPC-05
 - page: docs/development/control-kind-addition.md
-  item: Contributor extension guide for blueprint layout controls and Caliper Wire Protocol 3.1 and 3.2 controls.
+  item: Contributor extension guide for blueprint layout controls and Caliper Protocol 3.1 and 3.2 controls.
   ids:
   - SPC-12
 - page: docs/development/panel-primitive-addition.md

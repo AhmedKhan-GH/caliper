@@ -6,7 +6,7 @@
 // tokens, chunks, rows, stderr output, or heartbeats) stays alive indefinitely;
 // work that goes completely silent expires after the configured silence window.
 //
-// Default silence window (30 s) is derived from Caliper Wire Protocol v3
+// Default silence window (30 s) is derived from Caliper Protocol v3
 // (include/caliper/live_net.h, docs/reference/wire-protocol.md):
 //   - kProtocolHeartbeatMs = 10000 (CALIPER_NET_PING_INTERVAL_MS: 10 s heartbeat)
 //   - kDefaultSilenceMs    = 3 * kProtocolHeartbeatMs = 30000

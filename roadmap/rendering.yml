@@ -624,10 +624,10 @@ features:
     issue: null
 
   - id: REN-69
-    title: WebGPU Renderer for Caliper Web
+    title: WebGPU Renderer for Caliper JS
     status: shipped
     scope: core
-    summary: The WebGPU renderer draws Caliper Web views in the WebAssembly module, with a colormap pass whose thresholds come from the CPU reference and instanced quads for points.
+    summary: The WebGPU renderer draws Caliper JS views in the WebAssembly module, with a colormap pass whose thresholds come from the CPU reference and instanced quads for points.
     depends_on: [EMB-04]
     docs: docs/instruments/rendering.md#webgpu-backend
     issue: null

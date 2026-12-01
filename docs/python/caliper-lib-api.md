@@ -37,10 +37,10 @@ View names in a session are 1 to 63 bytes, and a session holds at most 64 views.
 | Variable | Effect |
 |---|---|
 | `CALIPER_SESSION` | `0` stops the first view call from opening a session (default `1`) |
-| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, Caliper App, and Caliper Viewer (`caliper-viewer`). Also the data folder of Caliper Embed when no `data_dir` is set. For the app, it moves the app-data folder ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)) |
+| `CALIPER_DATA_DIR` | Root of the session files (`<root>/live`) for the script, Caliper App, and Caliper Viewer (`caliper-viewer`). Also the data folder of the Caliper C++ view part when no `data_dir` is set. For the app, it moves the app-data folder ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)) |
 | `CALIPER_VIEWER` | Path of `caliper-viewer` for `auto_launch` and `viewer_executable()` |
 | `CALIPER_PY_LOG` | Non-empty and not `0`: echo the log lines of the in-process core to stderr |
-| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the Caliper Embed v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of typed live views |
+| `CALIPER_PY_LIVE_APPLY` | `0`: in-process heatmaps and images use the Caliper C++ view part v1.2 view path (`view_tensor` with `WAIT_GPU` on the frame thread) instead of typed live views |
 
 ## Threading
 
