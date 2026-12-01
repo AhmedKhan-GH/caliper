@@ -2,13 +2,13 @@
 prefix: AGT
 title: Agents and Automation
 order: 5
-summary: This pillar covers how programs and agents drive Caliper App, through Caliper HTTP API, Caliper MCP for outside agents, the side chat for the user's own agent, and Caliper Agent that edits one panel.
+summary: This pillar covers how programs and agents drive Caliper App, through Caliper API, Caliper MCP for outside agents, the side chat for the user's own agent, and Caliper Agent that edits one panel.
 features:
   - id: AGT-01
-    title: Caliper HTTP API
+    title: Caliper API
     status: shipped
     scope: core
-    summary: Caliper HTTP API is an HTTP interface to the running app, on the loopback address and behind tokens, that lists and launches instruments, returns a capture, serves a stream, and runs the commands of the command layer.
+    summary: Caliper API is an HTTP interface to the running app, on the loopback address and behind tokens, that lists and launches instruments, returns a capture, serves a stream, and runs the commands of the command layer.
     depends_on: [COR-01, SPC-05]
     docs: docs/agents/http-api.md
     issue: null
@@ -17,7 +17,7 @@ features:
     title: Caliper MCP
     status: shipped
     scope: core
-    summary: Caliper MCP (caliper-mcp) is a stdio Model Context Protocol server that gives an outside agent one tool per command of the command layer, with read-only resources, and carries each call out through Caliper HTTP API.
+    summary: Caliper MCP (caliper-mcp) is a stdio Model Context Protocol server that gives an outside agent one tool per command of the command layer, with read-only resources, and carries each call out through Caliper API.
     depends_on: [AGT-01]
     docs: docs/agents/mcp-server.md
     issue: null
@@ -94,10 +94,10 @@ features:
     issue: null
 
   - id: AGT-11
-    title: Approval Expiry for Caliper HTTP API Origins
+    title: Approval Expiry for Caliper API Origins
     status: planned
     scope: core
-    summary: Approvals that nobody waits for expire, and each origin gets a share of the pending slots, preventing calls through Caliper HTTP API from filling them.
+    summary: Approvals that nobody waits for expire, and each origin gets a share of the pending slots, preventing calls through Caliper API from filling them.
     depends_on: [AGT-06]
     sprint: "3.2"
     issue: null
@@ -115,7 +115,7 @@ features:
     title: Caliper MCP Resources
     status: shipped
     scope: core
-    summary: "Caliper MCP serves read-only resources: the documentation pages, Caliper Instrument SDK headers, the blueprint format JSON Schema, and the command table."
+    summary: "Caliper MCP serves read-only resources: the documentation pages, Caliper SDK headers, the blueprint format JSON Schema, and the command table."
     depends_on: [AGT-02]
     docs: docs/agents/mcp-server.md#resources
     issue: null

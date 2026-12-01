@@ -16,7 +16,7 @@ cmake --build cmake-build-release --target caliper_embed
 cmake --install cmake-build-release --prefix <prefix> --component embed
 ```
 
-Install `embed` into its own prefix when you want strict header isolation from [Caliper Instrument SDK](../instruments/sdk-package.md) (`--component sdk`). Even inside a shared prefix, embed headers install under `include/caliper-embed/caliper/` rather than `include/caliper/`. Thus an instrument that links `caliper::sdk` never sees `<caliper/embed.h>` on its include path.
+Install `embed` into its own prefix when you want strict header isolation from [Caliper SDK](../instruments/sdk-package.md) (`--component sdk`). Even inside a shared prefix, embed headers install under `include/caliper-embed/caliper/` rather than `include/caliper/`. Thus an instrument that links `caliper::sdk` never sees `<caliper/embed.h>` on its include path.
 
 | Installed Path | Contents |
 |---|---|

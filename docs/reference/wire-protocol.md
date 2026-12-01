@@ -46,7 +46,7 @@ A client opens a connection with a WebSocket upgrade (RFC 6455) of `GET /v3/stre
 | Path | The path is exactly `/v3/stream` | HTTP 404 |
 | Host | The `Host` header is `127.0.0.1:<port>` or `localhost:<port>`, where `<port>` is the port the server listens on. The hostname is not case-sensitive. When the server listens on port 80, the forms without a port are also accepted. This stops DNS rebinding attacks | HTTP 403 |
 | Origin | The `Origin` header is absent or accepted by the rule below | HTTP 403 |
-| Token | The `token` parameter is present and equal to the session token of the server, compared in constant time. A server may accept more tokens of its own, as the Caliper HTTP API hub does ([Control Permissions](run-control-messages.md#control-permissions)) | HTTP 403 |
+| Token | The `token` parameter is present and equal to the session token of the server, compared in constant time. A server may accept more tokens of its own, as the Caliper API hub does ([Control Permissions](run-control-messages.md#control-permissions)) | HTTP 403 |
 
 The server accepts the `Origin` header when its value is one of these:
 
@@ -70,7 +70,7 @@ After the upgrade, the client sends HELLO and the server answers WELCOME. Neithe
 |---|---|---|
 | `caliper.serve()` | Viewers | Producers, with close code 4002 |
 | The hub | Viewers and producers | Nothing by role |
-| The Caliper HTTP API hub | Viewers, and producers with the session token | Producers on a token that may only watch ([Control Permissions](run-control-messages.md#control-permissions)), with close code 4002 |
+| The Caliper API hub | Viewers, and producers with the session token | Producers on a token that may only watch ([Control Permissions](run-control-messages.md#control-permissions)), with close code 4002 |
 
 A server at its connection limit closes with 4005 after the HELLO. Either side may send an ERROR with `fatal` true just before such a close, to explain it.
 

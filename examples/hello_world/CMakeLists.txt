@@ -1,4 +1,4 @@
-# Hello World: a Caliper instrument, built against an installed Caliper Instrument SDK.
+# Hello World: a Caliper instrument, built against an installed Caliper SDK.
 #
 #   cmake -S . -B build -DCMAKE_PREFIX_PATH=<sdk prefix>
 #   cmake --build build

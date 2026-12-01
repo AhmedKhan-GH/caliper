@@ -2,7 +2,7 @@
 
 Caliper App should ship with no instruments and name none. Instruments are built, stored, and installed outside the core repository, and adding one never requires editing the host. This page holds the unbuilt parts of that plan. The registry is a separate plan, [Instrument Registry](registry.md).
 
-The built parts are described in the documentation pages: Caliper Instrument SDK and `caliper_add_instrument()` in Caliper Instrument SDK Package (`docs/instruments/sdk-package.md`), search order and copy selection in Compatibility and Epochs (`docs/development/compatibility-and-epochs.md`), dock hints in `caliper.ui.v1_1` (`docs/instruments/services/caliper-ui-v1-1.md`), and folders and variables in Folders and Environment Variables (`docs/reference/folders-and-environment.md`). Caliper CLI subcommands, including `caliper dev` and `caliper install <folder>`, appear in Caliper CLI (`docs/reference/cli.md`). The roadmap (`roadmap/core.yml`) tracks the `.caliperapp` bundle format and the entry points for hot reload.
+The built parts are described in the documentation pages: Caliper SDK and `caliper_add_instrument()` in Caliper SDK Package (`docs/instruments/sdk-package.md`), search order and copy selection in Compatibility and Epochs (`docs/development/compatibility-and-epochs.md`), dock hints in `caliper.ui.v1_1` (`docs/instruments/services/caliper-ui-v1-1.md`), and folders and variables in Folders and Environment Variables (`docs/reference/folders-and-environment.md`). Caliper CLI subcommands, including `caliper dev` and `caliper install <folder>`, appear in Caliper CLI (`docs/reference/cli.md`). The roadmap (`roadmap/core.yml`) tracks the `.caliperapp` bundle format and the entry points for hot reload.
 
 ## Planned Changes
 
@@ -12,9 +12,9 @@ The built parts are described in the documentation pages: Caliper Instrument SDK
 - `CALIPER_BUILD_INSTRUMENTS` goes away with them.
 - `examples/hello_world` and `examples/mnist` stay, because the tutorials embed them and the tests load them.
 
-### Caliper Instrument SDK Distribution
+### Caliper SDK Distribution
 
-Caliper Instrument SDK ships as a release asset beside Caliper App. A separate Caliper Instrument SDK repository can wait until outside contributors exist.
+Caliper SDK ships as a release asset beside Caliper App. A separate Caliper SDK repository can wait until outside contributors exist.
 
 ### Hot Reload
 

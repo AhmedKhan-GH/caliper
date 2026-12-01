@@ -314,7 +314,7 @@ TEST_CASE("approval cards: a destructive command's card says what is lost, and a
     CHECK(save.loss.empty());
     CHECK(save.diff.empty());
     CHECK(save.time_left);
-    CHECK(gone.who == "Caliper HTTP API");
+    CHECK(gone.who == "Caliper API");
     CHECK(gone.what == "loader.delete \xC2\xB7 m");
     CHECK(gone.loss == "Loader m and its tables deleted");
     CHECK_FALSE(gone.time_left);
@@ -387,7 +387,7 @@ TEST_CASE("approval cards: a new panel's card lists its keys, and the origins re
     inv.preview = "widget-1";
     CHECK(approval_who(inv) == "Caliper Agent");
     inv.origin = CommandOrigin::api;
-    CHECK(approval_who(inv) == "Caliper HTTP API");
+    CHECK(approval_who(inv) == "Caliper API");
     inv.name = "history.undo";
     inv.args = {{"steps", 2}};
     CHECK(approval_what(inv, nullptr) == "history.undo \xC2\xB7 2 steps");
@@ -483,7 +483,7 @@ ApprovalCardShape review_shape(int lines = 3, bool warnings = true) {
 
 ApprovalCardShape loss_shape() {
     ApprovalCardShape s;
-    s.who = "Caliper HTTP API";
+    s.who = "Caliper API";
     return s;
 }
 

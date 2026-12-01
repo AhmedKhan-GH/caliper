@@ -53,7 +53,7 @@ entries:
   - COR-27
 - heading: Findings About Existing Services
   item: 'Screen capture belongs to the host: a service that owns capture, scripting and recording, starting
-    from caliper shot and Caliper HTTP API capture.'
+    from caliper shot and Caliper API capture.'
   ids:
   - SPC-16
   - COR-08
