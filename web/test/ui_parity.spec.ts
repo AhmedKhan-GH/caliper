@@ -941,7 +941,8 @@ local function draw(ctx: UiContext): ()
                not table.isfrozen(inp.buttons_down) or not table.isfrozen(inp.buttons_double_clicked) then
                 error("CanvasInput buttons_* tables must be readonly")
             end
-            if inp.buttons_released.left ~= inp.released or inp.buttons_clicked.left ~= inp.clicked then
+            if inp.buttons_released.left ~= inp.released or inp.buttons_clicked.left ~= inp.clicked or
+               inp.buttons_down.left ~= inp.down or inp.buttons_double_clicked.left ~= inp.double_clicked then
                 error("CanvasInput primary booleans diverged from buttons_*.left")
             end
             if inp.released then
@@ -989,8 +990,13 @@ local function draw(ctx: UiContext): ()
             })
             local tx = img_inp.tex_x
             local ty = img_inp.tex_y
-            if not table.isfrozen(img_inp.buttons_clicked) or img_inp.buttons_clicked.left ~= img_inp.clicked then
-                error("ImageInput buttons_clicked diverged from clicked")
+            if not table.isfrozen(img_inp.buttons_clicked) or not table.isfrozen(img_inp.buttons_down) or
+               not table.isfrozen(img_inp.buttons_double_clicked) or not table.isfrozen(img_inp.buttons_released) then
+                error("ImageInput buttons_* tables must be readonly")
+            end
+            if img_inp.buttons_clicked.left ~= img_inp.clicked or img_inp.buttons_down.left ~= img_inp.down or
+               img_inp.buttons_double_clicked.left ~= img_inp.double_clicked or img_inp.buttons_released.left ~= img_inp.released then
+                error("ImageInput primary booleans diverged from buttons_*.left")
             end
             if img_inp.clicked and tx ~= nil and ty ~= nil then
                 selected_tex = ty * 28 + tx

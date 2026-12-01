@@ -219,7 +219,7 @@ All side effects outside panel-local state go through `cmd.run(name, args?)`. Ea
 
 ### Option and Record Types
 
-The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput` and `ImageInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields hold frozen `MouseButtons` tables for per-button checks across `left`, `right`, and `middle`.
+The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput` and `ImageInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields contain read-only `MouseButtons` tables for the `left`, `right`, and `middle` buttons.
 
 | Type Name | Fields |
 |---|---|

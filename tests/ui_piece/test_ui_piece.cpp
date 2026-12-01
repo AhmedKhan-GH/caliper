@@ -2774,12 +2774,14 @@ return {
         // Frame 3-5: left press, release (click), and second press (double-click) on ImageInput.
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
         const auto f3 = run_frame();
+        REQUIRE(!f3.state_writes.empty());
         CHECK(f3.state_writes[0].value[3].get<double>() == 1.0);  // down
         CHECK(f3.state_writes[0].value[4].get<double>() == 0.0);  // clicked
         CHECK(f3.state_writes[0].value[7].get<double>() == 1.0);  // buttons_down.left
 
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         const auto f4 = run_frame();
+        REQUIRE(!f4.state_writes.empty());
         CHECK(f4.state_writes[0].value[4].get<double>() == 1.0);  // clicked
         CHECK(f4.state_writes[0].value[6].get<double>() == 1.0);  // released
         CHECK(f4.state_writes[0].value[8].get<double>() == 1.0);  // buttons_clicked.left
@@ -2787,25 +2789,34 @@ return {
 
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
         const auto f5 = run_frame();
+        REQUIRE(!f5.state_writes.empty());
         CHECK(f5.state_writes[0].value[5].get<double>() == 1.0);  // double_clicked
         CHECK(f5.state_writes[0].value[9].get<double>() == 1.0);  // buttons_double_clicked.left
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         run_frame();
 
-        // Right click: buttons_clicked.right triggers while primary clicked stays false.
+        // Right click: buttons_clicked.right triggers while primary booleans stay false.
         io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
-        run_frame();
+        const auto f_right_down = run_frame();
+        REQUIRE(!f_right_down.state_writes.empty());
+        CHECK(f_right_down.state_writes[0].value[3].get<double>() == 0.0);  // down (left) stays false
         io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
         const auto f_right = run_frame();
+        REQUIRE(!f_right.state_writes.empty());
         CHECK(f_right.state_writes[0].value[4].get<double>() == 0.0);   // clicked (left) stays false
+        CHECK(f_right.state_writes[0].value[6].get<double>() == 0.0);   // released (left) stays false
         CHECK(f_right.state_writes[0].value[11].get<double>() == 1.0);  // buttons_clicked.right
 
-        // Middle click: buttons_clicked.middle triggers while primary clicked stays false.
+        // Middle click: buttons_clicked.middle triggers while primary booleans stay false.
         io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
-        run_frame();
+        const auto f_mid_down = run_frame();
+        REQUIRE(!f_mid_down.state_writes.empty());
+        CHECK(f_mid_down.state_writes[0].value[3].get<double>() == 0.0);  // down (left) stays false
         io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
         const auto f_mid = run_frame();
+        REQUIRE(!f_mid.state_writes.empty());
         CHECK(f_mid.state_writes[0].value[4].get<double>() == 0.0);   // clicked (left) stays false
+        CHECK(f_mid.state_writes[0].value[6].get<double>() == 0.0);   // released (left) stays false
         CHECK(f_mid.state_writes[0].value[12].get<double>() == 1.0);  // buttons_clicked.middle
 
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
