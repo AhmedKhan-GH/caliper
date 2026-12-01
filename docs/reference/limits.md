@@ -141,6 +141,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `web_shared_socket_release_ms` | `2000` | None | Grace period in milliseconds before a shared browser socket closes after the last element detaches. | Reuses the stream socket across rapid page remounts in `web/src/client/socket.ts`. |
 | `web_docs_embed_ready_deadline_ms` | `30 s` | None | Visible deadline in milliseconds before `caliper-replay` falls back to a static screenshot. | Hang guard in `web/src/docs-embed.ts` set to 75 times the measured 0.4 s SwiftShader mount time. |
 | `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper JS. | Overlay clear timer in `web/src/element.ts`. |
+| `demo_git_probe_timeout_ms` | `10000` | None | Maximum wait in milliseconds for local git revision probes in Demo Manager. | Matches the 10 s subprocess probe ceiling in `src/host/cli_setup.cpp` (`kProbeTimeoutMs`). |
 
 ## Input Safety Limits
 
@@ -535,6 +536,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `agent_pane_max_text` | `4096` | None | Maximum text characters shown per tool summary in the chat pane by Caliper Agent. | Bounds pane update size in `python/caliper/agent/loop.py`. |
 | `web_blueprint_resource_max_b64` | `256 MiB raw` | None | Maximum base64 length accepted for one published blueprint resource in Caliper Web. | Matches the 256 MiB published texture bound (`8,192` by `8,192` four-byte texels) in `docs/reference/piece-format.md`. |
 | `web_blueprint_source_max_hops` | `64` | None | Maximum `from` chain hops walked when resolving source origins in Caliper Web. | Cycle guard in `web/src/blueprint/prepare.ts` matching the 64-source blueprint bound. |
+| `demo_probe_output_cap_bytes` | `262144` | None | Maximum captured stdout byte count for local git revision probes in Demo Manager. | Matches the 256 KiB subprocess probe output ceiling in `src/host/cli_setup.cpp` (`kMaxProbeOutputBytes`). |
 
 ## Tuning Constants
 

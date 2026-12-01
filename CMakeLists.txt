@@ -345,9 +345,12 @@ endif()
 set_target_properties(caliper_net PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 
-# Managed Python runtime discovery and optional feature catalog (src/host/cli_setup.h),
-# shared by `caliper setup`, the unit tests, and the app settings surface.
-add_library(caliper_cli_setup STATIC src/host/cli_setup.cpp)
+# Managed Python runtime discovery, optional feature catalog, and Demo Manager
+# (src/host/cli_setup.h, src/host/cli_demo.h), shared by `caliper setup`,
+# `caliper demo`, the unit tests, and the app settings surface.
+add_library(caliper_cli_setup STATIC
+    src/host/cli_setup.cpp
+    src/host/cli_demo.cpp)
 target_include_directories(caliper_cli_setup PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_cli_setup PUBLIC caliper::sdk caliper_app_paths caliper_net)
 set_target_properties(caliper_cli_setup PROPERTIES

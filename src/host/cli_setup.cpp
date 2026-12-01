@@ -404,10 +404,11 @@ bool parse_probe_json(const std::string& raw, caliper_net::Json* out) {
            out->is_object();
 }
 
-int run_streaming_install(const std::vector<std::string>& args,
-                          const std::string& runtime_dir,
-                          std::ostream& out,
-                          std::ostream& err) {
+int run_streaming_uv(const std::vector<std::string>& args,
+                     const std::string& runtime_dir,
+                     const char* action_label,
+                     std::ostream& out,
+                     std::ostream& err) {
     if (args.empty()) return 1;
 
     std::vector<std::string> copy = args;
@@ -546,11 +547,11 @@ int run_streaming_install(const std::vector<std::string>& args,
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
     if (WIFEXITED(status)) {
-        err << "caliper: uv pip install failed with exit status " << WEXITSTATUS(status) << "\n";
+        err << "caliper: " << action_label << " failed with exit status " << WEXITSTATUS(status) << "\n";
     } else if (WIFSIGNALED(status)) {
-        err << "caliper: uv pip install terminated by signal " << WTERMSIG(status) << "\n";
+        err << "caliper: " << action_label << " terminated by signal " << WTERMSIG(status) << "\n";
     } else {
-        err << "caliper: uv pip install failed\n";
+        err << "caliper: " << action_label << " failed\n";
     }
     return 1;
 }
@@ -571,6 +572,7 @@ const std::vector<SetupFeatureSpec>& setup_features() {
             "PyTorch tensor streaming and model hooks",
             {"torch"},
             {"torch>=2.15.0"},
+            {"torch"},
         },
         {
             "examples",
@@ -578,6 +580,7 @@ const std::vector<SetupFeatureSpec>& setup_features() {
             "PyTorch and torchvision for shipped training examples",
             {"torch", "torchvision"},
             {"torch>=2.15.0", "torchvision"},
+            {"torch", "torchvision"},
         },
         {
             "interp",
@@ -591,15 +594,27 @@ const std::vector<SetupFeatureSpec>& setup_features() {
                 "datasets",
                 "transformers>=5.24.1,<5.25.0",
                 "transformer-lens==3.9.0",
-                "sae-lens==6.56.3",
+                "sae-lens==6.56.5",
                 "nnsight==0.8.4",
                 "circuit-tracer @ git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2",
+            },
+            {
+                "torch",
+                "safetensors",
+                "psutil",
+                "datasets",
+                "transformers",
+                "transformer-lens",
+                "sae-lens",
+                "nnsight",
+                "circuit-tracer",
             },
         },
         {
             "notebook",
             "Notebook Widgets",
             "Interactive Jupyter and notebook widgets",
+            {"anywidget"},
             {"anywidget"},
             {"anywidget"},
         },
@@ -824,11 +839,121 @@ int install_setup_features(const SetupEnvironmentState& state,
         err << "caliper: no features requested\n";
         return 1;
     }
-    return run_streaming_install(argv, state.runtime_dir, out, err);
+    return run_streaming_uv(argv, state.runtime_dir, "uv pip install", out, err);
+#endif
+}
+
+std::vector<std::string> build_feature_remove_argv(const SetupEnvironmentState& state,
+                                                   const std::vector<std::string>& remove_ids) {
+    std::vector<std::string> unique_ids;
+    std::set<std::string> remove_set;
+    for (const std::string& id : remove_ids) {
+        if (find_feature_by_id(id) && remove_set.insert(id).second) {
+            unique_ids.push_back(id);
+        }
+    }
+    if (unique_ids.empty()) return {};
+
+    const bool removing_torch = remove_set.count("torch") > 0;
+
+    std::vector<std::string> candidates;
+    std::set<std::string> seen_candidates;
+    auto add_candidate = [&](const std::string& pkg) {
+        if (seen_candidates.insert(pkg).second) {
+            candidates.push_back(pkg);
+        }
+    };
+    for (const std::string& id : unique_ids) {
+        const SetupFeatureSpec* f = find_feature_by_id(id);
+        if (!f) continue;
+        for (const std::string& pkg : f->uninstall_packages) {
+            add_candidate(pkg);
+        }
+    }
+    if (removing_torch) {
+        // Removing torch also removes all packages of torch-dependent features (examples and interp).
+        for (const char* dep_id : {"examples", "interp"}) {
+            if (const SetupFeatureSpec* df = find_feature_by_id(dep_id)) {
+                for (const std::string& pkg : df->uninstall_packages) {
+                    add_candidate(pkg);
+                }
+            }
+        }
+    }
+
+    std::set<std::string> keep;
+    for (const SetupFeatureStatus& st : state.features) {
+        if (!st.installed) continue;
+        if (remove_set.count(st.id) > 0) continue;
+        if (removing_torch && (st.id == "examples" || st.id == "interp")) {
+            continue;
+        }
+        const SetupFeatureSpec* f = find_feature_by_id(st.id);
+        if (!f) continue;
+        for (const std::string& pkg : f->uninstall_packages) {
+            keep.insert(pkg);
+        }
+    }
+
+    std::vector<std::string> to_remove;
+    for (const std::string& pkg : candidates) {
+        if (keep.count(pkg) == 0) {
+            to_remove.push_back(pkg);
+        }
+    }
+    if (to_remove.empty()) return {};
+
+    std::vector<std::string> argv = {state.uv_exe, "pip", "uninstall", "--python", state.python_exe};
+    for (const std::string& pkg : to_remove) {
+        argv.push_back(pkg);
+    }
+    return argv;
+}
+
+int remove_setup_features(const SetupEnvironmentState& state,
+                          const std::vector<std::string>& feature_ids,
+                          std::ostream& out,
+                          std::ostream& err) {
+#ifdef _WIN32
+    (void)state;
+    (void)feature_ids;
+    (void)out;
+    err << "caliper: " << windows_unavailable_message("caliper setup") << "\n";
+    return 1;
+#else
+    if (!state.has_python || state.python_exe.empty()) {
+        err << "caliper: private Python environment not found; run the install script first\n";
+        return 1;
+    }
+    if (state.uv_exe.empty()) {
+        err << "caliper: uv was not found in the runtime folder or on PATH\n";
+        return 1;
+    }
+    if (feature_ids.empty()) {
+        err << "caliper: no features requested\n";
+        return 1;
+    }
+    for (const std::string& id : feature_ids) {
+        if (!find_feature_by_id(id)) {
+            err << "caliper: unknown feature: " << id
+                << " (expected torch, examples, interp or notebook)\n";
+            return 1;
+        }
+    }
+    const std::vector<std::string> argv = build_feature_remove_argv(state, feature_ids);
+    if (argv.empty()) {
+        out << "caliper: no packages to remove; requested packages are still needed by other installed features\n";
+        return 0;
+    }
+    return run_streaming_uv(argv, state.runtime_dir, "uv pip uninstall", out, err);
 #endif
 }
 
 int run_setup(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err) {
+    if (cl.setup_remove) {
+        const SetupEnvironmentState state = probe_setup_environment(ctx.setup_runtime_dir);
+        return remove_setup_features(state, cl.operands, out, err);
+    }
     if (cl.setup_python) {
         const SetupEnvironmentState state = resolve_setup_state(ctx.setup_runtime_dir);
         if (state.has_python) {

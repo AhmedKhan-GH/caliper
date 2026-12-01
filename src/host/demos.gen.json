@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "demos": [
+    {
+      "id": "mnist",
+      "example_id": "",
+      "title": "MNIST",
+      "kind": "built in",
+      "summary": "Built-in handwritten digit training and live inspection demo shipped with Caliper App.",
+      "bundled_path": "examples/mnist",
+      "repository": "",
+      "commit": "",
+      "caliper_min": "",
+      "python_version": "",
+      "install_args": [],
+      "license": "Apache-2.0",
+      "python_features": [
+        "examples"
+      ],
+      "downloads": [
+        {
+          "id": "mnist-idx",
+          "title": "MNIST Handwritten Digits Dataset",
+          "kind": "torchvision",
+          "source_repo": "torchvision.datasets.MNIST",
+          "approximate_bytes": 66568192,
+          "estimate": false,
+          "size_source": "Measured uncompressed IDX and raw cache size from torchvision.datasets.MNIST (65,008 KiB).",
+          "license": "CC-BY-SA-3.0",
+          "gated": false
+        }
+      ]
+    },
+    {
+      "id": "circuit-trace",
+      "example_id": "ai.caliperapp.circuit-trace",
+      "title": "Circuit Trace",
+      "kind": "external",
+      "summary": "Attribution graphs and live feature interventions on Gemma 2 2B with Gemma Scope transcoders.",
+      "bundled_path": "",
+      "repository": "https://github.com/AhmedKhan-GH/caliper-circuit-trace",
+      "commit": "58fd56a64525b9ad1090a434e7dd3aea162b885a",
+      "caliper_min": "d1665162",
+      "python_version": "3.12",
+      "install_args": [
+        "-e",
+        "."
+      ],
+      "license": "Apache-2.0",
+      "python_features": [
+        "interp"
+      ],
+      "downloads": [
+        {
+          "id": "gemma-2-2b",
+          "title": "Gemma 2 2B",
+          "kind": "huggingface",
+          "source_repo": "google/gemma-2-2b",
+          "approximate_bytes": 5000000000,
+          "estimate": true,
+          "size_source": "Estimated bf16 safetensors snapshot size for google/gemma-2-2b (2.6B parameters at 2 bytes per parameter).",
+          "license": "Gemma Terms of Use",
+          "gated": true
+        },
+        {
+          "id": "gemma-scope-2b-pt-transcoders",
+          "title": "Gemma Scope 2B Transcoders",
+          "kind": "huggingface",
+          "source_repo": "google/gemma-scope-2b-pt-transcoders",
+          "approximate_bytes": 9500000000,
+          "estimate": true,
+          "size_source": "Estimated canonical residual transcoder snapshot size for google/gemma-scope-2b-pt-transcoders.",
+          "license": "CC-BY-4.0",
+          "gated": false
+        }
+      ]
+    }
+  ]
+}

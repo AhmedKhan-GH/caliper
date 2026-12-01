@@ -26,10 +26,12 @@ on:
             'scripts/test_doc_generators.py', 'scripts/test_check_doc_references.py',
             'registry/**', 'scripts/registry.py', 'scripts/registry_binding.py',
             'scripts/registry_env_binding.py', 'scripts/registry_codes.py',
-            'scripts/registry_examples.py',
+            'scripts/registry_examples.py', 'scripts/registry_demos.py',
             'scripts/test_registry.py', 'scripts/test_registry_env_binding.py',
             'scripts/test_registry_codes.py', 'scripts/test_registry_examples.py',
+            'scripts/test_registry_demos.py',
             'src/caliper_versions.gen.h', 'src/host/env_gen.h', 'src/host/names_gen.h',
+            'src/host/demos_gen.h', 'src/host/demos.gen.json',
             'src/caliper_codes.gen.h',
             'web/src/versions.gen.ts', 'web/src/env.gen.ts', 'web/src/names.gen.ts',
             'web/src/codes.gen.ts',
@@ -82,6 +84,6 @@ jobs:
       # Fails on broken links/anchors, stale repository paths, or unknown commands, CLI subcommands,
       # or Python symbols across docs, CONTRIBUTING.md and README.md.
       - run: python scripts/check_doc_references.py
-      - run: python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v
+      - run: python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py scripts/test_registry_demos.py -v
       - run: mkdocs build --strict
       - run: mkdocs build --strict -f design/mkdocs.yml

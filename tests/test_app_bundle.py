@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import plistlib
 import re
@@ -128,6 +129,7 @@ class AppBundleTest(unittest.TestCase):
             contents / "MacOS" / "caliper-mcp",
             contents / "Resources" / "Caliper.icns",
             contents / "Resources" / "install.sh",
+            contents / "Resources" / "demos.json",
             contents / "Resources" / "fonts" / "IBMPlexSansCondensed-Regular.ttf",
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
             contents / "Resources" / "fonts" / "SternbildDisplay-Regular.otf",
@@ -195,6 +197,25 @@ class AppBundleTest(unittest.TestCase):
             value = info.get(key)
             self.assertIsInstance(value, str, f"{key} must be a string")
             self.assertTrue(value and "@" not in value, f"invalid {key}: {value!r}")
+
+    def test_demos_catalog(self) -> None:
+        demos_path = self.bundle_path / "Contents" / "Resources" / "demos.json"
+        self.assertTrue(demos_path.is_file(), f"missing demo catalog: {demos_path}")
+        payload = json.loads(demos_path.read_text(encoding="utf-8"))
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(payload.get("schema_version"), 1)
+        demos = payload.get("demos")
+        self.assertIsInstance(demos, list)
+
+        by_id = {
+            entry["id"]: entry
+            for entry in demos
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        }
+        self.assertIn("mnist", by_id)
+        self.assertEqual(by_id["mnist"].get("kind"), "built in")
+        self.assertIn("circuit-trace", by_id)
+        self.assertEqual(by_id["circuit-trace"].get("kind"), "external")
 
     def test_codesign_verify(self) -> None:
         cmd = ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(self.bundle_path)]

@@ -7,6 +7,7 @@
 #include "net/json.h"
 #include "test_temp.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -164,7 +165,7 @@ TEST_CASE("cli setup: parses setup subcommand, flags, operands and errors") {
 
     CHECK(parse({"info", "--list"}).error == "--list applies only to setup");
     CHECK(parse({"info", "--python"}).error == "--python applies only to setup");
-    CHECK(parse({"info", "--json"}).error == "--json applies only to setup");
+    CHECK(parse({"info", "--json"}).error == "--json applies only to setup and demo");
 
     CHECK(parse({"setup", "--instruments", "/x"}).error ==
           "--instruments applies only to starting the app, dev, list and shot");
@@ -190,11 +191,13 @@ TEST_CASE("cli setup: feature catalog lists torch, examples, interp and notebook
     CHECK(features[0].title == "PyTorch");
     CHECK(features[0].probe_modules == std::vector<std::string>{"torch"});
     CHECK(features[0].pip_requirements == std::vector<std::string>{"torch>=2.15.0"});
+    CHECK(features[0].uninstall_packages == std::vector<std::string>{"torch"});
 
     CHECK(features[1].id == "examples");
     CHECK(features[1].title == "Examples");
     CHECK(features[1].probe_modules == std::vector<std::string>{"torch", "torchvision"});
     CHECK(features[1].pip_requirements == std::vector<std::string>{"torch>=2.15.0", "torchvision"});
+    CHECK(features[1].uninstall_packages == std::vector<std::string>{"torch", "torchvision"});
 
     CHECK(features[2].id == "interp");
     CHECK(features[2].title == "Interpretability");
@@ -203,12 +206,18 @@ TEST_CASE("cli setup: feature catalog lists torch, examples, interp and notebook
                                    "circuit_tracer"});
     CHECK(features[2].pip_requirements.size() == 9);
     CHECK(features[2].pip_requirements.front() == "torch>=2.15.0");
+    CHECK(std::find(features[2].pip_requirements.begin(), features[2].pip_requirements.end(), "sae-lens==6.56.5") !=
+          features[2].pip_requirements.end());
     CHECK(features[2].pip_requirements.back().rfind("circuit-tracer @ git+https://", 0) == 0);
+    CHECK(features[2].uninstall_packages ==
+          std::vector<std::string>{"torch", "safetensors", "psutil", "datasets", "transformers",
+                                   "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
 
     CHECK(features[3].id == "notebook");
     CHECK(features[3].title == "Notebook Widgets");
     CHECK(features[3].probe_modules == std::vector<std::string>{"anywidget"});
     CHECK(features[3].pip_requirements == std::vector<std::string>{"anywidget"});
+    CHECK(features[3].uninstall_packages == std::vector<std::string>{"anywidget"});
 }
 
 TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw requirements") {
@@ -331,6 +340,68 @@ TEST_CASE("cli setup: find_bundled_installer, install command builders, and chan
     CHECK(runtime_setup_change_summary(win_st) ==
           "Creates a Python 3.12 environment in ~\\AppData\\Roaming\\Caliper\\venv with Caliper Python and "
           "Caliper Agent.");
+}
+
+TEST_CASE("cli setup: --remove parsing and build_feature_remove_argv preserve shared packages") {
+    const auto rm_ex = parse({"setup", "--remove", "examples"});
+    CHECK(rm_ex.error.empty());
+    CHECK(rm_ex.command == Command::Setup);
+    CHECK(rm_ex.setup_remove);
+    CHECK(rm_ex.operands == std::vector<std::string>{"examples"});
+
+    const auto rm_multi = parse({"setup", "--remove", "examples", "notebook"});
+    CHECK(rm_multi.error.empty());
+    CHECK(rm_multi.setup_remove);
+    CHECK(rm_multi.operands == std::vector<std::string>{"examples", "notebook"});
+
+    CHECK(parse({"setup", "--remove"}).error == "setup --remove needs at least one feature");
+    CHECK(parse({"setup", "--remove", "--list", "examples"}).error ==
+          "--remove cannot be combined with --list, --python or --json");
+    CHECK(parse({"setup", "--remove", "--python", "examples"}).error ==
+          "--remove cannot be combined with --list, --python or --json");
+    CHECK(parse({"setup", "--remove", "--json", "examples"}).error ==
+          "--remove cannot be combined with --list, --python or --json");
+    CHECK(parse({"setup", "--remove", "bogus"}).error ==
+          "unknown feature: bogus (expected torch, examples, interp or notebook)");
+    CHECK(parse({"setup", "--remove=1"}).error == "--remove takes no value");
+    CHECK(parse({"info", "--remove"}).error == "--remove applies only to setup");
+    CHECK(std::string(usage_text()).find("caliper setup --remove <feature>...\n") != std::string::npos);
+    CHECK(std::string(windows_unavailable(rm_ex)) == "caliper setup");
+
+    SetupEnvironmentState state;
+    state.uv_exe = "/runtime/bin/uv";
+    state.python_exe = "/runtime/venv/bin/python";
+    state.features = {
+        {"torch", "PyTorch", "", true},
+        {"examples", "Examples", "", true},
+        {"interp", "Interpretability", "", false},
+        {"notebook", "Notebook Widgets", "", true},
+    };
+
+    // Removing examples keeps torch because torch is installed.
+    CHECK(build_feature_remove_argv(state, {"examples"}) ==
+          std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "torchvision"});
+
+    // Removing torch also removes all packages of torch-dependent features (examples and interp).
+    CHECK(build_feature_remove_argv(state, {"torch"}) ==
+          std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "torch", "torchvision", "safetensors", "psutil", "datasets", "transformers",
+                                   "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
+
+    // Removing notebook only removes anywidget.
+    CHECK(build_feature_remove_argv(state, {"notebook"}) ==
+          std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "anywidget"});
+
+    // Removing interp while torch is installed keeps torch and removes interp's other packages.
+    state.features[2].installed = true;
+    CHECK(build_feature_remove_argv(state, {"interp"}) ==
+          std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "safetensors", "psutil", "datasets", "transformers", "transformer-lens",
+                                   "sae-lens", "nnsight", "circuit-tracer"});
+
+    CHECK(build_feature_remove_argv(state, {}).empty());
 }
 
 #ifndef _WIN32
@@ -556,6 +627,73 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
     std::ostringstream out2, err2;
     CHECK(install_setup_features(missing_uv, {"notebook"}, out2, err2) == 1);
     CHECK(err2.str() == "caliper: uv was not found in the runtime folder or on PATH\n");
+}
+
+TEST_CASE("cli setup: run_setup --remove probes installed features and invokes uv pip uninstall") {
+    TempDir t("remove");
+    const fs::path py = t.path / "venv" / "bin" / "python";
+    const fs::path uv = t.path / "bin" / "uv";
+    const fs::path log_file = t.path / "uv_uninstall.txt";
+
+    write_text(
+        py,
+        "#!/bin/sh\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":true}\\n'\n",
+        true);
+    write_text(
+        uv,
+        "#!/bin/sh\n"
+        "log=\"" + log_file.string() + "\"\n"
+        "rm -f \"$log\"\n"
+        "for a in \"$@\"; do\n"
+        "  printf '%s\\n' \"$a\" >> \"$log\"\n"
+        "done\n"
+        "exit 0\n",
+        true);
+
+    CliContext ctx;
+    ctx.setup_runtime_dir = t.path.string();
+
+    const RunResult r_ex = run_cli({"setup", "--remove", "examples"}, ctx);
+    CHECK(r_ex.code == 0);
+    CHECK(r_ex.err.empty());
+    CHECK(read_lines(log_file) ==
+          std::vector<std::string>{"pip", "uninstall", "--python", py.string(), "torchvision"});
+
+    const RunResult r_torch = run_cli({"setup", "--remove", "torch"}, ctx);
+    CHECK(r_torch.code == 0);
+    CHECK(r_torch.err.empty());
+    CHECK(read_lines(log_file) ==
+          std::vector<std::string>{"pip", "uninstall", "--python", py.string(), "torch", "torchvision",
+                                   "safetensors", "psutil", "datasets", "transformers", "transformer-lens",
+                                   "sae-lens", "nnsight", "circuit-tracer"});
+
+    // Non-zero exit from uv fails with clear diagnostic.
+    write_text(uv, "#!/bin/sh\necho 'boom' >&2\nexit 7\n", true);
+    const RunResult r_fail = run_cli({"setup", "--remove", "notebook"}, ctx);
+    CHECK(r_fail.code == 1);
+    CHECK(r_fail.err.find("uv pip uninstall failed with exit status 7") != std::string::npos);
+
+    // Missing Python / uv / unknown feature errors.
+    SetupEnvironmentState missing_py;
+    std::ostringstream out1, err1;
+    CHECK(remove_setup_features(missing_py, {"notebook"}, out1, err1) == 1);
+    CHECK(err1.str() == "caliper: private Python environment not found; run the install script first\n");
+
+    SetupEnvironmentState missing_uv;
+    missing_uv.has_python = true;
+    missing_uv.python_exe = py.string();
+    std::ostringstream out2, err2;
+    CHECK(remove_setup_features(missing_uv, {"notebook"}, out2, err2) == 1);
+    CHECK(err2.str() == "caliper: uv was not found in the runtime folder or on PATH\n");
+
+    SetupEnvironmentState bad_feat = missing_uv;
+    bad_feat.uv_exe = uv.string();
+    std::ostringstream out3, err3;
+    CHECK(remove_setup_features(bad_feat, {"nope"}, out3, err3) == 1);
+    CHECK(err3.str().find("unknown feature: nope") != std::string::npos);
 }
 
 #endif  // _WIN32
