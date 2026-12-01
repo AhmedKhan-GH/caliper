@@ -28,6 +28,7 @@ The manifest names the piece, its inputs, its parameters, its resources, its imp
 | `depends` | At most 8 pieces, by `name` and `version`, whose outputs feed the buffer inputs of this piece |
 | `derive` | The passes and limits of the derive half. It is absent for a piece that only draws. |
 | `draw` | The camera, buffers, targets, passes, item map, text table and limits of the draw half. It is absent for a piece that only publishes. |
+| `ui` | The frame limit and metadata of `ui.luau`. It is absent for a piece without a UI script. |
 | `sample` | A small input for each named input, as `input` and `shape` |
 | `hash` | `sha256:` and 64 lowercase hex digits. Caliper computes it, and a given value must match. |
 
@@ -294,7 +295,7 @@ A program of a blueprint is an instance of a piece. It holds no WGSL, and none o
 | `piece` | The pin, with `name`, `version`, `hash` and `from` |
 | `bind` | One entry for each input: `live:<tensor>` for a tensor input, and `program:<id>/<resource>` for a buffer input |
 | `params` | A number, or a binding reference to a control, a selection or a state, for each parameter |
-| `panel` | The scene panel that the draw half writes. It is necessary when the piece draws. |
+| `panel` | The `scene` or `ui` panel that the piece targets. Necessary when the piece declares `[draw]` or `[ui]`. |
 
 The editor checks each binding against the catalog. It checks the dtype and rank of a tensor, and the layout of the published resource of another program. An input that is unbound and not optional, or an input bound to another dtype, rank or layout, gives `piece.bad_binding`. Buffer inputs that form a cycle give `piece.cycle`. A binding that names a resource that the other piece does not publish also gives `piece.bad_binding`.
 
@@ -393,6 +394,22 @@ panel = "matrix"
 bind = { logits = "live:probe.logits", targets = "live:probe.labels" }
 params = { digit = { state = "digit" }, picked = { selection = "digits", field = "digit", default = 0 }, gain = 1.0 }
 ```
+
+## UI Pieces and Live Interaction
+
+### UI Piece Panels
+
+A piece can add `ui.luau` and a `[ui]` manifest table to draw custom controls, charts, and overlays on a `primitive = "ui"` panel. Use a UI piece when declarative panels and controls cannot express a custom layout, readout, or pointer tool. A `ui` panel accepts at most one `[ui]` program plus up to 16 `[draw]` programs, or one hybrid piece with both halves. `piece.check` runs the strict Luau checker on `ui.luau`, and [UI Pieces](../development/ui-pieces.md) lists every module signature, option key, and record type.
+
+### Continuous Frame Interaction
+
+Controls inside `ui.luau` drive GPU views and step history on the same frame without review cards or undo entries. Call `state.set(id, value)` to update a blueprint state variable bound to WGSL `params`. Bound shaders read the new value on the same frame in Caliper App and on the next frame in Caliper Web. Set `history` on `[[source]]` and `keep` on `[[resources]]`, and `StepHistory` retains step snapshots for cursor scrub. Call `cursor.get()` to read history bounds, `cursor.set(target)` or `cursor.step(delta)` to scrub, and `cursor.follow()` to resume live mode. Reserve `cmd.run(name, args?)` for run mutations such as `run.pause` or `run.set_param` that require `CommandQueue` and review gates.
+
+### Embedded GPU Views in UI Panels
+
+A `ui.luau` script embeds GPU scene viewports inside a `ui` panel with `scene.begin(id, w, h, opts?)` and `scene.finish()`. Inside the viewport, `scene.points(id, opts)` renders point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. A `ui` panel also renders `[draw]` programs that target `panel = "<ui_panel_id>"`, filtered by `opts.program` when set. Pass `opts.panel` to display an external blueprint `scene` panel, even when `[layout]` omits that scene panel.
+
+By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, and `opts.camera = "orbit"` enables 3-D orbit. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer motion. `scene.world_to_pixels(x, y, z?)` and `scene.pixels_to_world(px, py, z?)` convert world and logical screen coordinates, and `scene.draw_*` paints clipped overlays above the GPU texture. When a GPU click resolves, `inp.pick` from `scene.finish()` delivers one frame of `PickData` with `entity`, `program`, zero-based `index`, `fields`, and coordinates. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit.
 
 ## Piece Commands
 
