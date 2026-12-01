@@ -824,4 +824,30 @@ TEST_CASE("pieces: program.create and program.patch target ui panels with at mos
     ok(*s, "program.create", {{"id", "p2"}, {"piece", ui_pin}, {"panel", "inspector"}});
     CHECK(err(*s, "program.patch", {{"id", "p2"}, {"patch", {{"panel", "controls"}}}}) ==
           programs::kProgramBadTarget);
+
+    // One or more [draw] programs may share a ui panel alongside its [ui] program.
+    ok(*s, "piece.update", {{"piece", uv_field()}});
+    const json draw_pin = {{"name", "uv_field"}, {"from", "workspace"}};
+    ok(*s, "program.create", {{"id", "d1"}, {"piece", draw_pin}, {"panel", "controls"}});
+    ok(*s, "program.create", {{"id", "d2"}, {"piece", draw_pin}, {"panel", "controls"}});
+    open = s->open_blueprint()->blueprint;
+    REQUIRE(open.find_program("d1"));
+    REQUIRE(open.find_program("d2"));
+    CHECK(open.find_program("d1")->panel == std::optional<std::string>("controls"));
+    CHECK(open.find_program("d2")->panel == std::optional<std::string>("controls"));
+
+    // A derive-only piece (neither ui nor draw) cannot target a ui panel.
+    const json derive_only_piece = {
+        {"name", "derive_only"},
+        {"inputs", {{{"name", "w"}, {"kind", "tensor"}, {"rank_min", 2}, {"rank_max", 2}}}},
+        {"resources", {{{"id", "out_buf"}, {"kind", "buffer"}, {"struct", "Out"}, {"fields", {"v: f32"}}, {"count", 4}}}},
+        {"derive", {{"passes", {{{"entry", "run"}, {"writes", {"out_buf"}}}}}}},
+        {"files", {{"derive", "@compute @workgroup_size(4)\nfn run(@builtin(global_invocation_id) id: vec3<u32>) {\n    out_buf[id.x] = Out(w[id.x]);\n}\n"}}},
+    };
+    ok(*s, "piece.update", {{"piece", derive_only_piece}});
+    CHECK(err(*s, "program.create",
+              {{"id", "bad_derive"},
+               {"piece", {{"name", "derive_only"}, {"from", "workspace"}}},
+               {"panel", "controls"},
+               {"bind", {{"w", "live:w"}}}}) == programs::kProgramBadTarget);
 }

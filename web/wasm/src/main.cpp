@@ -882,7 +882,7 @@ void draw_page_scene(float w, float h, float scale) {
 // feed "ui": one Luau UI piece drawn across the whole canvas. BlueprintPage
 // positions the mount's container directly over frame.content, so [0, w] x [0, h]
 // aligns with native BlueprintRuntime's f.content coordinates pixel for pixel.
-void draw_page_ui(float w, float h) {
+void draw_page_ui(float w, float h, float scale) {
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -899,7 +899,7 @@ void draw_page_ui(float w, float h) {
     if (ImGui::Begin("##caliper_web_ui_piece", nullptr, flags)) {
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         changed = g.ui_piece->draw(
-            ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes, &pick_write, &cursor_writes);
+            ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, scale, &writes, &pick_write, &cursor_writes);
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     }
@@ -991,7 +991,7 @@ void frame() {
     g.renderer->new_frame();
     ImGui::NewFrame();
     if (g.ui_piece) {
-        draw_page_ui(fs.css_w, fs.css_h);
+        draw_page_ui(fs.css_w, fs.css_h, scale);
     } else if (g.page_view) {
         draw_page_scene(fs.css_w, fs.css_h, scale);
     } else {
@@ -1073,7 +1073,8 @@ void start() {
     if (g.cfg.ui_feed) {
         if (g.cfg.view.empty()) return fail("feed ui needs caliperConfig.view, the panel's id");
         g.ui_piece = std::make_unique<caliper_web::WebUiPieceController>();
-        g.ui_piece->set_panel_id(g.cfg.view);
+        g.ui_piece->configure_gpu(
+            g.renderer->gfx(), caliper_gfx::shaders::kWebgpuPrograms, g.programs.get(), g.cfg.view);
         g.ready = true;
         EM_ASM({
             var f = Module["onReady"];
@@ -1377,7 +1378,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_colormap_keys(float vmin, float vmax) {
 // WebGPU's compile). 1 when it was handed on, 0 for JSON that is no object or
 // an op or id that is not a string.
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_program(const char* json) {
-    if (!g.cfg.page_feed || !g.programs || !json) return 0;
+    if ((!g.cfg.page_feed && !g.cfg.ui_feed) || !g.programs || !json) return 0;
     caliper_net::Json j;
     std::string err;
     const size_t n = std::strlen(json);
@@ -1417,7 +1418,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_program(const char* json) {
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_resource(const char* program, const char* resource, double step,
                                                     uint32_t count, uint32_t stride, uint32_t width, uint32_t height,
                                                     const uint8_t* bytes, uint32_t n, const char* format, double elements) {
-    if (!g.cfg.page_feed || !g.programs || !program || !resource || (!bytes && n)) return 0;
+    if ((!g.cfg.page_feed && !g.cfg.ui_feed) || !g.programs || !program || !resource || (!bytes && n)) return 0;
     if (!(step >= 0.0) || step > 9.007199254740992e15) return 0;
     const uint64_t limit = width || height ? CALIPER_NET_RESOURCE_TEXTURE_VERSION_MAX_BYTES
                                           : CALIPER_NET_RESOURCE_VERSION_MAX_BYTES;
@@ -1445,18 +1446,18 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_resource(const char* program, const 
     return 1;
 }
 
-// feed "page": sets the page-local step cursor for scrubbing kept resource versions.
+// feed "page" / "ui": sets the page-local step cursor for scrubbing kept resource versions.
 EMSCRIPTEN_KEEPALIVE int caliper_views_set_cursor(double step, int live) {
-    if (!g.cfg.page_feed || !g.programs) return 0;
+    if ((!g.cfg.page_feed && !g.cfg.ui_feed) || !g.programs) return 0;
     if (!std::isfinite(step) || step < -1.0 || step > 9.007199254740992e15) return 0;
     g.programs->set_cursor(static_cast<std::int64_t>(step), live != 0);
     g.publish_soon = true;
     return 1;
 }
 
-// feed "page": clears kept resource rings on run restart so stale higher steps do not mask step 0.
+// feed "page" / "ui": clears kept resource rings on run restart so stale higher steps do not mask step 0.
 EMSCRIPTEN_KEEPALIVE int caliper_views_clear_resources() {
-    if (!g.cfg.page_feed || !g.programs) return 0;
+    if ((!g.cfg.page_feed && !g.cfg.ui_feed) || !g.programs) return 0;
     g.programs->clear_resources();
     g.publish_soon = true;
     return 1;
@@ -1486,7 +1487,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_set_starting(const char* json) {
 }
 
 EMSCRIPTEN_KEEPALIVE int caliper_views_select(const char* json) {
-    if (!g.cfg.page_feed || !g.programs || !json) return 0;
+    if ((!g.cfg.page_feed && !g.cfg.ui_feed) || !g.programs || !json) return 0;
     caliper_net::Json j;
     std::string err;
     const size_t n = std::strlen(json);
@@ -1552,7 +1553,10 @@ EMSCRIPTEN_KEEPALIVE void caliper_views_destroy() {
     emscripten_cancel_main_loop();
     if (g.net) g.net->close(CALIPER_NET_BYE_NORMAL);
     caliper_web::input_uninstall();
-    g.ui_piece.reset();
+    if (g.ui_piece) {
+        g.ui_piece->reset_gpu();
+        g.ui_piece.reset();
+    }
     g.page_view.reset();                            // the page's scene, before its backend and the feeds
     g.page_gfx.reset();
     if (g.core) {

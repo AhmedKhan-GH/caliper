@@ -2,6 +2,7 @@
 #include "web_ui_piece.h"
 
 #include "caliper_codes.gen.h"
+#include "web_programs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -323,13 +324,38 @@ std::map<std::string, caliper_ui::UiResourceData> decode_resources_map(const nlo
 }  // namespace
 
 WebUiPieceController::WebUiPieceController() {
+    host_.set_scene_provider(&scene_host_);
     rebuild_stats(nullptr);
 }
 
-WebUiPieceController::~WebUiPieceController() = default;
+WebUiPieceController::~WebUiPieceController() {
+    host_.set_scene_provider(nullptr);
+    reset_gpu();
+}
 
 void WebUiPieceController::set_panel_id(std::string panel_id) {
     panel_id_ = std::move(panel_id);
+}
+
+void WebUiPieceController::configure_gpu(caliper_gfx::Backend* gfx,
+                                         const caliper_gfx::ProgramDesc* programs,
+                                         WebPrograms* web_programs,
+                                         std::string panel_id) {
+    if (!panel_id.empty()) {
+        panel_id_ = std::move(panel_id);
+    }
+    web_programs_ = web_programs;
+    scene_host_.set_backend(gfx, programs);
+    scene_host_.set_draw_feed_resolver([web_programs](const std::string& pid) -> caliper_draw::DrawFeed* {
+        return web_programs ? web_programs->feed(pid) : nullptr;
+    });
+}
+
+void WebUiPieceController::reset_gpu() {
+    scene_host_.reset();
+    scene_host_.set_draw_feed_resolver({});
+    scene_host_.set_backend(nullptr, nullptr);
+    web_programs_ = nullptr;
 }
 
 bool WebUiPieceController::feed_piece(const char* piece_json) {
@@ -340,6 +366,7 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
     if (j.is_discarded()) return false;
 
     if (j.is_null()) {
+        scene_host_.reset();
         has_piece_ = false;
         program_id_.clear();
         piece_hash_.clear();
@@ -578,7 +605,7 @@ std::string WebUiPieceController::cursor_json() const {
     return cursor_info_json(cursor_).dump();
 }
 
-bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt,
+bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
                                 std::vector<caliper_ui::UiStateWrite>* state_writes_out,
                                 std::optional<caliper_ui::UiPickWrite>* pick_write_out,
                                 std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out) {
@@ -605,6 +632,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.hovered = hovered_;
     input.cursor = cursor_;
 
+    scene_host_.set_pixel_scale(pixel_scale);
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
     caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
 
@@ -642,8 +670,12 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             cursor_.step != before.step || cursor_.live != before.live ||
             cursor_.playing != before.playing || cursor_.speed != before.speed;
         if (cursor_changed) {
+            const std::int64_t eff_step = cursor_.live ? cursor_.latest : cursor_.step;
             if (cursor_.has_history || step_.has_value() || cursor_.step > 0 || cursor_.latest > 0) {
-                step_ = cursor_.live ? cursor_.latest : cursor_.step;
+                step_ = eff_step;
+            }
+            if (web_programs_) {
+                web_programs_->set_cursor(eff_step, cursor_.live);
             }
             if (cursor_writes_out) {
                 *cursor_writes_out = out.cursor_writes;
@@ -698,6 +730,7 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
         {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},
         {"canvasPrimitivesDrawn", out ? out->canvas_primitives_drawn : std::size_t(0)},
+        {"sceneViewsDrawn", out ? out->scene_views_drawn : std::size_t(0)},
         {"commandsQueued", out ? out->commands.size() : std::size_t(0)},
         {"errorCard", error_card},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},

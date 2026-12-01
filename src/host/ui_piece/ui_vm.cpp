@@ -1461,7 +1461,10 @@ bool validate_ui_numeric_format(std::string_view fmt) {
     return true;
 }
 
-void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex) {
+void push_canvas_input_fields(
+    lua_State* state,
+    const UiCanvasInput& inp,
+    bool include_canvas_extras = false) {
     auto push_buttons = [&](const UiMouseButtons& b) {
         lua_createtable(state, 0, 3);
         lua_pushboolean(state, b.left ? 1 : 0);
@@ -1473,7 +1476,6 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
         lua_setreadonly(state, -1, 1);
     };
 
-    lua_createtable(state, 0, include_tex ? 21 : 25);
     lua_pushboolean(state, inp.hovered ? 1 : 0);
     lua_setfield(state, -2, "hovered");
     lua_pushboolean(state, inp.active ? 1 : 0);
@@ -1486,7 +1488,7 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
     lua_setfield(state, -2, "dx");
     lua_pushnumber(state, static_cast<double>(inp.dy));
     lua_setfield(state, -2, "dy");
-    if (!include_tex) {
+    if (include_canvas_extras) {
         lua_pushnumber(state, static_cast<double>(inp.origin_x));
         lua_setfield(state, -2, "origin_x");
         lua_pushnumber(state, static_cast<double>(inp.origin_y));
@@ -1503,7 +1505,7 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
 
     lua_pushboolean(state, inp.down.left ? 1 : 0);
     lua_setfield(state, -2, "down");
-    if (!include_tex) {
+    if (include_canvas_extras) {
         lua_pushboolean(state, inp.pressed.left ? 1 : 0);
         lua_setfield(state, -2, "pressed");
         lua_pushboolean(state, inp.dragging ? 1 : 0);
@@ -1518,7 +1520,7 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
 
     push_buttons(inp.down);
     lua_setfield(state, -2, "buttons_down");
-    if (!include_tex) {
+    if (include_canvas_extras) {
         push_buttons(inp.pressed);
         lua_setfield(state, -2, "buttons_pressed");
     }
@@ -1540,6 +1542,78 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
     lua_setfield(state, -2, "super");
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "mods");
+}
+
+void push_pick_data_table(lua_State* state, const UiPickData& p) {
+    lua_createtable(state, 0, 14);
+    if (p.entity.has_value()) {
+        lua_pushlstring(state, p.entity->data(), p.entity->size());
+        lua_setfield(state, -2, "entity");
+    }
+    if (p.index.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.index));
+        lua_setfield(state, -2, "index");
+    }
+    if (p.row_id.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.row_id));
+        lua_setfield(state, -2, "row_id");
+    }
+    if (p.row.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.row));
+        lua_setfield(state, -2, "row");
+    }
+    if (p.column.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.column));
+        lua_setfield(state, -2, "column");
+    }
+    if (p.x.has_value()) {
+        lua_pushnumber(state, *p.x);
+        lua_setfield(state, -2, "x");
+    }
+    if (p.y.has_value()) {
+        lua_pushnumber(state, *p.y);
+        lua_setfield(state, -2, "y");
+    }
+    if (p.z.has_value()) {
+        lua_pushnumber(state, *p.z);
+        lua_setfield(state, -2, "z");
+    }
+    if (p.value.has_value()) {
+        lua_pushnumber(state, *p.value);
+        lua_setfield(state, -2, "value");
+    }
+    if (p.step.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.step));
+        lua_setfield(state, -2, "step");
+    }
+    if (p.annotation.has_value()) {
+        lua_pushlstring(state, p.annotation->data(), p.annotation->size());
+        lua_setfield(state, -2, "annotation");
+    }
+    if (p.program.has_value()) {
+        lua_pushlstring(state, p.program->data(), p.program->size());
+        lua_setfield(state, -2, "program");
+    }
+    if (p.item.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.item));
+        lua_setfield(state, -2, "item");
+    }
+    if (!p.fields.empty()) {
+        lua_createtable(state, 0, static_cast<int>(p.fields.size()));
+        for (const auto& kv : p.fields) {
+            lua_pushlstring(state, kv.first.data(), kv.first.size());
+            lua_pushnumber(state, kv.second);
+            lua_rawset(state, -3);
+        }
+        lua_setreadonly(state, -1, 1);
+        lua_setfield(state, -2, "fields");
+    }
+    lua_setreadonly(state, -1, 1);
+}
+
+void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex) {
+    lua_createtable(state, 0, include_tex ? 21 : 25);
+    push_canvas_input_fields(state, inp, /*include_canvas_extras=*/!include_tex);
 
     if (!include_tex) {
         if (!inp.hit.empty())
@@ -1562,6 +1636,25 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
             lua_pushnil(state);
         lua_setfield(state, -2, "tex_y");
     }
+
+    lua_setreadonly(state, -1, 1);
+}
+
+void push_scene_input_table(lua_State* state, const UiSceneInput& inp) {
+    lua_createtable(state, 0, 21);
+    push_canvas_input_fields(state, inp.canvas, /*include_canvas_extras=*/false);
+
+    if (inp.pick.has_value())
+        push_pick_data_table(state, *inp.pick);
+    else
+        lua_pushnil(state);
+    lua_setfield(state, -2, "pick");
+
+    if (inp.hover_pick.has_value())
+        push_pick_data_table(state, *inp.hover_pick);
+    else
+        lua_pushnil(state);
+    lua_setfield(state, -2, "hover_pick");
 
     lua_setreadonly(state, -1, 1);
 }
@@ -2114,6 +2207,7 @@ void UiVm::Impl::close() {
     active_input = nullptr;
     active_backend = nullptr;
     plot_open = false;
+    scene_open = false;
     canvas_reserved = false;
     canvas_explicit_scope = false;
     active_canvas_id.clear();
@@ -2127,6 +2221,8 @@ void UiVm::Impl::close() {
     commands_count = 0;
     heatmap_cells_drawn = 0;
     image_pixels_drawn = 0;
+    scene_views_drawn = 0;
+    scene_points_drawn = 0;
     state_writes.clear();
     pending_pick_write.reset();
     pending_commands.clear();
@@ -2224,6 +2320,44 @@ void UiVm::Impl::consume_image_pixels(lua_State* state, std::size_t count) {
         luaL_error(state, "%s", limits_error_msg.c_str());
     }
     image_pixels_drawn += count;
+}
+
+void UiVm::Impl::consume_scene_view(lua_State* state) {
+    if (limits_exceeded)
+        luaL_error(state, "%s", limits_error_msg.c_str());
+    if (scene_views_drawn >= limits.max_scene_views) {
+        limits_exceeded = true;
+        limits_error_msg =
+            "UI piece exceeded per-frame scene view limit (" +
+            std::to_string(limits.max_scene_views) + ").";
+        luaL_error(state, "%s", limits_error_msg.c_str());
+    }
+    ++scene_views_drawn;
+}
+
+void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
+    if (limits_exceeded)
+        luaL_error(state, "%s", limits_error_msg.c_str());
+    if (count > limits.max_scene_points ||
+        scene_points_drawn > limits.max_scene_points - count) {
+        limits_exceeded = true;
+        limits_error_msg =
+            "UI piece exceeded per-frame scene vertex limit (" +
+            std::to_string(limits.max_scene_points) + ").";
+        luaL_error(state, "%s", limits_error_msg.c_str());
+    }
+    scene_points_drawn += count;
+}
+
+void UiVm::Impl::notify_scene_pre_render() {
+    if (!active_backend)
+        return;
+    std::vector<UiCursorWrite> cws;
+    if (t_active_cursor_frame && t_active_cursor_frame->owner == this &&
+        t_active_cursor_frame->folded_write.has_value()) {
+        cws.push_back(*t_active_cursor_frame->folded_write);
+    }
+    active_backend->scene_pre_render(state_writes, pending_pick_write, cws);
 }
 
 void UiVm::Impl::consume_command(lua_State* state) {
@@ -2442,8 +2576,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->canvas_primitives_drawn = 0;
     impl_->heatmap_cells_drawn = 0;
     impl_->image_pixels_drawn = 0;
+    impl_->scene_views_drawn = 0;
+    impl_->scene_points_drawn = 0;
     impl_->commands_count = 0;
     impl_->plot_open = false;
+    impl_->scene_open = false;
     impl_->canvas_reserved = false;
     impl_->canvas_explicit_scope = false;
     impl_->active_canvas_id.clear();
@@ -2501,9 +2638,14 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.widgets_drawn = impl_->widgets_drawn;
     out.plot_points_drawn = impl_->plot_points_drawn;
     out.canvas_primitives_drawn = impl_->canvas_primitives_drawn;
+    out.scene_views_drawn = impl_->scene_views_drawn;
 
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
+        if (impl_->scene_open) {
+            backend.scene_abort();
+            impl_->scene_open = false;
+        }
         if (impl_->canvas_reserved) {
             backend.canvas_unwind();
             impl_->canvas_reserved = false;
@@ -2519,6 +2661,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     }
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
+    if (impl_->scene_open) {
+        impl_->notify_scene_pre_render();
+        backend.scene_finish();
+        impl_->scene_open = false;
+    }
     if (impl_->canvas_reserved) {
         const std::string hit = backend.canvas_finish();
         if (!impl_->active_canvas_id.empty())
@@ -2535,7 +2682,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             impl_->last_canvas_hits.emplace(kv.first, std::move(kv.second));
     }
     impl_->staged_canvas_hits.clear();
-
     if (impl_->plot_open) {
         backend.plot_finish();
         impl_->plot_open = false;

@@ -65,6 +65,7 @@ target_include_directories(caliper_view_layer PUBLIC
 #
 target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/live/live_views_scene.cpp
+    ${CALIPER_ROOT}/src/host/live/ui_scene_host.cpp
     ${CALIPER_ROOT}/src/host/live/scene_overlays.cpp
     ${CALIPER_ROOT}/src/host/scene/label_layout.cpp
     ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp
@@ -123,7 +124,7 @@ target_include_directories(caliper_view_layer PUBLIC ${CALIPER_ROOT}/src/builder
 # feeds of the module's programs (src/web_programs.cpp), as the app's scene view does. The scene's
 # rectangle (live_views_scene.cpp) needs the same definition: without it, a click's frame pick gives
 # no item and the programs' text tables give no labels.
-set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp ${CALIPER_ROOT}/src/host/live/live_views_scene.cpp
+set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp ${CALIPER_ROOT}/src/host/live/live_views_scene.cpp ${CALIPER_ROOT}/src/host/live/ui_scene_host.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS CALIPER_HAVE_DRAW=1)
 # The scene view also draws every shape of its scene with the library pieces, through the app's
 # converter (src/host/draw/scene_pieces.cpp, CALIPER_HAVE_SCENE_PIECES as the app's caliper_draw_host

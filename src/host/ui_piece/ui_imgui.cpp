@@ -36,7 +36,9 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_commands == b.max_commands &&
            a.max_canvas_primitives == b.max_canvas_primitives &&
            a.max_heatmap_cells == b.max_heatmap_cells &&
-           a.max_image_pixels == b.max_image_pixels;
+           a.max_image_pixels == b.max_image_pixels &&
+           a.max_scene_views == b.max_scene_views &&
+           a.max_scene_points == b.max_scene_points;
 }
 
 }  // namespace
@@ -61,13 +63,18 @@ ImGuiUiBackend::ImGuiUiBackend(
     const UiLookColors& look,
     ImVec2 panel_min,
     ImVec2 panel_max,
-    std::vector<UiWidgetRect>& widgets)
+    std::vector<UiWidgetRect>& widgets,
+    std::string panel_id,
+    UiSceneProvider* scene_provider)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
-      widgets_(widgets) {}
+      widgets_(widgets),
+      panel_id_(std::move(panel_id)),
+      scene_provider_(scene_provider) {}
 
 ImGuiUiBackend::~ImGuiUiBackend() {
+    scene_abort();
     vector_surface_.unwind();
 }
 
@@ -577,6 +584,7 @@ struct UiPanelHost::Impl {
     std::string piece_hash;
     std::string source;
     UiFrameLimits limits;
+    UiSceneProvider* scene_provider = nullptr;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -586,6 +594,10 @@ struct UiPanelHost::Impl {
 
 UiPanelHost::UiPanelHost() : impl_(std::make_unique<Impl>()) {}
 UiPanelHost::~UiPanelHost() = default;
+
+void UiPanelHost::set_scene_provider(UiSceneProvider* provider) {
+    impl_->scene_provider = provider;
+}
 
 void UiPanelHost::set_piece(
     std::string program_id,
@@ -694,7 +706,13 @@ UiPanelDrawOutput UiPanelHost::draw(
         ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoBackground);
 
-    ImGuiUiBackend backend(look, content_min, content_max, out.widgets);
+    ImGuiUiBackend backend(
+        look,
+        content_min,
+        content_max,
+        out.widgets,
+        frame_input.panel_id,
+        impl_->scene_provider);
     UiFrameResult res = impl_->vm.frame(frame_input, backend);
 
     out.steps_used = res.steps_used;
@@ -702,8 +720,11 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
+    out.scene_views_drawn = res.scene_views_drawn;
 
     if (!res.ok()) {
+        backend.scene_abort();
+        backend.canvas_unwind();
         cp.recover();
         out.widgets.clear();
         out.error = std::move(res.error);

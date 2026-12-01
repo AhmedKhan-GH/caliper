@@ -1,6 +1,6 @@
 # UI Pieces
 
-UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper JS. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, and a clipped 2-D draw list. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
+UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper JS. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, a clipped 2-D draw list, and GPU scene viewports. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ Three architectural reasons favor `ui.luau` as a fourth piece file over a separa
 
 ### Manifest and Blueprint Integration
 
-A pure UI piece declares its name, version, optional parameters, and `[ui]` table in `piece.toml`. A hybrid piece adds `[[inputs]]`, `[[resources]]`, and `[derive]` in the same manifest. Each blueprint `[[panel]]` of primitive `ui` owns its layout rectangle, and one or more `[[program]]` entries attach pieces to it.
+A pure UI piece declares its name, version, optional parameters, and `[ui]` table in `piece.toml`. A hybrid piece adds `[[inputs]]`, `[[resources]]`, `[derive]`, or `[draw]` in the same manifest. Each blueprint `[[panel]]` of primitive `ui` owns its layout rectangle. A `ui` panel accepts at most one `[ui]` program plus up to 16 `[draw]` programs, or one hybrid piece with both halves.
 
 ```toml
 # piece.toml inside <workspace>/pieces/loss_inspector/1/
@@ -272,6 +272,68 @@ return {
 }
 ```
 
+### GPU Scene Views
+
+The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport renders Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel. In Caliper App, `state.set` and `cursor.*` update embedded `[draw]` shaders on the same frame, while Caliper Web applies `cursor.*` on the next frame.
+
+Inside an open viewport, `scene.points(id, opts)` renders GPU point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. Both calls cache a digest per `id` and skip GPU uploads when positions, colors, radii, and options stay unchanged. When a later frame omits a previous `id`, `scene.finish()` removes that batch automatically. Pass `opts.program` to draw one `[draw]` program, or omit it to draw all `[draw]` programs on that panel. Pass `opts.panel` to borrow a scene panel outside `[layout]`, or pass `opts.live_scene` for a live scene. Both `opts.panel` and `opts.live_scene` require a live Caliper App window and render placeholders in Caliper Web and single-panel `panel.render`.
+
+By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, center `(0, 0)`, and `half_height = 1.25`. Set `opts.camera = "orbit"` for 3-D orbit, or set `opts.lock_view = true` to lock the initial camera. When `opts.interactive` is `true` (the default), pointer drags and wheel motion move the viewport camera. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer deltas. `SceneInput.x`, `SceneInput.y`, `scene.world_to_pixels`, `scene.pixels_to_world`, and `scene.draw_*` all use viewport-local logical pixels (`0..w`, `0..h`), while `scene.rect()` returns panel placement. Every `scene.draw_*` call paints in a clipped 2-D overlay above the GPU texture on the same frame.
+
+Both `scene.input()` and `scene.finish()` return a frozen `SceneInput` table with pointer state, mouse buttons, modifiers, `pick`, and `hover_pick`. When a click resolves on the GPU, `inp.pick` holds a `PickData` table for one frame (`if inp.pick then`), then returns to `nil`. A `scene.points` or `scene.lines` hit sets `entity` to `id`, zero-based `index` and `row_id`, and hit coordinates `x`, `y`, and `z`. A hit on a `[draw]` program sets `program`, zero-based `item` and `index`, `step`, and decoded `fields`. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit. Nested `scene.begin` calls, `ui.begin_table` inside `scene.begin`, calls inside `plot.begin`, or stray `scene.*` calls raise `program.ui_error`, and `UiCheckpoint` unwinds open viewports.
+
+| Module | Function Signature | Behavior |
+|---|---|---|
+| `scene` | `scene.begin(id, w, h, opts?) -> boolean` | Opens a GPU scene viewport with optional camera, source, and interaction options |
+| `scene` | `scene.points(id, opts)` | Submits a GPU point cloud through `points@1` |
+| `scene` | `scene.lines(id, opts)` | Submits a GPU segment or strip batch through `lines@1` |
+| `scene` | `scene.rect() -> CanvasRect` | Returns the panel screen rectangle (`x`, `y`, `w`, `h`) of the open viewport |
+| `scene` | `scene.input() -> SceneInput` | Returns the frozen pointer (`0..w`, `0..h`) and GPU pick snapshot of the open viewport |
+| `scene` | `scene.world_to_pixels(x, y, z?) -> (number, number)` | Projects world coordinates into viewport-local logical pixels (`0..w`, `0..h`) |
+| `scene` | `scene.pixels_to_world(px, py, z?) -> (number, number, number)` | Unprojects viewport-local logical pixels (`0..w`, `0..h`) onto world plane `z` (default `0`) |
+| `scene` | `scene.draw_line(x1, y1, x2, y2, color, thickness?)` | Draws a clipped 2-D line above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_rect(x, y, w, h, color, thickness?)` | Draws a clipped rectangle outline above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_rect_filled(x, y, w, h, color)` | Draws a clipped filled rectangle above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_circle(cx, cy, r, color, thickness?)` | Draws a clipped circle outline above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_circle_filled(cx, cy, r, color)` | Draws a clipped filled circle above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_text(x, y, text, color, mono?)` | Draws clipped UI or monospace text above the GPU texture in viewport-local pixels |
+| `scene` | `scene.finish() -> SceneInput` | Renders the GPU texture beneath overlays and returns frozen `SceneInput` |
+
+```luau
+--!strict
+local handle_x, handle_y = 0.5, 0.5
+local dragging = false
+local was_down = false
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("view", 0, 320, { interactive = not dragging, half_height = 1.5 }) then
+            scene.points("cloud", { xs = { -0.5, 0.0, 0.5 }, ys = { -0.2, 0.4, 0.1 }, size = 6 })
+            local hx, hy = scene.world_to_pixels(handle_x, handle_y, 0)
+            local cur = scene.input()
+            local pressed = cur.down and not was_down
+            was_down = cur.down
+            local dx, dy = cur.x - hx, cur.y - hy
+            if pressed and (dx * dx + dy * dy) <= 100 then
+                dragging = true
+            end
+            if dragging and cur.down then
+                local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0)
+                handle_x, handle_y = wx, wy
+                hx, hy = cur.x, cur.y
+            elseif not cur.down then
+                dragging = false
+            end
+            scene.draw_circle_filled(hx, hy, 6, theme.accent)
+            local inp = scene.finish()
+            if inp.pick and inp.pick.index ~= nil then
+                picks.select({ entity = inp.pick.entity, index = inp.pick.index })
+            end
+        end
+    end,
+}
+```
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
@@ -303,12 +365,13 @@ Caliper Web mirrors this continuous channel inside the browser page with zero HT
 
 ### Option and Record Types
 
-The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput` and `ImageInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields contain read-only `MouseButtons` tables for the `left`, `right`, and `middle` buttons.
+The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput`, `ImageInput`, and `SceneInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields contain read-only `MouseButtons` tables for the `left`, `right`, and `middle` buttons.
 
 `CanvasInput` also provides `pressed`, `dragging`, `buttons_pressed`, `origin_x`, `origin_y`, and `hit`, and `ImageInput` omits those six fields. On the left mouse button, `pressed` is `true` on the button-down frame, while `clicked` is `true` only on release without drag. `origin_x` and `origin_y` record the press position inside the canvas box, and `dragging` is `true` during an active left-button drag. `hit` holds the topmost hit ID from the previous frame of that canvas, or `nil` when no shape matched.
 
 | Type Name | Fields |
 |---|---|
+| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean` |
 | `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
 | `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
@@ -316,11 +379,15 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?` |
 | `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
 | `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
+| `PlotLimits` | `x_min: number`, `x_max: number`, `y_min: number`, `y_max: number` |
 | `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?` |
 | `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?` |
 | `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?` |
 | `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?` |
 | `CanvasLocalPointer` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `released: boolean`, `clicked: boolean`, `double_clicked: boolean` |
+| `SceneOpts` | `camera: string?`, `interactive: boolean?`, `y_down: boolean?`, `center_x: number?`, `center_y: number?`, `half_height: number?`, `lock_view: boolean?`, `target: { number }?`, `distance: number?`, `azimuth: number?`, `elevation: number?`, `up: string?`, `axes: boolean?`, `labels: boolean?`, `scale_bar: boolean?`, `program: string?`, `panel: string?`, `live_scene: string?` |
+| `ScenePointsOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?` |
+| `SceneLinesOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `width: number?`, `strip: boolean?` |
 | `SeriesData` | `x: { number }`, `y: { number }` |
 | `TensorData` | `shape: { number }`, `dtype: string`, `values: { number }`, `truncated: boolean?` |
 | `TableData` | `columns: { string }`, `rows: { { any } }`, `total_rows: number`, `truncated: boolean?` |
@@ -329,10 +396,12 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
 | `CursorInfo` | `step: number`, `first: number`, `latest: number`, `live: boolean`, `playing: boolean`, `speed: number`, `has_history: boolean`, `steps: { number }` |
 | `CursorSetOpts` | `step: number?`, `live: boolean?`, `playing: boolean?`, `speed: number?` |
+| `CanvasRect` | `x: number`, `y: number`, `w: number`, `h: number` |
 | `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
 | `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
 | `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_pressed: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `hit: string?` |
 | `ImageInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `tex_x: number?`, `tex_y: number?` |
+| `SceneInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `pick: PickData?`, `hover_pick: PickData?` |
 
 In `FillOpts`, `rule` accepts `"nonzero"` (default) or `"evenodd"`. `id` sets an optional hit ID, and `hit_padding` adds a non-negative screen-pixel expansion for hit tests (default `0.0`). In `StrokeOpts`, `join` accepts `"miter"` (default), `"round"`, or `"bevel"`, and `cap` accepts `"butt"` (default), `"round"`, or `"square"`. `miter_limit` takes a positive ratio (default `4.0`), and `screen_space` keeps stroke thickness in screen pixels across scale transforms when `true` (default `false`). As in `FillOpts`, `id` sets an optional hit ID, and `hit_padding` adds a non-negative screen-pixel expansion for hit tests (default `0.0`).
 
@@ -387,13 +456,13 @@ Every UI piece runs inside an isolated Luau VM with strict capability removal, b
 
 Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
 
-Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
 
 ### Stack Recovery and Error Card
 
 A Luau error inside a widget or layout callback can stop `draw(ctx)` while Dear ImGui or ImPlot scopes remain open. Unclosed windows, child regions, groups, tables, IDs, styles, or plots would corrupt later frames or trip Dear ImGui assertions.
 
-Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, and `plot.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` and `VectorSurface::unwind` restore all open scopes and clip rectangles.
+Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` and `VectorSurface::unwind` restore all open scopes and clip rectangles.
 
 After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
@@ -428,7 +497,9 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
-| Canvas primitive cap per frame | `65,536` primitives | Counter checked on every `canvas.*` draw call | `limits::kCanvasPrimitivesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`, backed by measured `35,840` mixed-primitive 60 fps capacity and `16,384`-triangle `VtxOffset` chunks) |
+| Canvas primitive cap per frame | `65,536` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | `limits::kCanvasPrimitivesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`, backed by measured `35,840` mixed-primitive 60 fps capacity and `16,384`-triangle `VtxOffset` chunks) |
+| Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
+| Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
@@ -454,7 +525,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -465,7 +536,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
   program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
   program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
   program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
-  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (65,536), or command (8) cap
+  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (65,536), scene-viewport (8), scene-batch (65,536), or command (8) cap
 ```
 
 ## Native and WebAssembly Builds
@@ -473,7 +544,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
 Two internal C++17 static libraries separate headless script validation from Dear ImGui, ImPlot, and graphics backends. This split preserves the dependency graph in [Code Conventions](code-conventions.md#module-boundaries-and-include-rules). Pure CPU unit tests thus run on macOS and Windows with no window or GPU.
 
 1. **Headless Luau core target:** Links `Luau.Ast`, `Luau.Bytecode`, `Luau.Compiler`, `Luau.Config`, `Luau.Analysis`, and `Luau.VM` with zero Dear ImGui, GLFW, Metal, Vulkan, or LibTorch dependencies. It implements strict type checks, AST guards, bytecode compilation, the sandboxed VM, custom allocator limits, interrupt step budgets, and the frame watchdog. Headless validation in `src/builder/` and CPU unit tests link only this target.
-2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd` C++ bindings, `UiCheckpoint` stack recovery, and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
+2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd` C++ bindings. It also supplies `UiCheckpoint` stack recovery and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
 
 Caliper JS runs the exact same C++ Luau runtime and ImGui/ImPlot bindings with zero JavaScript widget reimplementation. `web/wasm/` (`caliper-views.wasm`, pinned to Emscripten `6.0.13` in `web/wasm/emscripten-version.txt`) already compiles Dear ImGui, ImPlot, embedded Sternbild fonts (`web/wasm/src/fonts.cpp`), `web/wasm/src/web_input.cpp`, `src/host/ui/sternbild_theme.cpp`, and `src/host/renderer/webgpu_renderer.cpp`. In `blueprint.html` (`web/src/blueprint/`), each `primitive = "ui"` panel mounts a WebAssembly surface over its layout rectangle beside scene piece views (`web/src/blueprint/programs.ts`). When `navigator.gpu` is absent, the Canvas 2D fallback displays a clear WebGPU-required state notice inside the panel rectangle.
 
@@ -534,7 +605,7 @@ M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones exte
 
 1. **M9 Phase 1 (Runtime Foundation):** Done in [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), and [#113](https://github.com/AhmedKhan-GH/caliper/pull/113). Caliper pinned Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Phase 1 shipped the strict type checker, sandbox caps, `UiCheckpoint` stack recovery, Sternbild error card, initial widget subset, and parity harness.
 2. **M9 Phase 2 (Full Interface and Builder Integration):** Done in [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), and [#128](https://github.com/AhmedKhan-GH/caliper/pull/128). Phase 2 completed the v1 `ui`, `plot`, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. It added `plot.heatmap`, interactive plot handles, canvas input, small-tensor images, Builder `bind` schemas, foreign-piece review cards (`SPC-53`), Caliper MCP tools, and the MNIST example.
-3. **M11 (Live Linked Views):** In progress. M11 fixes the `clicked` boolean and adds a same-frame continuous channel from UI pieces to GPU views and the step cursor. It embeds GPU views inside a UI piece panel and verifies a fresh agent on Grand Tour of MNIST.
+3. **M11 (Live Linked Views):** In progress. M11 fixes the `clicked` boolean and adds a same-frame continuous channel from UI pieces to GPU views and the step cursor. It also embeds GPU scene views inside `ui` panels.
 4. **M15 (Component Kit):** Planned. M15 re-expresses all eight panel primitives and nine control kinds as polished library components in `src/builder/programs/library/` with design tokens. After each component reaches parity, Caliper deletes its hard-coded C++ version, and M16 verifies browser parity per component. Native app chrome and C++ instruments stay native.
 5. **M17 (Saved Instruments):** Planned. M17 adds saved and editable blueprint-based instruments and workspace pieces.
 6. **Packages and Node Editor:** Deferred. Installable instrument packages and the node editor stay deferred outside the numbered milestone sequence.
