@@ -9,17 +9,17 @@ These pages use each term below with one meaning.
 | Product | Code Name | Meaning |
 |---|---|---|
 | Caliper Agent | `caliper-agent`, `caliper.agent` | Agent executable (`caliper-agent`) that powers inline widget sessions and runs as a custom agent in the side chat of Caliper App. See [Caliper Agent](../agents/widget-agent.md). |
+| Caliper API | `/v0/…` | Local HTTP interface (`/v0/...`) to an active instance of Caliper App. A program in any language uses it to list and launch instruments, send data, and inspect views. See [Caliper API](../agents/http-api.md). |
 | Caliper App | `caliper` | Native desktop application and `caliper` executable that opens instruments and displays live model runs. See [Installation](../introduction/installation.md). |
 | Caliper CLI | `caliper <verb>` | Command-line subcommands of the `caliper` executable, such as `list`, `check`, `new`, `install`, `dev`, `serve`, and `shot`. See [Caliper CLI](cli.md). |
 | Caliper Embed | `caliper/embed.h` | Shared library behind `caliper/embed.h` that embeds the Caliper runtime inside another native program. It owns the canvas, renderer, and one LibTorch instance, and `caliper-embed` installs `libcaliper_embed.dylib` or `caliper_embed.dll`. See [Caliper Embed](../embed/index.md) and [Caliper Embed Reference](../embed/embedding-api.md). |
-| Caliper HTTP API | `/v0/…` | Local HTTP interface (`/v0/...`) to an active instance of Caliper App. A program in any language uses it to list and launch instruments, send data, and inspect views. See [Caliper HTTP API](../agents/http-api.md). |
-| Caliper Instrument SDK | `caliper-sdk` | C++ package (`caliper-sdk`) for library instruments. It holds Instrument ABI headers, service tables, interchange types, C++ sugar, adapters, pinned UI-stack sources, the fixture host, and `caliper_add_instrument()`. See [Caliper Instrument SDK Package](../instruments/sdk-package.md) and [Instrument ABI](../instruments/instrument-contract.md). |
 | Caliper MCP | `caliper-mcp` | Server (`caliper-mcp`) for the Model Context Protocol that exposes Caliper App commands to external agents. See [Caliper MCP](../agents/mcp-server.md). |
 | Caliper Python | `import caliper` | Python package `caliper` that scripts import to publish GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Python Reference](../python/caliper-lib-api.md). |
+| Caliper SDK | `caliper-sdk` | C++ package (`caliper-sdk`) for library instruments. It holds Instrument ABI headers, service tables, interchange types, C++ sugar, adapters, pinned UI-stack sources, the fixture host, and `caliper_add_instrument()`. See [Caliper SDK Package](../instruments/sdk-package.md) and [Instrument ABI](../instruments/instrument-contract.md). |
 | Caliper Viewer | `caliper-viewer` | Standalone viewer window (`caliper-viewer`) that attaches to a live session and draws data from a script. It runs separately from the script. See [Caliper Viewer](../python/viewer.md). |
 | Caliper Web | `<caliper-view>` | Browser package (`web/`) that provides the `caliper-view`, `caliper-controls`, and `caliper-replay` custom elements plus WebAssembly views over WebGPU and Canvas 2D. See [Caliper Web](../web/index.md) and [Caliper Web Elements](../web/browser-elements.md). |
 | Caliper Wire Protocol | — | WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Wire Protocol](wire-protocol.md). |
-| Instrument ABI | — | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper Instrument SDK that connects library instruments to Caliper App across compiler boundaries. See [Instrument ABI](../instruments/instrument-contract.md). |
+| Instrument ABI | — | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK that connects library instruments to Caliper App across compiler boundaries. See [Instrument ABI](../instruments/instrument-contract.md). |
 <!-- END generated glossary products -->
 
 ## Terms

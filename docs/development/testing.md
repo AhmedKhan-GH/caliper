@@ -161,7 +161,7 @@ The Playwright tests of Caliper Web run in three projects of headless Chromium: 
 
 `caliper_gfx_tests` opens its window hidden and never shows or focuses it. On macOS the test process also shows no Dock icon and no menu bar. The suite starts GLFW through `tests/glfw_background.h`, which sets `GLFW_COCOA_MENUBAR` to false and sets the activation policy to `NSApplicationActivationPolicyProhibited` around `glfwInit()` (`src/host/background_process.h`). One case in the suite checks that the policy still holds.
 
-Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidden Window](../reference/cli.md#hidden-window)). The ctest entry `caliper_cli_app_hidden` (`tests/test_api.cpp`) starts the real app this way with `--api`. It uses every endpoint of [Caliper HTTP API](../agents/http-api.md) and checks that a capture is a PNG of the hidden framebuffer. It then closes the app with SIGTERM and checks that no process, file, or socket remains. Without a Metal device the entry is skipped.
+Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidden Window](../reference/cli.md#hidden-window)). The ctest entry `caliper_cli_app_hidden` (`tests/test_api.cpp`) starts the real app this way with `--api`. It uses every endpoint of [Caliper API](../agents/http-api.md) and checks that a capture is a PNG of the hidden framebuffer. It then closes the app with SIGTERM and checks that no process, file, or socket remains. Without a Metal device the entry is skipped.
 
 ## Caliper Embed and Live Streaming
 
@@ -184,7 +184,7 @@ The ctest entry `caliper_app_live_controls` (`tests/test_net_hub.cpp`) starts th
 
 ## Caliper CLI
 
-The entries named `caliper_cli_*` (label `cli`) run the `caliper` executable as a user runs it, through `tests/cli_run.cmake`. Each entry checks the exit code and the output. The entries run with `CALIPER_INSTRUMENT_PATH` unset and with `CALIPER_DATA_DIR` on a folder that must not exist after the run. This proves that the read-only subcommands create nothing in the app-data folder. `caliper_cli_new_builds` (labels `cli` and `sdk`) configures, builds, and tests the project that `caliper new` writes against the installed Caliper Instrument SDK.
+The entries named `caliper_cli_*` (label `cli`) run the `caliper` executable as a user runs it, through `tests/cli_run.cmake`. Each entry checks the exit code and the output. The entries run with `CALIPER_INSTRUMENT_PATH` unset and with `CALIPER_DATA_DIR` on a folder that must not exist after the run. This proves that the read-only subcommands create nothing in the app-data folder. `caliper_cli_new_builds` (labels `cli` and `sdk`) configures, builds, and tests the project that `caliper new` writes against the installed Caliper SDK.
 
 `caliper_cli_shot_temp` and `caliper_cli_shot_data_dir` (labels `cli` and `shot`) run [`caliper shot`](../reference/shot-and-serve-commands.md#caliper-shot) on the `hello_world` fixture through `tests/shot_run.cmake`. `caliper_png_check` checks that the image has the requested size and is not one flat color. The first entry runs without `CALIPER_DATA_DIR` and checks that the temporary data folder is gone and that nothing exists under `HOME`. The second entry runs with it and checks that the instrument's data folder exists and that no `imgui.ini` was written. Without a GPU both entries are skipped, unless `CALIPER_REQUIRE_GPU=1` makes the skip a failure.
 
@@ -215,7 +215,7 @@ The app-data guard backs this up ([Folders and Environment](../reference/folders
 
 ## Package and Boundary Tests
 
-`caliper_sdk_install` (label `sdk`) proves that an instrument builds against Caliper Instrument SDK alone and cannot include `<caliper/embed.h>`. It installs the `sdk` component into a work folder and builds `tests/sdk_install_probe` and `examples/hello_world` with only `-DCMAKE_PREFIX_PATH` set. It runs the probe, checks the library and stamped manifest of `hello_world`, and fails if either build reads the source tree. It also builds an instrument that includes `caliper/embed.h` against every Caliper Instrument SDK target, and each build must fail. `tests/sdk_install_probe/run.cmake` holds the steps, and `CALIPER_SDK_PROBE_DIR` sets the work folder. See [Caliper Instrument SDK Package](../instruments/sdk-package.md).
+`caliper_sdk_install` (label `sdk`) proves that an instrument builds against Caliper SDK alone and cannot include `<caliper/embed.h>`. It installs the `sdk` component into a work folder and builds `tests/sdk_install_probe` and `examples/hello_world` with only `-DCMAKE_PREFIX_PATH` set. It runs the probe, checks the library and stamped manifest of `hello_world`, and fails if either build reads the source tree. It also builds an instrument that includes `caliper/embed.h` against every Caliper SDK target, and each build must fail. `tests/sdk_install_probe/run.cmake` holds the steps, and `CALIPER_SDK_PROBE_DIR` sets the work folder. See [Caliper SDK Package](../instruments/sdk-package.md).
 
 `caliper_embed_install` (label `embed`) does the same for Caliper Embed. It installs the embed component alone and checks the installed tree. On macOS it checks that the library exports exactly the C functions that `libcaliper` defines. It builds `examples/embed_host` against the install and runs it offscreen on a copy of the `hello_world` fixture. Without a GPU the run is skipped, unless `CALIPER_REQUIRE_GPU=1` makes the skip a failure. `tests/embed_install/run.cmake` holds the steps, and `CALIPER_EMBED_PROBE_DIR` sets the work folder. See [Caliper Embed Reference](../embed/embedding-api.md).
 
@@ -237,7 +237,7 @@ The builder session in the app has its own entries. The entries that start the h
 | Entry | Coverage |
 |---|---|
 | `caliper_app_session`, `caliper_app_session_hidden` | The session in `src/host/builder/app_session.h`. The first uses a fake frame loop. The second runs a command script ([Workspace](../reference/cli.md#workspace)) that imports a CSV file, builds and saves a blueprint-based instrument and renders a panel, then checks the workspace and its journal. |
-| `caliper_app_route` | The route of an outside agent against the real app, started with `--hidden --api --api-port 0 --workspace`. It imports a Parquet file and a safetensors file, builds, saves and opens the three-panel dashboard, and captures a non-blank frame through Caliper HTTP API. Then it runs `caliper-mcp` and `caliper shot --launch` against the app. |
+| `caliper_app_route` | The route of an outside agent against the real app, started with `--hidden --api --api-port 0 --workspace`. It imports a Parquet file and a safetensors file, builds, saves and opens the three-panel dashboard, and captures a non-blank frame through Caliper API. Then it runs `caliper-mcp` and `caliper shot --launch` against the app. |
 | `caliper_app_live_entropy` and four `caliper_app_live_*` entries | The case "plot attention entropy per layer while it trains" (`tests/test_app_live.cpp`, macOS), and the landing screen and live page of the hidden app. `caliper-attention-producer` is a test tool with its own hub and no torch. The entries cover stream attach and detach, a second stream, Home from the live page, and dropped files. |
 | `caliper_app_save_new`, `caliper_app_save_open`, `caliper_app_save_close` | The "Save changes to <name>?" question, through the `save` and `close` steps of the input driver. `app.launch` never asks. |
 | `caliper_app_launch_mcp`, `caliper_app_launch_agent`, `caliper_app_launch_reply` | A launch from the origin `mcp` or `agent`, through `POST /v0/instruments/{id}/launch` and `app.launch`. Over unsaved changes it waits on an approval card and answers `PENDING_APPROVAL` until the person decides. |
@@ -467,7 +467,7 @@ A CTest label selects a specific group:
 - `interp`: Interpretability piece contract, layout, hover, and GPU tests.
 - `wgsl`: Runtime WGSL compiler C tests (`caliper_wgsl_tests`).
 
-For example, `ctest --test-dir cmake-build-release -L gfx` runs only the graphics suites. To test external instrument builds against an installed Caliper Instrument SDK, run `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]`. To check on macOS that Windows translation units include no macOS-only or POSIX-only headers, run `python3 scripts/check_windows_includes.py --build cmake-build-release`. CI runs the full matrix on macOS and Windows. See [CI](ci.md).
+For example, `ctest --test-dir cmake-build-release -L gfx` runs only the graphics suites. To test external instrument builds against an installed Caliper SDK, run `scripts/build_instruments_against_sdk.sh <core build folder> <work folder> [instrument folder...]`. To check on macOS that Windows translation units include no macOS-only or POSIX-only headers, run `python3 scripts/check_windows_includes.py --build cmake-build-release`. CI runs the full matrix on macOS and Windows. See [CI](ci.md).
 
 ## Chat Captures
 
@@ -478,13 +478,13 @@ caliper-chat-shot --workspace <dir> --agent <stub agent> --out-dir <dir> [--size
                   [--frames N] [--review on|off] [--mcp PATH] [--inputs DIR]
 ```
 
-The tool builds the dashboard in an empty workspace from the files of `--inputs`, or from small files that it writes itself: `run42_metrics.parquet` and `attn.safetensors`. It starts Caliper HTTP API on `127.0.0.1` and runs the agent as a custom command with the name "Stub agent".
+The tool builds the dashboard in an empty workspace from the files of `--inputs`, or from small files that it writes itself: `run42_metrics.parquet` and `attn.safetensors`. It starts Caliper API on `127.0.0.1` and runs the agent as a custom command with the name "Stub agent".
 
 The states are `1-empty`, `2-turn`, `3-permission` (`3-approval` with `--review on`), `4-done`, `5-exited` and `6-no-agent`. Each state goes to `<prefix>-<state>-<W>x<H>.png`. The tool prints one JSON object with the files, the conversation items, the panels of the open blueprint and the result of a check for the agent's `panel.create` in the journal.
 
 ## Windows Coverage
 
-The socket tests of the WebSocket layer, the hub, and Caliper HTTP API do not run in the Windows CI lane. The network source that `--url` attaches through exists only on macOS. The code of `serve`, `build`, `--api` and `--url` compiles on Windows, but no test runs it there.
+The socket tests of the WebSocket layer, the hub, and Caliper API do not run in the Windows CI lane. The network source that `--url` attaches through exists only on macOS. The code of `serve`, `build`, `--api` and `--url` compiles on Windows, but no test runs it there.
 
 ## Wire Golden Frames
 

@@ -27,8 +27,8 @@ The folder holds these items:
 | `instruments/` | The user instruments folder: library instruments and their `.caliper.toml` manifests, plus installed blueprint instruments in `<stem>/` subfolders, unless `CALIPER_USER_INSTRUMENTS_DIR` names another folder. Caliper App searches this folder after development folders and before the `instruments/` folder next to the executable. The `caliper install` subcommand copies instruments into it. See [Caliper CLI](cli.md#search-order). |
 | `data/<id>/` | One folder per library instrument, named by the manifest `id`. Caliper App passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
 | `hub.json` | The hub file, while `caliper serve` runs: the hub's port and session token, for producers on this machine (mode 0600). See [Shot and Serve Commands](shot-and-serve-commands.md#caliper-serve). |
-| `api.json` | The Caliper HTTP API file while the app or `caliper shot` serves [Caliper HTTP API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
-| `api-agent-<pid>-<n>.json` | The Caliper HTTP API file for an external ACP chat agent or Caliper Agent sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper HTTP API](../agents/http-api.md#app-startup). |
+| `api.json` | The Caliper API file while the app or `caliper shot` serves [Caliper API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
+| `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper Agent sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
 | `live/` | The live session folder. A script that calls `caliper.show` writes `<pid>.json` here, and the viewer lists these files. See [Caliper Viewer Attachment](../python/script-attachment.md). |
 | `streams/` | One `<pid>.json` (mode 0600) for each script whose `caliper.serve()` listens: its stream link with the token. The server removes it when it closes. The app's `F4 Attach to process` lists these streams. See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
@@ -59,10 +59,10 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_FONTS_DIR` | `path` | Unset | Sets the folder that Caliper App searches first for Sternbild UI fonts. |
 | `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `SternbildDisplay-Regular.otf`. |
 | `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |
-| `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper HTTP API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
-| `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper Instrument SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
+| `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
+| `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
-| `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper Instrument SDK and skips the shared-cache download. |
+| `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper SDK and skips the shared-cache download. |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `path` | `~/.cache/caliper/libtorch` | Sets the shared LibTorch cache folder that CMake populates across checkouts and worktrees when `CALIPER_TORCH_DIR` is unset. |
 | `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
 | `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper Agent. |
@@ -98,7 +98,7 @@ The `caliper` executable reads these. The first six are development hooks.
 
 On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Activity log and find the app-data folder.
 
-Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper HTTP API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell to run script commands without review. Caliper never writes that token to a file.
+Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell to run script commands without review. Caliper never writes that token to a file.
 
 ## Renderer Variables
 

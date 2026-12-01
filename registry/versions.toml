@@ -21,7 +21,7 @@ copies = [
 ]
 
 [entries.sdk_version]
-title = "Caliper Instrument SDK"
+title = "Caliper SDK"
 value = "0.3.0"
 summary = "Semantic version that tracks the caliper-sdk CMake package."
 source = "cmake/caliper_versions.gen.cmake sets CALIPER_SDK_VERSION for the caliper-sdk package. Version 0.3.0 aligns the SDK with ABI epoch 4 under SameMajorVersion compatibility."
@@ -86,9 +86,9 @@ status = "active"
 copies = []
 
 [entries.http_api_prefix]
-title = "Caliper HTTP API Prefix"
+title = "Caliper API Prefix"
 value = "v0"
-summary = "Path prefix that routes loopback HTTP endpoints on Caliper HTTP API."
+summary = "Path prefix that routes loopback HTTP endpoints on Caliper API."
 source = "registry/versions.toml generates HTTP_API_PREFIX in src/caliper_versions.gen.h, python/caliper/_versions_gen.py, and web/src/versions.gen.ts for every host, MCP, agent, and browser client."
 status = "active"
 copies = []

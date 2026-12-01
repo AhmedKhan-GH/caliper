@@ -86,7 +86,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
                      std::string(caliper_env::kCommandScript) + "=" + root + "/build.jsonl",
                      std::string(caliper_env::kCommandResults) + "=" + root + "/build-results.jsonl",
                      std::string(caliper_env::kTestApprovals) + "=" + decisions}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper HTTP API on ", 60000), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv(caliper_env::kRequireGpu);
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);

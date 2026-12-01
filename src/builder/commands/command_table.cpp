@@ -637,14 +637,14 @@ const Row kRows[] = {
     // app
     {"app.info", false, false, false,
      "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it "
-     "offers, and the versions of Caliper Instrument SDK, libtorch and its interface libraries. It changes nothing.",
+     "offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing.",
      kNoArgs,
      R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack"],
       "properties": {
         "abi_epoch": {"type": "integer", "description": "The Instrument ABI epoch that instrument libraries must be built for."},
         "host": {"type": "string", "description": "The app's version."},
         "libtorch": {"type": ["string", "null"], "description": "The libtorch version, or null when the app has none."},
-        "sdk": {"type": ["string", "null"], "description": "The Caliper Instrument SDK version, or null when it is not known."},
+        "sdk": {"type": ["string", "null"], "description": "The Caliper SDK version, or null when it is not known."},
         "services": {"type": "array", "items": {"type": "string"}, "description": "The service ids the app offers to instruments, such as caliper.data.v1."},
         "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."}}})json",
      "{}"},
@@ -1173,7 +1173,7 @@ const Row kRows[] = {
     {"preview.begin", false, false, true,
      "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a "
      "real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview "
-     "when its call names the preview's id, which Caliper HTTP API takes in the X-Caliper-Preview header; blueprint.get, "
+     "when its call names the preview's id, which Caliper API takes in the X-Caliper-Preview header; blueprint.get, "
      "blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to "
      "that target: its edits may change only the target, the sources a target panel binds and the items the preview "
      "adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview "

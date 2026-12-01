@@ -73,7 +73,7 @@ If a script exits, the hub retains that session in state `ended` for 24 hours (u
 
 ## Blueprint Viewing Through Caliper App
 
-Caliper Web also renders saved blueprint instruments directly from an active Caliper App instance through [Caliper HTTP API](../agents/http-api.md#get-v0blueprint). Press ⌘O in the builder pane or start the app with `caliper --api` to receive a read-only viewer link:
+Caliper Web also renders saved blueprint instruments directly from an active Caliper App instance through [Caliper API](../agents/http-api.md#get-v0blueprint). Press ⌘O in the builder pane or start the app with `caliper --api` to receive a read-only viewer link:
 
 ```text
 http://127.0.0.1:7341/v0/blueprint?token=<viewer token>&instrument=<id>

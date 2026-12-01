@@ -35,7 +35,7 @@
             ]
           },
           "sdk": {
-            "description": "The Caliper Instrument SDK version, or null when it is not known.",
+            "description": "The Caliper SDK version, or null when it is not known.",
             "type": [
               "string",
               "null"
@@ -66,7 +66,7 @@
         ],
         "type": "object"
       },
-      "summary": "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper Instrument SDK, libtorch and its interface libraries. It changes nothing."
+      "summary": "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing."
     },
     {
       "agents": true,
@@ -7616,7 +7616,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper HTTP API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use."
+      "summary": "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview when its call names the preview's id, which Caliper API takes in the X-Caliper-Preview header; blueprint.get, blueprint.validate and panel.render read the preview the same way. With panel or source the preview is scoped to that target: its edits may change only the target, the sources a target panel binds and the items the preview adds. preview.diff shows the stacked change, and only the person commits it, with Accept in Caliper. A preview ends when it is committed or discarded, or after 30 minutes without use."
     },
     {
       "agents": true,
@@ -19723,7 +19723,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19754,7 +19754,7 @@
         ],
         "type": "object"
       },
-      "summary": "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper HTTP API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first."
+      "summary": "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first."
     },
     {
       "agents": false,
@@ -19822,7 +19822,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19921,7 +19921,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
                   "enum": [
                     "ui",
                     "builder",
@@ -19973,7 +19973,7 @@
                   "type": "string"
                 },
                 "origin": {
-                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API.",
+                  "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API.",
                   "enum": [
                     "ui",
                     "builder",

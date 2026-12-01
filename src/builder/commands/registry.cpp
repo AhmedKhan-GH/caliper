@@ -33,7 +33,7 @@ const char* kStepSummarySchema = R"json({
     "count": {"type": "integer", "description": "How many commands the step holds, merged ones included."},
     "group": {"type": ["string", "null"], "description": "The group the step's commands were sent with, or null."},
     "origin": {"type": "string", "enum": ["ui", "builder", "agent", "mcp", "api"],
-               "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper HTTP API."},
+               "description": "Who sent the step's first command: the app's UI, the builder, the agent pane, an outside agent over MCP, or a program over Caliper API."},
     "at": {"type": "string", "description": "The UTC time of the step's newest command, in ISO 8601."}}})json";
 
 json move_result_schema(const char* verb) {
@@ -131,7 +131,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
         "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, "
         "several commands sent with the same group, or a run of commands merged by a merge key, such as a slider "
         "drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or "
-        "running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper HTTP API "
+        "running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API "
         "may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the "
         "steps first.",
         steps_arg_schema, move_result_schema("undone"), json{{"steps", 1}}, true));

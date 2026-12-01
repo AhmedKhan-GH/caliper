@@ -9,7 +9,7 @@ Caliper separates instruments from the runtime in Caliper App through one downwa
 ```mermaid
 flowchart TB
     blueprint["Instruments Written as Blueprints"] -->|Declarative blueprints| host
-    cpp["Instruments Written in C++"] -->|Instrument ABI calls| sdk["Caliper Instrument SDK"]
+    cpp["Instruments Written in C++"] -->|Instrument ABI calls| sdk["Caliper SDK"]
     cpp -->|ImGui and ImPlot calls| ui["UI Stack"]
     sdk -->|Implemented by| host
     ui -->|Contexts owned by| host
@@ -24,21 +24,21 @@ Arrows point down only, from each layer to the layer that it depends on or imple
 
 The top layer holds instruments, and an instrument is anything Caliper App opens. An instrument written in C++ is a shared library beside a `<stem>.caliper.toml` manifest (`kind = "library"`). The app loads it at run time through [Instrument ABI](../instruments/instrument-contract.md). An instrument written as a blueprint (`caliper_blueprint = 4`) declares sources, panels, controls, and WGSL [Pieces](../agents/pieces.md) in TOML without native code. The repository includes two canonical examples written in C++: [Hello World](../instruments/hello-world.md) (`examples/hello_world/`) and [MNIST Example](../instruments/mnist-example.md) (`examples/mnist/`).
 
-Caliper Instrument SDK is the `caliper-sdk` package for instruments written in C++. It holds Instrument ABI in `abi.h`, which an epoch versions, and the `CaliperTensor` type in `tensor.h`. It also provides the Arrow C interface in `arrow_c.h`, named C service tables in `services/*.h`, and C++ sugar headers in `caliper.hpp`. Adapter headers, the fixture host, and the CMake package with `caliper_add_instrument()` complete it. [Instrument ABI](../instruments/instrument-contract.md), [Tensor and Arrow Headers](../instruments/tensor-and-arrow-headers.md), and [Caliper Instrument SDK Package](../instruments/sdk-package.md) describe these parts.
+Caliper SDK is the `caliper-sdk` package for instruments written in C++. It holds Instrument ABI in `abi.h`, which an epoch versions, and the `CaliperTensor` type in `tensor.h`. It also provides the Arrow C interface in `arrow_c.h`, named C service tables in `services/*.h`, and C++ sugar headers in `caliper.hpp`. Adapter headers, the fixture host, and the CMake package with `caliper_add_instrument()` complete it. [Instrument ABI](../instruments/instrument-contract.md), [Tensor and Arrow Headers](../instruments/tensor-and-arrow-headers.md), and [Caliper SDK Package](../instruments/sdk-package.md) describe these parts.
 
-The UI stack is a set of pinned libraries: ImGui, ImPlot, ImPlot3D, and ImGuiFileDialog. Caliper Instrument SDK ships them as sources, and instruments match the binary layout of Caliper App.
+The UI stack is a set of pinned libraries: ImGui, ImPlot, ImPlot3D, and ImGuiFileDialog. Caliper SDK ships them as sources, and instruments match the binary layout of Caliper App.
 
 Caliper App consists of the `caliper` executable and Caliper Embed, which builds as static `libcaliper` and shared `caliper_embed`. It owns the window, frame loop, `HostRenderer`, instrument loader, blueprint runtime, and WGSL draw runtime. It also provides the service implementations, crash guard, and frame watchdog.
 
 ## Dependency Rule
 
-Instruments written in C++ depend on Caliper Instrument SDK and the UI stack, while Caliper App implements Caliper Instrument SDK. Caliper Instrument SDK depends on nothing else in Caliper. Torch and DuckDB types stay out of every Caliper Instrument SDK header. `CaliperTensor` and Arrow C streams carry data across the boundary ([Compatibility and Epochs](../development/compatibility-and-epochs.md)).
+Instruments written in C++ depend on Caliper SDK and the UI stack, while Caliper App implements Caliper SDK. Caliper SDK depends on nothing else in Caliper. Torch and DuckDB types stay out of every Caliper SDK header. `CaliperTensor` and Arrow C streams carry data across the boundary ([Compatibility and Epochs](../development/compatibility-and-epochs.md)).
 
 Only `caliper.ui.v1` knows the UI toolkit or the renderer. Every other service describes data, such as tensors, tables, and files, and never an ImGui, Metal, or Vulkan type. A host with a different toolkit can thus reuse these services. Instrument ABI never names a graphics backend, and instruments written in C++ render only through ImGui and ImPlot. Textures cross the boundary as an opaque `CaliperTextureId`, and thus a renderer change causes no epoch bump ([Rendering](../instruments/rendering.md)). [`caliper.ui.v1`](../instruments/services/caliper-ui-v1.md) supplies the ImGui, ImPlot, and ImPlot3D contexts.
 
 Instruments written as blueprints and WGSL [Pieces](../agents/pieces.md) depend on neither Instrument ABI nor native host headers. The builder validates each blueprint and checks every WGSL piece in the sandbox before pipeline compilation.
 
-The repository holds all layers, but the core build compiles no instrument, and the `caliper` target depends on none. Each instrument written in C++ builds against the installed Caliper Instrument SDK with `find_package(caliper-sdk)` and `caliper_add_instrument()`, just as an external instrument does. [Caliper Instrument SDK Package](../instruments/sdk-package.md) lists the build options for in-tree instruments.
+The repository holds all layers, but the core build compiles no instrument, and the `caliper` target depends on none. Each instrument written in C++ builds against the installed Caliper SDK with `find_package(caliper-sdk)` and `caliper_add_instrument()`, just as an external instrument does. [Caliper SDK Package](../instruments/sdk-package.md) lists the build options for in-tree instruments.
 
 ## Frame Loop
 
@@ -58,7 +58,7 @@ An external program embeds the core through the `caliper-embed` package. [Calipe
 
 ## Design Decisions
 
-Four rules hold across Caliper App, Caliper Instrument SDK, and every instrument.
+Four rules hold across Caliper App, Caliper SDK, and every instrument.
 
 ### Instrument ABI in Process
 

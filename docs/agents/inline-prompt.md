@@ -33,7 +33,7 @@ The prompt row shows the model and effort that the session reports. A click on t
 8. A follow-up (Refine) sends another `session/prompt` on the same preview.
 9. When you close the prompt, the app ends the session with `session/close`.
 
-One `caliper-agent` process serves every ⌘K prompt. It starts at the first ⌘K with the provider key placed only in its environment, and it stays active until settings change. A settings change stops the process at once, revokes its token for Caliper HTTP API, and removes its connection file. The next ⌘K starts a new process from the new settings.
+One `caliper-agent` process serves every ⌘K prompt. It starts at the first ⌘K with the provider key placed only in its environment, and it stays active until settings change. A settings change stops the process at once, revokes its token for Caliper API, and removes its connection file. The next ⌘K starts a new process from the new settings.
 
 **States and actions.** Each state shows a tag and its actions:
 
@@ -82,7 +82,7 @@ If the store cannot supply the key, or the provider requires a key without a sto
 
 A file that fails to parse counts as no choice, and the app drops an unknown preset. Probe answers and user overrides live in `model-capabilities.json` in the same folder, which the agent reads through `--cache-dir`.
 
-**Agent start.** The app starts Caliper Agent for the inline surface from these settings at the first ⌘K after a change. A change takes effect at once on any page. These changes count: a preset, address, model, effort, key save or removal, or a probe answer for the current model. An open prompt closes as Close closes it, thus an active turn cancels and its preview discards. The sidecar process stops, and the app revokes its Caliper HTTP API token and removes its connection file. A removed key thus leaves the sidecar environment at once.
+**Agent start.** The app starts Caliper Agent for the inline surface from these settings at the first ⌘K after a change. A change takes effect at once on any page. These changes count: a preset, address, model, effort, key save or removal, or a probe answer for the current model. An open prompt closes as Close closes it, thus an active turn cancels and its preview discards. The sidecar process stops, and the app revokes its Caliper API token and removes its connection file. A removed key thus leaves the sidecar environment at once.
 
 The app starts `caliper-agent` with `--preset`, `--base-url` (Ollama, LM Studio, and Custom), `--model`, `--effort` (Claude), and `--cache-dir`. It places the provider key in the agent environment: in `ANTHROPIC_API_KEY` for Claude, in `CALIPER_MODEL_API_KEY` for the others, and none for a local server.
 
