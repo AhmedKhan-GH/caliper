@@ -51,6 +51,7 @@ struct UiVm::Impl {
     std::size_t commands_count = 0;
     bool plot_open = false;
     bool canvas_reserved = false;
+    bool canvas_explicit_scope = false;
     std::string active_canvas_id;
     std::string active_canvas_cached_hit;
     std::size_t canvas_transform_depth = 0;
@@ -75,6 +76,8 @@ struct UiVm::Impl {
     }
 
     void require_frame(lua_State* state);
+    void require_outside_explicit_canvas(lua_State* state);
+    void before_ui_or_plot_call(lua_State* state);
     void consume_widget(lua_State* state);
     void consume_plot_points(lua_State* state, std::size_t count);
     void consume_canvas_primitives(lua_State* state, std::size_t count = 1);

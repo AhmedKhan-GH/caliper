@@ -116,8 +116,8 @@ UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2
     inp.active = active;
     inp.x = valid_mouse ? (io.MousePos.x - rmin.x) : 0.0f;
     inp.y = valid_mouse ? (io.MousePos.y - rmin.y) : 0.0f;
-    inp.dx = (hovered || active) ? io.MouseDelta.x : 0.0f;
-    inp.dy = (hovered || active) ? io.MouseDelta.y : 0.0f;
+    inp.dx = (hovered || active || deactivated) ? io.MouseDelta.x : 0.0f;
+    inp.dy = (hovered || active || deactivated) ? io.MouseDelta.y : 0.0f;
 
     if (active || deactivated) {
         ImGuiMouseButton btn = ImGuiMouseButton_Left;

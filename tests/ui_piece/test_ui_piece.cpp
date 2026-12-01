@@ -2,6 +2,7 @@
 
 #include "caliper_codes.gen.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vector.h"
 #include "ui_piece/ui_vm.h"
@@ -4384,6 +4385,443 @@ return {
 
         CHECK(out_65k.error_card);
         CHECK(out_65k.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_piece: PR 3 review regressions (painter order, scope guards, float bounds, winding, release delta, points)") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    auto inspect_draw_order = [](ImDrawData* dd, ImU32 bg_col, ImU32 fg_col) {
+        struct OrderStats {
+            int bg_tris = 0;
+            int fg_tris = 0;
+            std::size_t max_bg_seq = 0;
+            std::size_t min_fg_seq = std::numeric_limits<std::size_t>::max();
+            bool found_same_list = false;
+        } stats;
+        REQUIRE(dd != nullptr);
+        for (int n = 0; n < dd->CmdListsCount; ++n) {
+            const ImDrawList* dl = dd->CmdLists[n];
+            int bg = 0;
+            int fg = 0;
+            std::size_t max_bg = 0;
+            std::size_t min_fg = std::numeric_limits<std::size_t>::max();
+            std::size_t seq = 0;
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                for (unsigned int e = 0; e + 2 < cmd.ElemCount; e += 3) {
+                    const ImDrawVert& v0 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 0]];
+                    const ImDrawVert& v1 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 1]];
+                    const ImDrawVert& v2 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 2]];
+                    if (v0.col == bg_col || v1.col == bg_col || v2.col == bg_col) {
+                        ++bg;
+                        max_bg = seq;
+                    }
+                    if (v0.col == fg_col || v1.col == fg_col || v2.col == fg_col) {
+                        ++fg;
+                        if (seq < min_fg)
+                            min_fg = seq;
+                    }
+                    ++seq;
+                }
+            }
+            if (bg > 0 && fg > 0) {
+                stats.bg_tris = bg;
+                stats.fg_tris = fg;
+                stats.max_bg_seq = max_bg;
+                stats.min_fg_seq = min_fg;
+                stats.found_same_list = true;
+                break;
+            }
+        }
+        return stats;
+    };
+
+    SUBCASE("F1: VectorSurface::flush keeps surface active and preserves painter order before canvas.image and legacy calls") {
+        // 1a. canvas.begin -> canvas.rect_filled -> canvas.image -> canvas.finish (no intervening canvas.text)
+        std::uint32_t img_col = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap("viridis", 1.0, &img_col));
+        const ImU32 bg_col = IM_COL32(17, 34, 51, 255);
+
+        const std::string src_img = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("order_img", 160, 120)
+        canvas.rect_filled(0, 0, 160, 120, theme.rgba(17, 34, 51, 255))
+        canvas.image(20, 20, 60, 60, { 1, 1, 1, 1 }, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = false })
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host_img;
+        host_img.set_piece("prog_order_img", "sha256:order_img", src_img);
+        REQUIRE_MESSAGE(host_img.diagnostic().ok(), host_img.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Order Image Host");
+        caliper_ui::UiFrameInput in_img;
+        const auto out_img = host_img.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in_img, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out_img.error.ok(), out_img.error.message);
+        const auto st_img = inspect_draw_order(ImGui::GetDrawData(), bg_col, static_cast<ImU32>(img_col));
+        CHECK(st_img.found_same_list);
+        CHECK(st_img.bg_tris > 0);
+        CHECK(st_img.fg_tris > 0);
+        CHECK(st_img.max_bg_seq < st_img.min_fg_seq);
+
+        // 1b. canvas.reserve -> canvas.rounded_rect_filled (VectorSurface) -> canvas.line (legacy ImDrawList)
+        const ImU32 fg_line_col = IM_COL32(220, 80, 40, 255);
+        const std::string src_legacy = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local r = canvas.reserve("order_legacy", 160, 120)
+        canvas.rounded_rect_filled(r.x, r.y, r.w, r.h, 8, theme.rgba(17, 34, 51, 255))
+        canvas.line(r.x + 10, r.y + 10, r.x + 120, r.y + 90, theme.rgba(220, 80, 40, 255), 3.0)
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host_legacy;
+        host_legacy.set_piece("prog_order_legacy", "sha256:order_legacy", src_legacy);
+        REQUIRE_MESSAGE(host_legacy.diagnostic().ok(), host_legacy.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Order Legacy Host");
+        caliper_ui::UiFrameInput in_leg;
+        const auto out_leg = host_legacy.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in_leg, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out_leg.error.ok(), out_leg.error.message);
+        const auto st_leg = inspect_draw_order(ImGui::GetDrawData(), bg_col, fg_line_col);
+        CHECK(st_leg.found_same_list);
+        CHECK(st_leg.bg_tris > 0);
+        CHECK(st_leg.fg_tris > 0);
+        CHECK(st_leg.max_bg_seq < st_leg.min_fg_seq);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F2: canvas.begin rejects non-tooltip ui.* and plot.begin, allows ui.tooltip, and canvas.reserve syncs closure") {
+        auto run_both_backends = [&](const std::string& src, bool expect_ok, const char* expected_substr) {
+            // HeadlessVectorBackend
+            {
+                caliper_ui::UiVm vm;
+                REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+                HeadlessVectorBackend backend;
+                caliper_ui::UiFrameInput in;
+                const auto res = vm.frame(in, backend);
+                if (expect_ok) {
+                    CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+                } else {
+                    CHECK_FALSE(res.ok());
+                    CHECK(res.error.code == caliper_codes::kProgramUiError);
+                    CHECK_MESSAGE(
+                        res.error.message.find(expected_substr) != std::string::npos,
+                        "headless actual: " << res.error.message);
+                }
+            }
+            // ImGuiUiBackend via UiPanelHost
+            {
+                caliper_ui::UiPanelHost host;
+                host.set_piece("prog_f2", "sha256:f2", src);
+                REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+                ui.new_frame();
+                ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+                ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+                ImGui::Begin("F2 Host");
+                caliper_ui::UiFrameInput in;
+                const auto out = host.draw(ImVec2(10.0f, 30.0f), ImVec2(460.0f, 340.0f), in, look);
+                ImGui::End();
+                ui.end_frame();
+
+                if (expect_ok) {
+                    CHECK_FALSE(out.error_card);
+                    CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+                } else {
+                    CHECK(out.error_card);
+                    CHECK(out.error.code == caliper_codes::kProgramUiError);
+                    CHECK_MESSAGE(
+                        out.error.message.find(expected_substr) != std::string::npos,
+                        "imgui actual: " << out.error.message);
+                }
+            }
+        };
+
+        // canvas.begin -> ui.text refused
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    ui.text(\"interleaved\")\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.begin -> plot.begin refused
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    if plot.begin(\"p\") then plot.finish() end\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.begin -> ui.tooltip -> canvas.rect_filled -> canvas.finish succeeds
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    ui.tooltip(\"inside canvas\")\n"
+            "    canvas.rect_filled(0, 0, 50, 50, theme.accent)\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/true,
+            "");
+
+        // canvas.reserve -> canvas.rect_filled -> ui.text -> canvas.rect_filled refused on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    local r = canvas.reserve(\"c\", 120, 80)\n"
+            "    canvas.rect_filled(r.x, r.y, 40, 40, theme.accent)\n"
+            "    ui.text(\"closes legacy canvas\")\n"
+            "    canvas.rect_filled(r.x, r.y, 20, 20, theme.line)\nend }\n",
+            /*expect_ok=*/false,
+            "canvas.begin or canvas.reserve must be called before drawing");
+
+        // canvas.begin left open across ui.scroll exit refused on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    ui.scroll(\"s\", 200, 100, function(): ()\n"
+            "        canvas.begin(\"c\", 120, 80)\n"
+            "        canvas.rect_filled(0, 0, 40, 40, theme.accent)\n"
+            "    end)\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.reserve inside ui.scroll closes on scroll exit, so later draw fails cleanly on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    ui.scroll(\"s\", 200, 100, function(): ()\n"
+            "        local r = canvas.reserve(\"c\", 120, 80)\n"
+            "        canvas.rect_filled(r.x, r.y, 40, 40, theme.accent)\n"
+            "    end)\n"
+            "    canvas.rect_filled(0, 0, 20, 20, theme.line)\nend }\n",
+            /*expect_ok=*/false,
+            "canvas.begin or canvas.reserve must be called before drawing");
+
+        // Direct ImGuiUiBackend check: closed vector surface returns false with error instead of silently dropping
+        {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+            ImGui::Begin("F2 Direct Backend");
+            std::vector<caliper_ui::UiWidgetRect> widgets;
+            caliper_ui::ImGuiUiBackend backend(look, ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), widgets);
+            (void)backend.canvas_begin("direct", 120.0f, 80.0f);
+            backend.finish_open_canvas_for_imgui();
+            std::string err;
+            const bool ok = backend.canvas_rect_filled_ex(
+                0.0f, 0.0f, 20.0f, 20.0f, 0xffffffffu, caliper_ui::UiCanvasFillOptions{}, true, &err);
+            CHECK_FALSE(ok);
+            CHECK_FALSE(err.empty());
+            ImGui::End();
+            ui.end_frame();
+        }
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F3 & F7: float overflow, NaN/Inf, oversized dimensions, odd flat arrays, and record point tables fail cleanly") {
+        struct BadCase {
+            const char* name;
+            const char* body;
+        };
+        const BadCase cases[] = {
+            {"begin_1e300", "canvas.begin(\"c\", 1e300, 100)"},
+            {"begin_neg1e300", "canvas.begin(\"c\", -1e300, 100)"},
+            {"begin_nan", "canvas.begin(\"c\", 0/0, 100)"},
+            {"begin_inf", "canvas.begin(\"c\", 1/0, 100)"},
+            {"begin_oversized_w", "canvas.begin(\"c\", 1e6, 100)"},
+            {"begin_zero_w", "canvas.begin(\"c\", 0, 100)"},
+            {"reserve_oversized_h", "local _r = canvas.reserve(\"c\", 100, 20000)"},
+            {"reserve_1e300", "local _r = canvas.reserve(\"c\", 100, 1e300)"},
+            {"translate_1e300", "canvas.begin(\"c\", 100, 100); canvas.translate(1e300, 0)"},
+            {"translate_neg1e300", "canvas.begin(\"c\", 100, 100); canvas.translate(0, -1e300)"},
+            {"translate_nan", "canvas.begin(\"c\", 100, 100); canvas.translate(0/0, 0)"},
+            {"translate_inf", "canvas.begin(\"c\", 100, 100); canvas.translate(1/0, 0)"},
+            {"rect_filled_1e300", "canvas.begin(\"c\", 100, 100); canvas.rect_filled(1e300, 0, 10, 10, theme.accent)"},
+            {"fill_opts_hit_padding_1e300", "canvas.begin(\"c\", 100, 100); canvas.rect_filled(0, 0, 10, 10, theme.accent, { hit_padding = 1e300 })"},
+            {"stroke_opts_miter_1e300", "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2, { miter_limit = 1e300 })"},
+            {"stroke_opts_pad_1e300", "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2, { hit_padding = 1e300 })"},
+            {"text_opts_size_1e300", "canvas.begin(\"c\", 100, 100); canvas.text(0, 0, \"hi\", theme.text, { size = 1e300 })"},
+            {"text_opts_align_1e300", "canvas.begin(\"c\", 100, 100); canvas.text(0, 0, \"hi\", theme.text, { align_x = 1e300 })"},
+            {"points_pair_1e300", "canvas.begin(\"c\", 100, 100); canvas.polygon({ { 0, 0 }, { 1e300, 10 }, { 10, 20 } }, theme.accent)"},
+            {"points_flat_1e300", "canvas.begin(\"c\", 100, 100); canvas.polygon({ 0, 0, 1e300, 10, 10, 20 }, theme.accent)"},
+            {"points_flat_odd", "canvas.begin(\"c\", 100, 100); canvas.polygon({ 10, 20, 30 }, theme.accent)"},
+            {"points_flat_odd_nan", "canvas.begin(\"c\", 100, 100); canvas.polyline({ 10, 20, 0/0 }, theme.accent)"},
+            {"points_record_table", "canvas.begin(\"c\", 100, 100); local bad: any = { x = 10, y = 20 }; canvas.polygon(bad, theme.accent)"},
+        };
+
+        for (const BadCase& tc : cases) {
+            CAPTURE(tc.name);
+            const std::string src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        " +
+                std::string(tc.body) + "\n    end,\n}\n";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            HeadlessVectorBackend backend;
+            caliper_ui::UiFrameInput in;
+            const auto res = vm.frame(in, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
+
+    SUBCASE("F5: reflected canvas.image emits clockwise screen-space quads") {
+        std::uint32_t img_col = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap("viridis", 1.0, &img_col));
+        const ImU32 expected_col = static_cast<ImU32>(img_col);
+
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("reflect_img", 200, 120)
+        canvas.push_transform()
+        canvas.translate(100, 20)
+        canvas.scale(-1.0, 1.0)
+        canvas.image(0, 0, 40, 40, { 1, 1, 1, 1 }, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = false })
+        canvas.pop_transform()
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_reflect", "sha256:reflect", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Reflect Host");
+        caliper_ui::UiFrameInput in;
+        const auto out = host.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        ImDrawData* dd = ImGui::GetDrawData();
+        REQUIRE(dd != nullptr);
+        int solid_img_tris = 0;
+        for (int n = 0; n < dd->CmdListsCount; ++n) {
+            const ImDrawList* dl = dd->CmdLists[n];
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                for (unsigned int e = 0; e + 2 < cmd.ElemCount; e += 3) {
+                    const ImDrawVert& v0 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 0]];
+                    const ImDrawVert& v1 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 1]];
+                    const ImDrawVert& v2 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 2]];
+                    if (v0.col == expected_col && v1.col == expected_col && v2.col == expected_col) {
+                        const float area2 =
+                            (v1.pos.x - v0.pos.x) * (v2.pos.y - v0.pos.y) -
+                            (v1.pos.y - v0.pos.y) * (v2.pos.x - v0.pos.x);
+                        CHECK(area2 > 0.0f);
+                        ++solid_img_tris;
+                    }
+                }
+            }
+        }
+        CHECK(solid_img_tris > 0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F6: outside-canvas release frame preserves inp.dx/dy and local_pointer dx/dy") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("outside_rel", 120, 80)
+        canvas.push_transform()
+        canvas.scale(2.0, 2.0)
+        local lp = canvas.local_pointer()
+        canvas.rect_filled(0, 0, 60, 40, theme.deep)
+        canvas.pop_transform()
+        canvas.finish()
+        state.set("delta", {
+            inp.hovered and 1 or 0,
+            inp.active and 1 or 0,
+            inp.released and 1 or 0,
+            inp.dx,
+            inp.dy,
+            lp.dx,
+            lp.dy,
+        })
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_out_rel", "sha256:out_rel", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        std::uint64_t frame_num = 0;
+        auto run_frame = [&]() {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+            ImGui::Begin("Outside Release Host");
+            caliper_ui::UiFrameInput input;
+            input.frame = ++frame_num;
+            const auto out = host.draw(ImVec2(20.0f, 30.0f), ImVec2(600.0f, 440.0f), input, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        auto get_state = [](const caliper_ui::UiPanelDrawOutput& out, const char* id) -> nlohmann::json {
+            for (const auto& w : out.state_writes) {
+                if (w.id == id)
+                    return w.value;
+            }
+            return nullptr;
+        };
+
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        const auto f1 = run_frame();
+        REQUIRE(f1.widgets.size() == 1);
+        const float rx = f1.widgets[0].rect[0];
+        const float ry = f1.widgets[0].rect[1];
+
+        // Hover and press inside canvas
+        io.AddMousePosEvent(rx + 40.0f, ry + 30.0f);
+        (void)run_frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        (void)run_frame();
+
+        // Drag outside canvas bounds (canvas is 120x80)
+        io.AddMousePosEvent(rx + 200.0f, ry + 150.0f);
+        (void)run_frame();
+
+        // Move +16, +8 and release on the same frame while outside canvas
+        io.AddMousePosEvent(rx + 216.0f, ry + 158.0f);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto f_rel = run_frame();
+        const auto d = get_state(f_rel, "delta");
+        REQUIRE(d.is_array());
+        CHECK(d[0].get<double>() == 0.0);  // hovered == false
+        CHECK(d[1].get<double>() == 0.0);  // active == false
+        CHECK(d[2].get<double>() == 1.0);  // released == true
+        CHECK(d[3].get<double>() == doctest::Approx(16.0));
+        CHECK(d[4].get<double>() == doctest::Approx(8.0));
+        CHECK(d[5].get<double>() == doctest::Approx(8.0));  // scaled by 1/2
+        CHECK(d[6].get<double>() == doctest::Approx(4.0));  // scaled by 1/2
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }

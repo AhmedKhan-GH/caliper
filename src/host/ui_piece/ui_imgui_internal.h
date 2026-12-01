@@ -406,6 +406,7 @@ public:
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
     void finish_open_canvas_for_imgui();
+    bool require_active_vector_surface(std::string* error_out) const;
     bool use_legacy_canvas_path(bool has_opts) const;
     TextOptions resolve_vector_text_options(const UiCanvasTextOptions& opts) const;
     VectorPointerScreen make_vector_pointer(ImVec2 rmin, const UiCanvasInput& inp) const;

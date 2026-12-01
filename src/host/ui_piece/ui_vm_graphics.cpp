@@ -30,6 +30,28 @@ double opt_finite_number(lua_State* state, int idx, double def, const char* what
     return check_finite_number(state, idx, what);
 }
 
+bool is_finite_float_double(double v) {
+    if (!std::isfinite(v))
+        return false;
+    constexpr double kMaxFloat = static_cast<double>(std::numeric_limits<float>::max());
+    if (std::fabs(v) > kMaxFloat)
+        return false;
+    return std::isfinite(static_cast<float>(v));
+}
+
+float check_finite_float(lua_State* state, int idx, const char* what) {
+    const double v = luaL_checknumber(state, idx);
+    if (!is_finite_float_double(v))
+        luaL_error(state, "%s must be a finite number in 32-bit float range", what);
+    return static_cast<float>(v);
+}
+
+float opt_finite_float(lua_State* state, int idx, float def, const char* what) {
+    if (lua_isnoneornil(state, idx))
+        return def;
+    return check_finite_float(state, idx, what);
+}
+
 std::uint32_t double_to_color_u32(double d) {
     constexpr double kExactIntLimit = 4503599627370496.0;  // 2^52
     if (d <= -kExactIntLimit || d >= kExactIntLimit) {
@@ -222,6 +244,7 @@ void fill_index_xs(std::size_t count, std::vector<double>& xs) {
 int l_plot_begin(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     self->consume_widget(state);
     if (self->plot_open)
         luaL_error(state, "nested plot begin is not allowed");
@@ -326,6 +349,7 @@ int l_plot_begin(lua_State* state) {
 int l_plot_line(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
     luaL_checktype(state, 2, LUA_TTABLE);
@@ -390,6 +414,7 @@ int l_plot_line(lua_State* state) {
 int l_plot_scatter(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
     luaL_checktype(state, 2, LUA_TTABLE);
@@ -426,6 +451,7 @@ int l_plot_scatter(lua_State* state) {
 int l_plot_bars(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
     luaL_checktype(state, 2, LUA_TTABLE);
@@ -480,6 +506,7 @@ int l_plot_bars(lua_State* state) {
 int l_plot_shaded(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
     luaL_checktype(state, 2, LUA_TTABLE);
@@ -545,6 +572,7 @@ int l_plot_shaded(lua_State* state) {
 int l_plot_inf_lines_impl(lua_State* state, bool horizontal) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
 
@@ -811,6 +839,7 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
 int l_plot_heatmap(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->before_ui_or_plot_call(state);
 
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
@@ -940,6 +969,7 @@ int l_plot_heatmap(lua_State* state) {
 int l_plot_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const bool hovered = self->plot_open ? self->active_backend->plot_hovered() : false;
     lua_pushboolean(state, hovered ? 1 : 0);
     return 1;
@@ -948,6 +978,7 @@ int l_plot_hovered(lua_State* state) {
 int l_plot_mouse_pos(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const std::pair<double, double> pos =
         self->plot_open ? self->active_backend->plot_mouse_pos() : std::pair<double, double>{0.0, 0.0};
     lua_pushnumber(state, pos.first);
@@ -958,6 +989,7 @@ int l_plot_mouse_pos(lua_State* state) {
 int l_plot_clicked(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const int btn = parse_plot_mouse_button(state, 1);
     const std::tuple<bool, double, double> res = self->plot_open
         ? self->active_backend->plot_clicked(btn)
@@ -971,6 +1003,7 @@ int l_plot_clicked(lua_State* state) {
 int l_plot_double_clicked(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const int btn = parse_plot_mouse_button(state, 1);
     const std::tuple<bool, double, double> res = self->plot_open
         ? self->active_backend->plot_double_clicked(btn)
@@ -984,6 +1017,7 @@ int l_plot_double_clicked(lua_State* state) {
 int l_plot_drag_line_x(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (!self->plot_open)
         luaL_error(state, "plot.drag_line_x must be called inside plot.begin/plot.finish");
     self->consume_widget(state);
@@ -1001,6 +1035,7 @@ int l_plot_drag_line_x(lua_State* state) {
 int l_plot_drag_line_y(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (!self->plot_open)
         luaL_error(state, "plot.drag_line_y must be called inside plot.begin/plot.finish");
     self->consume_widget(state);
@@ -1018,6 +1053,7 @@ int l_plot_drag_line_y(lua_State* state) {
 int l_plot_drag_point(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (!self->plot_open)
         luaL_error(state, "plot.drag_point must be called inside plot.begin/plot.finish");
     self->consume_widget(state);
@@ -1037,6 +1073,7 @@ int l_plot_drag_point(lua_State* state) {
 int l_plot_drag_rect(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (!self->plot_open)
         luaL_error(state, "plot.drag_rect must be called inside plot.begin/plot.finish");
     self->consume_widget(state);
@@ -1061,6 +1098,7 @@ int l_plot_drag_rect(lua_State* state) {
 int l_plot_plot_to_pixels(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const double x = check_finite_number(state, 1, "plot plot_to_pixels x");
     const double y = check_finite_number(state, 2, "plot plot_to_pixels y");
     const std::pair<float, float> px = self->plot_open
@@ -1074,6 +1112,7 @@ int l_plot_plot_to_pixels(lua_State* state) {
 int l_plot_pixels_to_plot(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const float px = static_cast<float>(check_finite_number(state, 1, "plot pixels_to_plot px"));
     const float py = static_cast<float>(check_finite_number(state, 2, "plot pixels_to_plot py"));
     const std::pair<double, double> pt = self->plot_open
@@ -1087,6 +1126,7 @@ int l_plot_pixels_to_plot(lua_State* state) {
 int l_plot_limits(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     const UiPlotLimits lim = self->plot_open ? self->active_backend->plot_limits() : UiPlotLimits{};
 
     lua_createtable(state, 0, 4);
@@ -1104,6 +1144,7 @@ int l_plot_limits(lua_State* state) {
 
 void require_plot_draw(lua_State* state, UiVm::Impl* self, const char* fn_name) {
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (!self->plot_open)
         luaL_error(state, "plot.%s must be called inside plot.begin/plot.finish", fn_name);
     self->consume_canvas_primitives(state, 1);
@@ -1206,6 +1247,7 @@ int l_plot_draw_text(lua_State* state) {
 int l_plot_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    self->require_outside_explicit_canvas(state);
     if (self->plot_open) {
         self->active_backend->plot_finish();
         self->plot_open = false;
@@ -1215,8 +1257,7 @@ int l_plot_finish(lua_State* state) {
 
 // ---- canvas module ---------------------------------------------------------
 
-constexpr std::size_t kCanvasTransformDepthMax = 64;
-constexpr std::size_t kCanvasPathPointsMax = 16384;
+constexpr float kCanvasMaxDimension = 16384.0f;
 
 void require_canvas_outside_plot(lua_State* state, UiVm::Impl* self) {
     if (self->plot_open)
@@ -1245,13 +1286,15 @@ void finish_previous_canvas_if_open(UiVm::Impl* self) {
     if (!self->active_canvas_id.empty())
         self->staged_canvas_hits[self->active_canvas_id] = prev_hit;
     self->canvas_reserved = false;
+    self->canvas_explicit_scope = false;
     self->active_canvas_id.clear();
     self->active_canvas_cached_hit.clear();
     self->canvas_transform_depth = 0;
 }
 
-void open_canvas_tracking(UiVm::Impl* self, std::string_view id) {
+void open_canvas_tracking(UiVm::Impl* self, std::string_view id, bool explicit_scope) {
     self->canvas_reserved = true;
+    self->canvas_explicit_scope = explicit_scope;
     self->active_canvas_id.assign(id.data(), id.size());
     self->canvas_transform_depth = 0;
     const auto it = self->last_canvas_hits.find(self->active_canvas_id);
@@ -1352,8 +1395,8 @@ void parse_canvas_fill_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v) || v < 0.0)
-            luaL_error(state, "canvas FillOpts.hit_padding must be a finite non-negative number");
+        if (!isnum || !is_finite_float_double(v) || v < 0.0)
+            luaL_error(state, "canvas FillOpts.hit_padding must be a finite non-negative number in 32-bit float range");
         out->hit_padding = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1439,8 +1482,8 @@ void parse_canvas_stroke_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v) || v <= 0.0)
-            luaL_error(state, "canvas StrokeOpts.miter_limit must be a finite positive number");
+        if (!isnum || !is_finite_float_double(v) || v <= 0.0)
+            luaL_error(state, "canvas StrokeOpts.miter_limit must be a finite positive number in 32-bit float range");
         out->miter_limit = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1476,8 +1519,8 @@ void parse_canvas_stroke_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v) || v < 0.0)
-            luaL_error(state, "canvas StrokeOpts.hit_padding must be a finite non-negative number");
+        if (!isnum || !is_finite_float_double(v) || v < 0.0)
+            luaL_error(state, "canvas StrokeOpts.hit_padding must be a finite non-negative number in 32-bit float range");
         out->hit_padding = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1528,8 +1571,8 @@ void parse_canvas_text_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v) || v < 0.0)
-            luaL_error(state, "canvas CanvasTextOpts.size must be a finite non-negative number");
+        if (!isnum || !is_finite_float_double(v) || v < 0.0)
+            luaL_error(state, "canvas CanvasTextOpts.size must be a finite non-negative number in 32-bit float range");
         out->size = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1541,8 +1584,8 @@ void parse_canvas_text_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v))
-            luaL_error(state, "canvas CanvasTextOpts.align_x must be a finite number");
+        if (!isnum || !is_finite_float_double(v))
+            luaL_error(state, "canvas CanvasTextOpts.align_x must be a finite number in 32-bit float range");
         out->align_x = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1554,8 +1597,8 @@ void parse_canvas_text_opts(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v))
-            luaL_error(state, "canvas CanvasTextOpts.align_y must be a finite number");
+        if (!isnum || !is_finite_float_double(v))
+            luaL_error(state, "canvas CanvasTextOpts.align_y must be a finite number in 32-bit float range");
         out->align_y = static_cast<float>(v);
     } else {
         lua_pop(state, 1);
@@ -1583,8 +1626,14 @@ std::vector<std::pair<float, float>> parse_canvas_points(
     const int abs_idx = lua_absindex(state, idx);
     const int n = lua_objlen(state, abs_idx);
     std::vector<std::pair<float, float>> pts;
-    if (n <= 0)
+    if (n <= 0) {
+        lua_pushnil(state);
+        if (lua_next(state, abs_idx) != 0) {
+            lua_pop(state, 2);
+            luaL_error(state, "%s points must be a table of {x, y} pairs or flat numbers", fn_name);
+        }
         return pts;
+    }
 
     lua_rawgeti(state, abs_idx, 1);
     const int elem1_type = lua_type(state, -1);
@@ -1592,12 +1641,12 @@ std::vector<std::pair<float, float>> parse_canvas_points(
 
     if (elem1_type == LUA_TTABLE) {
         const std::size_t pair_count = static_cast<std::size_t>(n);
-        if (pair_count > kCanvasPathPointsMax) {
+        if (pair_count > limits::kCanvasPathPointsMax) {
             luaL_error(
                 state,
                 "%s exceeded vector path point limit (max %zu)",
                 fn_name,
-                kCanvasPathPointsMax);
+                limits::kCanvasPathPointsMax);
         }
         pts.reserve(pair_count);
         for (int i = 1; i <= n; ++i) {
@@ -1617,18 +1666,25 @@ std::vector<std::pair<float, float>> parse_canvas_points(
             lua_pop(state, 1);
 
             lua_pop(state, 1);
-            if (!isnum_x || !std::isfinite(x) || !isnum_y || !std::isfinite(y))
-                luaL_error(state, "%s point %d coordinates must be finite numbers", fn_name, i);
+            if (!isnum_x || !is_finite_float_double(x) || !isnum_y || !is_finite_float_double(y))
+                luaL_error(state, "%s point %d coordinates must be finite numbers in 32-bit float range", fn_name, i);
             pts.emplace_back(static_cast<float>(x), static_cast<float>(y));
         }
     } else if (elem1_type == LUA_TNUMBER) {
+        if ((n % 2) != 0) {
+            luaL_error(
+                state,
+                "%s flat coordinate array must contain an even number of elements (got %d)",
+                fn_name,
+                n);
+        }
         const std::size_t pair_count = static_cast<std::size_t>(n / 2);
-        if (pair_count > kCanvasPathPointsMax) {
+        if (pair_count > limits::kCanvasPathPointsMax) {
             luaL_error(
                 state,
                 "%s exceeded vector path point limit (max %zu)",
                 fn_name,
-                kCanvasPathPointsMax);
+                limits::kCanvasPathPointsMax);
         }
         pts.reserve(pair_count);
         for (std::size_t k = 0; k < pair_count; ++k) {
@@ -1645,8 +1701,8 @@ std::vector<std::pair<float, float>> parse_canvas_points(
             const double y = lua_tonumberx(state, -1, &isnum_y);
             lua_pop(state, 1);
 
-            if (!isnum_x || !std::isfinite(x) || !isnum_y || !std::isfinite(y))
-                luaL_error(state, "%s coordinates must be finite numbers", fn_name);
+            if (!isnum_x || !is_finite_float_double(x) || !isnum_y || !is_finite_float_double(y))
+                luaL_error(state, "%s coordinates must be finite numbers in 32-bit float range", fn_name);
             pts.emplace_back(static_cast<float>(x), static_cast<float>(y));
         }
     } else {
@@ -1664,14 +1720,22 @@ int l_canvas_begin(lua_State* state) {
 
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
-    const float w = static_cast<float>(check_finite_number(state, 2, "canvas width"));
-    const float h = static_cast<float>(check_finite_number(state, 3, "canvas height"));
+    const float w = check_finite_float(state, 2, "canvas width");
+    const float h = check_finite_float(state, 3, "canvas height");
+    if (w <= 0.0f || h <= 0.0f || w > kCanvasMaxDimension || h > kCanvasMaxDimension) {
+        luaL_error(
+            state,
+            "canvas dimensions must be in (0, %.0f] (got %.1f x %.1f)",
+            static_cast<double>(kCanvasMaxDimension),
+            static_cast<double>(w),
+            static_cast<double>(h));
+    }
 
     finish_previous_canvas_if_open(self);
 
     const std::string_view id_sv(id, len);
     UiCanvasInput inp = self->active_backend->canvas_begin(id_sv, w, h);
-    open_canvas_tracking(self, id_sv);
+    open_canvas_tracking(self, id_sv, /*explicit_scope=*/true);
     inp.hit = self->active_canvas_cached_hit;
 
     push_canvas_input_table(state, inp, /*include_tex=*/false);
@@ -1692,6 +1756,7 @@ int l_canvas_finish(lua_State* state) {
     if (!self->active_canvas_id.empty())
         self->staged_canvas_hits[self->active_canvas_id] = hit;
     self->canvas_reserved = false;
+    self->canvas_explicit_scope = false;
     self->active_canvas_id.clear();
     self->active_canvas_cached_hit.clear();
     self->canvas_transform_depth = 0;
@@ -1723,14 +1788,22 @@ int l_canvas_reserve(lua_State* state) {
 
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
-    const float w = static_cast<float>(check_finite_number(state, 2, "canvas width"));
-    const float h = static_cast<float>(check_finite_number(state, 3, "canvas height"));
+    const float w = check_finite_float(state, 2, "canvas width");
+    const float h = check_finite_float(state, 3, "canvas height");
+    if (w <= 0.0f || h <= 0.0f || w > kCanvasMaxDimension || h > kCanvasMaxDimension) {
+        luaL_error(
+            state,
+            "canvas dimensions must be in (0, %.0f] (got %.1f x %.1f)",
+            static_cast<double>(kCanvasMaxDimension),
+            static_cast<double>(w),
+            static_cast<double>(h));
+    }
 
     finish_previous_canvas_if_open(self);
 
     const std::string_view id_sv(id, len);
     const UiCanvasRect r = self->active_backend->canvas_reserve(id_sv, w, h);
-    open_canvas_tracking(self, id_sv);
+    open_canvas_tracking(self, id_sv, /*explicit_scope=*/false);
 
     lua_createtable(state, 0, 4);
     lua_pushnumber(state, static_cast<double>(r.x));
@@ -1770,8 +1843,12 @@ int l_canvas_local_pointer(lua_State* state) {
 int l_canvas_push_transform(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.push_transform");
-    if (self->canvas_transform_depth >= kCanvasTransformDepthMax)
-        luaL_error(state, "vector transform stack limit exceeded (max %zu)", kCanvasTransformDepthMax);
+    if (self->canvas_transform_depth >= limits::kCanvasTransformDepthMax) {
+        luaL_error(
+            state,
+            "vector transform stack limit exceeded (max %zu)",
+            limits::kCanvasTransformDepthMax);
+    }
 
     std::string err;
     const bool ok = self->active_backend->canvas_push_transform(&err);
@@ -1804,8 +1881,8 @@ int l_canvas_translate(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.translate");
 
-    const float dx = static_cast<float>(check_finite_number(state, 1, "canvas translate dx"));
-    const float dy = static_cast<float>(check_finite_number(state, 2, "canvas translate dy"));
+    const float dx = check_finite_float(state, 1, "canvas translate dx");
+    const float dy = check_finite_float(state, 2, "canvas translate dy");
     std::string err;
     const bool ok = self->active_backend->canvas_translate(dx, dy, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.translate failed");
@@ -1816,7 +1893,7 @@ int l_canvas_rotate(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.rotate");
 
-    const float radians = static_cast<float>(check_finite_number(state, 1, "canvas rotate radians"));
+    const float radians = check_finite_float(state, 1, "canvas rotate radians");
     std::string err;
     const bool ok = self->active_backend->canvas_rotate(radians, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.rotate failed");
@@ -1827,10 +1904,10 @@ int l_canvas_scale(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.scale");
 
-    const double sx = check_finite_number(state, 1, "canvas scale sx");
-    const double sy = opt_finite_number(state, 2, sx, "canvas scale sy");
+    const float sx = check_finite_float(state, 1, "canvas scale sx");
+    const float sy = opt_finite_float(state, 2, sx, "canvas scale sy");
     std::string err;
-    const bool ok = self->active_backend->canvas_scale(static_cast<float>(sx), static_cast<float>(sy), &err);
+    const bool ok = self->active_backend->canvas_scale(sx, sy, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.scale failed");
     return 0;
 }
@@ -1839,8 +1916,8 @@ int l_canvas_to_local(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.to_local");
 
-    const float sx = static_cast<float>(check_finite_number(state, 1, "canvas to_local sx"));
-    const float sy = static_cast<float>(check_finite_number(state, 2, "canvas to_local sy"));
+    const float sx = check_finite_float(state, 1, "canvas to_local sx");
+    const float sy = check_finite_float(state, 2, "canvas to_local sy");
     const auto [lx, ly] = self->active_backend->canvas_to_local(sx, sy);
     lua_pushnumber(state, static_cast<double>(lx));
     lua_pushnumber(state, static_cast<double>(ly));
@@ -1851,8 +1928,8 @@ int l_canvas_to_screen(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.to_screen");
 
-    const float lx = static_cast<float>(check_finite_number(state, 1, "canvas to_screen lx"));
-    const float ly = static_cast<float>(check_finite_number(state, 2, "canvas to_screen ly"));
+    const float lx = check_finite_float(state, 1, "canvas to_screen lx");
+    const float ly = check_finite_float(state, 2, "canvas to_screen ly");
     const auto [sx, sy] = self->active_backend->canvas_to_screen(lx, ly);
     lua_pushnumber(state, static_cast<double>(sx));
     lua_pushnumber(state, static_cast<double>(sy));
@@ -1870,8 +1947,8 @@ int l_canvas_move_to(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.move_to");
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas move_to x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas move_to y"));
+    const float x = check_finite_float(state, 1, "canvas move_to x");
+    const float y = check_finite_float(state, 2, "canvas move_to y");
     std::string err;
     const bool ok = self->active_backend->canvas_move_to(x, y, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.move_to failed");
@@ -1882,8 +1959,8 @@ int l_canvas_line_to(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.line_to");
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas line_to x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas line_to y"));
+    const float x = check_finite_float(state, 1, "canvas line_to x");
+    const float y = check_finite_float(state, 2, "canvas line_to y");
     std::string err;
     const bool ok = self->active_backend->canvas_line_to(x, y, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.line_to failed");
@@ -1894,10 +1971,10 @@ int l_canvas_quad_to(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.quad_to");
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas quad_to cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas quad_to cy"));
-    const float x = static_cast<float>(check_finite_number(state, 3, "canvas quad_to x"));
-    const float y = static_cast<float>(check_finite_number(state, 4, "canvas quad_to y"));
+    const float cx = check_finite_float(state, 1, "canvas quad_to cx");
+    const float cy = check_finite_float(state, 2, "canvas quad_to cy");
+    const float x = check_finite_float(state, 3, "canvas quad_to x");
+    const float y = check_finite_float(state, 4, "canvas quad_to y");
     std::string err;
     const bool ok = self->active_backend->canvas_quad_to(cx, cy, x, y, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.quad_to failed");
@@ -1908,12 +1985,12 @@ int l_canvas_cubic_to(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.cubic_to");
 
-    const float c1x = static_cast<float>(check_finite_number(state, 1, "canvas cubic_to c1x"));
-    const float c1y = static_cast<float>(check_finite_number(state, 2, "canvas cubic_to c1y"));
-    const float c2x = static_cast<float>(check_finite_number(state, 3, "canvas cubic_to c2x"));
-    const float c2y = static_cast<float>(check_finite_number(state, 4, "canvas cubic_to c2y"));
-    const float x = static_cast<float>(check_finite_number(state, 5, "canvas cubic_to x"));
-    const float y = static_cast<float>(check_finite_number(state, 6, "canvas cubic_to y"));
+    const float c1x = check_finite_float(state, 1, "canvas cubic_to c1x");
+    const float c1y = check_finite_float(state, 2, "canvas cubic_to c1y");
+    const float c2x = check_finite_float(state, 3, "canvas cubic_to c2x");
+    const float c2y = check_finite_float(state, 4, "canvas cubic_to c2y");
+    const float x = check_finite_float(state, 5, "canvas cubic_to x");
+    const float y = check_finite_float(state, 6, "canvas cubic_to y");
     std::string err;
     const bool ok = self->active_backend->canvas_cubic_to(c1x, c1y, c2x, c2y, x, y, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.cubic_to failed");
@@ -1924,13 +2001,13 @@ int l_canvas_arc(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.arc");
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas arc cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas arc cy"));
-    const double r = check_finite_number(state, 3, "canvas arc r");
-    if (r < 0.0)
+    const float cx = check_finite_float(state, 1, "canvas arc cx");
+    const float cy = check_finite_float(state, 2, "canvas arc cy");
+    const float r = check_finite_float(state, 3, "canvas arc r");
+    if (r < 0.0f)
         luaL_error(state, "canvas arc radius must be non-negative");
-    const float a0 = static_cast<float>(check_finite_number(state, 4, "canvas arc a0"));
-    const float a1 = static_cast<float>(check_finite_number(state, 5, "canvas arc a1"));
+    const float a0 = check_finite_float(state, 4, "canvas arc a0");
+    const float a1 = check_finite_float(state, 5, "canvas arc a1");
     bool ccw = false;
     if (!lua_isnoneornil(state, 6)) {
         luaL_checktype(state, 6, LUA_TBOOLEAN);
@@ -1938,7 +2015,7 @@ int l_canvas_arc(lua_State* state) {
     }
 
     std::string err;
-    const bool ok = self->active_backend->canvas_arc(cx, cy, static_cast<float>(r), a0, a1, ccw, &err);
+    const bool ok = self->active_backend->canvas_arc(cx, cy, r, a0, a1, ccw, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.arc failed");
     return 0;
 }
@@ -1971,7 +2048,7 @@ int l_canvas_stroke(lua_State* state) {
 
     const std::uint32_t color = check_color_u32(state, 1);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 2, 1.0, "canvas stroke thickness")));
+        std::max(0.0f, opt_finite_float(state, 2, 1.0f, "canvas stroke thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 3, &opts, &has_opts);
@@ -2012,7 +2089,7 @@ int l_canvas_polyline(lua_State* state) {
     }
 
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 4, 1.0, "canvas polyline thickness")));
+        std::max(0.0f, opt_finite_float(state, 4, 1.0f, "canvas polyline thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 5, &opts, &has_opts);
@@ -2028,13 +2105,13 @@ int l_canvas_line(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x1 = static_cast<float>(check_finite_number(state, 1, "canvas line x1"));
-    const float y1 = static_cast<float>(check_finite_number(state, 2, "canvas line y1"));
-    const float x2 = static_cast<float>(check_finite_number(state, 3, "canvas line x2"));
-    const float y2 = static_cast<float>(check_finite_number(state, 4, "canvas line y2"));
+    const float x1 = check_finite_float(state, 1, "canvas line x1");
+    const float y1 = check_finite_float(state, 2, "canvas line y1");
+    const float x2 = check_finite_float(state, 3, "canvas line x2");
+    const float y2 = check_finite_float(state, 4, "canvas line y2");
     const std::uint32_t color = check_color_u32(state, 5);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 6, 1.0, "canvas line thickness")));
+        std::max(0.0f, opt_finite_float(state, 6, 1.0f, "canvas line thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 7, &opts, &has_opts);
@@ -2050,17 +2127,17 @@ int l_canvas_bezier_cubic(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x0 = static_cast<float>(check_finite_number(state, 1, "canvas bezier_cubic x0"));
-    const float y0 = static_cast<float>(check_finite_number(state, 2, "canvas bezier_cubic y0"));
-    const float c1x = static_cast<float>(check_finite_number(state, 3, "canvas bezier_cubic c1x"));
-    const float c1y = static_cast<float>(check_finite_number(state, 4, "canvas bezier_cubic c1y"));
-    const float c2x = static_cast<float>(check_finite_number(state, 5, "canvas bezier_cubic c2x"));
-    const float c2y = static_cast<float>(check_finite_number(state, 6, "canvas bezier_cubic c2y"));
-    const float x3 = static_cast<float>(check_finite_number(state, 7, "canvas bezier_cubic x3"));
-    const float y3 = static_cast<float>(check_finite_number(state, 8, "canvas bezier_cubic y3"));
+    const float x0 = check_finite_float(state, 1, "canvas bezier_cubic x0");
+    const float y0 = check_finite_float(state, 2, "canvas bezier_cubic y0");
+    const float c1x = check_finite_float(state, 3, "canvas bezier_cubic c1x");
+    const float c1y = check_finite_float(state, 4, "canvas bezier_cubic c1y");
+    const float c2x = check_finite_float(state, 5, "canvas bezier_cubic c2x");
+    const float c2y = check_finite_float(state, 6, "canvas bezier_cubic c2y");
+    const float x3 = check_finite_float(state, 7, "canvas bezier_cubic x3");
+    const float y3 = check_finite_float(state, 8, "canvas bezier_cubic y3");
     const std::uint32_t color = check_color_u32(state, 9);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 10, 1.0, "canvas bezier_cubic thickness")));
+        std::max(0.0f, opt_finite_float(state, 10, 1.0f, "canvas bezier_cubic thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 11, &opts, &has_opts);
@@ -2076,15 +2153,15 @@ int l_canvas_bezier_quad(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x0 = static_cast<float>(check_finite_number(state, 1, "canvas bezier_quad x0"));
-    const float y0 = static_cast<float>(check_finite_number(state, 2, "canvas bezier_quad y0"));
-    const float cx = static_cast<float>(check_finite_number(state, 3, "canvas bezier_quad cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 4, "canvas bezier_quad cy"));
-    const float x2 = static_cast<float>(check_finite_number(state, 5, "canvas bezier_quad x2"));
-    const float y2 = static_cast<float>(check_finite_number(state, 6, "canvas bezier_quad y2"));
+    const float x0 = check_finite_float(state, 1, "canvas bezier_quad x0");
+    const float y0 = check_finite_float(state, 2, "canvas bezier_quad y0");
+    const float cx = check_finite_float(state, 3, "canvas bezier_quad cx");
+    const float cy = check_finite_float(state, 4, "canvas bezier_quad cy");
+    const float x2 = check_finite_float(state, 5, "canvas bezier_quad x2");
+    const float y2 = check_finite_float(state, 6, "canvas bezier_quad y2");
     const std::uint32_t color = check_color_u32(state, 7);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 8, 1.0, "canvas bezier_quad thickness")));
+        std::max(0.0f, opt_finite_float(state, 8, 1.0f, "canvas bezier_quad thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 9, &opts, &has_opts);
@@ -2100,13 +2177,13 @@ int l_canvas_rect(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas rect x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas rect y"));
-    const float w = static_cast<float>(check_finite_number(state, 3, "canvas rect w"));
-    const float h = static_cast<float>(check_finite_number(state, 4, "canvas rect h"));
+    const float x = check_finite_float(state, 1, "canvas rect x");
+    const float y = check_finite_float(state, 2, "canvas rect y");
+    const float w = check_finite_float(state, 3, "canvas rect w");
+    const float h = check_finite_float(state, 4, "canvas rect h");
     const std::uint32_t color = check_color_u32(state, 5);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 6, 1.0, "canvas rect thickness")));
+        std::max(0.0f, opt_finite_float(state, 6, 1.0f, "canvas rect thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 7, &opts, &has_opts);
@@ -2122,10 +2199,10 @@ int l_canvas_rect_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas rect_filled x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas rect_filled y"));
-    const float w = static_cast<float>(check_finite_number(state, 3, "canvas rect_filled w"));
-    const float h = static_cast<float>(check_finite_number(state, 4, "canvas rect_filled h"));
+    const float x = check_finite_float(state, 1, "canvas rect_filled x");
+    const float y = check_finite_float(state, 2, "canvas rect_filled y");
+    const float w = check_finite_float(state, 3, "canvas rect_filled w");
+    const float h = check_finite_float(state, 4, "canvas rect_filled h");
     const std::uint32_t color = check_color_u32(state, 5);
     UiCanvasFillOptions opts;
     bool has_opts = false;
@@ -2142,14 +2219,14 @@ int l_canvas_rounded_rect(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas rounded_rect x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas rounded_rect y"));
-    const float w = static_cast<float>(check_finite_number(state, 3, "canvas rounded_rect w"));
-    const float h = static_cast<float>(check_finite_number(state, 4, "canvas rounded_rect h"));
-    const float r = static_cast<float>(check_finite_number(state, 5, "canvas rounded_rect r"));
+    const float x = check_finite_float(state, 1, "canvas rounded_rect x");
+    const float y = check_finite_float(state, 2, "canvas rounded_rect y");
+    const float w = check_finite_float(state, 3, "canvas rounded_rect w");
+    const float h = check_finite_float(state, 4, "canvas rounded_rect h");
+    const float r = check_finite_float(state, 5, "canvas rounded_rect r");
     const std::uint32_t color = check_color_u32(state, 6);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 7, 1.0, "canvas rounded_rect thickness")));
+        std::max(0.0f, opt_finite_float(state, 7, 1.0f, "canvas rounded_rect thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 8, &opts, &has_opts);
@@ -2165,11 +2242,11 @@ int l_canvas_rounded_rect_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas rounded_rect_filled x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas rounded_rect_filled y"));
-    const float w = static_cast<float>(check_finite_number(state, 3, "canvas rounded_rect_filled w"));
-    const float h = static_cast<float>(check_finite_number(state, 4, "canvas rounded_rect_filled h"));
-    const float r = static_cast<float>(check_finite_number(state, 5, "canvas rounded_rect_filled r"));
+    const float x = check_finite_float(state, 1, "canvas rounded_rect_filled x");
+    const float y = check_finite_float(state, 2, "canvas rounded_rect_filled y");
+    const float w = check_finite_float(state, 3, "canvas rounded_rect_filled w");
+    const float h = check_finite_float(state, 4, "canvas rounded_rect_filled h");
+    const float r = check_finite_float(state, 5, "canvas rounded_rect_filled r");
     const std::uint32_t color = check_color_u32(state, 6);
     UiCanvasFillOptions opts;
     bool has_opts = false;
@@ -2186,12 +2263,12 @@ int l_canvas_circle(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas circle cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas circle cy"));
-    const float r = static_cast<float>(check_finite_number(state, 3, "canvas circle r"));
+    const float cx = check_finite_float(state, 1, "canvas circle cx");
+    const float cy = check_finite_float(state, 2, "canvas circle cy");
+    const float r = check_finite_float(state, 3, "canvas circle r");
     const std::uint32_t color = check_color_u32(state, 4);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 5, 1.0, "canvas circle thickness")));
+        std::max(0.0f, opt_finite_float(state, 5, 1.0f, "canvas circle thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 6, &opts, &has_opts);
@@ -2207,9 +2284,9 @@ int l_canvas_circle_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas circle_filled cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas circle_filled cy"));
-    const float r = static_cast<float>(check_finite_number(state, 3, "canvas circle_filled r"));
+    const float cx = check_finite_float(state, 1, "canvas circle_filled cx");
+    const float cy = check_finite_float(state, 2, "canvas circle_filled cy");
+    const float r = check_finite_float(state, 3, "canvas circle_filled r");
     const std::uint32_t color = check_color_u32(state, 4);
     UiCanvasFillOptions opts;
     bool has_opts = false;
@@ -2226,13 +2303,13 @@ int l_canvas_ellipse(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas ellipse cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas ellipse cy"));
-    const float rx = static_cast<float>(check_finite_number(state, 3, "canvas ellipse rx"));
-    const float ry = static_cast<float>(check_finite_number(state, 4, "canvas ellipse ry"));
+    const float cx = check_finite_float(state, 1, "canvas ellipse cx");
+    const float cy = check_finite_float(state, 2, "canvas ellipse cy");
+    const float rx = check_finite_float(state, 3, "canvas ellipse rx");
+    const float ry = check_finite_float(state, 4, "canvas ellipse ry");
     const std::uint32_t color = check_color_u32(state, 5);
     const float thickness =
-        std::max(0.0f, static_cast<float>(opt_finite_number(state, 6, 1.0, "canvas ellipse thickness")));
+        std::max(0.0f, opt_finite_float(state, 6, 1.0f, "canvas ellipse thickness"));
     UiCanvasStrokeOptions opts;
     bool has_opts = false;
     parse_canvas_stroke_opts(state, 7, &opts, &has_opts);
@@ -2248,10 +2325,10 @@ int l_canvas_ellipse_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float cx = static_cast<float>(check_finite_number(state, 1, "canvas ellipse_filled cx"));
-    const float cy = static_cast<float>(check_finite_number(state, 2, "canvas ellipse_filled cy"));
-    const float rx = static_cast<float>(check_finite_number(state, 3, "canvas ellipse_filled rx"));
-    const float ry = static_cast<float>(check_finite_number(state, 4, "canvas ellipse_filled ry"));
+    const float cx = check_finite_float(state, 1, "canvas ellipse_filled cx");
+    const float cy = check_finite_float(state, 2, "canvas ellipse_filled cy");
+    const float rx = check_finite_float(state, 3, "canvas ellipse_filled rx");
+    const float ry = check_finite_float(state, 4, "canvas ellipse_filled ry");
     const std::uint32_t color = check_color_u32(state, 5);
     UiCanvasFillOptions opts;
     bool has_opts = false;
@@ -2268,8 +2345,8 @@ int l_canvas_text(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas text x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas text y"));
+    const float x = check_finite_float(state, 1, "canvas text x");
+    const float y = check_finite_float(state, 2, "canvas text y");
     std::size_t len = 0;
     const char* text = luaL_checklstring(state, 3, &len);
     const std::uint32_t color = check_color_u32(state, 4);
@@ -2305,10 +2382,10 @@ int l_canvas_image(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_draw(state, self);
 
-    const float x = static_cast<float>(check_finite_number(state, 1, "canvas image x"));
-    const float y = static_cast<float>(check_finite_number(state, 2, "canvas image y"));
-    const float w = static_cast<float>(check_finite_number(state, 3, "canvas image w"));
-    const float h = static_cast<float>(check_finite_number(state, 4, "canvas image h"));
+    const float x = check_finite_float(state, 1, "canvas image x");
+    const float y = check_finite_float(state, 2, "canvas image y");
+    const float w = check_finite_float(state, 3, "canvas image w");
+    const float h = check_finite_float(state, 4, "canvas image h");
 
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 5, "canvas.image");
     self->active_backend->canvas_image(

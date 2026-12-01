@@ -1728,7 +1728,9 @@ DecodedUiImage parse_and_rasterize_ui_image(
                 int isnum = 0;
                 const double v = lua_tonumberx(state, -1, &isnum);
                 lua_pop(state, 1);
-                if (!isnum || !std::isfinite(v) || v < 0.0)
+                if (!isnum || !std::isfinite(v) || v < 0.0 ||
+                    std::fabs(v) > static_cast<double>(std::numeric_limits<float>::max()) ||
+                    !std::isfinite(static_cast<float>(v)))
                     luaL_error(state, "%s option '%s' must be a finite non-negative number", fn_name, key);
                 target = static_cast<float>(v);
                 return;
@@ -2113,6 +2115,7 @@ void UiVm::Impl::close() {
     active_backend = nullptr;
     plot_open = false;
     canvas_reserved = false;
+    canvas_explicit_scope = false;
     active_canvas_id.clear();
     active_canvas_cached_hit.clear();
     canvas_transform_depth = 0;
@@ -2132,6 +2135,26 @@ void UiVm::Impl::close() {
 void UiVm::Impl::require_frame(lua_State* state) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+}
+
+void UiVm::Impl::require_outside_explicit_canvas(lua_State* state) {
+    if (canvas_reserved && canvas_explicit_scope)
+        luaL_error(state, "call canvas.finish() before calling ui.* or plot.*");
+}
+
+void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
+    if (!canvas_reserved)
+        return;
+    if (canvas_explicit_scope)
+        luaL_error(state, "call canvas.finish() before calling ui.* or plot.*");
+    const std::string prev_hit = active_backend->canvas_finish();
+    if (!active_canvas_id.empty())
+        staged_canvas_hits[active_canvas_id] = prev_hit;
+    canvas_reserved = false;
+    canvas_explicit_scope = false;
+    active_canvas_id.clear();
+    active_canvas_cached_hit.clear();
+    canvas_transform_depth = 0;
 }
 
 void UiVm::Impl::consume_widget(lua_State* state) {
@@ -2422,6 +2445,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->commands_count = 0;
     impl_->plot_open = false;
     impl_->canvas_reserved = false;
+    impl_->canvas_explicit_scope = false;
     impl_->active_canvas_id.clear();
     impl_->active_canvas_cached_hit.clear();
     impl_->canvas_transform_depth = 0;
@@ -2484,6 +2508,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             backend.canvas_unwind();
             impl_->canvas_reserved = false;
         }
+        impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();
         impl_->canvas_transform_depth = 0;
@@ -2499,6 +2524,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         if (!impl_->active_canvas_id.empty())
             impl_->staged_canvas_hits[impl_->active_canvas_id] = hit;
         impl_->canvas_reserved = false;
+        impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();
         impl_->canvas_transform_depth = 0;
