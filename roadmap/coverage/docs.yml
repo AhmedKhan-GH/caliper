@@ -1753,10 +1753,27 @@ entries:
     feature setup, and uninstall.
   ids:
   - PLT-20
-- page: docs/reference/cli.md#caliper-setup
-  item: caliper setup lists, prints, and installs optional Python features into the private environment.
+- page: docs/introduction/installation.md#feature-setup
+  item: Optional Python feature installation, inspection, and removal in the private environment through
+    caliper setup.
   ids:
   - PLT-20
+  - PLT-22
+- page: docs/introduction/installation.md#demo-setup
+  item: Built-in MNIST and optional external demo setup, license acceptance, isolated storage, and removal
+    through caliper demo.
+  ids:
+  - PLT-22
+- page: docs/reference/cli.md#caliper-setup
+  item: caliper setup lists, prints, installs, and removes optional Python features in the private environment.
+  ids:
+  - PLT-20
+  - PLT-22
+- page: docs/reference/cli.md#caliper-demo
+  item: caliper demo lists, installs, removes, and updates built-in and external demos with isolated environments,
+    model caches, and license acceptance.
+  ids:
+  - PLT-22
 - page: docs/agents/side-chat.md#agents
   item: Startup login-shell PATH and environment loading on macOS with a two-second hang guard so coding
     agents start from Finder or the Dock.

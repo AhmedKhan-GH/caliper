@@ -4,7 +4,7 @@ kind: procedure
 
 # Installation
 
-This page covers packaged installation on Apple Silicon macOS, optional Python features, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
+This page covers packaged installation on Apple Silicon macOS, optional Python features, demo setup, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
 2. **Caliper Python** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
@@ -80,6 +80,40 @@ Four optional features are available:
 ```sh
 "$(caliper setup --python)" -m caliper.examples.mnist
 ```
+
+To remove an optional Python feature from the private environment, run `caliper setup --remove <feature>`:
+
+```sh
+caliper setup --remove interp
+caliper setup --remove examples notebook
+```
+
+Removal uninstalls the packages of each named feature and keeps any package that another installed feature still needs. See [`caliper setup`](../reference/cli.md#caliper-setup) for all options.
+
+## Demo Setup
+
+Caliper separates built-in demos from optional external demos, and thus the base install stays small. Built-in MNIST (`mnist`) ships inside Caliper App and needs only the `examples` Python feature (`caliper setup examples`). Optional external demos such as `circuit-trace` live in separate repositories and install on demand through `caliper demo`.
+
+List, install, update, and remove demos from Caliper CLI:
+
+```sh
+caliper demo list
+caliper demo install circuit-trace
+caliper demo install circuit-trace --accept-license --no-models
+caliper demo update circuit-trace
+caliper demo update
+caliper demo remove circuit-trace
+```
+
+External demos and their model weights carry separate licenses. In an interactive terminal, `caliper demo install` and `caliper demo update` print the license terms and ask for confirmation before downloads start. Pass `--accept-license` to confirm those terms in scripts or CI without a prompt. Pass `--no-models` to stop after repository checkout and environment setup, before model downloads start. Run `caliper demo update` to move an installed demo to the commit that the active Caliper version pins. Pass `<id>` to update one demo, or omit `<id>` to update every installed external demo.
+
+On macOS, each external demo installs into its own folder at `~/Library/Application Support/Caliper/demos/<id>/`. That path maps to `<app_data>/demos/<id>/` and follows `CALIPER_DATA_DIR` ([App-Data Folder](../reference/folders-and-environment.md#app-data-folder)). Each demo folder holds three isolated subdirectories:
+
+- `repo/`: The demo repository at the commit that Caliper pins.
+- `venv/`: An isolated virtual environment that `uv` builds with Caliper Python and the demo dependencies.
+- `models/`: Model weights and caches, because Caliper points `HF_HOME` and `TORCH_HOME` to this directory.
+
+Because every demo file stays inside `<app_data>/demos/<id>/`, `caliper demo remove <id>` deletes that folder and returns all disk space. See [`caliper demo`](../reference/cli.md#caliper-demo) for the complete command reference.
 
 ## First Open Without Signing
 
