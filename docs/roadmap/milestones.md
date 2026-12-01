@@ -18,7 +18,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M9, UI Piece Runtime | Phases 1 and 2 of Luau UI pieces: strict type checker, sandbox budgets, immediate-mode layout, widgets, ImPlot charts, clipped 2-D canvas, small-tensor images, data, pick, and command bindings, Builder schemas, Caliper MCP tools, and foreign-piece review cards in Caliper App and Caliper Web | Done | [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), [#113](https://github.com/AhmedKhan-GH/caliper/pull/113), [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), [#128](https://github.com/AhmedKhan-GH/caliper/pull/128) |
 | M10, Packaged Install | Disk-image and one-command install on Apple Silicon with First-Launch Setup, a draft release, and feature setup | Done | [#118](https://github.com/AhmedKhan-GH/caliper/pull/118), [#119](https://github.com/AhmedKhan-GH/caliper/pull/119), [#121](https://github.com/AhmedKhan-GH/caliper/pull/121), [#123](https://github.com/AhmedKhan-GH/caliper/pull/123), [#127](https://github.com/AhmedKhan-GH/caliper/pull/127) |
 | M11, Live Linked Views | `clicked` boolean fix, same-frame continuous channel from UI pieces to GPU views and the step cursor, GPU views inside a UI piece panel, and Grand Tour of MNIST built by a fresh agent | In progress | |
-| M12, Free-Form Drawing and Input | GPU 2-D vector surface for UI pieces (filled shapes, curves, transforms, hit-testing) and a command that runs the model on custom input | In progress | |
+| M12, Free-Form Drawing and Input | GPU 2-D vector surface for UI pieces (filled shapes, curves, transforms, hit-testing) and a command that runs the model on custom input | Done | [#140](https://github.com/AhmedKhan-GH/caliper/pull/140), [#147](https://github.com/AhmedKhan-GH/caliper/pull/147), [#153](https://github.com/AhmedKhan-GH/caliper/pull/153) |
 | M13, Caliper C++ | Headless C++ streaming (`Caliper::Caliper`) over local shared memory and wire protocol v3, run control, GPU programs, LibTorch `caliper::watch`, and embedded or offscreen live views (`Caliper::Embed`) in one CMake package | In progress | |
 | M14, On-the-Spot Generation | Instrument-design page, non-dashboard examples, question-only agent briefs, offscreen self-check before first display, UI lint, and fresh agents that build non-dashboard instruments from new questions | Planned | |
 | M15, Component Kit | All eight panel primitives and nine control kinds as polished library components in Luau with design tokens, then deletion of the C++ versions | Planned | |
@@ -89,9 +89,15 @@ M10 delivered a one-command install on Apple Silicon macOS ([Installation](../in
 
 When Caliper App opens from Finder or the Dock, it loads the login-shell `PATH` and environment once at startup under a two-second hang guard. As a result, coding agents and custom commands on that `PATH` start normally. A release workflow creates draft Apple Silicon releases with checksums after clean-prefix acceptance checks pass, while Developer ID signing and notarization remain planned.
 
+## Free-Form Drawing and Input
+
+M12 delivered read-only model evaluation on custom inputs and a 2-D vector surface across Caliper App and Caliper Web. The `run.eval` command runs the watched model on inputs up to `16,384` finite numbers with zero review cards ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)). Each completed call publishes `live:eval.*` outputs and per-layer activations, and single-slot replacement keeps rapid drags responsive. The 2-D vector surface on the GPU (`caliper_ui::VectorSurface`) renders up to `65,536` primitives per frame over `ImDrawList` ([UI Pieces](../development/ui-pieces.md#implot-charts-and-2-d-vector-surface)). Scripts in `ui.luau` draw filled paths, Bezier curves, styled strokes, nested affine transforms, and hit-tested shapes on Metal, Vulkan, and WebGPU.
+
+Fresh agents created the **Draw** and **Morph** parts in `examples/mnist/` from user questions alone ([MNIST](../examples/mnist.md#draw-and-morph)). **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`) lets a person sketch a `28x28` digit and watch `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations update live. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) blends two probe digits across linear, aligned, or sharp modes and marks the exact `alpha` value of the class flip. Both parts live in `examples/mnist/instruments/` with six versioned pieces under `examples/mnist/pieces/` and verify M12 end to end.
+
 ## Later Milestones
 
-M11 (Live Linked Views) is in progress and connects UI pieces to GPU views and the step cursor on the same frame. It fixes the `clicked` boolean, adds a same-frame continuous channel, and places GPU views inside a UI piece panel. A fresh agent then builds the Grand Tour of MNIST to verify live linked views. M12 (Free-Form Drawing and Input) is in progress and adds a GPU 2-D vector surface for UI pieces with filled shapes, curves, transforms, and hit-testing. M12 also adds a command that runs the model on custom input.
+M11 (Live Linked Views) is in progress and connects UI pieces to GPU views and the step cursor on the same frame. It fixes the `clicked` boolean, adds a same-frame continuous channel, and places GPU views inside a UI piece panel. A fresh agent then builds the Grand Tour of MNIST to verify live linked views.
 
 M13 (Caliper C++) is in progress and delivers one CMake package (`Caliper`) with two components: `Caliper::Caliper` and `Caliper::Embed`. `Caliper::Caliper` supplies headless streaming of tensors, series, and scenes over local shared memory and wire protocol v3. It also supplies run control, GPU programs through the producer runtime, and `caliper::watch` for LibTorch modules. `Caliper::Caliper` needs no window or GPU when GPU programs do not run. `Caliper::Embed` shows live views inside a host window or offscreen through Caliper Embed.
 
@@ -117,7 +123,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | Feature | Demo | Part | Milestone | Status |
 |---|---|---|---|---|
 | Live linked views | MNIST | Grand Tour | M11 | Planned |
-| Free-form drawing and model input | MNIST | Draw and Morph | M12 | Planned |
+| Free-form drawing and model input | MNIST | Draw and Morph | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Planned |
 | Demo Manager | Stable Diffusion | Demo Manager (started early) | M16 | In progress |
 | The U-Net in 3D | Stable Diffusion | U-Net | M16 | Planned |
