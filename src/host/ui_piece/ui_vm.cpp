@@ -1473,7 +1473,7 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
         lua_setreadonly(state, -1, 1);
     };
 
-    lua_createtable(state, 0, include_tex ? 21 : 19);
+    lua_createtable(state, 0, include_tex ? 21 : 25);
     lua_pushboolean(state, inp.hovered ? 1 : 0);
     lua_setfield(state, -2, "hovered");
     lua_pushboolean(state, inp.active ? 1 : 0);
@@ -1486,6 +1486,12 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
     lua_setfield(state, -2, "dx");
     lua_pushnumber(state, static_cast<double>(inp.dy));
     lua_setfield(state, -2, "dy");
+    if (!include_tex) {
+        lua_pushnumber(state, static_cast<double>(inp.origin_x));
+        lua_setfield(state, -2, "origin_x");
+        lua_pushnumber(state, static_cast<double>(inp.origin_y));
+        lua_setfield(state, -2, "origin_y");
+    }
     lua_pushnumber(state, static_cast<double>(inp.drag_x));
     lua_setfield(state, -2, "drag_x");
     lua_pushnumber(state, static_cast<double>(inp.drag_y));
@@ -1497,6 +1503,12 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
 
     lua_pushboolean(state, inp.down.left ? 1 : 0);
     lua_setfield(state, -2, "down");
+    if (!include_tex) {
+        lua_pushboolean(state, inp.pressed.left ? 1 : 0);
+        lua_setfield(state, -2, "pressed");
+        lua_pushboolean(state, inp.dragging ? 1 : 0);
+        lua_setfield(state, -2, "dragging");
+    }
     lua_pushboolean(state, inp.clicked.left ? 1 : 0);
     lua_setfield(state, -2, "clicked");
     lua_pushboolean(state, inp.double_clicked.left ? 1 : 0);
@@ -1506,6 +1518,10 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
 
     push_buttons(inp.down);
     lua_setfield(state, -2, "buttons_down");
+    if (!include_tex) {
+        push_buttons(inp.pressed);
+        lua_setfield(state, -2, "buttons_pressed");
+    }
     push_buttons(inp.clicked);
     lua_setfield(state, -2, "buttons_clicked");
     push_buttons(inp.double_clicked);
@@ -1525,6 +1541,14 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "mods");
 
+    if (!include_tex) {
+        if (!inp.hit.empty())
+            lua_pushlstring(state, inp.hit.data(), inp.hit.size());
+        else
+            lua_pushnil(state);
+        lua_setfield(state, -2, "hit");
+    }
+
     if (include_tex) {
         if (inp.tex_x.has_value())
             lua_pushnumber(state, static_cast<double>(*inp.tex_x));
@@ -1539,6 +1563,43 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
         lua_setfield(state, -2, "tex_y");
     }
 
+    lua_setreadonly(state, -1, 1);
+}
+
+void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointer& lp) {
+    lua_createtable(state, 0, 16);
+    lua_pushboolean(state, lp.hovered ? 1 : 0);
+    lua_setfield(state, -2, "hovered");
+    lua_pushboolean(state, lp.active ? 1 : 0);
+    lua_setfield(state, -2, "active");
+    lua_pushnumber(state, static_cast<double>(lp.x));
+    lua_setfield(state, -2, "x");
+    lua_pushnumber(state, static_cast<double>(lp.y));
+    lua_setfield(state, -2, "y");
+    lua_pushnumber(state, static_cast<double>(lp.dx));
+    lua_setfield(state, -2, "dx");
+    lua_pushnumber(state, static_cast<double>(lp.dy));
+    lua_setfield(state, -2, "dy");
+    lua_pushnumber(state, static_cast<double>(lp.origin_x));
+    lua_setfield(state, -2, "origin_x");
+    lua_pushnumber(state, static_cast<double>(lp.origin_y));
+    lua_setfield(state, -2, "origin_y");
+    lua_pushnumber(state, static_cast<double>(lp.drag_x));
+    lua_setfield(state, -2, "drag_x");
+    lua_pushnumber(state, static_cast<double>(lp.drag_y));
+    lua_setfield(state, -2, "drag_y");
+    lua_pushboolean(state, lp.down ? 1 : 0);
+    lua_setfield(state, -2, "down");
+    lua_pushboolean(state, lp.pressed ? 1 : 0);
+    lua_setfield(state, -2, "pressed");
+    lua_pushboolean(state, lp.dragging ? 1 : 0);
+    lua_setfield(state, -2, "dragging");
+    lua_pushboolean(state, lp.released ? 1 : 0);
+    lua_setfield(state, -2, "released");
+    lua_pushboolean(state, lp.clicked ? 1 : 0);
+    lua_setfield(state, -2, "clicked");
+    lua_pushboolean(state, lp.double_clicked ? 1 : 0);
+    lua_setfield(state, -2, "double_clicked");
     lua_setreadonly(state, -1, 1);
 }
 
@@ -1667,7 +1728,9 @@ DecodedUiImage parse_and_rasterize_ui_image(
                 int isnum = 0;
                 const double v = lua_tonumberx(state, -1, &isnum);
                 lua_pop(state, 1);
-                if (!isnum || !std::isfinite(v) || v < 0.0)
+                if (!isnum || !std::isfinite(v) || v < 0.0 ||
+                    std::fabs(v) > static_cast<double>(std::numeric_limits<float>::max()) ||
+                    !std::isfinite(static_cast<float>(v)))
                     luaL_error(state, "%s option '%s' must be a finite non-negative number", fn_name, key);
                 target = static_cast<float>(v);
                 return;
@@ -2052,6 +2115,12 @@ void UiVm::Impl::close() {
     active_backend = nullptr;
     plot_open = false;
     canvas_reserved = false;
+    canvas_explicit_scope = false;
+    active_canvas_id.clear();
+    active_canvas_cached_hit.clear();
+    canvas_transform_depth = 0;
+    last_canvas_hits.clear();
+    staged_canvas_hits.clear();
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
@@ -2066,6 +2135,26 @@ void UiVm::Impl::close() {
 void UiVm::Impl::require_frame(lua_State* state) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+}
+
+void UiVm::Impl::require_outside_explicit_canvas(lua_State* state) {
+    if (canvas_reserved && canvas_explicit_scope)
+        luaL_error(state, "call canvas.finish() before calling ui.* or plot.*");
+}
+
+void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
+    if (!canvas_reserved)
+        return;
+    if (canvas_explicit_scope)
+        luaL_error(state, "call canvas.finish() before calling ui.* or plot.*");
+    const std::string prev_hit = active_backend->canvas_finish();
+    if (!active_canvas_id.empty())
+        staged_canvas_hits[active_canvas_id] = prev_hit;
+    canvas_reserved = false;
+    canvas_explicit_scope = false;
+    active_canvas_id.clear();
+    active_canvas_cached_hit.clear();
+    canvas_transform_depth = 0;
 }
 
 void UiVm::Impl::consume_widget(lua_State* state) {
@@ -2356,6 +2445,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->commands_count = 0;
     impl_->plot_open = false;
     impl_->canvas_reserved = false;
+    impl_->canvas_explicit_scope = false;
+    impl_->active_canvas_id.clear();
+    impl_->active_canvas_cached_hit.clear();
+    impl_->canvas_transform_depth = 0;
+    impl_->staged_canvas_hits.clear();
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
     impl_->tab_item_depth = 0;
@@ -2410,12 +2504,38 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
+        if (impl_->canvas_reserved) {
+            backend.canvas_unwind();
+            impl_->canvas_reserved = false;
+        }
+        impl_->canvas_explicit_scope = false;
+        impl_->active_canvas_id.clear();
+        impl_->active_canvas_cached_hit.clear();
+        impl_->canvas_transform_depth = 0;
+        impl_->staged_canvas_hits.clear();
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
         return out;
     }
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
+    if (impl_->canvas_reserved) {
+        const std::string hit = backend.canvas_finish();
+        if (!impl_->active_canvas_id.empty())
+            impl_->staged_canvas_hits[impl_->active_canvas_id] = hit;
+        impl_->canvas_reserved = false;
+        impl_->canvas_explicit_scope = false;
+        impl_->active_canvas_id.clear();
+        impl_->active_canvas_cached_hit.clear();
+        impl_->canvas_transform_depth = 0;
+    }
+    impl_->last_canvas_hits.clear();
+    for (auto& kv : impl_->staged_canvas_hits) {
+        if (!kv.second.empty())
+            impl_->last_canvas_hits.emplace(kv.first, std::move(kv.second));
+    }
+    impl_->staged_canvas_hits.clear();
+
     if (impl_->plot_open) {
         backend.plot_finish();
         impl_->plot_open = false;
@@ -2447,5 +2567,12 @@ const UiDiagnostic& UiVm::diagnostic() const { return impl_->diagnostic; }
 bool UiVm::ready() const { return impl_->ready && impl_->diagnostic.ok(); }
 std::size_t UiVm::current_memory_bytes() const { return impl_->memory.current_bytes; }
 std::size_t UiVm::peak_memory_bytes() const { return impl_->memory.peak_bytes; }
+
+std::string UiVm::last_canvas_hit(std::string_view canvas_id) const {
+    const auto it = impl_->last_canvas_hits.find(std::string(canvas_id));
+    if (it == impl_->last_canvas_hits.end())
+        return {};
+    return it->second;
+}
 
 }  // namespace caliper_ui

@@ -2597,3 +2597,46 @@ TEST_CASE("ui_vector: custom font texture, long-text batching, huge font_size, p
         surface.finish();
     }
 }
+
+TEST_CASE("ui_vector: flush submits buffered triangles while preserving active surface, clip rect, and transforms") {
+    HeadlessVectorImGui env;
+    ImDrawList* dl = env.begin_window();
+    REQUIRE(dl != nullptr);
+    const int clip_base = dl->_ClipRectStack.Size;
+
+    caliper_ui::VectorSurface surface;
+    caliper_ui::VectorPointerScreen ptr;
+    surface.begin(dl, ImVec2(0.0f, 0.0f), ImVec2(200.0f, 160.0f), ImVec2(10.0f, 20.0f), ptr);
+    REQUIRE(surface.push_transform());
+    surface.translate(5.0f, 7.0f);
+    surface.scale(2.0f, 2.0f);
+
+    const int vtx_before = dl->VtxBuffer.Size;
+    (void)surface.rect_filled(0.0f, 0.0f, 20.0f, 10.0f, IM_COL32(40, 120, 200, 255));
+    CHECK_FALSE(surface.has_error());
+
+    surface.flush();
+    CHECK(surface.active());
+    CHECK(surface.transform_depth() == 1);
+    CHECK(dl->_ClipRectStack.Size == clip_base + 1);
+    CHECK(dl->VtxBuffer.Size > vtx_before);
+
+    // Calling flush again with an empty batch is a no-op that preserves state.
+    const int vtx_after_flush = dl->VtxBuffer.Size;
+    surface.flush();
+    CHECK(surface.active());
+    CHECK(dl->VtxBuffer.Size == vtx_after_flush);
+
+    // Subsequent draw after flush still uses preserved transform and submits cleanly on finish.
+    const ImVec2 pt = surface.to_screen(3.0f, 4.0f);
+    CHECK(pt.x == doctest::Approx(10.0f + 5.0f + 6.0f));
+    CHECK(pt.y == doctest::Approx(20.0f + 7.0f + 8.0f));
+    (void)surface.rect_filled(10.0f, 10.0f, 15.0f, 15.0f, IM_COL32(220, 90, 40, 255));
+    CHECK_FALSE(surface.has_error());
+    surface.finish();
+    CHECK_FALSE(surface.active());
+    CHECK(dl->_ClipRectStack.Size == clip_base);
+    CHECK(dl->VtxBuffer.Size > vtx_after_flush);
+
+    env.end_window();
+}

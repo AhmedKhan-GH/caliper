@@ -183,6 +183,7 @@ public:
         ImVec2 clip_max,
         ImVec2 origin,
         const VectorPointerScreen& pointer);
+    void flush();
     std::string finish();
     void unwind();
     VectorCheckpoint checkpoint() const;

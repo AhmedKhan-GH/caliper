@@ -1408,6 +1408,11 @@ void VectorSurface::begin(
     }
 }
 
+void VectorSurface::flush() {
+    if (active_)
+        flush_batch();
+}
+
 std::string VectorSurface::finish() {
     flush_batch();
     std::string hit = live_hit_id_;
