@@ -886,6 +886,31 @@ int l_picks_select(lua_State* state) {
     return 0;
 }
 
+int l_cursor_get(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    lua_pushnil(state);
+    return 1;
+}
+
+int l_cursor_set(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    return 0;
+}
+
+int l_cursor_step(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    return 0;
+}
+
+int l_cursor_follow(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    return 0;
+}
+
 int l_cmd_run(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -961,6 +986,13 @@ int setup_vm_protected(lua_State* state) {
         {"select", &l_picks_select},
         {nullptr, nullptr},
     };
+    static const luaL_Reg kCursorFuncs[] = {
+        {"get", &l_cursor_get},
+        {"set", &l_cursor_set},
+        {"step", &l_cursor_step},
+        {"follow", &l_cursor_follow},
+        {nullptr, nullptr},
+    };
     static const luaL_Reg kCmdFuncs[] = {
         {"run", &l_cmd_run},
         {nullptr, nullptr},
@@ -972,6 +1004,7 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "params", kParamsFuncs);
     register_table_funcs(state, "sources", kSourcesFuncs);
     register_table_funcs(state, "picks", kPicksFuncs);
+    register_table_funcs(state, "cursor", kCursorFuncs);
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     luaL_sandbox(state);

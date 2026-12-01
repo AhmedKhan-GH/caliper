@@ -81,6 +81,27 @@ struct UiPickWrite {
     nlohmann::json fields = nlohmann::json::object();
 };
 
+struct UiCursorInfo {
+    std::int64_t step = 0;
+    std::int64_t first = 0;
+    std::int64_t latest = 0;
+    bool live = true;
+    bool playing = false;
+    double speed = 10.0;
+    bool has_history = false;
+    std::vector<std::int64_t> steps;
+};
+
+struct UiCursorWrite {
+    enum class Kind { set, step_delta };
+    Kind kind = Kind::set;
+    std::optional<std::int64_t> step;
+    std::optional<bool> live;
+    std::optional<bool> playing;
+    std::optional<double> speed;
+    std::int64_t delta = 0;
+};
+
 struct UiCommandCall {
     std::string name;
     nlohmann::json args = nlohmann::json::object();
@@ -114,6 +135,7 @@ struct UiFrameInput {
     std::map<std::string, UiResourceData> resources;
     nlohmann::json selections = nlohmann::json::object();
     nlohmann::json hovered = nullptr;
+    UiCursorInfo cursor;
 };
 
 struct UiSliderOptions {
@@ -527,6 +549,7 @@ struct UiFrameResult {
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::vector<UiCursorWrite> cursor_writes;
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
