@@ -847,24 +847,57 @@ function mountScroll(section) {
     view.render();
   }
   window.addEventListener('scroll', request, { passive: true });
-  let wantData = false, loading = false;
+  let wantData = false, loading = false, tries = 0, waitTimer = 0, waited = false;
+  // The recording loads once the page has finished loading, so it does not compete with the first paint. A page
+  // that is still loading after four seconds does not hold it back any longer.
   function load() {
-    if (loading || !wantData || document.readyState !== 'complete') return;
+    if (loading || !wantData) return;
+    if (document.readyState !== 'complete' && !waited) {
+      if (!waitTimer) waitTimer = setTimeout(() => { waited = true; load(); }, 4000);
+      return;
+    }
     loading = true;
+    tries += 1;
     section.dataset.unetData = 'loading';
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611301030');
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612011200');
         const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
         frames = rec.frameCount;
         view.setRecording(rec, VIRIDIS_RGBA);
         section.dataset.unetData = 'ready';
+        showNote('');
         force();
       } catch (e) {
         section.dataset.unetData = 'error';
+        section.dataset.unetError = String((e && e.message) || e);
+        console.error('Caliper: the recorded U-Net tensors did not load.', e);
+        if (tries < 2) {
+          loading = false;
+          setTimeout(load, 2000);
+        } else {
+          showNote(`The recorded tensors did not load (${section.dataset.unetError}). Reload the page to try again.`);
+        }
       }
     }, { timeout: 1500 });
+  }
+  // A failed load says so inside the view, so the empty slabs never stand as the result.
+  let note = null;
+  function showNote(text) {
+    if (!text) { if (note) note.hidden = true; return; }
+    if (!note) {
+      note = document.createElement('p');
+      note.className = 'unet-note';
+      note.setAttribute('role', 'status');
+      Object.assign(note.style, {
+        position: 'absolute', left: '12px', right: '12px', bottom: '12px', margin: '0', padding: '8px 10px',
+        background: 'rgba(18, 17, 15, .92)', border: '1px solid #4b4945', color: '#c1baaa', font: '12px/1.4 var(--text)',
+      });
+      viewEl.append(note);
+    }
+    note.textContent = text;
+    note.hidden = false;
   }
   window.addEventListener('load', load);
   new IntersectionObserver((entries) => {
