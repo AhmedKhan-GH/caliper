@@ -1,8 +1,10 @@
 // wire_controls.cpp: protocol 3.1 controls and linked selection, plus 3.2
 // interventions and interpretation messages (wire_internal.h).
 #include "net/wire_internal.h"
+#include "net/sha1.h"
 
 #include <cmath>
+#include <cstring>
 #include <set>
 
 namespace caliper_net {
@@ -100,6 +102,10 @@ bool run_obj(const Json& r) {
 }
 
 // ---- 3.2 draft: interventions and interpretation ------------------------------------------------
+
+constexpr size_t kEvalInputElementsMax = 16384;
+constexpr size_t kEvalInputRankMax = 8;
+constexpr size_t kEvalInputChunksMax = 22;
 
 bool opt_step(const Json* v) { return !present(v) || is_safe_uint(*v); }
 bool point_ok(const Json* v) { return bounded_text(v, CALIPER_NET_POINT_MAX); }
@@ -293,6 +299,7 @@ bool interpretation_request(const Json& v) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -327,6 +334,44 @@ bool interpretation_request(const Json& v) {
         }
         auto* prompt = params->find("prompt");
         return prompt && interpretation_text(*prompt, CALIPER_NET_INTERPRET_STRING_MAX, false);
+    }
+    if (m == "run.eval") {
+        if (params->size() != 2 || !params->has("shape") || !params->has("data_b64")) return false;
+        const auto* shape = params->find("shape");
+        const auto* chunks = params->find("data_b64");
+        if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;
+        uint64_t numel = 1;
+        for (const auto& dim : shape->items()) {
+            if (!int_in(dim, 1, kEvalInputElementsMax)) return false;
+            const uint64_t d = u64(dim);
+            if (d > kEvalInputElementsMax / numel) return false;
+            numel *= d;
+        }
+        if (numel < 1 || numel > kEvalInputElementsMax) return false;
+        if (!chunks || !chunks->is_array() || chunks->size() < 1 || chunks->size() > kEvalInputChunksMax) return false;
+        const size_t expected_bytes = static_cast<size_t>(numel) * sizeof(float);
+        std::string raw;
+        raw.reserve(expected_bytes);
+        std::string decoded;
+        for (const auto& item : chunks->items()) {
+            if (!interpretation_text(item, CALIPER_NET_INTERPRET_STRING_MAX, false)) return false;
+            if (!base64_decode(item.as_string(), &decoded)) return false;
+            if (decoded.empty() || raw.size() + decoded.size() > expected_bytes) return false;
+            raw.append(decoded);
+        }
+        if (raw.size() != expected_bytes) return false;
+        static_assert(sizeof(float) == sizeof(uint32_t), "IEEE-754 float32 expected");
+        for (size_t offset = 0; offset < expected_bytes; offset += sizeof(float)) {
+            const uint32_t bits =
+                uint32_t(static_cast<uint8_t>(raw[offset])) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 1])) << 8) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 2])) << 16) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 3])) << 24);
+            float f = 0.0f;
+            std::memcpy(&f, &bits, sizeof(float));
+            if (!std::isfinite(f)) return false;
+        }
+        return true;
     }
     return true;
 }

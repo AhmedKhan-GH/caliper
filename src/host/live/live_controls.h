@@ -39,8 +39,10 @@
 #include "ui/sternbild_theme.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -148,10 +150,19 @@ private:
         bool replied = false;          // its `ok` arrived
         uint64_t reply_controls = 0;   // Controls::version when it did
     };
+    struct PendingEval {
+        caliper_net::Json params;
+        uint32_t alias_id = 0;
+    };
     bool send_set(const std::string& name, Local& l);
     void on_reply(const ControlReply& r);
     void on_controls(const Controls& before);
     void sync_interpretation_session(Source* src);
+    void clear_eval_state();
+    uint32_t alloc_eval_alias_id();
+    void record_eval_alias(uint32_t alias_id, uint32_t target_id);
+    void fail_pending_eval(const std::string& code, const std::string& message);
+    void dispatch_pending_eval();
     uint32_t send(const char* op, const std::string& name, const caliper_net::Json& value, uint32_t count);
     void refuse(const std::string& what, const std::string& why);
 
@@ -166,6 +177,11 @@ private:
     uint32_t text_epoch_ = 0;
     std::map<uint32_t, std::string> runs_;     // run request -> action
     std::map<uint32_t, std::pair<std::string, ControlReply>> interpretations_;
+    uint32_t in_flight_eval_id_ = 0;
+    std::optional<PendingEval> pending_eval_;
+    uint32_t next_eval_alias_id_ = 0x80000000u;
+    std::map<uint32_t, uint32_t> eval_aliases_;
+    std::deque<uint32_t> eval_alias_order_;
     std::string interpretation_session_;
     uint64_t interpretation_start_ = 0;
     int32_t interpretation_pid_ = 0;

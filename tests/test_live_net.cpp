@@ -29,6 +29,7 @@
 #include "live/live_views_state.h"     // kPalette (the exact categorical colours)
 #include "live/scene_piece_form.h"     // the piece form of scene batches (protocol 3.2 draft)
 #include "live/scene_queue.h"          // what a source keeps of a scene while the display is paused
+#include "net/sha1.h"
 #include "net/wire.h"
 #include "net/ws.h"
 #include "tensor_bridge.h"             // map_f32_to_rgba8 / colormap_lut (CPU reference)
@@ -3865,4 +3866,134 @@ TEST_CASE("live/controls: session exit ends pending queries and retains final re
     source.reply(second, "queued");
     controls.update(&source, 2);
     CHECK(controls.interpret("feature.dictionary", Json::object(), second) == closed);
+}
+
+TEST_CASE("live/controls: run.eval coalesces rapid calls latest-wins without interpret.busy") {
+    auto eval_params = [](float value) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, 4);
+        const uint8_t raw[4] = {uint8_t(bits & 0xffu), uint8_t((bits >> 8) & 0xffu),
+                                uint8_t((bits >> 16) & 0xffu), uint8_t((bits >> 24) & 0xffu)};
+        Json params = Json::object();
+        Json shape = Json::array();
+        shape.push(1);
+        Json chunks = Json::array();
+        chunks.push(caliper_net::base64_encode(raw, 4));
+        params.set("shape", shape);
+        params.set("data_b64", chunks);
+        return params;
+    };
+
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+
+    // First call dispatches immediately onto the wire.
+    const Json p0 = eval_params(0.0f);
+    const auto first = controls.interpret("run.eval", p0, 0);
+    REQUIRE(first.find("request_id"));
+    CHECK(first.find("pending")->as_bool());
+    const auto wire_id_1 = static_cast<uint32_t>(first.find("request_id")->as_double());
+    REQUIRE(source.sent.size() == 1);
+
+    // A queued wire acknowledgement keeps request 1 in flight.
+    source.reply(wire_id_1, CALIPER_NET_STATUS_QUEUED);
+    controls.update(&source, 1);
+    CHECK(source.sent.size() == 1);
+
+    // 1,000 rapid frames coalesce into a single pending slot with zero extra wire frames and zero interpret.busy.
+    uint32_t prev_alias = 0;
+    uint32_t last_alias = 0;
+    Json last_params;
+    for (int i = 1; i <= 1000; ++i) {
+        last_params = eval_params(static_cast<float>(i));
+        const auto res = controls.interpret("run.eval", last_params, 0);
+        REQUIRE_FALSE(res.find("error"));
+        REQUIRE(res.find("request_id"));
+        CHECK(res.find("pending")->as_bool());
+        if (i == 999) prev_alias = static_cast<uint32_t>(res.find("request_id")->as_double());
+        last_alias = static_cast<uint32_t>(res.find("request_id")->as_double());
+    }
+    CHECK(source.sent.size() == 1);
+    // Polling the aliased IDs reports pending before wire_id_1 finishes.
+    const auto polled_prev = controls.interpret("run.eval", Json::object(), prev_alias);
+    REQUIRE(polled_prev.find("pending"));
+    CHECK(polled_prev.find("pending")->as_bool());
+    CHECK(static_cast<uint32_t>(polled_prev.find("request_id")->as_double()) == last_alias);
+    // Wrong method cannot poll an eval alias.
+    CHECK(controls.interpret("feature.dictionary", Json::object(), last_alias)
+              .find("error")->find("code")->as_string() == "interpret.unknown_request");
+
+    // Completing wire_id_1 immediately dispatches the latest pending payload (frame 1000) onto the wire.
+    source.reply(wire_id_1, CALIPER_NET_STATUS_OK);
+    source.replies.back().result = Json::object();
+    source.replies.back().result.set("frame", 0);
+    controls.update(&source, 2);
+    REQUIRE(source.sent.size() == 2);
+    CHECK(*source.sent.back().value.find("params") == last_params);
+
+    const auto polled_after_dispatch = controls.interpret("run.eval", Json::object(), last_alias);
+    REQUIRE(polled_after_dispatch.find("request_id"));
+    CHECK(polled_after_dispatch.find("pending")->as_bool());
+    const auto wire_id_2 = static_cast<uint32_t>(polled_after_dispatch.find("request_id")->as_double());
+    CHECK(wire_id_2 != wire_id_1);
+    CHECK(static_cast<uint32_t>(
+              controls.interpret("run.eval", Json::object(), prev_alias).find("request_id")->as_double()) == wire_id_2);
+
+    // Completing wire_id_2 resolves both the wire ID and aliased IDs with the latest result.
+    source.reply(wire_id_2, CALIPER_NET_STATUS_OK);
+    source.replies.back().result = Json::object();
+    source.replies.back().result.set("frame", 1000);
+    controls.update(&source, 3);
+    const auto final_last = controls.interpret("run.eval", Json::object(), last_alias);
+    REQUIRE_FALSE(final_last.find("error"));
+    CHECK_FALSE(final_last.find("pending")->as_bool());
+    CHECK(final_last.find("result")->find("frame")->as_double() == 1000.0);
+    CHECK(controls.interpret("run.eval", Json::object(), prev_alias) == final_last);
+    CHECK(controls.interpret("run.eval", Json::object(), wire_id_2) == final_last);
+
+    // After wire_id_2 completes, the next run.eval dispatches immediately as frame 3.
+    const auto next = controls.interpret("run.eval", eval_params(2000.0f), 0);
+    REQUIRE_FALSE(next.find("error"));
+    CHECK(source.sent.size() == 3);
+}
+
+TEST_CASE("live/net: read-only connection without WELCOME control still sends run.eval") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(64, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    FakeProducer producer;
+    producer.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
+    producer.welcome_control = false;
+    producer.script31 = true;
+    producer.defer_controls = true;
+    producer.start();
+    REQUIRE(caliper_core_live_attach_url(core, producer.url().c_str()) == 1);
+    auto* controls = caliper_live_controls(core);
+    REQUIRE(controls != nullptr);
+    REQUIRE(poll_until(core, [&] { return controls->have(); }));
+    CHECK_FALSE(controls->access().allowed);
+
+    Json params = Json::object();
+    Json shape = Json::array();
+    shape.push(1);
+    Json chunks = Json::array();
+    chunks.push("AACAPw==");  // little-endian float32 1.0f
+    params.set("shape", shape);
+    params.set("data_b64", chunks);
+
+    const auto queued = controls->interpret("run.eval", params, 0);
+    REQUIRE_FALSE(queued.find("error"));
+    REQUIRE(queued.find("request_id"));
+    const auto request = static_cast<uint32_t>(queued.find("request_id")->as_double());
+    REQUIRE(poll_until(core, [&] {
+        return producer.call([&](FakeProducer& f) {
+            return !f.controls_in.empty() && f.controls_in.back().request_id == request;
+        });
+    }));
+    const std::string sent_method = producer.call([&](FakeProducer& f) {
+        return f.controls_in.back().interpretation.find("method")->as_string();
+    });
+    CHECK(sent_method == "run.eval");
+    caliper_core_shutdown(core);
 }

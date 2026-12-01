@@ -621,8 +621,9 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         control_error(p, ctl.request_id, ctl.op, ctl.name, code, text);
     };
     const auto* method = ctl.interpretation.find("method");
-    const bool read = ctl.op == CALIPER_NET_OP_INTERPRET && method &&
-        (method->as_string().rfind("feature.",0) == 0 || method->as_string() == "trace.read" || method->as_string() == "trace.status");
+    const bool read = ctl.op == CALIPER_NET_OP_INTERPRET && method && method->is_string() &&
+        (method->as_string().rfind("feature.",0) == 0 || method->as_string() == "trace.read" ||
+         method->as_string() == "trace.status" || method->as_string() == "run.eval");
     if (!opt.allow_control && !read) {
         refuse(CALIPER_NET_ERR_FORBIDDEN, "this hub does not allow control; start it with --allow-control");
         return;
