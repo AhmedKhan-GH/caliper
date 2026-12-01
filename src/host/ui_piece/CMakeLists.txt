@@ -1,6 +1,8 @@
 # UI Pieces runtime libraries (docs/development/ui-pieces.md):
 #   caliper_ui_vm     Headless Luau strict checker, compiler, and sandboxed VM
 #                     (zero Dear ImGui, ImPlot, GLFW, or GPU dependencies).
+#   caliper_ui_vector Immediate-mode 2-D vector surface over Dear ImGui
+#                     ImDrawList (triangulation, strokes, hit-testing, text).
 #   caliper_ui_imgui  Shared Dear ImGui + ImPlot + Sternbild panel host and
 #                     error card renderer (linked by native blueprint runtime
 #                     and Emscripten web/wasm).

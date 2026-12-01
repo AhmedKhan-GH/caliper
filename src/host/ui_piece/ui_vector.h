@@ -117,6 +117,55 @@ struct TextOptions {
     std::string id;
 };
 
+struct VectorCheckpoint {
+    bool active = false;
+    bool clip_pushed = false;
+    int clip_stack_base = 0;
+    ImVec2 clip_min{0.0f, 0.0f};
+    ImVec2 clip_max{0.0f, 0.0f};
+    ImVec2 origin{0.0f, 0.0f};
+    VectorPointerScreen pointer{};
+    bool pointer_inside_clip = false;
+
+    std::size_t transform_depth = 0;
+    Affine2D root_transform{};
+    Affine2D current_transform{};
+    std::vector<Affine2D> transform_stack;
+
+    std::size_t subpath_count = 0;
+    std::size_t tail_subpath_points = 0;
+    bool tail_subpath_closed = false;
+    std::size_t total_path_points = 0;
+
+    std::string live_hit_id;
+    std::size_t primitives = 0;
+    std::size_t vertices_emitted = 0;
+    std::size_t triangles_emitted = 0;
+    std::string last_error;
+
+    // ImDrawList cursor snapshot (valid when draw_list != nullptr).
+    ImDrawList* draw_list = nullptr;
+    int vtx_buffer_size = 0;
+    int idx_buffer_size = 0;
+    int cmd_buffer_size = 0;
+    unsigned int tail_cmd_elem_count = 0;
+    ImDrawCmd tail_cmd{};
+    unsigned int vtx_current_idx = 0;
+    int vtx_write_offset = -1;
+    int idx_write_offset = -1;
+    ImDrawCmdHeader cmd_header{};
+    int clip_rect_stack_size = 0;
+    int texture_stack_size = 0;
+
+private:
+    friend class VectorSurface;
+    struct SavedSubpath {
+        std::vector<ImVec2> points;
+        bool closed = false;
+    };
+    std::vector<SavedSubpath> saved_subpaths_;
+};
+
 // Immediate-mode 2-D vector surface emitting anti-aliased triangles and glyph quads
 // into an ImDrawList (or counting triangles headlessly when dl == nullptr).
 class VectorSurface {
@@ -136,6 +185,8 @@ public:
         const VectorPointerScreen& pointer);
     std::string finish();
     void unwind();
+    VectorCheckpoint checkpoint() const;
+    void rewind_to(const VectorCheckpoint& cp);
     bool active() const { return active_; }
 
     // Transform stack
@@ -390,9 +441,26 @@ private:
         ImVec2 uv3,
         ImU32 col);
 
+    struct DrawListSnapshot {
+        bool valid = false;
+        int vtx_buffer_size = 0;
+        int idx_buffer_size = 0;
+        int cmd_buffer_size = 0;
+        unsigned int tail_cmd_elem_count = 0;
+        ImDrawCmd tail_cmd{};
+        unsigned int vtx_current_idx = 0;
+        int vtx_write_offset = -1;
+        int idx_write_offset = -1;
+        ImDrawCmdHeader cmd_header{};
+        int clip_rect_stack_size = 0;
+        int texture_stack_size = 0;
+    };
+
     ImDrawList* dl_ = nullptr;
     bool active_ = false;
     bool clip_pushed_ = false;
+    int clip_stack_base_ = 0;
+    DrawListSnapshot entry_dl_snapshot_{};
     ImVec2 clip_min_{0.0f, 0.0f};
     ImVec2 clip_max_{0.0f, 0.0f};
     ImVec2 origin_{0.0f, 0.0f};

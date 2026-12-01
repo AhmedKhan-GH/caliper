@@ -6,6 +6,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#define CHECK_NEAR(actual, expected, abs_tol) \
+    CHECK(std::fabs(static_cast<double>(actual) - static_cast<double>(expected)) <= static_cast<double>(abs_tol))
 
 namespace {
 
@@ -195,22 +199,22 @@ TEST_CASE("ui_vector: Affine2D stack, singular safety, depth overflow, and local
     surface.scale(2.0f, 4.0f);
 
     const ImVec2 sp = surface.to_screen(5.0f, 3.0f);
-    CHECK(sp.x == doctest::Approx(98.0f).epsilon(1e-4f));
-    CHECK(sp.y == doctest::Approx(80.0f).epsilon(1e-4f));
+    CHECK_NEAR(sp.x, 98.0f, 1e-4f);
+    CHECK_NEAR(sp.y, 80.0f, 1e-4f);
 
     const ImVec2 lp = surface.to_local(98.0f, 80.0f);
-    CHECK(lp.x == doctest::Approx(5.0f).epsilon(1e-4f));
-    CHECK(lp.y == doctest::Approx(3.0f).epsilon(1e-4f));
+    CHECK_NEAR(lp.x, 5.0f, 1e-4f);
+    CHECK_NEAR(lp.y, 3.0f, 1e-4f);
 
     const caliper_ui::VectorLocalPointer lptr = surface.local_pointer();
-    CHECK(lptr.x == doctest::Approx(5.0f).epsilon(1e-4f));
-    CHECK(lptr.y == doctest::Approx(3.0f).epsilon(1e-4f));
-    CHECK(lptr.dx == doctest::Approx(1.0f).epsilon(1e-4f));
-    CHECK(lptr.dy == doctest::Approx(2.0f).epsilon(1e-4f));
-    CHECK(lptr.origin_x == doctest::Approx(1.0f).epsilon(1e-4f));
-    CHECK(lptr.origin_y == doctest::Approx(2.0f).epsilon(1e-4f));
-    CHECK(lptr.drag_x == doctest::Approx(4.0f).epsilon(1e-4f));
-    CHECK(lptr.drag_y == doctest::Approx(1.0f).epsilon(1e-4f));
+    CHECK_NEAR(lptr.x, 5.0f, 1e-4f);
+    CHECK_NEAR(lptr.y, 3.0f, 1e-4f);
+    CHECK_NEAR(lptr.dx, 1.0f, 1e-4f);
+    CHECK_NEAR(lptr.dy, 2.0f, 1e-4f);
+    CHECK_NEAR(lptr.origin_x, 1.0f, 1e-4f);
+    CHECK_NEAR(lptr.origin_y, 2.0f, 1e-4f);
+    CHECK_NEAR(lptr.drag_x, 4.0f, 1e-4f);
+    CHECK_NEAR(lptr.drag_y, 1.0f, 1e-4f);
     CHECK(lptr.hovered);
     CHECK(lptr.active);
     CHECK(lptr.down);
@@ -238,8 +242,8 @@ TEST_CASE("ui_vector: Affine2D stack, singular safety, depth overflow, and local
     surface.reset_transform();
     CHECK(surface.transform_depth() == 1);
     const ImVec2 reset_sp = surface.to_screen(5.0f, 3.0f);
-    CHECK(reset_sp.x == doctest::Approx(15.0f).epsilon(1e-4f));
-    CHECK(reset_sp.y == doctest::Approx(23.0f).epsilon(1e-4f));
+    CHECK_NEAR(reset_sp.x, 15.0f, 1e-4f);
+    CHECK_NEAR(reset_sp.y, 23.0f, 1e-4f);
     REQUIRE(surface.pop_transform());
     CHECK(surface.transform_depth() == 0);
 
@@ -605,10 +609,10 @@ TEST_CASE("ui_vector: quadratic and cubic Bezier flatness, curved hit-testing, a
         f_opts.anti_aliased = false;
         surface.fill(IM_COL32(80, 180, 255, 255), f_opts);
         const Bounds2D b = emitted_vertex_bounds(dl, v0);
-        CHECK(b.min_x == doctest::Approx(100.0f).epsilon(0.5f));
-        CHECK(b.max_x == doctest::Approx(300.0f).epsilon(0.5f));
-        CHECK(b.min_y == doctest::Approx(150.0f).epsilon(0.5f));
-        CHECK(b.max_y == doctest::Approx(250.0f).epsilon(0.5f));
+        CHECK_NEAR(b.min_x, 100.0f, 0.5f);
+        CHECK_NEAR(b.max_x, 300.0f, 0.5f);
+        CHECK_NEAR(b.min_y, 150.0f, 0.5f);
+        CHECK_NEAR(b.max_y, 250.0f, 0.5f);
         surface.finish();
         env.end_window();
     }
@@ -633,10 +637,11 @@ TEST_CASE("ui_vector: stroke joins (Miter, acute fallback to Bevel, Round) and c
         opts.id = "seg";
         const bool hit = surface.line(20.0f, 50.0f, 80.0f, 50.0f, IM_COL32(255, 255, 255, 255), 10.0f, opts);
         const Bounds2D b = emitted_vertex_bounds(dl, v0);
-        CHECK(b.min_x == doctest::Approx(exp_min_x).epsilon(0.1f));
-        CHECK(b.max_x == doctest::Approx(exp_max_x).epsilon(0.1f));
-        CHECK(b.min_y == doctest::Approx(45.0f).epsilon(0.1f));
-        CHECK(b.max_y == doctest::Approx(55.0f).epsilon(0.1f));
+        const float cap_tol = (cap == caliper_ui::LineCap::Round) ? 0.35f : 0.05f;
+        CHECK_NEAR(b.min_x, exp_min_x, cap_tol);
+        CHECK_NEAR(b.max_x, exp_max_x, cap_tol);
+        CHECK_NEAR(b.min_y, 45.0f, cap_tol);
+        CHECK_NEAR(b.max_y, 55.0f, cap_tol);
         CHECK(hit == exp_hit);
         surface.finish();
         env.end_window();
@@ -671,8 +676,8 @@ TEST_CASE("ui_vector: stroke joins (Miter, acute fallback to Bevel, Round) and c
         opts.id = "miter90";
         CHECK(surface.polyline_stroked(corner90, false, IM_COL32(255, 255, 255, 255), 10.0f, opts));
         const Bounds2D b = emitted_vertex_bounds(dl, v0);
-        CHECK(b.max_x == doctest::Approx(105.0f).epsilon(0.1f));
-        CHECK(b.min_y == doctest::Approx(45.0f).epsilon(0.1f));
+        CHECK_NEAR(b.max_x, 105.0f, 0.1f);
+        CHECK_NEAR(b.min_y, 45.0f, 0.1f);
         surface.finish();
         env.end_window();
     }
@@ -741,7 +746,7 @@ TEST_CASE("ui_vector: stroke joins (Miter, acute fallback to Bevel, Round) and c
         opts.anti_aliased = false;
         surface.line(20.0f, 50.0f, 80.0f, 50.0f, IM_COL32(255, 255, 255, 255), 0.25f, opts);
         const Bounds2D b = emitted_vertex_bounds(dl, v0);
-        CHECK((b.max_y - b.min_y) == doctest::Approx(1.0f).epsilon(0.05f));
+        CHECK_NEAR(b.max_y - b.min_y, 1.0f, 0.05f);
         REQUIRE(dl->VtxBuffer.Size > v0);
         const unsigned int alpha = (dl->VtxBuffer[v0].col >> 24) & 0xFFu;
         CHECK(alpha >= 60u);
@@ -845,9 +850,9 @@ TEST_CASE("ui_vector: transformed and centered text bounds, multi-line layout, a
         single_size = surface.measure_text("VECTOR LABEL", topts);
         multi_size = surface.measure_text("LINE 1\nVECTOR LABEL", topts);
         CHECK(single_size.x > 60.0f);
-        CHECK(single_size.y == doctest::Approx(20.0f).epsilon(0.1f));
-        CHECK(multi_size.x == doctest::Approx(single_size.x).epsilon(0.1f));
-        CHECK(multi_size.y == doctest::Approx(40.0f).epsilon(0.1f));
+        CHECK_NEAR(single_size.y, 20.0f, 0.1f);
+        CHECK_NEAR(multi_size.x, single_size.x, 0.1f);
+        CHECK_NEAR(multi_size.y, 40.0f, 0.1f);
 
         // Draw centered at (250, 200) rotated 45 degrees.
         surface.translate(250.0f, 200.0f);
@@ -862,8 +867,8 @@ TEST_CASE("ui_vector: transformed and centered text bounds, multi-line layout, a
         REQUIRE(b.count >= 4 * 11);  // At least 11 visible glyphs in "VECTOR LABEL".
         const float cx = 0.5f * (b.min_x + b.max_x);
         const float cy = 0.5f * (b.min_y + b.max_y);
-        CHECK(cx == doctest::Approx(250.0f).epsilon(3.0f));
-        CHECK(cy == doctest::Approx(200.0f).epsilon(3.0f));
+        CHECK_NEAR(cx, 250.0f, 3.0f);
+        CHECK_NEAR(cy, 200.0f, 3.0f);
         // For 45-degree rotation of a wide label, horizontal and vertical spans are nearly equal (~ (w+h)/sqrt(2)).
         const float span_x = b.max_x - b.min_x;
         const float span_y = b.max_y - b.min_y;
@@ -1003,13 +1008,13 @@ TEST_CASE("ui_vector: painter's-order overlapping hit-testing, clip exclusion, a
         sopts.screen_space_width = false;
         surface.line(10.0f, 20.0f, 30.0f, 20.0f, IM_COL32(255, 255, 255, 255), 2.0f, sopts);
         const Bounds2D b_scaled = emitted_vertex_bounds(dl, v_scaled);
-        CHECK((b_scaled.max_y - b_scaled.min_y) == doctest::Approx(8.0f).epsilon(0.1f));
+        CHECK_NEAR(b_scaled.max_y - b_scaled.min_y, 8.0f, 0.1f);
 
         const int v_screen = dl->VtxBuffer.Size;
         sopts.screen_space_width = true;
         surface.line(10.0f, 40.0f, 30.0f, 40.0f, IM_COL32(255, 255, 255, 255), 2.0f, sopts);
         const Bounds2D b_screen = emitted_vertex_bounds(dl, v_screen);
-        CHECK((b_screen.max_y - b_screen.min_y) == doctest::Approx(2.0f).epsilon(0.1f));
+        CHECK_NEAR(b_screen.max_y - b_screen.min_y, 2.0f, 0.1f);
         surface.pop_transform();
 
         // Exercise circle, ellipse, and rounded_rect_stroked.
@@ -1346,7 +1351,7 @@ TEST_CASE("ui_vector: 180-deg hairpins, single-point/coincident strokes, no-op q
             CHECK(b.min_y >= 43.0f);
             CHECK(b.max_y <= 57.0f);
             if (!aa && join == caliper_ui::LineJoin::Round)
-                CHECK(b.max_x == doctest::Approx(105.0f).epsilon(0.1f));
+                CHECK_NEAR(b.max_x, 105.0f, 0.35f);
             surface.finish();
             env.end_window();
         }
@@ -1373,11 +1378,12 @@ TEST_CASE("ui_vector: 180-deg hairpins, single-point/coincident strokes, no-op q
             CHECK(all_emitted_vertices_finite(dl, v0));
             if (exp_emits) {
                 const Bounds2D b = emitted_vertex_bounds(dl, v0);
+                const float dot_tol = (cap == caliper_ui::LineCap::Round) ? 0.35f : 0.05f;
                 CHECK(b.count > 0);
-                CHECK(b.min_x == doctest::Approx(45.0f).epsilon(0.2f));
-                CHECK(b.max_x == doctest::Approx(55.0f).epsilon(0.2f));
-                CHECK(b.min_y == doctest::Approx(45.0f).epsilon(0.2f));
-                CHECK(b.max_y == doctest::Approx(55.0f).epsilon(0.2f));
+                CHECK_NEAR(b.min_x, 45.0f, dot_tol);
+                CHECK_NEAR(b.max_x, 55.0f, dot_tol);
+                CHECK_NEAR(b.min_y, 45.0f, dot_tol);
+                CHECK_NEAR(b.max_y, 55.0f, dot_tol);
             } else {
                 CHECK(dl->VtxBuffer.Size == v0);
             }
@@ -1407,10 +1413,10 @@ TEST_CASE("ui_vector: 180-deg hairpins, single-point/coincident strokes, no-op q
         surface.polyline_stroked(dup_seg, false, IM_COL32(255, 255, 255, 255), 10.0f, sopts);
         CHECK(all_emitted_vertices_finite(dl, v0));
         const Bounds2D b = emitted_vertex_bounds(dl, v0);
-        CHECK(b.min_x == doctest::Approx(20.0f).epsilon(0.1f));
-        CHECK(b.max_x == doctest::Approx(80.0f).epsilon(0.1f));
-        CHECK(b.min_y == doctest::Approx(45.0f).epsilon(0.1f));
-        CHECK(b.max_y == doctest::Approx(55.0f).epsilon(0.1f));
+        CHECK_NEAR(b.min_x, 20.0f, 0.1f);
+        CHECK_NEAR(b.max_x, 80.0f, 0.1f);
+        CHECK_NEAR(b.min_y, 45.0f, 0.1f);
+        CHECK_NEAR(b.max_y, 55.0f, 0.1f);
         surface.finish();
         env.end_window();
     }
@@ -1590,8 +1596,8 @@ TEST_CASE("ui_vector: text null context/font, empty quota, non-finite align, non
         const ImVec2 sz = surface.measure_text("Hello", topts);
         CHECK(std::isfinite(sz.x));
         CHECK(std::isfinite(sz.y));
-        CHECK(sz.x == doctest::Approx(5.0f * 16.0f * 0.6f).epsilon(1e-3f));
-        CHECK(sz.y == doctest::Approx(16.0f).epsilon(1e-3f));
+        CHECK_NEAR(sz.x, 5.0f * 16.0f * 0.6f, 1e-3f);
+        CHECK_NEAR(sz.y, 16.0f, 1e-3f);
         CHECK(surface.measure_text("", topts).x == 0.0f);
         CHECK(surface.measure_text("", topts).y == 0.0f);
 
@@ -1641,10 +1647,10 @@ TEST_CASE("ui_vector: text null context/font, empty quota, non-finite align, non
             CHECK(all_emitted_vertices_finite(dl, v_bad));
             const Bounds2D b_bad = emitted_vertex_bounds(dl, v_bad);
             CHECK(b_bad.count == b_base.count);
-            CHECK(b_bad.min_x == doctest::Approx(b_base.min_x).epsilon(1e-3f));
-            CHECK(b_bad.min_y == doctest::Approx(b_base.min_y).epsilon(1e-3f));
-            CHECK(b_bad.max_x == doctest::Approx(b_base.max_x).epsilon(1e-3f));
-            CHECK(b_bad.max_y == doctest::Approx(b_base.max_y).epsilon(1e-3f));
+            CHECK_NEAR(b_bad.min_x, b_base.min_x, 1e-3f);
+            CHECK_NEAR(b_bad.min_y, b_base.min_y, 1e-3f);
+            CHECK_NEAR(b_bad.max_x, b_base.max_x, 1e-3f);
+            CHECK_NEAR(b_bad.max_y, b_base.max_y, 1e-3f);
         }
 
         // Non-NUL-terminated string_view slice must not read past slice length.
@@ -1657,15 +1663,15 @@ TEST_CASE("ui_vector: text null context/font, empty quota, non-finite align, non
         const ImVec2 sz_exact = surface.measure_text(exact_sv, base_opts);
         const ImVec2 sz_full = surface.measure_text(
             std::string_view(raw_chars.data(), raw_chars.size()), base_opts);
-        CHECK(sz_slice.x == doctest::Approx(sz_abc.x).epsilon(1e-3f));
-        CHECK(sz_exact.x == doctest::Approx(sz_abc.x).epsilon(1e-3f));
+        CHECK_NEAR(sz_slice.x, sz_abc.x, 1e-3f);
+        CHECK_NEAR(sz_exact.x, sz_abc.x, 1e-3f);
         CHECK(sz_slice.x < sz_full.x);
 
         const int v_slice = dl->VtxBuffer.Size;
         surface.draw_text(20.0f, 20.0f, slice, IM_COL32(255, 255, 255, 255), base_opts);
         const Bounds2D b_slice = emitted_vertex_bounds(dl, v_slice);
         CHECK(b_slice.count == b_base.count);
-        CHECK(b_slice.max_x == doctest::Approx(b_base.max_x).epsilon(1e-3f));
+        CHECK_NEAR(b_slice.max_x, b_base.max_x, 1e-3f);
 
         // Invalid, truncated, and 4-byte UTF-8 sequences must stay finite and map > 0xFFFF to U+FFFD on 16-bit ImWchar.
         const std::string_view utf8_cases[] = {
@@ -1696,8 +1702,8 @@ TEST_CASE("ui_vector: text null context/font, empty quota, non-finite align, non
             const ImVec2 m_10041 = surface.measure_text(cp_10041, base_opts);
             const ImVec2 m_emoji = surface.measure_text(cp_emoji, base_opts);
             const ImVec2 m_fffd = surface.measure_text(cp_fffd, base_opts);
-            CHECK(m_10041.x == doctest::Approx(m_fffd.x).epsilon(1e-3f));
-            CHECK(m_emoji.x == doctest::Approx(m_fffd.x).epsilon(1e-3f));
+            CHECK_NEAR(m_10041.x, m_fffd.x, 1e-3f);
+            CHECK_NEAR(m_emoji.x, m_fffd.x, 1e-3f);
 
             const int v_a = dl->VtxBuffer.Size;
             surface.draw_text(20.0f, 100.0f, "A", IM_COL32(255, 255, 255, 255), base_opts);
@@ -1708,8 +1714,8 @@ TEST_CASE("ui_vector: text null context/font, empty quota, non-finite align, non
             REQUIRE(dl->VtxBuffer.Size >= v_supp + 4);
             REQUIRE(v_fffd >= v_a + 4);
             REQUIRE(v_supp >= v_fffd + 4);
-            CHECK(dl->VtxBuffer[v_supp].uv.x == doctest::Approx(dl->VtxBuffer[v_fffd].uv.x).epsilon(1e-5f));
-            CHECK(dl->VtxBuffer[v_supp].uv.y == doctest::Approx(dl->VtxBuffer[v_fffd].uv.y).epsilon(1e-5f));
+            CHECK_NEAR(dl->VtxBuffer[v_supp].uv.x, dl->VtxBuffer[v_fffd].uv.x, 1e-5f);
+            CHECK_NEAR(dl->VtxBuffer[v_supp].uv.y, dl->VtxBuffer[v_fffd].uv.y, 1e-5f);
             const bool uv_matches_a =
                 std::fabs(dl->VtxBuffer[v_supp].uv.x - dl->VtxBuffer[v_a].uv.x) < 1e-5f &&
                 std::fabs(dl->VtxBuffer[v_supp].uv.y - dl->VtxBuffer[v_a].uv.y) < 1e-5f;
@@ -1880,4 +1886,714 @@ TEST_CASE("ui_vector: hit_padding sanitization, hit_enabled=false, inverted clip
     CHECK_FALSE(probe_bevel(closed_box, true, 0.0f, ImVec2(103.5f, 46.5f)));
     CHECK(probe_bevel(closed_box, true, 3.0f, ImVec2(103.5f, 46.5f)));
     CHECK_FALSE(probe_bevel(closed_box, true, 3.0f, ImVec2(105.0f, 45.0f)));
+}
+
+TEST_CASE("ui_vector: VectorCheckpoint and rewind_to rollback of ImDrawList, stacks, paths, and live_hit_id") {
+    HeadlessVectorImGui env(true);
+
+    // 1. Mid-frame checkpoint rolls back flushed geometry (including VtxOffset splits),
+    //    unbalanced clip/texture pushes, transforms, paths, telemetry, and live_hit_id_.
+    {
+        ImDrawList* dl = env.begin_window();
+        const int base_clip_depth = dl->_ClipRectStack.Size;
+        const int base_tex_depth = dl->_TextureStack.Size;
+
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(50.0f, 50.0f);
+        surface.begin(dl, ImVec2(0, 0), ImVec2(800, 600), ImVec2(10, 20), ptr);
+
+        caliper_ui::FillOptions before_opts;
+        before_opts.id = "before";
+        before_opts.anti_aliased = false;
+        CHECK(surface.rect_filled(0.0f, 0.0f, 100.0f, 100.0f, IM_COL32(255, 255, 255, 255), before_opts));
+        CHECK(surface.live_hit_id() == "before");
+
+        REQUIRE(surface.push_transform());
+        surface.translate(15.0f, 25.0f);
+        surface.begin_path();
+        REQUIRE(surface.move_to(0.0f, 0.0f));
+        REQUIRE(surface.line_to(20.0f, 0.0f));
+
+        const caliper_ui::VectorCheckpoint cp = surface.checkpoint();
+        const int cp_vtx = dl->VtxBuffer.Size;
+        const int cp_idx = dl->IdxBuffer.Size;
+        const int cp_cmd = dl->CmdBuffer.Size;
+        const unsigned int cp_tail_elems = dl->CmdBuffer.back().ElemCount;
+        const unsigned int cp_vtx_cur = dl->_VtxCurrentIdx;
+        const int cp_clips = dl->_ClipRectStack.Size;
+        const int cp_texs = dl->_TextureStack.Size;
+        const std::size_t cp_prims = surface.primitives_emitted();
+        const std::size_t cp_verts = surface.vertices_emitted();
+        const std::size_t cp_tris = surface.triangles_emitted();
+        const ImVec2 cp_probe_screen = surface.to_screen(1.0f, 2.0f);
+
+        // Emit > 70,000 vertices after checkpoint to trigger VtxBuffer reallocation and VtxOffset split.
+        REQUIRE(surface.push_transform());
+        surface.scale(2.0f, 3.0f);
+        caliper_ui::FillOptions after_opts;
+        after_opts.id = "after";
+        after_opts.anti_aliased = true;
+        for (int i = 0; i < 6000; ++i)
+            surface.rect_filled(0.0f, 0.0f, 30.0f, 30.0f, IM_COL32(100, 180, 255, 255), after_opts);
+        CHECK(dl->VtxBuffer.Size > cp_vtx + 65536);
+        CHECK(dl->CmdBuffer.Size > cp_cmd);
+        CHECK(surface.live_hit_id() == "after");
+
+        // Mutate path, inject an error, and push unbalanced clip and texture entries onto dl.
+        surface.begin_path();
+        REQUIRE(surface.move_to(5.0f, 5.0f));
+        REQUIRE(surface.line_to(10.0f, 10.0f));
+        REQUIRE(surface.line_to(15.0f, 5.0f));
+        CHECK_FALSE(surface.move_to(std::numeric_limits<float>::quiet_NaN(), 0.0f));
+        CHECK(surface.has_error());
+        dl->PushClipRect(ImVec2(5, 5), ImVec2(50, 50), true);
+        dl->PushTexture(ImTextureRef(static_cast<ImTextureID>(77)));
+        CHECK(dl->_ClipRectStack.Size == cp_clips + 1);
+        CHECK(dl->_TextureStack.Size == cp_texs + 1);
+
+        // Rewind everything cleanly to cp.
+        surface.rewind_to(cp);
+        CHECK(surface.active());
+        CHECK(dl->VtxBuffer.Size == cp_vtx);
+        CHECK(dl->IdxBuffer.Size == cp_idx);
+        CHECK(dl->CmdBuffer.Size == cp_cmd);
+        CHECK(dl->CmdBuffer.back().ElemCount == cp_tail_elems);
+        CHECK(dl->_VtxCurrentIdx == cp_vtx_cur);
+        CHECK(dl->_ClipRectStack.Size == cp_clips);
+        CHECK(dl->_TextureStack.Size == cp_texs);
+        if (dl->VtxBuffer.Data != nullptr) {
+            CHECK(dl->_VtxWritePtr == dl->VtxBuffer.Data + dl->VtxBuffer.Size);
+        }
+        if (dl->IdxBuffer.Data != nullptr) {
+            CHECK(dl->_IdxWritePtr == dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+        }
+        CHECK(surface.live_hit_id() == "before");
+        CHECK(surface.primitives_emitted() == cp_prims);
+        CHECK(surface.vertices_emitted() == cp_verts);
+        CHECK(surface.triangles_emitted() == cp_tris);
+        CHECK(surface.transform_depth() == 1);
+        CHECK(surface.path_subpath_count() == 1);
+        CHECK(surface.path_point_count() == 2);
+        CHECK_FALSE(surface.has_error());
+        const ImVec2 restored_screen = surface.to_screen(1.0f, 2.0f);
+        CHECK_NEAR(restored_screen.x, cp_probe_screen.x, 1e-4f);
+        CHECK_NEAR(restored_screen.y, cp_probe_screen.y, 1e-4f);
+
+        // Subsequent drawing after rewind_to appends cleanly with valid indices.
+        caliper_ui::FillOptions rec_opts;
+        rec_opts.id = "recovered";
+        rec_opts.anti_aliased = false;
+        CHECK(surface.rect_filled(0.0f, 0.0f, 100.0f, 100.0f, IM_COL32(80, 220, 120, 255), rec_opts));
+        for (int c = 0; c < dl->CmdBuffer.Size; ++c) {
+            const ImDrawCmd& cmd = dl->CmdBuffer[c];
+            REQUIRE(cmd.IdxOffset + cmd.ElemCount <= static_cast<unsigned int>(dl->IdxBuffer.Size));
+            if (cmd.ElemCount == 0)
+                continue;
+            const unsigned int local_limit = static_cast<unsigned int>(dl->VtxBuffer.Size) - cmd.VtxOffset;
+            for (unsigned int k = 0; k < cmd.ElemCount; ++k)
+                CHECK(dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + k)] < local_limit);
+        }
+        CHECK(surface.finish() == "recovered");
+        CHECK(surface.live_hit_id().empty());
+        CHECK(dl->_ClipRectStack.Size == base_clip_depth);
+        CHECK(dl->_TextureStack.Size == base_tex_depth);
+        env.end_window();
+    }
+
+    // 2. External clip pop before unwind() does not underflow _ClipRectStack, and unwind() clears live_hit_id_.
+    {
+        ImDrawList* dl = env.begin_window();
+        const int base_clip_depth = dl->_ClipRectStack.Size;
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(30.0f, 30.0f);
+        surface.begin(dl, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+        caliper_ui::FillOptions fopts;
+        fopts.id = "hit_before_unwind";
+        CHECK(surface.rect_filled(0.0f, 0.0f, 100.0f, 100.0f, IM_COL32(255, 255, 255, 255), fopts));
+        CHECK(surface.live_hit_id() == "hit_before_unwind");
+
+        // Simulate host UiCheckpoint popping the clip stack before VectorSurface::unwind().
+        dl->PopClipRect();
+        CHECK(dl->_ClipRectStack.Size == base_clip_depth);
+        surface.unwind();
+        CHECK_FALSE(surface.active());
+        CHECK(surface.live_hit_id().empty());
+        CHECK(dl->_ClipRectStack.Size == base_clip_depth);
+        env.end_window();
+    }
+
+    // 3. Checkpoint taken before begin() rolls back the entire frame when rewound.
+    {
+        ImDrawList* dl = env.begin_window();
+        const int vtx_before = dl->VtxBuffer.Size;
+        const int idx_before = dl->IdxBuffer.Size;
+        const int clip_before = dl->_ClipRectStack.Size;
+        caliper_ui::VectorSurface surface;
+        const caliper_ui::VectorCheckpoint pre_cp = surface.checkpoint();
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(25.0f, 25.0f);
+        surface.begin(dl, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+        caliper_ui::FillOptions fopts;
+        fopts.id = "rolled_back";
+        CHECK(surface.rect_filled(0.0f, 0.0f, 80.0f, 80.0f, IM_COL32(255, 255, 255, 255), fopts));
+        CHECK(dl->VtxBuffer.Size > vtx_before);
+
+        surface.rewind_to(pre_cp);
+        CHECK_FALSE(surface.active());
+        CHECK(dl->VtxBuffer.Size == vtx_before);
+        CHECK(dl->IdxBuffer.Size == idx_before);
+        CHECK(dl->_ClipRectStack.Size == clip_before);
+        CHECK(surface.live_hit_id().empty());
+        CHECK(surface.primitives_emitted() == 0);
+        env.end_window();
+    }
+}
+
+TEST_CASE("ui_vector: transform overflow, huge stroke/miter, collinear stroke hits, extreme arcs/beziers, and begin sanitization") {
+    HeadlessVectorImGui env(true);
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+
+    // 1. Chained transform overflow (scale(1e25, 1e25) x2, rotate, scale(0, 0), draw_text, stroke)
+    //    and Affine2D::scale_metric() float overflow guard.
+    {
+        caliper_ui::Affine2D huge_m{3.4e38f, 3.4e38f, 3.4e38f, 3.4e38f, 0.0f, 0.0f};
+        const float sm = huge_m.scale_metric();
+        CHECK(std::isfinite(sm));
+        CHECK(sm == 0.0f);
+
+        ImDrawList* dl = env.begin_window();
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(dl, ImVec2(0, 0), ImVec2(600, 400), ImVec2(0, 0), ptr);
+
+        surface.scale(1e25f, 1e25f);
+        CHECK_FALSE(surface.has_error());
+        CHECK_NEAR(surface.current_transform().a, 1e25f, 1e19f);
+
+        // Second scale(1e25, 1e25) would overflow to +Inf -> must leave matrix unchanged and record error.
+        surface.scale(1e25f, 1e25f);
+        CHECK(surface.has_error());
+        CHECK(std::isfinite(surface.current_transform().a));
+        CHECK(std::isfinite(surface.current_transform().d));
+        CHECK_NEAR(surface.current_transform().a, 1e25f, 1e19f);
+        surface.clear_error();
+
+        // Subsequent rotate and zero scale stay 100% finite (no Inf * 0 NaN).
+        surface.rotate(0.5f);
+        CHECK(std::isfinite(surface.current_transform().a));
+        CHECK(std::isfinite(surface.current_transform().b));
+        CHECK(std::isfinite(surface.current_transform().c));
+        CHECK(std::isfinite(surface.current_transform().d));
+        surface.scale(0.0f, 0.0f);
+        CHECK(std::isfinite(surface.current_transform().a));
+        CHECK(std::isfinite(surface.current_transform().d));
+
+        // Large finite scale(1e30, 1e30) with stroke and draw_text emits zero non-finite vertices.
+        surface.reset_transform();
+        surface.scale(1e30f, 1e30f);
+        const int v0 = dl->VtxBuffer.Size;
+        surface.line(10.0f, 10.0f, 50.0f, 10.0f, IM_COL32(255, 255, 255, 255), 2.0f);
+        surface.draw_text(10.0f, 10.0f, "BIG", IM_COL32(255, 255, 255, 255));
+        CHECK(all_emitted_vertices_finite(dl, v0));
+
+        surface.finish();
+        env.end_window();
+    }
+
+    // 2. Large-width miter stroke (width = 2e38f), huge_square stroke, and huge hit_padding (MINOR-1).
+    {
+        ImDrawList* dl = env.begin_window();
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(100.0f, 50.0f);
+        surface.begin(dl, ImVec2(0, 0), ImVec2(400, 400), ImVec2(0, 0), ptr);
+
+        const int v0 = dl->VtxBuffer.Size;
+        const std::vector<ImVec2> bend = {
+            ImVec2(20.0f, 50.0f),
+            ImVec2(100.0f, 50.0f),
+            ImVec2(100.0f, 130.0f),
+        };
+        caliper_ui::StrokeOptions sopts;
+        sopts.join = caliper_ui::LineJoin::Miter;
+        sopts.miter_limit = 4.0f;
+        sopts.id = "huge_miter";
+        for (bool aa : {false, true}) {
+            sopts.anti_aliased = aa;
+            surface.polyline_stroked(bend, false, IM_COL32(255, 255, 255, 255), 2e38f, sopts);
+        }
+        CHECK(all_emitted_vertices_finite(dl, v0));
+
+        // Large width + large hit_padding with miter_limit == 1.0f must stay finite in hit_test_stroke.
+        sopts.miter_limit = 1.0f;
+        sopts.hit_padding = 2e38f;
+        CHECK(surface.polyline_stroked(bend, false, IM_COL32(255, 255, 255, 255), 3e38f, sopts));
+        CHECK(all_emitted_vertices_finite(dl, v0));
+
+        // huge_square (+/- 2e38f) stroked with width = 1e37f across joins and caps.
+        const std::vector<ImVec2> huge_square = {
+            ImVec2(-2e38f, -2e38f),
+            ImVec2(2e38f, -2e38f),
+            ImVec2(2e38f, 2e38f),
+            ImVec2(-2e38f, 2e38f),
+        };
+        for (caliper_ui::LineJoin j : {
+                 caliper_ui::LineJoin::Miter,
+                 caliper_ui::LineJoin::Bevel,
+                 caliper_ui::LineJoin::Round}) {
+            for (caliper_ui::LineCap c : {
+                     caliper_ui::LineCap::Butt,
+                     caliper_ui::LineCap::Square,
+                     caliper_ui::LineCap::Round}) {
+                caliper_ui::StrokeOptions hs_opts;
+                hs_opts.join = j;
+                hs_opts.cap = c;
+                hs_opts.anti_aliased = true;
+                surface.polyline_stroked(huge_square, false, IM_COL32(255, 255, 255, 255), 1e37f, hs_opts);
+            }
+        }
+        CHECK(all_emitted_vertices_finite(dl, v0));
+        surface.finish();
+        env.end_window();
+    }
+
+    // 3. Hollow stroked polygon with collinear edge midpoint & 180-degree hairpin empty-space hit tests.
+    {
+        const std::vector<ImVec2> hollow_rect = {
+            ImVec2(0.0f, 0.0f),
+            ImVec2(50.0f, 0.0f),  // Straight collinear midpoint on top edge.
+            ImVec2(100.0f, 0.0f),
+            ImVec2(100.0f, 100.0f),
+            ImVec2(0.0f, 100.0f),
+        };
+        for (caliper_ui::LineJoin join : {
+                 caliper_ui::LineJoin::Miter,
+                 caliper_ui::LineJoin::Bevel,
+                 caliper_ui::LineJoin::Round}) {
+            // Empty center (50, 50) directly below collinear vertex (50, 0) must MISS.
+            {
+                caliper_ui::VectorSurface surface;
+                caliper_ui::VectorPointerScreen ptr;
+                ptr.screen_pos = ImVec2(50.0f, 50.0f);
+                surface.begin(nullptr, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+                caliper_ui::StrokeOptions sopts;
+                sopts.join = join;
+                sopts.id = "hollow";
+                CHECK_FALSE(surface.polyline_stroked(hollow_rect, true, IM_COL32(255, 255, 255, 255), 4.0f, sopts));
+                surface.finish();
+            }
+            // Point on the edge at (50, 0) must HIT.
+            {
+                caliper_ui::VectorSurface surface;
+                caliper_ui::VectorPointerScreen ptr;
+                ptr.screen_pos = ImVec2(50.0f, 0.0f);
+                surface.begin(nullptr, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+                caliper_ui::StrokeOptions sopts;
+                sopts.join = join;
+                sopts.id = "hollow";
+                CHECK(surface.polyline_stroked(hollow_rect, true, IM_COL32(255, 255, 255, 255), 4.0f, sopts));
+                surface.finish();
+            }
+        }
+
+        // 180-degree hairpin: points along normal line x = 100 far outside stroke must MISS.
+        const std::vector<ImVec2> hairpin = {
+            ImVec2(20.0f, 50.0f),
+            ImVec2(100.0f, 50.0f),
+            ImVec2(20.0f, 50.0f),
+        };
+        for (caliper_ui::LineJoin join : {
+                 caliper_ui::LineJoin::Miter,
+                 caliper_ui::LineJoin::Bevel,
+                 caliper_ui::LineJoin::Round}) {
+            caliper_ui::VectorSurface surface;
+            caliper_ui::VectorPointerScreen ptr;
+            ptr.screen_pos = ImVec2(100.0f, 100.0f);
+            surface.begin(nullptr, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+            caliper_ui::StrokeOptions sopts;
+            sopts.join = join;
+            sopts.id = "hairpin";
+            CHECK_FALSE(surface.polyline_stroked(hairpin, false, IM_COL32(255, 255, 255, 255), 10.0f, sopts));
+            surface.finish();
+        }
+
+        // Concave outer with a reflex vertex at (20, 50) strictly left of hole's rightmost vertex (60, 50)
+        // on the same horizontal line y = 50: hole bridging must ignore the left reflex vertex.
+        {
+            ImDrawList* dl = env.begin_window();
+            caliper_ui::VectorSurface surface;
+            caliper_ui::VectorPointerScreen ptr;
+            ptr.screen_pos = ImVec2(50.0f, 50.0f);  // Inside hole -> miss.
+            surface.begin(dl, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+
+            surface.begin_path();
+            // Outer C-like contour: [0,100]^2 with left indentation (0,30)->(20,50)->(0,70), area = 10000 - 400 = 9600.
+            surface.move_to(0.0f, 0.0f);
+            surface.line_to(100.0f, 0.0f);
+            surface.line_to(100.0f, 100.0f);
+            surface.line_to(0.0f, 100.0f);
+            surface.line_to(0.0f, 70.0f);
+            surface.line_to(20.0f, 50.0f);  // Reflex vertex strictly left of M = (60, 50) on y = 50.
+            surface.line_to(0.0f, 30.0f);
+            surface.close_path();
+            // Hole diamond centered at (50, 50) with rightmost vertex M = (60, 50), area = 200.
+            surface.move_to(60.0f, 50.0f);
+            surface.line_to(50.0f, 40.0f);
+            surface.line_to(40.0f, 50.0f);
+            surface.line_to(50.0f, 60.0f);
+            surface.close_path();
+
+            const int v0 = dl->VtxBuffer.Size;
+            const int i0 = dl->IdxBuffer.Size;
+            caliper_ui::FillOptions fopts;
+            fopts.rule = caliper_ui::FillRule::EvenOdd;
+            fopts.anti_aliased = false;
+            fopts.id = "concave_hole";
+            CHECK_FALSE(surface.fill(IM_COL32(255, 255, 255, 255), fopts));
+            CHECK_NEAR(emitted_triangle_area(dl, v0, i0), 9400.0, 1.0);
+            CHECK_FALSE(any_emitted_triangle_contains(dl, v0, i0, ImVec2(50.0f, 50.0f)));
+            surface.finish();
+            env.end_window();
+        }
+    }
+
+    // 4. Extreme arc_to angles (-3e38f..3e38f both directions) and huge-coordinate Bezier flattening.
+    {
+        ImDrawList* dl = env.begin_window();
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(dl, ImVec2(0, 0), ImVec2(400, 400), ImVec2(0, 0), ptr);
+
+        const int v0 = dl->VtxBuffer.Size;
+        for (bool ccw : {false, true}) {
+            surface.begin_path();
+            CHECK(surface.arc_to(100.0f, 100.0f, 30.0f, -3e38f, 3e38f, ccw));
+            CHECK_FALSE(surface.has_error());
+            CHECK(surface.path_point_count() >= 8);
+            surface.stroke(IM_COL32(255, 255, 255, 255), 2.0f);
+
+            surface.begin_path();
+            CHECK(surface.arc_to(100.0f, 100.0f, 30.0f, 3e38f, -3e38f, ccw));
+            CHECK_FALSE(surface.has_error());
+            CHECK(surface.path_point_count() >= 8);
+            surface.stroke(IM_COL32(255, 255, 255, 255), 2.0f);
+        }
+
+        // Huge-coordinate Bezier flattening stays finite and collinear huge curve does not over-subdivide.
+        surface.begin_path();
+        REQUIRE(surface.move_to(2e38f, 2e38f));
+        CHECK(surface.quad_to(2e38f, 2e38f, 2e38f, 2e38f));
+        CHECK(surface.path_point_count() == 2);
+
+        surface.begin_path();
+        REQUIRE(surface.move_to(-2e38f, 2e38f));
+        CHECK(surface.quad_to(0.0f, -2e38f, 2e38f, 2e38f));
+        CHECK_FALSE(surface.has_error());
+        surface.stroke(IM_COL32(255, 255, 255, 255), 2.0f);
+
+        CHECK_FALSE(surface.bezier_cubic(
+            -2e38f, 2e38f, -1e38f, -2e38f, 1e38f, -2e38f, 2e38f, 2e38f,
+            IM_COL32(255, 255, 255, 255), 2.0f));
+        CHECK_FALSE(surface.has_error());
+        CHECK(all_emitted_vertices_finite(dl, v0));
+        surface.finish();
+        env.end_window();
+    }
+
+    // 5. begin() with NaN/Inf clip bounds or origin, and rect_*/rounded_rect_* x + w overflow.
+    {
+        ImDrawList* dl = env.begin_window();
+        const int clip_depth = dl->_ClipRectStack.Size;
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(10.0f, 10.0f);
+        surface.begin(dl, ImVec2(nan_f, 0.0f), ImVec2(100.0f, inf_f), ImVec2(inf_f, nan_f), ptr);
+        CHECK_FALSE(surface.pointer_inside_clip());
+        CHECK(std::isfinite(surface.current_transform().tx));
+        CHECK(std::isfinite(surface.current_transform().ty));
+        const ImVec4 pushed_clip = dl->_ClipRectStack.back();
+        CHECK(std::isfinite(pushed_clip.x));
+        CHECK(std::isfinite(pushed_clip.y));
+        CHECK(std::isfinite(pushed_clip.z));
+        CHECK(std::isfinite(pushed_clip.w));
+
+        const int v0 = dl->VtxBuffer.Size;
+        CHECK_FALSE(surface.rect_filled(3e38f, 0.0f, 2e38f, 10.0f, IM_COL32(255, 255, 255, 255)));
+        CHECK_FALSE(surface.rect_stroked(3e38f, 0.0f, 2e38f, 10.0f, IM_COL32(255, 255, 255, 255), 2.0f));
+        CHECK_FALSE(surface.rounded_rect_filled(3e38f, 0.0f, 2e38f, 10.0f, 4.0f, IM_COL32(255, 255, 255, 255)));
+        CHECK_FALSE(surface.rounded_rect_stroked(3e38f, 0.0f, 2e38f, 10.0f, 4.0f, IM_COL32(255, 255, 255, 255), 2.0f));
+        CHECK(surface.primitives_emitted() == 0);
+        CHECK(dl->VtxBuffer.Size == v0);
+
+        surface.finish();
+        CHECK(dl->_ClipRectStack.Size == clip_depth);
+        env.end_window();
+    }
+}
+
+TEST_CASE("ui_vector: custom font texture, long-text batching, huge font_size, path curve edge cases, 16384-vertex fill budget, and quota guards") {
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+
+    // 1. draw_text with custom font atlas texture, crossing kBatchVerticesMax (with and without AllowVtxOffset),
+    //    huge font_size/align, and 1-byte truncated 3/4-byte UTF-8 lead bytes.
+    {
+        HeadlessVectorImGui env(true);
+        ImDrawList* dl = env.begin_window();
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(dl, ImVec2(0, 0), ImVec2(1280, 720), ImVec2(0, 0), ptr);
+
+        ImFontAtlas custom_atlas;
+        ImFont* custom_font = custom_atlas.AddFontDefault();
+        unsigned char* pixels = nullptr;
+        int w = 0;
+        int h = 0;
+        custom_atlas.GetTexDataAsRGBA32(&pixels, &w, &h);
+        custom_atlas.SetTexID(static_cast<ImTextureID>(42));
+
+        const int tex_depth_before = dl->_TextureStack.Size;
+        const int cmd_before = dl->CmdBuffer.Size;
+        caliper_ui::TextOptions custom_opts;
+        custom_opts.font = custom_font;
+        custom_opts.font_size = 16.0f;
+        surface.draw_text(20.0f, 20.0f, "CUSTOM", IM_COL32(255, 255, 255, 255), custom_opts);
+        CHECK(dl->_TextureStack.Size == tex_depth_before);
+        bool saw_custom_tex = false;
+        for (int c = cmd_before - 1; c < dl->CmdBuffer.Size; ++c) {
+            if (c >= 0 && dl->CmdBuffer[c].ElemCount > 0 &&
+                dl->CmdBuffer[c].GetTexID() == static_cast<ImTextureID>(42)) {
+                saw_custom_tex = true;
+            }
+        }
+        CHECK(saw_custom_tex);
+
+        // Long text (14,000 glyphs -> 56,000 vertices > kBatchVerticesMax = 49,152) with AllowVtxOffset.
+        const std::string long_text(14000, 'A');
+        const int v_long = dl->VtxBuffer.Size;
+        caliper_ui::TextOptions long_opts;
+        long_opts.font_size = 13.0f;
+        surface.draw_text(0.0f, 40.0f, long_text, IM_COL32(255, 255, 255, 255), long_opts);
+        CHECK(dl->VtxBuffer.Size - v_long == 56000);
+        CHECK(all_emitted_vertices_finite(dl, v_long));
+        for (int c = 0; c < dl->CmdBuffer.Size; ++c) {
+            const ImDrawCmd& cmd = dl->CmdBuffer[c];
+            if (cmd.ElemCount == 0)
+                continue;
+            const unsigned int local_limit = static_cast<unsigned int>(dl->VtxBuffer.Size) - cmd.VtxOffset;
+            for (unsigned int k = 0; k < cmd.ElemCount; ++k) {
+                const unsigned int idx = dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + k)];
+                CHECK(idx < local_limit);
+                CHECK(idx < 65536u);
+            }
+        }
+
+        // Huge font_size and huge align_x emit zero non-finite vertices and leave texture stack balanced.
+        const int v_huge = dl->VtxBuffer.Size;
+        caliper_ui::TextOptions huge_opts;
+        huge_opts.font_size = 1e38f;
+        surface.draw_text(10.0f, 10.0f, "HUGE", IM_COL32(255, 255, 255, 255), huge_opts);
+        caliper_ui::TextOptions huge_align_opts;
+        huge_align_opts.font_size = 20.0f;
+        huge_align_opts.align_x = 1e38f;
+        huge_align_opts.align_y = 1e38f;
+        surface.draw_text(10.0f, 10.0f, "ALIGN", IM_COL32(255, 255, 255, 255), huge_align_opts);
+        CHECK(all_emitted_vertices_finite(dl, v_huge));
+        CHECK(dl->_TextureStack.Size == tex_depth_before);
+
+        // 1-byte truncated 3-byte and 4-byte UTF-8 leads (tests safe end - p bounds).
+        for (std::string_view bad : {std::string_view("\xE2", 1), std::string_view("\xF0", 1)}) {
+            const ImVec2 m = surface.measure_text(bad, long_opts);
+            CHECK(std::isfinite(m.x));
+            CHECK(std::isfinite(m.y));
+            surface.draw_text(10.0f, 100.0f, bad, IM_COL32(255, 255, 255, 255), long_opts);
+        }
+        CHECK(all_emitted_vertices_finite(dl, v_huge));
+
+        surface.finish();
+        env.end_window();
+    }
+
+    // Long text crossing kBatchVerticesMax without AllowVtxOffset clamps safely below 65,536.
+    {
+        HeadlessVectorImGui env(false);
+        ImDrawList* dl = env.begin_window();
+        REQUIRE((dl->Flags & ImDrawListFlags_AllowVtxOffset) == 0);
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(dl, ImVec2(0, 0), ImVec2(1280, 720), ImVec2(0, 0), ptr);
+
+        const std::string very_long_text(18000, 'A');  // 72,000 attempted vertices.
+        caliper_ui::TextOptions topts;
+        topts.font_size = 13.0f;
+        surface.draw_text(0.0f, 20.0f, very_long_text, IM_COL32(255, 255, 255, 255), topts);
+        CHECK(dl->VtxBuffer.Size <= 65535);
+        CHECK(dl->_VtxCurrentIdx <= 65535u);
+        for (int c = 0; c < dl->CmdBuffer.Size; ++c) {
+            const ImDrawCmd& cmd = dl->CmdBuffer[c];
+            CHECK(cmd.VtxOffset == 0u);
+            for (unsigned int k = 0; k < cmd.ElemCount; ++k) {
+                const unsigned int idx = dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + k)];
+                CHECK(idx < static_cast<unsigned int>(dl->VtxBuffer.Size));
+                CHECK(idx < 65536u);
+            }
+        }
+        surface.finish();
+        env.end_window();
+    }
+
+    // 2. quad_to / cubic_to / arc_to on empty path, after close_path(), transform overflow, and mid-curve point cap.
+    {
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(nullptr, ImVec2(0, 0), ImVec2(400, 400), ImVec2(0, 0), ptr);
+
+        // On empty path.
+        surface.begin_path();
+        CHECK(surface.quad_to(10.0f, 20.0f, 50.0f, 20.0f));
+        CHECK(surface.path_subpath_count() == 1);
+        CHECK(surface.path_point_count() == 2);
+
+        surface.begin_path();
+        CHECK(surface.cubic_to(10.0f, 20.0f, 30.0f, 0.0f, 50.0f, 20.0f));
+        CHECK(surface.path_subpath_count() == 1);
+        CHECK(surface.path_point_count() >= 2);
+
+        surface.begin_path();
+        CHECK(surface.arc_to(50.0f, 50.0f, 20.0f, 0.0f, kHalfPi, false));
+        CHECK(surface.path_subpath_count() == 1);
+        CHECK(surface.path_point_count() >= 2);
+
+        // After close_path(): starts a new subpath cleanly.
+        surface.begin_path();
+        REQUIRE(surface.move_to(0.0f, 0.0f));
+        REQUIRE(surface.line_to(20.0f, 0.0f));
+        REQUIRE(surface.line_to(20.0f, 20.0f));
+        REQUIRE(surface.close_path());
+        CHECK(surface.quad_to(40.0f, 0.0f, 60.0f, 20.0f));
+        CHECK(surface.path_subpath_count() == 2);
+        REQUIRE(surface.close_path());
+        CHECK(surface.cubic_to(10.0f, 30.0f, 30.0f, 30.0f, 40.0f, 0.0f));
+        CHECK(surface.path_subpath_count() == 3);
+        REQUIRE(surface.close_path());
+        CHECK(surface.arc_to(100.0f, 100.0f, 15.0f, 0.0f, kHalfPi, false));
+        CHECK(surface.path_subpath_count() == 4);
+
+        // Overflowing transformed control points in quad_to/cubic_to leave subpaths_ unchanged.
+        REQUIRE(surface.push_transform());
+        surface.scale(1e20f, 1e20f);
+        const std::size_t subs_before = surface.path_subpath_count();
+        const std::size_t pts_before = surface.path_point_count();
+        CHECK_FALSE(surface.quad_to(1e25f, 0.0f, 1.0f, 1.0f));
+        CHECK(surface.has_error());
+        CHECK(surface.path_subpath_count() == subs_before);
+        CHECK(surface.path_point_count() == pts_before);
+        surface.clear_error();
+        CHECK_FALSE(surface.cubic_to(1.0f, 1.0f, 1e25f, 0.0f, 2.0f, 2.0f));
+        CHECK(surface.has_error());
+        CHECK(surface.path_subpath_count() == subs_before);
+        CHECK(surface.path_point_count() == pts_before);
+        surface.clear_error();
+        REQUIRE(surface.pop_transform());
+
+        // Hitting kVectorPathPointsMax mid-curve fails cleanly without exceeding cap.
+        auto test_curve_cap = [&](auto&& fn) {
+            surface.clear_error();
+            surface.begin_path();
+            REQUIRE(surface.move_to(0.0f, 0.0f));
+            for (std::size_t i = 1; i < caliper_ui::vector_limits::kVectorPathPointsMax - 3; ++i)
+                REQUIRE(surface.line_to(static_cast<float>(i % 100), static_cast<float>(i / 100)));
+            CHECK_FALSE(fn());
+            CHECK(surface.has_error());
+            CHECK(surface.path_point_count() <= caliper_ui::vector_limits::kVectorPathPointsMax);
+        };
+        test_curve_cap([&]() { return surface.quad_to(200.0f, -200.0f, 400.0f, 200.0f); });
+        test_curve_cap([&]() { return surface.cubic_to(0.0f, -300.0f, 400.0f, 300.0f, 400.0f, 0.0f); });
+        test_curve_cap([&]() { return surface.arc_to(100.0f, 100.0f, 100.0f, 0.0f, 2.0f * kPi, false); });
+
+        surface.finish();
+    }
+
+    // 3. Bounded-time triangulation on a 16,384-vertex self-intersecting polygon (< 100 ms).
+    {
+        HeadlessVectorImGui env(true);
+        ImDrawList* dl = env.begin_window();
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        surface.begin(dl, ImVec2(0, 0), ImVec2(800, 600), ImVec2(0, 0), ptr);
+
+        constexpr std::size_t kN = caliper_ui::vector_limits::kVectorPathPointsMax;
+        std::vector<ImVec2> adversarial;
+        adversarial.reserve(kN);
+        for (std::size_t i = 0; i < kN; ++i) {
+            // Multi-winding self-intersecting star with thousands of reflex vertices.
+            const double angle = (static_cast<double>(i) * 23.0 * 2.0 * static_cast<double>(kPi)) /
+                                 static_cast<double>(kN);
+            const double r = (i % 2 == 0) ? 200.0 : 40.0;
+            adversarial.emplace_back(
+                static_cast<float>(300.0 + r * std::cos(angle)),
+                static_cast<float>(300.0 + r * std::sin(angle)));
+        }
+
+        const int v0 = dl->VtxBuffer.Size;
+        caliper_ui::FillOptions fopts;
+        fopts.anti_aliased = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        surface.polygon_filled(adversarial, IM_COL32(255, 180, 80, 255), fopts);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double elapsed_ms =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        CHECK(elapsed_ms < 100.0);
+        CHECK(surface.triangles_emitted() > 0);
+        CHECK(all_emitted_vertices_finite(dl, v0));
+
+        surface.finish();
+        env.end_window();
+    }
+
+    // 4. emit_fill 1-point and 2-point quota checks + *_stroked / bezier_* invalid width checks.
+    {
+        caliper_ui::VectorSurface surface;
+        caliper_ui::VectorPointerScreen ptr;
+        ptr.screen_pos = ImVec2(50.0f, 12.0f);
+        surface.begin(nullptr, ImVec2(0, 0), ImVec2(200, 200), ImVec2(0, 0), ptr);
+
+        // 1-point subpath fill burns zero quota (even with hit_padding > 0).
+        surface.begin_path();
+        REQUIRE(surface.move_to(50.0f, 10.0f));
+        caliper_ui::FillOptions fopts;
+        fopts.id = "pt1";
+        fopts.hit_padding = 0.0f;
+        CHECK_FALSE(surface.fill(IM_COL32(255, 255, 255, 255), fopts));
+        fopts.hit_padding = 5.0f;
+        CHECK_FALSE(surface.fill(IM_COL32(255, 255, 255, 255), fopts));
+        CHECK(surface.primitives_emitted() == 0);
+
+        // 2-point subpath fill with hit_padding == 0 burns zero quota; with hit_padding > 0 hits and consumes 1.
+        REQUIRE(surface.line_to(90.0f, 10.0f));
+        fopts.id = "pt2";
+        fopts.hit_padding = 0.0f;
+        CHECK_FALSE(surface.fill(IM_COL32(255, 255, 255, 255), fopts));
+        CHECK(surface.primitives_emitted() == 0);
+        fopts.hit_padding = 5.0f;
+        CHECK(surface.fill(IM_COL32(255, 255, 255, 255), fopts));
+        CHECK(surface.primitives_emitted() == 1);
+        CHECK(surface.triangles_emitted() == 0);
+
+        // Invalid stroke widths reject early without burning quota or emitting vertices.
+        const std::size_t prims_before = surface.primitives_emitted();
+        for (float bad_w : {0.0f, -2.0f, nan_f, inf_f, -inf_f}) {
+            CHECK_FALSE(surface.rect_stroked(0, 0, 50, 50, IM_COL32(255, 255, 255, 255), bad_w));
+            CHECK_FALSE(surface.rounded_rect_stroked(0, 0, 50, 50, 8.0f, IM_COL32(255, 255, 255, 255), bad_w));
+            CHECK_FALSE(surface.ellipse_stroked(50, 50, 20, 10, IM_COL32(255, 255, 255, 255), bad_w));
+            CHECK_FALSE(surface.bezier_cubic(0, 0, 10, 20, 30, 20, 40, 0, IM_COL32(255, 255, 255, 255), bad_w));
+            CHECK_FALSE(surface.bezier_quad(0, 0, 20, 30, 40, 0, IM_COL32(255, 255, 255, 255), bad_w));
+        }
+        CHECK(surface.primitives_emitted() == prims_before);
+        CHECK(surface.vertices_emitted() == 0);
+        surface.finish();
+    }
 }

@@ -23,7 +23,8 @@ constexpr double kTwoPiD = 6.28318530717958647692;
 constexpr double kQuarterPiD = 0.78539816339744830962;
 constexpr float kFlatnessTolPx = 0.35f;
 constexpr int kMaxCurveDepth = 10;
-constexpr std::size_t kBatchVerticesMax = 49152;
+constexpr std::size_t kBatchVerticesMax = vector_limits::kVectorBatchTrianglesMax * 3;
+static_assert(kBatchVerticesMax < 65536, "kBatchVerticesMax must stay within 16-bit ImDrawIdx");
 
 inline float cross2(ImVec2 a, ImVec2 b, ImVec2 c) {
     return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -63,11 +64,19 @@ inline ImVec2 vec_mul(ImVec2 a, float s) {
 }
 
 inline ImVec2 vec_mid(ImVec2 a, ImVec2 b) {
-    return ImVec2(0.5f * (a.x + b.x), 0.5f * (a.y + b.y));
+    const double mx = 0.5 * (static_cast<double>(a.x) + static_cast<double>(b.x));
+    const double my = 0.5 * (static_cast<double>(a.y) + static_cast<double>(b.y));
+    return ImVec2(static_cast<float>(mx), static_cast<float>(my));
 }
 
 inline bool is_finite_pt(float x, float y) {
     return std::isfinite(x) && std::isfinite(y);
+}
+
+inline bool is_finite_affine(const Affine2D& m) {
+    return std::isfinite(m.a) && std::isfinite(m.b) &&
+           std::isfinite(m.c) && std::isfinite(m.d) &&
+           std::isfinite(m.tx) && std::isfinite(m.ty);
 }
 
 inline ImU32 color_transparent(std::uint32_t rgba8) {
@@ -117,6 +126,27 @@ inline bool point_in_triangle_cw(ImVec2 p, ImVec2 a, ImVec2 b, ImVec2 c, double 
 }
 
 inline bool point_in_triangle_unoriented(ImVec2 p, ImVec2 a, ImVec2 b, ImVec2 c, double eps = 1e-7) {
+    if (!is_finite_pt(p.x, p.y) || !is_finite_pt(a.x, a.y) ||
+        !is_finite_pt(b.x, b.y) || !is_finite_pt(c.x, c.y)) {
+        return false;
+    }
+    const double px = static_cast<double>(p.x);
+    const double py = static_cast<double>(p.y);
+    const double ax = static_cast<double>(a.x);
+    const double ay = static_cast<double>(a.y);
+    const double bx = static_cast<double>(b.x);
+    const double by = static_cast<double>(b.y);
+    const double cx = static_cast<double>(c.x);
+    const double cy = static_cast<double>(c.y);
+    const double min_x = std::min(ax, std::min(bx, cx)) - eps;
+    const double max_x = std::max(ax, std::max(bx, cx)) + eps;
+    const double min_y = std::min(ay, std::min(by, cy)) - eps;
+    const double max_y = std::max(ay, std::max(by, cy)) + eps;
+    if (px < min_x || px > max_x || py < min_y || py > max_y)
+        return false;
+    const double area2 = cross2d(a, b, c);
+    if (!std::isfinite(area2) || std::fabs(area2) <= eps)
+        return false;
     const double c1 = cross2d(a, b, p);
     const double c2 = cross2d(b, c, p);
     const double c3 = cross2d(c, a, p);
@@ -204,7 +234,7 @@ bool contour_inside_contour(const std::vector<ImVec2>& inner, const std::vector<
     }
     for (std::size_t i = 0; i < n; ++i) {
         const ImVec2 mid = vec_mid(inner[i], inner[(i + 1) % n]);
-        if (!point_on_polygon_boundary(mid, outer, kBoundaryEpsSq))
+        if (is_finite_pt(mid.x, mid.y) && !point_on_polygon_boundary(mid, outer, kBoundaryEpsSq))
             return point_in_polygon_evenodd(mid, outer);
     }
     // Every vertex and edge midpoint lies on outer's boundary (for example identical contours).
@@ -492,6 +522,8 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
             if (k == idx_p)
                 continue;
             const ImVec2 r = outer[k];
+            if (static_cast<double>(r.x) < static_cast<double>(m.x) - 1e-6)
+                continue;
             if (dist_sq_d(r, m) <= 1e-10 || dist_sq_d(r, p_cand) <= 1e-10)
                 continue;
             const ImVec2 rp = outer[(k + n_outer - 1) % n_outer];
@@ -566,10 +598,119 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
     std::vector<int> prev(n);
     std::vector<int> next(n);
     std::vector<unsigned char> alive(n, 1);
+    std::vector<unsigned char> is_reflex(n, 0);
+    std::vector<unsigned char> is_dup(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
         prev[i] = static_cast<int>((i + n - 1) % n);
         next[i] = static_cast<int>((i + 1) % n);
     }
+
+    // Mark vertices that coincide with another vertex (such as hole bridge endpoints)
+    // so ear validation always checks them even when locally convex.
+    {
+        std::vector<int> order(n);
+        for (std::size_t i = 0; i < n; ++i)
+            order[i] = static_cast<int>(i);
+        std::sort(order.begin(), order.end(), [&](int u, int v) {
+            if (poly[u].x != poly[v].x)
+                return poly[u].x < poly[v].x;
+            return poly[u].y < poly[v].y;
+        });
+        for (std::size_t i = 0; i < n; ++i) {
+            const int u = order[i];
+            const std::size_t j_end = std::min(n, i + 33u);
+            for (std::size_t j = i + 1; j < j_end; ++j) {
+                const int v = order[j];
+                if (static_cast<double>(poly[v].x) - static_cast<double>(poly[u].x) > 1e-5)
+                    break;
+                if (poly[v].x == poly[u].x &&
+                    static_cast<double>(poly[v].y) - static_cast<double>(poly[u].y) > 1e-5) {
+                    break;
+                }
+                if (dist_sq_d(poly[u], poly[v]) <= 1e-10) {
+                    is_dup[u] = 1;
+                    is_dup[v] = 1;
+                }
+            }
+        }
+    }
+
+    // Spatial X-bins over active reflex and coincident vertices.
+    constexpr int kBins = 64;
+    double poly_min_x = static_cast<double>(poly[0].x);
+    double poly_max_x = poly_min_x;
+    for (std::size_t i = 1; i < n; ++i) {
+        const double x = static_cast<double>(poly[i].x);
+        if (x < poly_min_x) poly_min_x = x;
+        if (x > poly_max_x) poly_max_x = x;
+    }
+    const double x_span = poly_max_x - poly_min_x;
+    auto x_to_bin = [&](double x) -> int {
+        if (!(x_span > 0.0) || !std::isfinite(x_span))
+            return 0;
+        const double t = (x - poly_min_x) / x_span;
+        if (!(t > 0.0))
+            return 0;
+        if (t >= 1.0)
+            return kBins - 1;
+        return static_cast<int>(t * static_cast<double>(kBins));
+    };
+
+    int bin_head[kBins];
+    for (int b = 0; b < kBins; ++b)
+        bin_head[b] = -1;
+    std::vector<int> s_prev(n, -1);
+    std::vector<int> s_next(n, -1);
+    std::vector<int> s_bin(n, -1);
+    std::vector<unsigned char> in_suspect(n, 0);
+
+    auto suspect_add = [&](int v) {
+        if (in_suspect[v])
+            return;
+        const int b = x_to_bin(static_cast<double>(poly[v].x));
+        s_bin[v] = b;
+        s_prev[v] = -1;
+        s_next[v] = bin_head[b];
+        if (bin_head[b] != -1)
+            s_prev[bin_head[b]] = v;
+        bin_head[b] = v;
+        in_suspect[v] = 1;
+    };
+
+    auto suspect_remove = [&](int v) {
+        if (!in_suspect[v])
+            return;
+        const int b = s_bin[v];
+        const int sp = s_prev[v];
+        const int sn = s_next[v];
+        if (sp != -1)
+            s_next[sp] = sn;
+        else
+            bin_head[b] = sn;
+        if (sn != -1)
+            s_prev[sn] = sp;
+        s_prev[v] = -1;
+        s_next[v] = -1;
+        s_bin[v] = -1;
+        in_suspect[v] = 0;
+    };
+
+    auto update_vertex_reflex = [&](int v) {
+        if (!alive[v]) {
+            is_reflex[v] = 0;
+            suspect_remove(v);
+            return;
+        }
+        const bool reflex = (cross2d(poly[prev[v]], poly[v], poly[next[v]]) <= 1e-7);
+        is_reflex[v] = reflex ? 1 : 0;
+        if (reflex || is_dup[v])
+            suspect_add(v);
+        else
+            suspect_remove(v);
+    };
+
+    for (std::size_t i = 0; i < n; ++i)
+        update_vertex_reflex(static_cast<int>(i));
 
     auto remove_node = [&](int idx, int& head, int& remaining) {
         const int p = prev[idx];
@@ -577,12 +718,52 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         next[p] = nx;
         prev[nx] = p;
         alive[idx] = 0;
+        is_reflex[idx] = 0;
+        suspect_remove(idx);
         if (head == idx)
             head = nx;
         --remaining;
+        if (remaining >= 3) {
+            update_vertex_reflex(p);
+            update_vertex_reflex(nx);
+        }
     };
 
+    auto is_fold_node = [&](int v) -> bool {
+        if (!alive[v])
+            return false;
+        const int ia = prev[v];
+        const int ic = next[v];
+        return dist_sq_d(poly[ia], poly[ic]) <= 1e-10 ||
+               dist_sq_d(poly[ia], poly[v]) <= 1e-10 ||
+               dist_sq_d(poly[v], poly[ic]) <= 1e-10;
+    };
+
+    std::vector<int> fold_stack;
+    auto drain_folds = [&](int& head, int& remaining, int& curr) {
+        while (!fold_stack.empty() && remaining > 3) {
+            const int v = fold_stack.back();
+            fold_stack.pop_back();
+            if (!alive[v] || !is_fold_node(v))
+                continue;
+            const int p = prev[v];
+            const int nx = next[v];
+            remove_node(v, head, remaining);
+            if (curr == v)
+                curr = nx;
+            fold_stack.push_back(p);
+            fold_stack.push_back(nx);
+        }
+        fold_stack.clear();
+    };
+
+    const std::size_t max_probes = std::min<std::size_t>(n * 64u + 4096u, 500000u);
+    std::size_t probes = 0;
+    bool budget_exceeded = false;
+
     auto is_valid_ear = [&](int curr) -> bool {
+        if (is_reflex[curr])
+            return false;
         const int ia = prev[curr];
         const int ic = next[curr];
         const ImVec2 a = poly[ia];
@@ -591,15 +772,30 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         if (cross2d(a, b, c) <= 1e-7)
             return false;
 
-        const float min_x = std::min(a.x, std::min(b.x, c.x)) - 1e-4f;
-        const float max_x = std::max(a.x, std::max(b.x, c.x)) + 1e-4f;
-        const float min_y = std::min(a.y, std::min(b.y, c.y)) - 1e-4f;
-        const float max_y = std::max(a.y, std::max(b.y, c.y)) + 1e-4f;
+        const double min_x = std::min(static_cast<double>(a.x),
+                                      std::min(static_cast<double>(b.x), static_cast<double>(c.x))) - 1e-4;
+        const double max_x = std::max(static_cast<double>(a.x),
+                                      std::max(static_cast<double>(b.x), static_cast<double>(c.x))) + 1e-4;
+        const double min_y = std::min(static_cast<double>(a.y),
+                                      std::min(static_cast<double>(b.y), static_cast<double>(c.y))) - 1e-4;
+        const double max_y = std::max(static_cast<double>(a.y),
+                                      std::max(static_cast<double>(b.y), static_cast<double>(c.y))) + 1e-4;
 
-        int p = next[ic];
-        while (p != ia) {
-            const ImVec2 pt = poly[p];
-            if (pt.x >= min_x && pt.x <= max_x && pt.y >= min_y && pt.y <= max_y) {
+        const int b0 = x_to_bin(min_x);
+        const int b1 = x_to_bin(max_x);
+        for (int bin = b0; bin <= b1; ++bin) {
+            for (int p = bin_head[bin]; p != -1; p = s_next[p]) {
+                if (p == ia || p == curr || p == ic)
+                    continue;
+                if (++probes > max_probes) {
+                    budget_exceeded = true;
+                    return false;
+                }
+                const ImVec2 pt = poly[p];
+                const double ptx = static_cast<double>(pt.x);
+                const double pty = static_cast<double>(pt.y);
+                if (ptx < min_x || ptx > max_x || pty < min_y || pty > max_y)
+                    continue;
                 const bool same_a = dist_sq_d(pt, a) <= 1e-10;
                 const bool same_b = dist_sq_d(pt, b) <= 1e-10;
                 const bool same_c = dist_sq_d(pt, c) <= 1e-10;
@@ -630,7 +826,6 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
                         return false;
                 }
             }
-            p = next[p];
         }
         return true;
     };
@@ -638,33 +833,24 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
     int head = 0;
     int remaining = static_cast<int>(n);
     int curr = head;
+
+    for (std::size_t i = 0; i < n; ++i) {
+        if (is_fold_node(static_cast<int>(i)))
+            fold_stack.push_back(static_cast<int>(i));
+    }
+    drain_folds(head, remaining, curr);
+
     int guard = 0;
     const int max_steps = remaining * 3 + 16;
 
-    while (remaining > 3) {
-        // Collapse zero-length duplicate edges and zero-area back-and-forth folds before ear checks.
-        bool collapsed_fold = false;
-        int iter = head;
+    while (remaining > 3 && !budget_exceeded) {
+        bool clipped = false;
+        int iter = curr;
         for (int k = 0; k < remaining; ++k) {
-            const int ia = prev[iter];
-            const int ic = next[iter];
-            if (dist_sq_d(poly[ia], poly[ic]) <= 1e-10 ||
-                dist_sq_d(poly[ia], poly[iter]) <= 1e-10 ||
-                dist_sq_d(poly[iter], poly[ic]) <= 1e-10) {
-                const int nxt = next[iter];
-                remove_node(iter, head, remaining);
-                curr = nxt;
-                collapsed_fold = true;
+            if (++probes > max_probes) {
+                budget_exceeded = true;
                 break;
             }
-            iter = next[iter];
-        }
-        if (collapsed_fold)
-            continue;
-
-        bool clipped = false;
-        iter = curr;
-        for (int k = 0; k < remaining; ++k) {
             if (is_valid_ear(iter)) {
                 const int ia = prev[iter];
                 const int ic = next[iter];
@@ -675,11 +861,19 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
                 });
                 remove_node(iter, head, remaining);
                 curr = ic;
+                fold_stack.push_back(ia);
+                fold_stack.push_back(ic);
+                drain_folds(head, remaining, curr);
                 clipped = true;
                 break;
             }
+            if (budget_exceeded)
+                break;
             iter = next[iter];
         }
+
+        if (budget_exceeded)
+            break;
 
         if (clipped) {
             if (++guard > max_steps)
@@ -691,6 +885,10 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         bool pruned = false;
         iter = head;
         for (int k = 0; k < remaining; ++k) {
+            if (++probes > max_probes) {
+                budget_exceeded = true;
+                break;
+            }
             const int ia = prev[iter];
             const int ic = next[iter];
             if (dist_sq_d(poly[ia], poly[ic]) <= 1e-10 ||
@@ -700,11 +898,16 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
                 const int nxt = next[iter];
                 remove_node(iter, head, remaining);
                 curr = nxt;
+                fold_stack.push_back(ia);
+                fold_stack.push_back(ic);
+                drain_folds(head, remaining, curr);
                 pruned = true;
                 break;
             }
             iter = next[iter];
         }
+        if (budget_exceeded)
+            break;
         if (pruned)
             continue;
 
@@ -713,6 +916,10 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         double best_area = std::numeric_limits<double>::infinity();
         iter = head;
         for (int k = 0; k < remaining; ++k) {
+            if (++probes > max_probes) {
+                budget_exceeded = true;
+                break;
+            }
             const int ia = prev[iter];
             const int ic = next[iter];
             const double area = cross2d(poly[ia], poly[iter], poly[ic]);
@@ -722,6 +929,8 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
             }
             iter = next[iter];
         }
+        if (budget_exceeded)
+            break;
         if (best_node < 0)
             best_node = head;
         const int ia = prev[best_node];
@@ -735,6 +944,28 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         }
         remove_node(best_node, head, remaining);
         curr = ic;
+        fold_stack.push_back(ia);
+        fold_stack.push_back(ic);
+        drain_folds(head, remaining, curr);
+    }
+
+    if (budget_exceeded && remaining > 3) {
+        // Bounded O(n) fan fallback when probe budget is exhausted on pathological contours.
+        const int anchor = head;
+        int a = next[anchor];
+        int b = next[a];
+        while (b != anchor) {
+            if (cross2d(poly[anchor], poly[a], poly[b]) > 1e-7) {
+                out_tris.push_back(TriIndex{
+                    static_cast<std::size_t>(anchor),
+                    static_cast<std::size_t>(a),
+                    static_cast<std::size_t>(b),
+                });
+            }
+            a = b;
+            b = next[b];
+        }
+        return;
     }
 
     if (remaining == 3) {
@@ -769,7 +1000,7 @@ std::uint32_t decode_utf8(const char*& p, const char* end) {
         return 0xFFFDu;
     }
     if ((b0 & 0xF0u) == 0xE0u) {
-        if (p + 1 < end &&
+        if ((end - p) >= 2 &&
             (static_cast<unsigned char>(p[0]) & 0xC0u) == 0x80u &&
             (static_cast<unsigned char>(p[1]) & 0xC0u) == 0x80u) {
             const std::uint32_t cp =
@@ -783,7 +1014,7 @@ std::uint32_t decode_utf8(const char*& p, const char* end) {
         return 0xFFFDu;
     }
     if ((b0 & 0xF8u) == 0xF0u) {
-        if (p + 2 < end &&
+        if ((end - p) >= 3 &&
             (static_cast<unsigned char>(p[0]) & 0xC0u) == 0x80u &&
             (static_cast<unsigned char>(p[1]) & 0xC0u) == 0x80u &&
             (static_cast<unsigned char>(p[2]) & 0xC0u) == 0x80u) {
@@ -863,6 +1094,146 @@ inline ImVec2 rotate_vec(ImVec2 v, float angle) {
     const float cs = std::cos(angle);
     const float sn = std::sin(angle);
     return ImVec2(v.x * cs - v.y * sn, v.x * sn + v.y * cs);
+}
+
+struct ScopedDrawListTexture {
+    ImDrawList* dl = nullptr;
+    int base_size = 0;
+
+    ScopedDrawListTexture(ImDrawList* draw_list, ImTextureRef tex_ref)
+        : dl(draw_list) {
+        if (dl != nullptr) {
+            base_size = dl->_TextureStack.Size;
+            dl->PushTexture(tex_ref);
+        }
+    }
+
+    ~ScopedDrawListTexture() {
+        if (dl != nullptr && dl->_TextureStack.Size > base_size)
+            dl->PopTexture();
+    }
+
+    ScopedDrawListTexture(const ScopedDrawListTexture&) = delete;
+    ScopedDrawListTexture& operator=(const ScopedDrawListTexture&) = delete;
+};
+
+void capture_draw_list_cursors(
+    const ImDrawList* dl,
+    int* out_vtx_size,
+    int* out_idx_size,
+    int* out_cmd_size,
+    unsigned int* out_tail_elem_count,
+    ImDrawCmd* out_tail_cmd,
+    unsigned int* out_vtx_current_idx,
+    int* out_vtx_write_offset,
+    int* out_idx_write_offset,
+    ImDrawCmdHeader* out_cmd_header,
+    int* out_clip_stack_size,
+    int* out_tex_stack_size) {
+    *out_vtx_size = dl->VtxBuffer.Size;
+    *out_idx_size = dl->IdxBuffer.Size;
+    *out_cmd_size = dl->CmdBuffer.Size;
+    if (dl->CmdBuffer.Size > 0) {
+        *out_tail_cmd = dl->CmdBuffer[dl->CmdBuffer.Size - 1];
+        *out_tail_elem_count = out_tail_cmd->ElemCount;
+    } else {
+        *out_tail_cmd = ImDrawCmd{};
+        *out_tail_elem_count = 0;
+    }
+    *out_vtx_current_idx = dl->_VtxCurrentIdx;
+    if (dl->_VtxWritePtr != nullptr && dl->VtxBuffer.Data != nullptr) {
+        const std::ptrdiff_t off = dl->_VtxWritePtr - dl->VtxBuffer.Data;
+        *out_vtx_write_offset = (off >= 0 && off <= dl->VtxBuffer.Size)
+            ? static_cast<int>(off)
+            : dl->VtxBuffer.Size;
+    } else {
+        *out_vtx_write_offset = -1;
+    }
+    if (dl->_IdxWritePtr != nullptr && dl->IdxBuffer.Data != nullptr) {
+        const std::ptrdiff_t off = dl->_IdxWritePtr - dl->IdxBuffer.Data;
+        *out_idx_write_offset = (off >= 0 && off <= dl->IdxBuffer.Size)
+            ? static_cast<int>(off)
+            : dl->IdxBuffer.Size;
+    } else {
+        *out_idx_write_offset = -1;
+    }
+    *out_cmd_header = dl->_CmdHeader;
+    *out_clip_stack_size = dl->_ClipRectStack.Size;
+    *out_tex_stack_size = dl->_TextureStack.Size;
+}
+
+void restore_draw_list_cursors(
+    ImDrawList* dl,
+    int vtx_size,
+    int idx_size,
+    int cmd_size,
+    unsigned int tail_elem_count,
+    const ImDrawCmd& tail_cmd,
+    unsigned int vtx_current_idx,
+    int vtx_write_offset,
+    int idx_write_offset,
+    const ImDrawCmdHeader& cmd_header,
+    int clip_stack_size,
+    int tex_stack_size) {
+    while (dl->_TextureStack.Size > tex_stack_size)
+        dl->PopTexture();
+    while (dl->_ClipRectStack.Size > clip_stack_size)
+        dl->PopClipRect();
+
+    if (vtx_size >= 0 && vtx_size <= dl->VtxBuffer.Size)
+        dl->VtxBuffer.resize(vtx_size);
+    if (idx_size >= 0 && idx_size <= dl->IdxBuffer.Size)
+        dl->IdxBuffer.resize(idx_size);
+
+    dl->_VtxCurrentIdx = vtx_current_idx;
+    if (dl->VtxBuffer.Data != nullptr && vtx_write_offset >= 0 &&
+        vtx_write_offset <= dl->VtxBuffer.Size) {
+        dl->_VtxWritePtr = dl->VtxBuffer.Data + vtx_write_offset;
+    } else {
+        dl->_VtxWritePtr = (dl->VtxBuffer.Size > 0 && dl->VtxBuffer.Data != nullptr)
+            ? (dl->VtxBuffer.Data + dl->VtxBuffer.Size)
+            : nullptr;
+    }
+    if (dl->IdxBuffer.Data != nullptr && idx_write_offset >= 0 &&
+        idx_write_offset <= dl->IdxBuffer.Size) {
+        dl->_IdxWritePtr = dl->IdxBuffer.Data + idx_write_offset;
+    } else {
+        dl->_IdxWritePtr = (dl->IdxBuffer.Size > 0 && dl->IdxBuffer.Data != nullptr)
+            ? (dl->IdxBuffer.Data + dl->IdxBuffer.Size)
+            : nullptr;
+    }
+
+    ImDrawCmdHeader restored_header = cmd_header;
+    if (dl->_ClipRectStack.Size < clip_stack_size) {
+        restored_header.ClipRect = (dl->_ClipRectStack.Size > 0)
+            ? dl->_ClipRectStack.Data[dl->_ClipRectStack.Size - 1]
+            : (dl->_Data != nullptr ? dl->_Data->ClipRectFullscreen : cmd_header.ClipRect);
+    }
+    if (dl->_TextureStack.Size < tex_stack_size) {
+        restored_header.TexRef = (dl->_TextureStack.Size > 0)
+            ? dl->_TextureStack.Data[dl->_TextureStack.Size - 1]
+            : ImTextureRef();
+    }
+    dl->_CmdHeader = restored_header;
+
+    if (cmd_size > 0) {
+        if (dl->CmdBuffer.Size >= cmd_size) {
+            dl->CmdBuffer.resize(cmd_size);
+        } else if (dl->CmdBuffer.Size == cmd_size - 1) {
+            dl->CmdBuffer.push_back(tail_cmd);
+        }
+        if (dl->CmdBuffer.Size == cmd_size) {
+            ImDrawCmd& tail = dl->CmdBuffer[cmd_size - 1];
+            tail = tail_cmd;
+            tail.ElemCount = tail_elem_count;
+            if (dl->_ClipRectStack.Size < clip_stack_size)
+                tail.ClipRect = dl->_CmdHeader.ClipRect;
+            if (dl->_TextureStack.Size < tex_stack_size)
+                tail.TexRef = dl->_CmdHeader.TexRef;
+        }
+    } else {
+        dl->CmdBuffer.resize(0);
+    }
 }
 
 }  // namespace
@@ -949,7 +1320,10 @@ float Affine2D::scale_metric() const {
     if (!std::isfinite(sum_sq) || sum_sq <= 0.0)
         return 0.0f;
     const double m = std::sqrt(0.5 * sum_sq);
-    return std::isfinite(m) ? static_cast<float>(m) : 0.0f;
+    if (!std::isfinite(m))
+        return 0.0f;
+    const float mf = static_cast<float>(m);
+    return std::isfinite(mf) ? mf : 0.0f;
 }
 
 // ---- VectorSurface lifecycle ------------------------------------------------
@@ -967,17 +1341,24 @@ void VectorSurface::begin(
     if (active_)
         unwind();
 
+    const bool finite_origin = is_finite_pt(origin.x, origin.y);
+    const bool finite_clip = is_finite_pt(clip_min.x, clip_min.y) &&
+                             is_finite_pt(clip_max.x, clip_max.y);
+    const ImVec2 safe_origin = finite_origin ? origin : ImVec2(0.0f, 0.0f);
+    const ImVec2 safe_clip_min = finite_clip ? clip_min : ImVec2(0.0f, 0.0f);
+    const ImVec2 safe_clip_max = finite_clip ? clip_max : ImVec2(0.0f, 0.0f);
+
     dl_ = dl;
-    clip_min_ = clip_min;
-    clip_max_ = clip_max;
-    origin_ = origin;
+    clip_min_ = safe_clip_min;
+    clip_max_ = safe_clip_max;
+    origin_ = safe_origin;
     pointer_ = pointer;
 
-    pointer_inside_clip_ = pointer.hit_enabled &&
-        clip_max.x > clip_min.x && clip_max.y > clip_min.y &&
+    pointer_inside_clip_ = finite_clip && pointer.hit_enabled &&
+        safe_clip_max.x > safe_clip_min.x && safe_clip_max.y > safe_clip_min.y &&
         is_finite_pt(pointer.screen_pos.x, pointer.screen_pos.y) &&
-        pointer.screen_pos.x >= clip_min.x && pointer.screen_pos.x <= clip_max.x &&
-        pointer.screen_pos.y >= clip_min.y && pointer.screen_pos.y <= clip_max.y;
+        pointer.screen_pos.x >= safe_clip_min.x && pointer.screen_pos.x <= safe_clip_max.x &&
+        pointer.screen_pos.y >= safe_clip_min.y && pointer.screen_pos.y <= safe_clip_max.y;
 
     live_hit_id_.clear();
     last_error_.clear();
@@ -986,7 +1367,7 @@ void VectorSurface::begin(
     triangles_emitted_ = 0;
 
     transform_stack_.clear();
-    root_transform_ = Affine2D::translation(origin.x, origin.y);
+    root_transform_ = Affine2D::translation(safe_origin.x, safe_origin.y);
     current_transform_ = root_transform_;
 
     subpaths_.clear();
@@ -997,12 +1378,32 @@ void VectorSurface::begin(
 
     active_ = true;
     clip_pushed_ = false;
+    clip_stack_base_ = 0;
+    entry_dl_snapshot_ = DrawListSnapshot{};
     if (dl_ != nullptr) {
+        entry_dl_snapshot_.valid = true;
+        capture_draw_list_cursors(
+            dl_,
+            &entry_dl_snapshot_.vtx_buffer_size,
+            &entry_dl_snapshot_.idx_buffer_size,
+            &entry_dl_snapshot_.cmd_buffer_size,
+            &entry_dl_snapshot_.tail_cmd_elem_count,
+            &entry_dl_snapshot_.tail_cmd,
+            &entry_dl_snapshot_.vtx_current_idx,
+            &entry_dl_snapshot_.vtx_write_offset,
+            &entry_dl_snapshot_.idx_write_offset,
+            &entry_dl_snapshot_.cmd_header,
+            &entry_dl_snapshot_.clip_rect_stack_size,
+            &entry_dl_snapshot_.texture_stack_size);
+
         if (dl_->CmdBuffer.Size == 0)
             dl_->AddDrawCmd();
-        const ImVec2 safe_max(std::max(clip_min.x, clip_max.x), std::max(clip_min.y, clip_max.y));
+        const ImVec2 safe_max(
+            std::max(safe_clip_min.x, safe_clip_max.x),
+            std::max(safe_clip_min.y, safe_clip_max.y));
+        clip_stack_base_ = dl_->_ClipRectStack.Size;
         const bool intersect = (dl_->_ClipRectStack.Size > 0);
-        dl_->PushClipRect(clip_min, safe_max, intersect);
+        dl_->PushClipRect(safe_clip_min, safe_max, intersect);
         clip_pushed_ = true;
     }
 }
@@ -1018,16 +1419,151 @@ void VectorSurface::unwind() {
     batch_verts_.clear();
     batch_indices_.clear();
     if (clip_pushed_ && dl_ != nullptr) {
-        dl_->PopClipRect();
+        if (dl_->_ClipRectStack.Size > clip_stack_base_)
+            dl_->PopClipRect();
         clip_pushed_ = false;
     }
     dl_ = nullptr;
+    clip_stack_base_ = 0;
+    entry_dl_snapshot_ = DrawListSnapshot{};
     active_ = false;
+    pointer_inside_clip_ = false;
+    live_hit_id_.clear();
     transform_stack_.clear();
     current_transform_ = root_transform_;
     subpaths_.clear();
     total_path_points_ = 0;
     scratch_subpaths_.clear();
+}
+
+VectorCheckpoint VectorSurface::checkpoint() const {
+    VectorCheckpoint cp;
+    cp.active = active_;
+    cp.clip_pushed = clip_pushed_;
+    cp.clip_stack_base = clip_stack_base_;
+    cp.clip_min = clip_min_;
+    cp.clip_max = clip_max_;
+    cp.origin = origin_;
+    cp.pointer = pointer_;
+    cp.pointer_inside_clip = pointer_inside_clip_;
+
+    cp.transform_depth = transform_stack_.size();
+    cp.root_transform = root_transform_;
+    cp.current_transform = current_transform_;
+    cp.transform_stack = transform_stack_;
+
+    cp.subpath_count = subpaths_.size();
+    cp.tail_subpath_points = subpaths_.empty() ? 0u : subpaths_.back().points.size();
+    cp.tail_subpath_closed = subpaths_.empty() ? false : subpaths_.back().closed;
+    cp.total_path_points = total_path_points_;
+    cp.saved_subpaths_.reserve(subpaths_.size());
+    for (const Subpath& sub : subpaths_) {
+        cp.saved_subpaths_.push_back(VectorCheckpoint::SavedSubpath{sub.points, sub.closed});
+    }
+
+    cp.live_hit_id = live_hit_id_;
+    cp.primitives = primitives_;
+    cp.vertices_emitted = vertices_emitted_;
+    cp.triangles_emitted = triangles_emitted_;
+    cp.last_error = last_error_;
+
+    cp.draw_list = dl_;
+    if (dl_ != nullptr) {
+        capture_draw_list_cursors(
+            dl_,
+            &cp.vtx_buffer_size,
+            &cp.idx_buffer_size,
+            &cp.cmd_buffer_size,
+            &cp.tail_cmd_elem_count,
+            &cp.tail_cmd,
+            &cp.vtx_current_idx,
+            &cp.vtx_write_offset,
+            &cp.idx_write_offset,
+            &cp.cmd_header,
+            &cp.clip_rect_stack_size,
+            &cp.texture_stack_size);
+    }
+    return cp;
+}
+
+void VectorSurface::rewind_to(const VectorCheckpoint& cp) {
+    batch_verts_.clear();
+    batch_indices_.clear();
+    scratch_subpaths_.clear();
+
+    if (!cp.active) {
+        if (active_ && dl_ != nullptr) {
+            if (entry_dl_snapshot_.valid) {
+                restore_draw_list_cursors(
+                    dl_,
+                    entry_dl_snapshot_.vtx_buffer_size,
+                    entry_dl_snapshot_.idx_buffer_size,
+                    entry_dl_snapshot_.cmd_buffer_size,
+                    entry_dl_snapshot_.tail_cmd_elem_count,
+                    entry_dl_snapshot_.tail_cmd,
+                    entry_dl_snapshot_.vtx_current_idx,
+                    entry_dl_snapshot_.vtx_write_offset,
+                    entry_dl_snapshot_.idx_write_offset,
+                    entry_dl_snapshot_.cmd_header,
+                    entry_dl_snapshot_.clip_rect_stack_size,
+                    entry_dl_snapshot_.texture_stack_size);
+            } else if (clip_pushed_ && dl_->_ClipRectStack.Size > clip_stack_base_) {
+                dl_->PopClipRect();
+            }
+        }
+        dl_ = nullptr;
+        active_ = false;
+        clip_pushed_ = false;
+        clip_stack_base_ = 0;
+        entry_dl_snapshot_ = DrawListSnapshot{};
+    } else if (active_) {
+        if (dl_ != nullptr && dl_ == cp.draw_list) {
+            restore_draw_list_cursors(
+                dl_,
+                cp.vtx_buffer_size,
+                cp.idx_buffer_size,
+                cp.cmd_buffer_size,
+                cp.tail_cmd_elem_count,
+                cp.tail_cmd,
+                cp.vtx_current_idx,
+                cp.vtx_write_offset,
+                cp.idx_write_offset,
+                cp.cmd_header,
+                cp.clip_rect_stack_size,
+                cp.texture_stack_size);
+            clip_stack_base_ = cp.clip_stack_base;
+            clip_pushed_ = cp.clip_pushed && (dl_->_ClipRectStack.Size > clip_stack_base_);
+        } else if (dl_ == nullptr && cp.draw_list == nullptr) {
+            clip_pushed_ = false;
+            clip_stack_base_ = 0;
+        }
+    }
+
+    clip_min_ = cp.clip_min;
+    clip_max_ = cp.clip_max;
+    origin_ = cp.origin;
+    pointer_ = cp.pointer;
+    pointer_inside_clip_ = cp.pointer_inside_clip;
+
+    root_transform_ = cp.root_transform;
+    current_transform_ = cp.current_transform;
+    transform_stack_ = cp.transform_stack;
+
+    subpaths_.clear();
+    subpaths_.reserve(cp.saved_subpaths_.size());
+    for (const auto& saved : cp.saved_subpaths_) {
+        Subpath sub;
+        sub.points = saved.points;
+        sub.closed = saved.closed;
+        subpaths_.push_back(std::move(sub));
+    }
+    total_path_points_ = cp.total_path_points;
+
+    live_hit_id_ = cp.live_hit_id;
+    primitives_ = cp.primitives;
+    vertices_emitted_ = cp.vertices_emitted;
+    triangles_emitted_ = cp.triangles_emitted;
+    last_error_ = cp.last_error;
 }
 
 // ---- Transform stack --------------------------------------------------------
@@ -1056,21 +1592,42 @@ void VectorSurface::reset_transform() {
 }
 
 void VectorSurface::translate(float dx, float dy) {
-    if (!is_finite_pt(dx, dy))
+    if (!is_finite_pt(dx, dy)) {
+        last_error_ = "vector transform translate arguments must be finite";
         return;
-    current_transform_ = current_transform_.multiply(Affine2D::translation(dx, dy));
+    }
+    const Affine2D next = current_transform_.multiply(Affine2D::translation(dx, dy));
+    if (!is_finite_affine(next)) {
+        last_error_ = "vector transform matrix overflow";
+        return;
+    }
+    current_transform_ = next;
 }
 
 void VectorSurface::rotate(float radians) {
-    if (!std::isfinite(radians))
+    if (!std::isfinite(radians)) {
+        last_error_ = "vector transform rotate argument must be finite";
         return;
-    current_transform_ = current_transform_.multiply(Affine2D::rotation(radians));
+    }
+    const Affine2D next = current_transform_.multiply(Affine2D::rotation(radians));
+    if (!is_finite_affine(next)) {
+        last_error_ = "vector transform matrix overflow";
+        return;
+    }
+    current_transform_ = next;
 }
 
 void VectorSurface::scale(float sx, float sy) {
-    if (!is_finite_pt(sx, sy))
+    if (!is_finite_pt(sx, sy)) {
+        last_error_ = "vector transform scale arguments must be finite";
         return;
-    current_transform_ = current_transform_.multiply(Affine2D::scaling(sx, sy));
+    }
+    const Affine2D next = current_transform_.multiply(Affine2D::scaling(sx, sy));
+    if (!is_finite_affine(next)) {
+        last_error_ = "vector transform matrix overflow";
+        return;
+    }
+    current_transform_ = next;
 }
 
 ImVec2 VectorSurface::to_screen(float lx, float ly) const {
@@ -1176,10 +1733,14 @@ bool VectorSurface::flatten_quad_into(
     ImVec2 p1,
     ImVec2 p2,
     int depth) {
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) || !is_finite_pt(p2.x, p2.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
     // Exact maximum deviation of B(t) from chord L(t) is 0.25 * ||p0 - 2*p1 + p2||.
-    const float dx = p0.x - 2.0f * p1.x + p2.x;
-    const float dy = p0.y - 2.0f * p1.y + p2.y;
-    const float thresh = 4.0f * kFlatnessTolPx;
+    const double dx = static_cast<double>(p0.x) - 2.0 * static_cast<double>(p1.x) + static_cast<double>(p2.x);
+    const double dy = static_cast<double>(p0.y) - 2.0 * static_cast<double>(p1.y) + static_cast<double>(p2.y);
+    const double thresh = 4.0 * static_cast<double>(kFlatnessTolPx);
     if (depth >= kMaxCurveDepth || (dx * dx + dy * dy) <= thresh * thresh)
         return append_point(target, point_counter, p2);
 
@@ -1199,15 +1760,20 @@ bool VectorSurface::flatten_cubic_into(
     ImVec2 p2,
     ImVec2 p3,
     int depth) {
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) ||
+        !is_finite_pt(p2.x, p2.y) || !is_finite_pt(p3.x, p3.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
     // Upper bound on max ||B(t) - L(t)|| is 0.25 * max(||u||, ||v||) with
     // u = 3*p1 - 2*p0 - p3 and v = 3*p2 - p0 - 2*p3.
-    const float ux = 3.0f * p1.x - 2.0f * p0.x - p3.x;
-    const float uy = 3.0f * p1.y - 2.0f * p0.y - p3.y;
-    const float vx = 3.0f * p2.x - p0.x - 2.0f * p3.x;
-    const float vy = 3.0f * p2.y - p0.y - 2.0f * p3.y;
-    const float u_sq = ux * ux + uy * uy;
-    const float v_sq = vx * vx + vy * vy;
-    const float thresh = 4.0f * kFlatnessTolPx;
+    const double ux = 3.0 * static_cast<double>(p1.x) - 2.0 * static_cast<double>(p0.x) - static_cast<double>(p3.x);
+    const double uy = 3.0 * static_cast<double>(p1.y) - 2.0 * static_cast<double>(p0.y) - static_cast<double>(p3.y);
+    const double vx = 3.0 * static_cast<double>(p2.x) - static_cast<double>(p0.x) - 2.0 * static_cast<double>(p3.x);
+    const double vy = 3.0 * static_cast<double>(p2.y) - static_cast<double>(p0.y) - 2.0 * static_cast<double>(p3.y);
+    const double u_sq = ux * ux + uy * uy;
+    const double v_sq = vx * vx + vy * vy;
+    const double thresh = 4.0 * static_cast<double>(kFlatnessTolPx);
     if (depth >= kMaxCurveDepth || std::max(u_sq, v_sq) <= thresh * thresh)
         return append_point(target, point_counter, p3);
 
@@ -1239,28 +1805,44 @@ bool VectorSurface::append_arc_into(
     }
     if (radius == 0.0f) {
         const ImVec2 center_s = to_screen(cx, cy);
+        if (!is_finite_pt(center_s.x, center_s.y)) {
+            last_error_ = "vector path point must be finite";
+            return false;
+        }
         return connect_to_existing
             ? append_point(target, point_counter, center_s)
             : start_subpath(target, point_counter, center_s);
     }
 
-    float delta = a1 - a0;
-    if (!ccw) {
-        if (delta >= kTwoPi) {
-            delta = kTwoPi;
-        } else if (delta < 0.0f) {
-            delta = std::fmod(delta, kTwoPi);
-            if (delta <= 0.0f)
-                delta += kTwoPi;
+    double delta_d = static_cast<double>(a1) - static_cast<double>(a0);
+    if (!std::isfinite(delta_d)) {
+        last_error_ = "vector arc angle delta must be finite";
+        return false;
+    }
+    if (std::fabs(delta_d) >= kTwoPiD) {
+        delta_d = ccw ? -kTwoPiD : kTwoPiD;
+    } else if (!ccw) {
+        if (delta_d < 0.0) {
+            delta_d = std::fmod(delta_d, kTwoPiD);
+            if (delta_d <= 0.0)
+                delta_d += kTwoPiD;
         }
     } else {
-        if (delta <= -kTwoPi) {
-            delta = -kTwoPi;
-        } else if (delta > 0.0f) {
-            delta = std::fmod(delta, kTwoPi);
-            if (delta >= 0.0f)
-                delta -= kTwoPi;
+        if (delta_d > 0.0) {
+            delta_d = std::fmod(delta_d, kTwoPiD);
+            if (delta_d >= 0.0)
+                delta_d -= kTwoPiD;
         }
+    }
+    if (!std::isfinite(delta_d)) {
+        last_error_ = "vector arc angle delta must be finite";
+        return false;
+    }
+
+    const double a0_mod = std::fmod(static_cast<double>(a0), kTwoPiD);
+    if (!std::isfinite(a0_mod)) {
+        last_error_ = "vector arc start angle must be finite";
+        return false;
     }
 
     const double frob = std::sqrt(
@@ -1269,9 +1851,18 @@ bool VectorSurface::append_arc_into(
         static_cast<double>(current_transform_.c) * current_transform_.c +
         static_cast<double>(current_transform_.d) * current_transform_.d);
     const double screen_r = static_cast<double>(radius) * std::max(1e-3, frob);
-    const int steps = (delta == 0.0f) ? 0 : compute_arc_steps(screen_r, std::fabs(delta));
+    const int steps = (delta_d == 0.0) ? 0 : compute_arc_steps(screen_r, static_cast<float>(std::fabs(delta_d)));
 
-    const ImVec2 p_first = to_screen(cx + radius * std::cos(a0), cy + radius * std::sin(a0));
+    const float first_lx = static_cast<float>(static_cast<double>(cx) + static_cast<double>(radius) * std::cos(a0_mod));
+    const float first_ly = static_cast<float>(static_cast<double>(cy) + static_cast<double>(radius) * std::sin(a0_mod));
+    const ImVec2 p_first = is_finite_pt(first_lx, first_ly)
+        ? to_screen(first_lx, first_ly)
+        : ImVec2(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN());
+    if (!is_finite_pt(p_first.x, p_first.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
+
     if (connect_to_existing && !target.empty() && !target.back().closed) {
         if (!append_point(target, point_counter, p_first))
             return false;
@@ -1281,8 +1872,14 @@ bool VectorSurface::append_arc_into(
     }
 
     for (int i = 1; i <= steps; ++i) {
-        const float angle = a0 + delta * (static_cast<float>(i) / static_cast<float>(steps));
-        const ImVec2 sp = to_screen(cx + radius * std::cos(angle), cy + radius * std::sin(angle));
+        const double angle = a0_mod + delta_d * (static_cast<double>(i) / static_cast<double>(steps));
+        const float lx = static_cast<float>(static_cast<double>(cx) + static_cast<double>(radius) * std::cos(angle));
+        const float ly = static_cast<float>(static_cast<double>(cy) + static_cast<double>(radius) * std::sin(angle));
+        if (!is_finite_pt(lx, ly)) {
+            last_error_ = "vector path point must be finite";
+            return false;
+        }
+        const ImVec2 sp = to_screen(lx, ly);
         if (!append_point(target, point_counter, sp))
             return false;
     }
@@ -1317,6 +1914,10 @@ bool VectorSurface::quad_to(float cx, float cy, float x, float y) {
     }
     const ImVec2 p1 = to_screen(cx, cy);
     const ImVec2 p2 = to_screen(x, y);
+    if (!is_finite_pt(p1.x, p1.y) || !is_finite_pt(p2.x, p2.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
     if (subpaths_.empty() || subpaths_.back().points.empty()) {
         if (!start_subpath(subpaths_, total_path_points_, p1))
             return false;
@@ -1345,6 +1946,10 @@ bool VectorSurface::cubic_to(
     const ImVec2 p1 = to_screen(c1x, c1y);
     const ImVec2 p2 = to_screen(c2x, c2y);
     const ImVec2 p3 = to_screen(x, y);
+    if (!is_finite_pt(p1.x, p1.y) || !is_finite_pt(p2.x, p2.y) || !is_finite_pt(p3.x, p3.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
     if (subpaths_.empty() || subpaths_.back().points.empty()) {
         if (!start_subpath(subpaths_, total_path_points_, p1))
             return false;
@@ -1434,6 +2039,8 @@ void VectorSurface::push_tri(
     ImVec2 p2,
     ImU32 c2,
     ImVec2 uv) {
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) || !is_finite_pt(p2.x, p2.y))
+        return;
     if ((batch_indices_.size() / 3) + 1 > vector_limits::kVectorBatchTrianglesMax ||
         batch_verts_.size() + 3 > kBatchVerticesMax) {
         flush_batch();
@@ -1457,6 +2064,10 @@ void VectorSurface::push_quad(
     ImVec2 p3,
     ImU32 c3,
     ImVec2 uv) {
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) ||
+        !is_finite_pt(p2.x, p2.y) || !is_finite_pt(p3.x, p3.y)) {
+        return;
+    }
     if ((batch_indices_.size() / 3) + 2 > vector_limits::kVectorBatchTrianglesMax ||
         batch_verts_.size() + 4 > kBatchVerticesMax) {
         flush_batch();
@@ -1484,6 +2095,10 @@ void VectorSurface::push_textured_quad(
     ImVec2 p3,
     ImVec2 uv3,
     ImU32 col) {
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) ||
+        !is_finite_pt(p2.x, p2.y) || !is_finite_pt(p3.x, p3.y)) {
+        return;
+    }
     if ((batch_indices_.size() / 3) + 2 > vector_limits::kVectorBatchTrianglesMax ||
         batch_verts_.size() + 4 > kBatchVerticesMax) {
         flush_batch();
@@ -1582,15 +2197,15 @@ bool VectorSurface::hit_test_stroke(
     const float pad = (std::isfinite(opts.hit_padding) && opts.hit_padding > 0.0f)
         ? opts.hit_padding
         : 0.0f;
-    const float r = half_w + pad;
-    const double r_sq = static_cast<double>(r) * static_cast<double>(r);
+    const double r = static_cast<double>(half_w) + static_cast<double>(pad);
+    const double r_sq = r * r;
     const double pad_sq = static_cast<double>(pad) * static_cast<double>(pad);
     const float miter_limit = std::isfinite(opts.miter_limit)
         ? std::max(1.0f, opts.miter_limit)
         : 4.0f;
-    const double aabb_pad = static_cast<double>(r) +
-        ((opts.join == LineJoin::Miter)
-             ? (static_cast<double>(miter_limit) - 1.0) * static_cast<double>(r)
+    const double aabb_pad = r +
+        ((opts.join == LineJoin::Miter && miter_limit > 1.0f)
+             ? (static_cast<double>(miter_limit) - 1.0) * r
              : 0.0);
 
     float min_x = std::numeric_limits<float>::infinity();
@@ -1721,41 +2336,51 @@ bool VectorSurface::hit_test_stroke(
             const std::size_t prev_seg = (i + seg_count - 1) % seg_count;
             const std::size_t next_seg = i % seg_count;
             const ImVec2 v = pts[i];
+            const ImVec2 t0 = seg_t[prev_seg];
+            const ImVec2 t1 = seg_t[next_seg];
+            const float turn = t0.x * t1.y - t0.y * t1.x;
+            const float cos_a = std::max(-1.0f, std::min(1.0f, dot2(t0, t1)));
+            if (std::fabs(turn) < 1e-5f && cos_a > 0.0f)
+                continue;
+
             if (opts.join == LineJoin::Round) {
                 if (dist_sq_d(p, v) <= r_sq)
                     return true;
                 continue;
             }
 
-            const ImVec2 t0 = seg_t[prev_seg];
-            const ImVec2 t1 = seg_t[next_seg];
-            const float turn = t0.x * t1.y - t0.y * t1.x;
-            const float cos_a = std::max(-1.0f, std::min(1.0f, dot2(t0, t1)));
             const float outer_sign = (turn > 0.0f) ? -1.0f : 1.0f;
             const ImVec2 on0 = vec_mul(seg_n[prev_seg], outer_sign);
             const ImVec2 on1 = vec_mul(seg_n[next_seg], outer_sign);
-            const ImVec2 q0 = vec_add(v, vec_mul(on0, r));
-            const ImVec2 q1 = vec_add(v, vec_mul(on1, r));
+            const float rf = static_cast<float>(r);
+            if (std::isfinite(rf)) {
+                const ImVec2 q0 = vec_add(v, vec_mul(on0, rf));
+                const ImVec2 q1 = vec_add(v, vec_mul(on1, rf));
 
-            if (opts.join == LineJoin::Miter && (1.0f + cos_a) > 1e-4f) {
-                const float miter_ratio = 1.0f / std::sqrt(0.5f * (1.0f + cos_a));
-                if (miter_ratio <= miter_limit) {
-                    const ImVec2 miter_dir = vec_mul(vec_add(on0, on1), 1.0f / (1.0f + cos_a));
-                    const ImVec2 m_pt = vec_add(v, vec_mul(miter_dir, r));
-                    if (point_in_triangle_unoriented(p, v, q0, m_pt) ||
-                        point_in_triangle_unoriented(p, v, m_pt, q1)) {
-                        return true;
+                if (opts.join == LineJoin::Miter && (1.0f + cos_a) > 1e-4f) {
+                    const float miter_ratio = 1.0f / std::sqrt(0.5f * (1.0f + cos_a));
+                    if (miter_ratio <= miter_limit) {
+                        const ImVec2 miter_dir = vec_mul(vec_add(on0, on1), 1.0f / (1.0f + cos_a));
+                        const ImVec2 m_pt = vec_add(v, vec_mul(miter_dir, rf));
+                        if (is_finite_pt(m_pt.x, m_pt.y)) {
+                            if (point_in_triangle_unoriented(p, v, q0, m_pt) ||
+                                point_in_triangle_unoriented(p, v, m_pt, q1)) {
+                                return true;
+                            }
+                            continue;
+                        }
                     }
-                    continue;
                 }
+                if (point_in_triangle_unoriented(p, v, q0, q1))
+                    return true;
             }
-            if (point_in_triangle_unoriented(p, v, q0, q1))
-                return true;
             if (pad > 0.0f) {
                 const ImVec2 b0 = vec_add(v, vec_mul(on0, half_w));
                 const ImVec2 b1 = vec_add(v, vec_mul(on1, half_w));
-                if (point_segment_dist_sq_d(p, b0, b1) <= pad_sq)
+                if (is_finite_pt(b0.x, b0.y) && is_finite_pt(b1.x, b1.y) &&
+                    point_segment_dist_sq_d(p, b0, b1) <= pad_sq) {
                     return true;
+                }
             }
         }
     }
@@ -1768,14 +2393,16 @@ bool VectorSurface::emit_fill(
     const std::vector<Subpath>& paths,
     std::uint32_t rgba8,
     const FillOptions& opts) {
-    bool has_points = false;
+    const bool has_pad = std::isfinite(opts.hit_padding) && opts.hit_padding > 0.0f;
+    const std::size_t min_pts = has_pad ? 2u : 3u;
+    bool has_fillable = false;
     for (const Subpath& sub : paths) {
-        if (!sub.points.empty()) {
-            has_points = true;
+        if (sub.points.size() >= min_pts) {
+            has_fillable = true;
             break;
         }
     }
-    if (!has_points)
+    if (!has_fillable)
         return false;
     if (!consume_primitive())
         return false;
@@ -2016,6 +2643,8 @@ bool VectorSurface::emit_stroke(
     const float aa = opts.anti_aliased ? fringe_scale() : 0.0f;
     const float r_in = std::max(0.0f, half_w - 0.5f * aa);
     const float r_out = half_w + 0.5f * aa;
+    if (!std::isfinite(r_in) || !std::isfinite(r_out))
+        return hit;
     const float miter_limit = std::isfinite(opts.miter_limit)
         ? std::max(1.0f, opts.miter_limit)
         : 4.0f;
@@ -2023,16 +2652,20 @@ bool VectorSurface::emit_stroke(
     const ImVec2 uv = white_uv();
 
     auto emit_round_fan = [&](ImVec2 center, ImVec2 pivot, ImVec2 dir0, float sweep_angle) {
+        if (!is_finite_pt(center.x, center.y) || !is_finite_pt(pivot.x, pivot.y))
+            return;
         const int steps = compute_round_steps(r_out, std::fabs(sweep_angle));
         ImVec2 prev_dir = dir0;
         ImVec2 prev_in = vec_add(center, vec_mul(prev_dir, r_in));
         ImVec2 prev_out = vec_add(center, vec_mul(prev_dir, r_out));
 
-        if (r_in > 0.0f && dist_sq(pivot, center) > 1e-8f) {
+        if (r_in > 0.0f && dist_sq_d(pivot, center) > 1e-8) {
             const ImVec2 end_dir = rotate_vec(dir0, sweep_angle);
             const ImVec2 end_in = vec_add(center, vec_mul(end_dir, r_in));
-            push_tri(pivot, draw_col, center, draw_col, prev_in, draw_col, uv);
-            push_tri(pivot, draw_col, end_in, draw_col, center, draw_col, uv);
+            if (is_finite_pt(prev_in.x, prev_in.y))
+                push_tri(pivot, draw_col, center, draw_col, prev_in, draw_col, uv);
+            if (is_finite_pt(end_in.x, end_in.y))
+                push_tri(pivot, draw_col, end_in, draw_col, center, draw_col, uv);
         }
 
         for (int s = 1; s <= steps; ++s) {
@@ -2040,10 +2673,10 @@ bool VectorSurface::emit_stroke(
             const ImVec2 cur_dir = rotate_vec(dir0, a);
             const ImVec2 cur_in = vec_add(center, vec_mul(cur_dir, r_in));
             const ImVec2 cur_out = vec_add(center, vec_mul(cur_dir, r_out));
-            if (r_in > 0.0f)
+            if (r_in > 0.0f && is_finite_pt(prev_in.x, prev_in.y) && is_finite_pt(cur_in.x, cur_in.y))
                 push_tri(center, draw_col, prev_in, draw_col, cur_in, draw_col, uv);
-            if (aa > 0.0f) {
-                if (r_in > 0.0f) {
+            if (aa > 0.0f && is_finite_pt(prev_out.x, prev_out.y) && is_finite_pt(cur_out.x, cur_out.y)) {
+                if (r_in > 0.0f && is_finite_pt(prev_in.x, prev_in.y) && is_finite_pt(cur_in.x, cur_in.y)) {
                     push_quad(
                         prev_in, draw_col, cur_in, draw_col,
                         cur_out, col_trans, prev_out, col_trans, uv);
@@ -2058,7 +2691,7 @@ bool VectorSurface::emit_stroke(
     };
 
     auto emit_flat_aa_cap = [&](ImVec2 p_core, ImVec2 p_aa, ImVec2 n) {
-        if (aa <= 0.0f)
+        if (aa <= 0.0f || !is_finite_pt(p_core.x, p_core.y) || !is_finite_pt(p_aa.x, p_aa.y))
             return;
         const ImVec2 cl = vec_add(p_core, vec_mul(n, r_in));
         const ImVec2 cr = vec_sub(p_core, vec_mul(n, r_in));
@@ -2066,6 +2699,11 @@ bool VectorSurface::emit_stroke(
         const ImVec2 ar = vec_sub(p_core, vec_mul(n, r_out));
         const ImVec2 el = vec_add(p_aa, vec_mul(n, r_out));
         const ImVec2 er = vec_sub(p_aa, vec_mul(n, r_out));
+        if (!is_finite_pt(cl.x, cl.y) || !is_finite_pt(cr.x, cr.y) ||
+            !is_finite_pt(al.x, al.y) || !is_finite_pt(ar.x, ar.y) ||
+            !is_finite_pt(el.x, el.y) || !is_finite_pt(er.x, er.y)) {
+            return;
+        }
         if (r_in > 0.0f) {
             push_quad(cl, draw_col, cr, draw_col, er, col_trans, el, col_trans, uv);
             push_tri(cl, draw_col, al, col_trans, el, col_trans, uv);
@@ -2233,18 +2871,25 @@ bool VectorSurface::emit_stroke(
                 ? (1.0f / std::sqrt(0.5f * one_plus_cos))
                 : std::numeric_limits<float>::infinity();
 
-            // Inner side: single shared miter vertex if it stays safely within both segment lengths.
+            // Inner side: single shared miter vertex if it stays finite and within both segment lengths.
             ImVec2 arr_in_core, dep_in_core, arr_in_aa, dep_in_aa;
             ImVec2 pivot = v;
             bool inner_miter_ok = false;
             if (can_miter_math) {
-                const float d_miter = r_out * std::sqrt(std::max(0.0f, (1.0f - cos_a) / one_plus_cos));
-                if (d_miter < 0.5f * std::min(seg_len[prev_s], seg_len[next_s])) {
+                const double d_miter = static_cast<double>(r_out) *
+                    std::sqrt(std::max(0.0, (1.0 - static_cast<double>(cos_a)) / static_cast<double>(one_plus_cos)));
+                if (std::isfinite(d_miter) &&
+                    d_miter < 0.5 * static_cast<double>(std::min(seg_len[prev_s], seg_len[next_s]))) {
                     const ImVec2 inner_miter = vec_mul(vec_add(in0, in1), 1.0f / one_plus_cos);
-                    arr_in_core = dep_in_core = vec_add(v, vec_mul(inner_miter, r_in));
-                    arr_in_aa = dep_in_aa = vec_add(v, vec_mul(inner_miter, r_out));
-                    pivot = arr_in_core;
-                    inner_miter_ok = true;
+                    const ImVec2 cand_core = vec_add(v, vec_mul(inner_miter, r_in));
+                    const ImVec2 cand_aa = vec_add(v, vec_mul(inner_miter, r_out));
+                    if (is_finite_pt(cand_core.x, cand_core.y) &&
+                        is_finite_pt(cand_aa.x, cand_aa.y)) {
+                        arr_in_core = dep_in_core = cand_core;
+                        arr_in_aa = dep_in_aa = cand_aa;
+                        pivot = arr_in_core;
+                        inner_miter_ok = true;
+                    }
                 }
             }
             if (!inner_miter_ok) {
@@ -2255,12 +2900,23 @@ bool VectorSurface::emit_stroke(
                 pivot = v;
             }
 
-            // Outer side: Miter, Bevel (or Miter fallback), or Round.
+            // Outer side: Miter (falling back to Bevel on overflow), Bevel, or Round.
             ImVec2 arr_out_core, dep_out_core, arr_out_aa, dep_out_aa;
+            bool use_outer_miter = false;
+            ImVec2 outer_miter_core(0.0f, 0.0f);
+            ImVec2 outer_miter_aa(0.0f, 0.0f);
             if (opts.join == LineJoin::Miter && can_miter_math && miter_ratio <= miter_limit) {
                 const ImVec2 outer_miter = vec_mul(vec_add(on0, on1), 1.0f / one_plus_cos);
-                arr_out_core = dep_out_core = vec_add(v, vec_mul(outer_miter, r_in));
-                arr_out_aa = dep_out_aa = vec_add(v, vec_mul(outer_miter, r_out));
+                outer_miter_core = vec_add(v, vec_mul(outer_miter, r_in));
+                outer_miter_aa = vec_add(v, vec_mul(outer_miter, r_out));
+                if (is_finite_pt(outer_miter_core.x, outer_miter_core.y) &&
+                    is_finite_pt(outer_miter_aa.x, outer_miter_aa.y)) {
+                    use_outer_miter = true;
+                }
+            }
+            if (use_outer_miter) {
+                arr_out_core = dep_out_core = outer_miter_core;
+                arr_out_aa = dep_out_aa = outer_miter_aa;
             } else if (opts.join == LineJoin::Round) {
                 arr_out_core = vec_add(v, vec_mul(on0, r_in));
                 arr_out_aa = vec_add(v, vec_mul(on0, r_out));
@@ -2273,32 +2929,44 @@ bool VectorSurface::emit_stroke(
                     sweep = (outer_sign < 0.0f) ? kPi : -kPi;
                 emit_round_fan(v, pivot, on0, sweep);
             } else {
-                // Bevel join (or Miter fallback when miter_ratio > miter_limit or 180-deg reversal).
+                // Bevel join (or Miter fallback when miter_ratio > miter_limit, overflow, or 180-deg reversal).
                 arr_out_core = vec_add(v, vec_mul(on0, r_in));
                 arr_out_aa = vec_add(v, vec_mul(on0, r_out));
                 dep_out_core = vec_add(v, vec_mul(on1, r_in));
                 dep_out_aa = vec_add(v, vec_mul(on1, r_out));
 
-                if (r_in > 0.0f)
+                if (r_in > 0.0f &&
+                    is_finite_pt(pivot.x, pivot.y) &&
+                    is_finite_pt(arr_out_core.x, arr_out_core.y) &&
+                    is_finite_pt(dep_out_core.x, dep_out_core.y)) {
                     push_tri(pivot, draw_col, arr_out_core, draw_col, dep_out_core, draw_col, uv);
+                }
 
-                if (aa > 0.0f) {
+                if (aa > 0.0f &&
+                    is_finite_pt(arr_out_aa.x, arr_out_aa.y) &&
+                    is_finite_pt(dep_out_aa.x, dep_out_aa.y)) {
                     if (!can_miter_math) {
                         // 180-degree reversal: bevel straight across vertex tip along t0.
                         const ImVec2 tip_a = vec_add(arr_out_aa, vec_mul(t0, aa));
                         const ImVec2 tip_d = vec_add(dep_out_aa, vec_mul(t0, aa));
-                        if (r_in > 0.0f) {
-                            push_quad(
-                                arr_out_core, draw_col, dep_out_core, draw_col,
-                                tip_d, col_trans, tip_a, col_trans, uv);
-                            push_tri(arr_out_core, draw_col, arr_out_aa, col_trans, tip_a, col_trans, uv);
-                            push_tri(dep_out_core, draw_col, tip_d, col_trans, dep_out_aa, col_trans, uv);
-                        } else {
-                            push_tri(v, draw_col, arr_out_aa, col_trans, tip_a, col_trans, uv);
-                            push_tri(v, draw_col, tip_a, col_trans, tip_d, col_trans, uv);
-                            push_tri(v, draw_col, tip_d, col_trans, dep_out_aa, col_trans, uv);
+                        if (is_finite_pt(tip_a.x, tip_a.y) && is_finite_pt(tip_d.x, tip_d.y)) {
+                            if (r_in > 0.0f &&
+                                is_finite_pt(arr_out_core.x, arr_out_core.y) &&
+                                is_finite_pt(dep_out_core.x, dep_out_core.y)) {
+                                push_quad(
+                                    arr_out_core, draw_col, dep_out_core, draw_col,
+                                    tip_d, col_trans, tip_a, col_trans, uv);
+                                push_tri(arr_out_core, draw_col, arr_out_aa, col_trans, tip_a, col_trans, uv);
+                                push_tri(dep_out_core, draw_col, tip_d, col_trans, dep_out_aa, col_trans, uv);
+                            } else {
+                                push_tri(v, draw_col, arr_out_aa, col_trans, tip_a, col_trans, uv);
+                                push_tri(v, draw_col, tip_a, col_trans, tip_d, col_trans, uv);
+                                push_tri(v, draw_col, tip_d, col_trans, dep_out_aa, col_trans, uv);
+                            }
                         }
-                    } else if (r_in > 0.0f) {
+                    } else if (r_in > 0.0f &&
+                               is_finite_pt(arr_out_core.x, arr_out_core.y) &&
+                               is_finite_pt(dep_out_core.x, dep_out_core.y)) {
                         push_quad(
                             arr_out_core, draw_col, dep_out_core, draw_col,
                             dep_out_aa, col_trans, arr_out_aa, col_trans, uv);
@@ -2404,7 +3072,7 @@ bool VectorSurface::polyline_stroked(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!pts || count == 0)
+    if (!pts || count == 0 || !std::isfinite(width) || width <= 0.0f)
         return false;
     scratch_subpaths_.clear();
     std::size_t counter = 0;
@@ -2446,6 +3114,8 @@ bool VectorSurface::rect_filled(
     const float x1 = std::max(x, x + w);
     const float y0 = std::min(y, y + h);
     const float y1 = std::max(y, y + h);
+    if (!is_finite_pt(x0, y0) || !is_finite_pt(x1, y1))
+        return false;
     if (x1 <= x0 || y1 <= y0)
         return false;
     const ImVec2 quad[4] = {
@@ -2465,12 +3135,14 @@ bool VectorSurface::rect_stroked(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!is_finite_pt(x, y) || !is_finite_pt(w, h))
+    if (!is_finite_pt(x, y) || !is_finite_pt(w, h) || !std::isfinite(width) || width <= 0.0f)
         return false;
     const float x0 = std::min(x, x + w);
     const float x1 = std::max(x, x + w);
     const float y0 = std::min(y, y + h);
     const float y1 = std::max(y, y + h);
+    if (!is_finite_pt(x0, y0) || !is_finite_pt(x1, y1))
+        return false;
     if (x1 <= x0 && y1 <= y0)
         return false;
     const ImVec2 quad[4] = {
@@ -2496,11 +3168,17 @@ bool VectorSurface::rounded_rect_filled(
     const float x1 = std::max(x, x + w);
     const float y0 = std::min(y, y + h);
     const float y1 = std::max(y, y + h);
+    if (!is_finite_pt(x0, y0) || !is_finite_pt(x1, y1))
+        return false;
     if (x1 <= x0 || y1 <= y0)
         return false;
-    const float r = std::max(0.0f, std::min(radius, 0.5f * std::min(x1 - x0, y1 - y0)));
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    if (!is_finite_pt(dx, dy))
+        return false;
+    const float r = std::max(0.0f, std::min(radius, 0.5f * std::min(dx, dy)));
     if (r <= 1e-4f)
-        return rect_filled(x0, y0, x1 - x0, y1 - y0, rgba8, opts);
+        return rect_filled(x0, y0, dx, dy, rgba8, opts);
 
     scratch_subpaths_.clear();
     std::size_t counter = 0;
@@ -2525,17 +3203,25 @@ bool VectorSurface::rounded_rect_stroked(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!is_finite_pt(x, y) || !is_finite_pt(w, h) || !std::isfinite(radius))
+    if (!is_finite_pt(x, y) || !is_finite_pt(w, h) || !std::isfinite(radius) ||
+        !std::isfinite(width) || width <= 0.0f) {
         return false;
+    }
     const float x0 = std::min(x, x + w);
     const float x1 = std::max(x, x + w);
     const float y0 = std::min(y, y + h);
     const float y1 = std::max(y, y + h);
+    if (!is_finite_pt(x0, y0) || !is_finite_pt(x1, y1))
+        return false;
     if (x1 <= x0 && y1 <= y0)
         return false;
-    const float r = std::max(0.0f, std::min(radius, 0.5f * std::min(x1 - x0, y1 - y0)));
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    if (!is_finite_pt(dx, dy))
+        return false;
+    const float r = std::max(0.0f, std::min(radius, 0.5f * std::min(dx, dy)));
     if (r <= 1e-4f)
-        return rect_stroked(x0, y0, x1 - x0, y1 - y0, rgba8, width, opts);
+        return rect_stroked(x0, y0, dx, dy, rgba8, width, opts);
 
     scratch_subpaths_.clear();
     std::size_t counter = 0;
@@ -2610,8 +3296,10 @@ bool VectorSurface::ellipse_stroked(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!is_finite_pt(cx, cy) || !is_finite_pt(rx, ry) || rx <= 0.0f || ry <= 0.0f)
+    if (!is_finite_pt(cx, cy) || !is_finite_pt(rx, ry) || rx <= 0.0f || ry <= 0.0f ||
+        !std::isfinite(width) || width <= 0.0f) {
         return false;
+    }
     const double frob = std::sqrt(
         static_cast<double>(current_transform_.a) * current_transform_.a +
         static_cast<double>(current_transform_.b) * current_transform_.b +
@@ -2660,15 +3348,21 @@ bool VectorSurface::bezier_cubic(
     float width,
     const StrokeOptions& opts) {
     if (!is_finite_pt(x0, y0) || !is_finite_pt(c1x, c1y) ||
-        !is_finite_pt(c2x, c2y) || !is_finite_pt(x3, y3)) {
+        !is_finite_pt(c2x, c2y) || !is_finite_pt(x3, y3) ||
+        !std::isfinite(width) || width <= 0.0f) {
         return false;
     }
-    scratch_subpaths_.clear();
-    std::size_t counter = 0;
     const ImVec2 p0 = to_screen(x0, y0);
     const ImVec2 p1 = to_screen(c1x, c1y);
     const ImVec2 p2 = to_screen(c2x, c2y);
     const ImVec2 p3 = to_screen(x3, y3);
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) ||
+        !is_finite_pt(p2.x, p2.y) || !is_finite_pt(p3.x, p3.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
+    scratch_subpaths_.clear();
+    std::size_t counter = 0;
     if (!start_subpath(scratch_subpaths_, counter, p0))
         return false;
     if (!flatten_cubic_into(scratch_subpaths_, counter, p0, p1, p2, p3, 0))
@@ -2686,13 +3380,19 @@ bool VectorSurface::bezier_quad(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!is_finite_pt(x0, y0) || !is_finite_pt(cx, cy) || !is_finite_pt(x2, y2))
+    if (!is_finite_pt(x0, y0) || !is_finite_pt(cx, cy) || !is_finite_pt(x2, y2) ||
+        !std::isfinite(width) || width <= 0.0f) {
         return false;
-    scratch_subpaths_.clear();
-    std::size_t counter = 0;
+    }
     const ImVec2 p0 = to_screen(x0, y0);
     const ImVec2 p1 = to_screen(cx, cy);
     const ImVec2 p2 = to_screen(x2, y2);
+    if (!is_finite_pt(p0.x, p0.y) || !is_finite_pt(p1.x, p1.y) || !is_finite_pt(p2.x, p2.y)) {
+        last_error_ = "vector path point must be finite";
+        return false;
+    }
+    scratch_subpaths_.clear();
+    std::size_t counter = 0;
     if (!start_subpath(scratch_subpaths_, counter, p0))
         return false;
     if (!flatten_quad_into(scratch_subpaths_, counter, p0, p1, p2, 0))
@@ -2736,12 +3436,15 @@ ImVec2 VectorSurface::measure_text(std::string_view text, const TextOptions& opt
     float font_size = 13.0f;
     resolve_font(opts, &font, &font_size);
 
-    ImFontBaked* baked = (font != nullptr) ? font->GetFontBaked(font_size) : nullptr;
-    const float scale = (baked != nullptr && baked->Size > 0.0f) ? (font_size / baked->Size) : 1.0f;
-    const float fallback_adv = font_size * 0.6f;
+    const float bake_size = std::max(1.0f, std::min(font_size, IMGUI_FONT_SIZE_MAX));
+    ImFontBaked* baked = (font != nullptr) ? font->GetFontBaked(bake_size) : nullptr;
+    const double scale = (baked != nullptr && baked->Size > 0.0f)
+        ? (static_cast<double>(font_size) / static_cast<double>(baked->Size))
+        : 1.0;
+    const double fallback_adv = static_cast<double>(font_size) * 0.6;
 
-    float line_w = 0.0f;
-    float max_w = 0.0f;
+    double line_w = 0.0;
+    double max_w = 0.0;
     int lines = 1;
     const char* p = text.data();
     const char* end = text.data() + text.size();
@@ -2749,20 +3452,24 @@ ImVec2 VectorSurface::measure_text(std::string_view text, const TextOptions& opt
         const std::uint32_t cp = decode_utf8(p, end);
         if (cp == '\n') {
             max_w = std::max(max_w, line_w);
-            line_w = 0.0f;
+            line_w = 0.0;
             ++lines;
             continue;
         }
         if (cp == '\r')
             continue;
         if (baked != nullptr) {
-            line_w += baked->GetCharAdvance(to_imgui_wchar(cp)) * scale;
+            line_w += static_cast<double>(baked->GetCharAdvance(to_imgui_wchar(cp))) * scale;
         } else {
             line_w += fallback_adv;
         }
     }
     max_w = std::max(max_w, line_w);
-    return ImVec2(max_w, static_cast<float>(lines) * font_size);
+    const double total_h = static_cast<double>(lines) * static_cast<double>(font_size);
+    const double kMaxF = static_cast<double>(std::numeric_limits<float>::max());
+    const float out_w = std::isfinite(max_w) ? static_cast<float>(std::min(max_w, kMaxF)) : 0.0f;
+    const float out_h = std::isfinite(total_h) ? static_cast<float>(std::min(total_h, kMaxF)) : 0.0f;
+    return ImVec2(out_w, out_h);
 }
 
 bool VectorSurface::draw_text(
@@ -2784,7 +3491,8 @@ bool VectorSurface::draw_text(
     resolve_font(opts, &font, &font_size);
 
     // Compute per-line widths and total size in one pass.
-    ImFontBaked* baked = (font != nullptr) ? font->GetFontBaked(font_size) : nullptr;
+    const float bake_size = std::max(1.0f, std::min(font_size, IMGUI_FONT_SIZE_MAX));
+    ImFontBaked* baked = (font != nullptr) ? font->GetFontBaked(bake_size) : nullptr;
     const float init_scale = (baked != nullptr && baked->Size > 0.0f) ? (font_size / baked->Size) : 1.0f;
     const float fallback_adv = font_size * 0.6f;
 
@@ -2819,9 +3527,13 @@ bool VectorSurface::draw_text(
     const float total_h = static_cast<float>(line_widths.size()) * font_size;
     const float lx0 = x - max_w * align_x;
     const float ly0 = y - total_h * align_y;
+    const bool layout_finite =
+        std::isfinite(max_w) && std::isfinite(total_h) &&
+        is_finite_pt(lx0, ly0) &&
+        std::isfinite(lx0 + max_w) && std::isfinite(ly0 + total_h);
 
     bool hit = false;
-    if (pointer_inside_clip_ && !opts.id.empty()) {
+    if (layout_finite && pointer_inside_clip_ && !opts.id.empty()) {
         Affine2D inv;
         if (current_transform_.invert(&inv)) {
             const ImVec2 lp = inv.apply(pointer_.screen_pos.x, pointer_.screen_pos.y);
@@ -2834,14 +3546,16 @@ bool VectorSurface::draw_text(
         }
     }
 
-    if ((rgba8 & IM_COL32_A_MASK) == 0 || font == nullptr)
+    if (!layout_finite || (rgba8 & IM_COL32_A_MASK) == 0 || font == nullptr)
         return hit;
 
     // Re-fetch baked data after pre-loading all glyphs.
-    baked = font->GetFontBaked(font_size);
+    baked = font->GetFontBaked(bake_size);
     if (!baked)
         return hit;
     const float scale = (baked->Size > 0.0f) ? (font_size / baked->Size) : 1.0f;
+    if (!std::isfinite(scale) || scale <= 0.0f)
+        return hit;
 
     const bool pure_translation =
         std::fabs(current_transform_.a - 1.0f) < 1e-5f &&
@@ -2852,8 +3566,12 @@ bool VectorSurface::draw_text(
     ImVec2 snapped_origin(0.0f, 0.0f);
     if (pure_translation) {
         const ImVec2 screen_orig = to_screen(lx0, ly0);
+        if (!is_finite_pt(screen_orig.x, screen_orig.y))
+            return hit;
         snapped_origin.x = std::floor(screen_orig.x + 0.5f);
         snapped_origin.y = std::floor(screen_orig.y + 0.5f);
+        if (!is_finite_pt(snapped_origin.x, snapped_origin.y))
+            return hit;
     }
 
     auto map_text_pt = [&](float lx, float ly) -> ImVec2 {
@@ -2865,8 +3583,9 @@ bool VectorSurface::draw_text(
     const bool push_tex =
         (dl_ != nullptr && font->OwnerAtlas != nullptr &&
          dl_->_CmdHeader.TexRef != font->OwnerAtlas->TexRef);
-    if (push_tex)
-        dl_->PushTexture(font->OwnerAtlas->TexRef);
+    ScopedDrawListTexture tex_guard(
+        push_tex ? dl_ : nullptr,
+        push_tex ? font->OwnerAtlas->TexRef : ImTextureRef());
 
     const ImU32 col = static_cast<ImU32>(rgba8);
     const ImU32 col_untinted = col | ~IM_COL32_A_MASK;
@@ -2892,31 +3611,33 @@ bool VectorSurface::draw_text(
         if (!glyph)
             continue;
 
-        if (glyph->Visible) {
+        if (glyph->Visible && is_finite_pt(pen_x, pen_y)) {
             const float gx0 = pen_x + glyph->X0 * scale;
             const float gy0 = pen_y + glyph->Y0 * scale;
             const float gx1 = pen_x + glyph->X1 * scale;
             const float gy1 = pen_y + glyph->Y1 * scale;
 
-            const ImVec2 q0 = map_text_pt(gx0, gy0);
-            const ImVec2 q1 = map_text_pt(gx1, gy0);
-            const ImVec2 q2 = map_text_pt(gx1, gy1);
-            const ImVec2 q3 = map_text_pt(gx0, gy1);
-            const ImU32 gcol = glyph->Colored ? col_untinted : col;
-
-            push_textured_quad(
-                q0, ImVec2(glyph->U0, glyph->V0),
-                q1, ImVec2(glyph->U1, glyph->V0),
-                q2, ImVec2(glyph->U1, glyph->V1),
-                q3, ImVec2(glyph->U0, glyph->V1),
-                gcol);
+            if (is_finite_pt(gx0, gy0) && is_finite_pt(gx1, gy1)) {
+                const ImVec2 q0 = map_text_pt(gx0, gy0);
+                const ImVec2 q1 = map_text_pt(gx1, gy0);
+                const ImVec2 q2 = map_text_pt(gx1, gy1);
+                const ImVec2 q3 = map_text_pt(gx0, gy1);
+                if (is_finite_pt(q0.x, q0.y) && is_finite_pt(q1.x, q1.y) &&
+                    is_finite_pt(q2.x, q2.y) && is_finite_pt(q3.x, q3.y)) {
+                    const ImU32 gcol = glyph->Colored ? col_untinted : col;
+                    push_textured_quad(
+                        q0, ImVec2(glyph->U0, glyph->V0),
+                        q1, ImVec2(glyph->U1, glyph->V0),
+                        q2, ImVec2(glyph->U1, glyph->V1),
+                        q3, ImVec2(glyph->U0, glyph->V1),
+                        gcol);
+                }
+            }
         }
         pen_x += glyph->AdvanceX * scale;
     }
 
     flush_batch();
-    if (push_tex)
-        dl_->PopTexture();
     return hit;
 }
 
