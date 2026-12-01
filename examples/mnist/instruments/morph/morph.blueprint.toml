@@ -1,0 +1,295 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Morph"
+description = "Morph one MNIST test digit into another and inspect where the prediction flips."
+
+[[source]]
+id = "digit_bank"
+catalog = "live:program.probe_digit_bank"
+
+[[source]]
+id = "digit_meta"
+catalog = "live:program.probe_digit_meta"
+
+[[source]]
+id = "eval_input"
+catalog = "live:eval.input"
+
+[[source]]
+id = "eval_probs"
+catalog = "live:eval.probs"
+
+[[source]]
+id = "eval_output"
+catalog = "live:eval.output"
+
+[[source]]
+id = "eval_fc1"
+catalog = "live:eval.fc1.act"
+
+[[source]]
+id = "train_accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "train_loss"
+catalog = "live:loss"
+
+[[state]]
+id = "digit_a"
+title = "Start Digit Slot"
+type = "integer"
+default = 32
+min = 0.0
+max = 79.0
+
+[[state]]
+id = "digit_b"
+title = "Target Digit Slot"
+type = "integer"
+default = 72
+min = 0.0
+max = 79.0
+
+[[state]]
+id = "morph_mode"
+title = "Morph Mode"
+type = "text"
+default = "linear"
+choices = ["linear", "aligned", "sharp"]
+
+[[state]]
+id = "flip_alpha"
+title = "Primary Flip Alpha"
+type = "number"
+default = -1
+min = -1.0
+max = 1.0
+
+[[state]]
+id = "flip_from"
+title = "Flip From Class"
+type = "integer"
+default = -1
+min = -1.0
+max = 9.0
+
+[[state]]
+id = "flip_to"
+title = "Flip To Class"
+type = "integer"
+default = -1
+min = -1.0
+max = 9.0
+
+[[state]]
+id = "morph_alpha"
+title = "Morph Alpha"
+type = "number"
+default = 0.48
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "flip_prob"
+title = "Flip Crossing Probability"
+type = "number"
+default = 0
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "flip_slope"
+title = "Flip Slope"
+type = "number"
+default = 0
+min = 0.0
+max = 1000.0
+
+[[state]]
+id = "flip_count"
+title = "Flip Count"
+type = "integer"
+default = 0
+min = 0.0
+max = 16.0
+
+[[state]]
+id = "rescan_seq"
+title = "Rescan Trigger"
+type = "integer"
+default = 0
+min = 0.0
+max = 1000000.0
+
+[[state]]
+id = "plot_mode"
+title = "Trajectory Plot Mode"
+type = "integer"
+default = 1
+min = 1.0
+max = 3.0
+
+[[state]]
+id = "zoom_flip"
+title = "Flip Boundary Zoom"
+type = "boolean"
+default = false
+
+[[panel]]
+id = "morph_stage"
+primitive = "ui"
+title = "Morph & Decision Boundary"
+bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_input = "eval_input", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
+
+[[panel]]
+id = "digit_selector"
+primitive = "ui"
+title = "Test Digits A -> B"
+bind = { acc = "train_accuracy", bank = "digit_bank", loss = "train_loss", meta = "digit_meta" }
+
+[[program]]
+id = "probe_digit_bank"
+title = "Probe Digit Atlas"
+inputs = [{ source = "live:probe.images", var = "images" }, { source = "live:probe.labels", var = "labels" }]
+output = { kind = "tensor", shape = [280, 224] }
+limits = { every = 20, memory_mb = 64, time_ms = 10.0 }
+workgroups = [80, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> images: array<f32>;
+@group(0) @binding(1) var<storage, read> labels: array<i32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64)
+fn build_bank(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let slot = wid.x;
+    if (slot >= 80u) {
+        return;
+    }
+    let digit = slot / 8u;
+    let ex = slot % 8u;
+    let target_digit = i32(digit);
+    let n_lab = arrayLength(&labels);
+    let n_img = arrayLength(&images) / 784u;
+    let n = min(n_lab, n_img);
+
+    var found: u32 = 0xffffffffu;
+    var occ: u32 = 0u;
+    for (var i: u32 = 0u; i < n; i = i + 1u) {
+        if (labels[i] == target_digit) {
+            if (occ == ex) {
+                found = i;
+                break;
+            }
+            occ = occ + 1u;
+        }
+    }
+
+    let atlas_w: u32 = 224u;
+    let row0 = digit * 28u;
+    let col0 = ex * 28u;
+    if (found == 0xffffffffu) {
+        for (var p: u32 = lid.x; p < 784u; p = p + 64u) {
+            let py = p / 28u;
+            let px = p % 28u;
+            out[(row0 + py) * atlas_w + (col0 + px)] = 0.0;
+        }
+        return;
+    }
+    let src_base = found * 784u;
+    for (var p: u32 = lid.x; p < 784u; p = p + 64u) {
+        let py = p / 28u;
+        let px = p % 28u;
+        out[(row0 + py) * atlas_w + (col0 + px)] = images[src_base + p];
+    }
+}
+"""
+
+[[program]]
+id = "probe_digit_meta"
+title = "Probe Digit Metadata"
+inputs = [{ source = "live:probe.labels", var = "labels" }, { source = "live:probe.logits", var = "logits" }]
+output = { kind = "tensor", shape = [80, 4] }
+limits = { every = 5, memory_mb = 64, time_ms = 10.0 }
+workgroups = [2, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> labels: array<i32>;
+@group(0) @binding(1) var<storage, read> logits: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64)
+fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    if (slot >= 80u) {
+        return;
+    }
+    let target_digit = i32(slot / 8u);
+    let want_occ = slot % 8u;
+    let n_lab = arrayLength(&labels);
+    let n_log = arrayLength(&logits) / 10u;
+    let n = min(n_lab, n_log);
+
+    var found: u32 = 0xffffffffu;
+    var occ: u32 = 0u;
+    for (var i: u32 = 0u; i < n; i = i + 1u) {
+        if (labels[i] == target_digit) {
+            if (occ == want_occ) {
+                found = i;
+                break;
+            }
+            occ = occ + 1u;
+        }
+    }
+
+    let base_out = slot * 4u;
+    if (found == 0xffffffffu) {
+        out[base_out + 0u] = f32(target_digit);
+        out[base_out + 1u] = -1.0;
+        out[base_out + 2u] = 0.0;
+        out[base_out + 3u] = -1.0;
+        return;
+    }
+
+    let lbase = found * 10u;
+    var best_c: u32 = 0u;
+    var max_l: f32 = logits[lbase];
+    for (var c: u32 = 1u; c < 10u; c = c + 1u) {
+        let v = logits[lbase + c];
+        if (v > max_l) {
+            max_l = v;
+            best_c = c;
+        }
+    }
+    var sum_exp: f32 = 0.0;
+    for (var c: u32 = 0u; c < 10u; c = c + 1u) {
+        sum_exp = sum_exp + exp(logits[lbase + c] - max_l);
+    }
+    let best_prob = 1.0 / max(sum_exp, 1e-12);
+
+    out[base_out + 0u] = f32(target_digit);
+    out[base_out + 1u] = f32(best_c);
+    out[base_out + 2u] = best_prob;
+    out[base_out + 3u] = f32(found);
+}
+"""
+
+[[program]]
+id = "digit_selector_ui"
+title = "Test Digit Selector"
+piece = { from = "workspace", hash = "sha256:b8c572968dd3c26cb3ab91d5d60ef3e43243db214aacae584405dad1a59f532a", name = "morph_digit_selector", version = 1 }
+panel = "digit_selector"
+
+[[program]]
+id = "morph_stage_ui"
+title = "Morph & Decision Boundary"
+piece = { from = "workspace", hash = "sha256:04bec0b2e728348ea529de6b7e9f0d25bf0cb43cda3f0a324d7388313b51e154", name = "morph_boundary_stage", version = 1 }
+panel = "morph_stage"
+
+[layout]
+split = "horizontal"
+shares = [28.0, 72.0]
+children = [{ panel = "digit_selector", min = [34, 20] }, { panel = "morph_stage", min = [68, 24] }]

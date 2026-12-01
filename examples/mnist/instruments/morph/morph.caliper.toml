@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.morph"
+name = "Morph"
+version = "0.1.0"
+summary = "Morph one MNIST test digit into another and inspect where the prediction flips."
+kind = "blueprint"
+blueprint = "morph.blueprint.toml"
