@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -44,6 +46,57 @@ uint64_t process_pid() {
 #else
     return static_cast<uint64_t>(getpid());
 #endif
+}
+
+std::string read_env_var(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || !value) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
+}
+
+void write_run_link_file_if_set(const std::string& serve_url) {
+    if (serve_url.empty()) return;
+    const std::string link_path = read_env_var("CALIPER_RUN_LINK_FILE");
+    if (link_path.empty()) return;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path target(link_path);
+    if (target.has_parent_path()) {
+        fs::create_directories(target.parent_path(), ec);
+    }
+    static std::mutex link_mu;
+    std::lock_guard<std::mutex> lk(link_mu);
+    const fs::path tmp(target.string() + ".tmp." + std::to_string(process_pid()));
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        const std::string line = serve_url + "\n";
+        out.write(line.data(), static_cast<std::streamsize>(line.size()));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            fs::remove(tmp, ec);
+            return;
+        }
+    }
+    ec.clear();
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        fs::remove(target, ec);
+        ec.clear();
+        fs::rename(tmp, target, ec);
+        if (ec) {
+            fs::remove(tmp, ec);
+        }
+    }
 }
 
 void fill_random_bytes(uint8_t* dst, size_t n) {
@@ -376,6 +429,7 @@ void SessionImpl::ensure_net_started_locked(int listen_port, const std::string& 
 }
 
 void SessionImpl::serve(const ServeOptions& opts) {
+    std::string serve_url;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (!opts.script.empty()) script_ = opts.script;
@@ -392,8 +446,13 @@ void SessionImpl::serve(const ServeOptions& opts) {
             net_->enable_interventions(interventions_enabled_);
             if (!net_->listening()) net_->listen(static_cast<int>(opts.port));
         }
+        if (net_ && net_->listening()) {
+            serve_url = "http://127.0.0.1:" + std::to_string(net_->port()) + "/?" + CALIPER_NET_TOKEN_PARAM + "=" +
+                        token_;
+        }
     }
     sync_views();
+    write_run_link_file_if_set(serve_url);
 }
 
 void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts) {

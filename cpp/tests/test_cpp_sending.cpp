@@ -1248,3 +1248,55 @@ TEST_CASE("regression: ParamHandle, ActionHandle, ItemSpace, and Scene remain sa
     CHECK_FALSE(scene_handle.watched());
     CHECK_FALSE(scene_handle.clear());
 }
+
+#if !defined(_WIN32)
+TEST_CASE("serve() writes CALIPER_RUN_LINK_FILE atomically when set") {
+    const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "run_link_file_test";
+    std::error_code ec;
+    fs::remove_all(scratch_dir, ec);
+    const fs::path link_file = scratch_dir / "nested" / "link.txt";
+
+    struct EnvGuard {
+        std::string prev;
+        bool had = false;
+        EnvGuard() {
+            const char* p = std::getenv("CALIPER_RUN_LINK_FILE");
+            if (p != nullptr) {
+                had = true;
+                prev = p;
+            }
+        }
+        ~EnvGuard() {
+            if (had) {
+                setenv("CALIPER_RUN_LINK_FILE", prev.c_str(), 1);
+            } else {
+                unsetenv("CALIPER_RUN_LINK_FILE");
+            }
+        }
+    } env_guard;
+
+    REQUIRE(setenv("CALIPER_RUN_LINK_FILE", link_file.c_str(), 1) == 0);
+
+    caliper::Session sess;
+    caliper::ServeOptions sopts;
+    sopts.port = 0;
+    sopts.script = "managed_link_test";
+    sess.serve(sopts);
+    REQUIRE(sess.serving());
+
+    REQUIRE(fs::is_regular_file(link_file));
+    std::ifstream in(link_file, std::ios::binary);
+    std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(contents == sess.url() + "\n");
+
+    // Verify no leftover .tmp.<pid> sibling remains.
+    int tmp_count = 0;
+    for (const auto& entry : fs::directory_iterator(link_file.parent_path())) {
+        if (entry.path().filename().string().find(".tmp.") != std::string::npos) ++tmp_count;
+    }
+    CHECK(tmp_count == 0);
+
+    sess.close();
+    fs::remove_all(scratch_dir, ec);
+}
+#endif
