@@ -1033,6 +1033,10 @@ endif()
 # its tests.
 add_subdirectory(src/host/producer)
 
+# The Caliper C++ sending library (Caliper::Caliper) and optional lazy GPU
+# producer shared library (cpp/).
+add_subdirectory(cpp)
+
 # The builder session in the app (src/host/builder/app_session.h): with the
 # builder, the caliper executable links the session library, the blueprint runtime
 # that its blueprint page and panel.render draw with, and Caliper API's command
