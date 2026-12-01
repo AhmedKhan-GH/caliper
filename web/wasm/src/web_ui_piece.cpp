@@ -156,7 +156,7 @@ std::int64_t snap_cursor_step(const std::vector<std::int64_t>& steps, std::int64
 
 void apply_cursor_write(caliper_ui::UiCursorInfo& cur, const caliper_ui::UiCursorWrite& w) {
     if (w.kind == caliper_ui::UiCursorWrite::Kind::step_delta) {
-        if (w.delta == 0 || cur.steps.empty()) return;
+        if (w.delta == 0 || !cur.has_history || cur.steps.empty()) return;
         const std::int64_t n = static_cast<std::int64_t>(cur.steps.size());
         std::int64_t target = 0;
         if (w.delta < 0) {
@@ -174,22 +174,38 @@ void apply_cursor_write(caliper_ui::UiCursorInfo& cur, const caliper_ui::UiCurso
         cur.playing = false;
         return;
     }
+    double next_speed = cur.speed;
     if (w.speed.has_value() && std::isfinite(*w.speed) && *w.speed > 0.0) {
-        cur.speed = std::clamp(*w.speed, 0.1, 1000.0);
+        next_speed = std::clamp(*w.speed, 0.1, 1000.0);
     }
-    if (w.live.value_or(false)) {
+    bool want_live = cur.live;
+    bool want_playing = cur.playing;
+    if (w.step.has_value() && !w.live.has_value()) {
+        want_live = false;
+        if (!w.playing.has_value()) want_playing = false;
+    } else if (w.playing.has_value() && *w.playing && !w.live.has_value()) {
+        want_live = false;
+    }
+    if (w.playing.has_value()) want_playing = *w.playing;
+    if (w.live.has_value()) want_live = *w.live;
+    if (want_live) want_playing = false;
+
+    const bool holds_or_moves =
+        w.step.has_value() || w.playing.has_value() || (w.live.has_value() && !*w.live);
+    if (holds_or_moves && !want_live && !cur.has_history) {
+        return;
+    }
+
+    cur.speed = next_speed;
+    if (want_live) {
         cur.live = true;
         cur.playing = false;
         cur.step = cur.latest;
-        return;
-    }
-    if (w.live.has_value()) cur.live = *w.live;
-    if (w.playing.has_value()) cur.playing = *w.playing;
-    if (w.step.has_value()) {
-        cur.step = snap_cursor_step(cur.steps, *w.step);
-        if (!w.live.has_value()) {
-            cur.live = false;
-            if (!w.playing.has_value()) cur.playing = false;
+    } else {
+        cur.live = false;
+        cur.playing = want_playing;
+        if (w.step.has_value()) {
+            cur.step = snap_cursor_step(cur.steps, *w.step);
         }
     }
 }
@@ -550,28 +566,9 @@ bool WebUiPieceController::feed_state(const char* state_json) {
     for (const auto& [k, v] : j.items()) {
         if (k == "__selections" && v.is_object()) {
             selections_ = v;
-        } else if (k == "__cursor" && v.is_object()) {
-            decode_cursor_object(v, &cursor_);
-            if (cursor_.has_history || cursor_.latest > 0 || cursor_.step > 0) {
-                step_ = cursor_.live ? cursor_.latest : cursor_.step;
-            }
         } else {
             states_[k] = v;
         }
-    }
-    rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
-    return true;
-}
-
-bool WebUiPieceController::feed_cursor(const char* cursor_json_text) {
-    if (!cursor_json_text) return false;
-    const std::size_t len = std::strlen(cursor_json_text);
-    if (len > kMaxStateJsonBytes) return false;
-    const nlohmann::json j = nlohmann::json::parse(cursor_json_text, cursor_json_text + len, nullptr, false);
-    if (j.is_discarded() || !j.is_object()) return false;
-    decode_cursor_object(j, &cursor_);
-    if (cursor_.has_history || cursor_.latest > 0 || cursor_.step > 0) {
-        step_ = cursor_.live ? cursor_.latest : cursor_.step;
     }
     rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
     return true;
@@ -637,14 +634,20 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     }
 
     if (!out.cursor_writes.empty()) {
+        const caliper_ui::UiCursorInfo before = cursor_;
         for (const auto& cw : out.cursor_writes) {
             apply_cursor_write(cursor_, cw);
         }
-        if (cursor_.has_history || step_.has_value() || cursor_.step > 0 || cursor_.latest > 0) {
-            step_ = cursor_.live ? cursor_.latest : cursor_.step;
-        }
-        if (cursor_writes_out) {
-            *cursor_writes_out = out.cursor_writes;
+        const bool cursor_changed =
+            cursor_.step != before.step || cursor_.live != before.live ||
+            cursor_.playing != before.playing || cursor_.speed != before.speed;
+        if (cursor_changed) {
+            if (cursor_.has_history || step_.has_value() || cursor_.step > 0 || cursor_.latest > 0) {
+                step_ = cursor_.live ? cursor_.latest : cursor_.step;
+            }
+            if (cursor_writes_out) {
+                *cursor_writes_out = out.cursor_writes;
+            }
         }
     }
 

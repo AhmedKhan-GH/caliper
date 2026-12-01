@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace caliper_web {
@@ -176,7 +177,7 @@ struct WebPrograms::Program {
     std::map<std::string, std::vector<Version>> versions;   // resource id: step-ordered kept versions
     std::map<std::string, std::uint32_t> keep_limits;       // resource id: max kept versions (1..4096)
     std::map<std::string, PublishedSize> published;   // the resources it keeps versions of
-    std::uint64_t epoch = 0;          // a version at an earlier step than the newest starts a new epoch
+    std::uint64_t epoch = 0;          // incremented on program re-set, resource reset, or backwards live stream step
     cd::DrawStatus shown;             // the scene view's last report, which follows each encoded frame
     bool reported = false;
 };
@@ -312,17 +313,20 @@ private:
 WebPrograms::WebPrograms(WGPUDevice device) : device_(device) {}
 
 void WebPrograms::set_cursor(std::int64_t step, bool live) {
-    if (live) {
-        const bool changed = !cursor_live_;
-        cursor_live_ = true;
-        cursor_step_ = step;
-        if (changed) ++cursor_moves_;
-        return;
-    }
-    const bool changed = cursor_live_ || cursor_step_ != step;
-    cursor_live_ = false;
+    const bool changed = (cursor_live_ != live) || (cursor_step_ != step);
+    cursor_live_ = live;
     cursor_step_ = step;
     if (changed) ++cursor_moves_;
+}
+
+void WebPrograms::clear_resources() {
+    for (auto& [id, p] : programs_) {
+        if (!p->versions.empty()) {
+            p->versions.clear();
+            ++p->epoch;
+        }
+    }
+    ++cursor_moves_;
 }
 
 std::uint32_t WebPrograms::pick_id_of(const std::string& program) const {
@@ -360,6 +364,7 @@ void WebPrograms::on_program(const caliper_net::wire::Program& m) {
     p->refused = decode_program(m, &p->piece, &p->instance);
     if (p->refused.ok()) {
         p->published = published_sizes(p->piece);
+        p->keep_limits.clear();
         for (const cs::Resource& res : p->piece.resources) {
             if (!res.publish) continue;
             p->keep_limits[res.id] =
@@ -386,7 +391,7 @@ void WebPrograms::on_program(const caliper_net::wire::Program& m) {
     programs_[m.id] = std::move(p);
 }
 
-void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
+void WebPrograms::on_resource(const caliper_net::wire::Resource& part, bool allow_earlier_steps) {
     // The parts of a version in parts are put together first: a version is shown whole or not at all.
     caliper_net::wire::WholeResource whole;
     std::string err;
@@ -396,16 +401,35 @@ void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
     if (it == programs_.end()) return;   // a resource before its program: the next version follows it
     Program& p = *it->second;
     if (!keeps_version(p.published, r)) return;   // no resource that the piece publishes, or above its size
+    if (r.data.size > kKeptBytesMax) return;      // a single version larger than the cap can never fit
     const std::int64_t step = std::int64_t(std::min<std::uint64_t>(r.step, std::uint64_t(INT64_MAX)));
 
     auto& ring = p.versions[r.resource];
+    if (!allow_earlier_steps && !ring.empty() && step < ring.back().step) {
+        // Live stream stepped backwards (run restart or fork): start a fresh ring and epoch.
+        ring.clear();
+        ++p.epoch;
+    }
+
+    const std::uint32_t keep = keep_limit_of(p.keep_limits, r.resource);
     const auto existing = std::lower_bound(ring.begin(), ring.end(), step,
                                            [](const Version& v, std::int64_t s) { return v.step < s; });
     const bool replacing = existing != ring.end() && existing->step == step;
-    const std::uint64_t replaced_bytes = (replacing && existing->bytes) ? existing->bytes->size() : 0;
+    if (replacing) {
+        // Erase same-step entry before byte-cap accounting so it can never be double-subtracted.
+        ring.erase(existing);
+    } else if (ring.size() >= keep) {
+        if (step < ring.front().step) {
+            if (ring.empty()) p.versions.erase(r.resource);
+            return;
+        }
+        // Evict entries that the ring's own keep limit (including keep == 1) will drop anyway.
+        const std::size_t drop_n = ring.size() - keep + 1;
+        ring.erase(ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>(drop_n));
+    }
 
-    // All kept versions stay within kKeptBytesMax, as the app's step history keeps its resources:
-    // evict oldest versions from multi-version rings first, and drop the incoming version if it still exceeds the cap.
+    // All kept versions stay within kKeptBytesMax: evict oldest entries from multi-version rings first,
+    // then single-version slots from other resources (oldest step first), then this ring's sole older version.
     std::uint64_t kept = 0;
     for (const auto& [id, q] : programs_) {
         for (const auto& [rid, vec] : q->versions) {
@@ -414,10 +438,10 @@ void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
             }
         }
     }
-    kept = kept >= replaced_bytes ? (kept - replaced_bytes) : 0;
     while (kept + r.data.size > kKeptBytesMax) {
         std::vector<Version>* victim = nullptr;
         std::uint64_t victim_bytes = 0;
+        std::int64_t victim_step = std::numeric_limits<std::int64_t>::max();
         for (auto& [id, q] : programs_) {
             for (auto& [rid, vec] : q->versions) {
                 if (vec.size() < 2) continue;
@@ -425,16 +449,53 @@ void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
                 for (const Version& v : vec) {
                     if (v.bytes) total += v.bytes->size();
                 }
-                if (total > victim_bytes) {
+                const std::int64_t oldest = vec.front().step;
+                if (total > victim_bytes || (total == victim_bytes && oldest < victim_step)) {
                     victim_bytes = total;
+                    victim_step = oldest;
                     victim = &vec;
                 }
             }
         }
-        if (!victim) break;
-        const std::uint64_t dropped = victim->front().bytes ? victim->front().bytes->size() : 0;
-        victim->erase(victim->begin());
-        kept = kept >= dropped ? (kept - dropped) : 0;
+        if (victim) {
+            const std::uint64_t dropped = victim->front().bytes ? victim->front().bytes->size() : 0;
+            victim->erase(victim->begin());
+            kept = kept >= dropped ? (kept - dropped) : 0;
+            continue;
+        }
+
+        // No multi-version rings remain: evict the oldest single-version slot from another resource/program.
+        Program* other_prog = nullptr;
+        std::string other_rid;
+        std::int64_t other_step = std::numeric_limits<std::int64_t>::max();
+        std::uint64_t other_bytes = 0;
+        for (auto& [id, q] : programs_) {
+            for (auto& [rid, vec] : q->versions) {
+                if (&vec == &ring || vec.empty()) continue;
+                const std::int64_t s = vec.front().step;
+                const std::uint64_t b = vec.front().bytes ? vec.front().bytes->size() : 0;
+                if (!other_prog || s < other_step || (s == other_step && b > other_bytes)) {
+                    other_prog = q.get();
+                    other_rid = rid;
+                    other_step = s;
+                    other_bytes = b;
+                }
+            }
+        }
+        if (other_prog) {
+            other_prog->versions.erase(other_rid);
+            kept = kept >= other_bytes ? (kept - other_bytes) : 0;
+            continue;
+        }
+
+        // Only this resource's single version remains: allow a newer step to replace it.
+        if (ring.size() == 1 && step >= ring.front().step) {
+            const std::uint64_t dropped = ring.front().bytes ? ring.front().bytes->size() : 0;
+            ring.erase(ring.begin());
+            kept = kept >= dropped ? (kept - dropped) : 0;
+            continue;
+        }
+        break;
     }
     if (kept + r.data.size > kKeptBytesMax) {
         if (ring.empty()) p.versions.erase(r.resource);
@@ -459,7 +520,6 @@ void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
     } else {
         ring.insert(pos, std::move(nv));
     }
-    const std::uint32_t keep = keep_limit_of(p.keep_limits, r.resource);
     while (ring.size() > keep) ring.erase(ring.begin());
 }
 

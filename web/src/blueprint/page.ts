@@ -151,6 +151,7 @@ export class BlueprintPage {
   private notOpen = false;
   private runProgress: RunProgress | null = null;
   private localCursor: CursorInfo | null = null;
+  private lastSeenLatest: number | null = null;
   private readonly lastPanelProgress = new Map<string, PanelProgress>();
   private readonly startedAtMs = performance.now();
   readonly programs: ProgramViews;
@@ -364,6 +365,7 @@ export class BlueprintPage {
       this.syncLockButton();
       this.key = new ColorKey(this.blueprint);
       this.localCursor = null;
+      this.lastSeenLatest = null;
       this.programs.clearCursor();
       this.uiPieces.clearCursor();
       this.programs.setBlueprint(this.blueprint);
@@ -386,6 +388,50 @@ export class BlueprintPage {
       this.panels.set(id, e);
     }
     return e;
+  }
+
+  /** Applies incoming server cursor_info: detects run restarts and advances live viewers after cursor.follow(). */
+  private applyIncomingCursor(incoming: CursorInfo | undefined): void {
+    if (!incoming) return;
+    const incomingSteps = Array.isArray(incoming.steps) ? [...incoming.steps] : [];
+    const hasHistory = Boolean(incoming.has_history || incomingSteps.length > 0);
+    const latest = typeof incoming.latest === 'number' && Number.isFinite(incoming.latest) ? incoming.latest : null;
+    if (this.lastSeenLatest !== null && (!hasHistory || (latest !== null && latest < this.lastSeenLatest))) {
+      // Run restarted or forked to an earlier latest step: clear page-local cursor and cached resource rings.
+      this.localCursor = null;
+      this.lastSeenLatest = null;
+      this.uiPieces.clearCursor();
+      this.programs.clearCursor();
+      this.programs.clearResources();
+    }
+    if (hasHistory && latest !== null) {
+      this.lastSeenLatest = latest;
+    }
+    const liveStep = hasHistory && latest !== null ? latest : incoming.step;
+    if (!this.localCursor) {
+      this.programs.setCursor(incoming.live ? liveStep : incoming.step, incoming.live);
+      return;
+    }
+    if (this.localCursor.live && !this.localCursor.playing) {
+      this.programs.setCursor(liveStep, true);
+      this.localCursor = {
+        ...incoming,
+        step: liveStep,
+        live: true,
+        playing: false,
+        speed: this.localCursor.speed,
+        has_history: hasHistory,
+        steps: incomingSteps,
+      };
+      return;
+    }
+    this.localCursor = {
+      ...this.localCursor,
+      first: incoming.first,
+      latest: latest ?? this.localCursor.latest,
+      has_history: hasHistory,
+      steps: incomingSteps,
+    };
   }
 
   /** The data of one leaf, a panel or a control; `redraw` false when the caller draws after a round. */
@@ -428,13 +474,12 @@ export class BlueprintPage {
           e.version = r.version;
           if (e.prepared.programs) {
             const rawScene = r.data as SceneData | null;
-            if (!this.localCursor && rawScene?.cursor_info) {
-              this.programs.setCursor(rawScene.cursor_info.step, rawScene.cursor_info.live);
-            }
+            this.applyIncomingCursor(rawScene?.cursor_info);
             this.programs.update(panel!, e.prepared.programs);
           }
           if (e.prepared.uiPiece) {
             const rawUi = r.data as UiPiecePayload | null;
+            this.applyIncomingCursor(rawUi?.cursor_info);
             const uiPayload: UiPiecePayload = {
               ...e.prepared.uiPiece,
               tensors: rawUi?.tensors && typeof rawUi.tensors === 'object' ? rawUi.tensors : {},

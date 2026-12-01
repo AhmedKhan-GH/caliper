@@ -35,9 +35,6 @@ public:
     // the panel's active state map.
     bool feed_state(const char* state_json);
 
-    // Updates the panel's cursor info from JSON {step, first, latest, live, playing, speed, has_history, steps}.
-    bool feed_cursor(const char* cursor_json);
-
     // Executes and renders one frame inside [content_min, content_max], applies
     // any emitted state, pick, and cursor writes locally, populates the output
     // parameters, and updates stats_json(). Returns true if published diagnostics changed.

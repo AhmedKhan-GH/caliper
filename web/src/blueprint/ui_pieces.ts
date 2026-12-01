@@ -66,7 +66,6 @@ interface UiHandle {
     cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
-  feedUiCursor?(cursor: CursorInfo): boolean;
   destroy(): void;
 }
 
@@ -273,15 +272,22 @@ export class UiPieceViews {
     }
   }
 
-  /** Numeric params bound to blueprint state or selection keys, overridden by page-local values. */
-  private localParams(programId: string): Record<string, number> {
+  /** Numeric params bound to blueprint state, cursor, or selection keys, overridden by page-local values. */
+  private localParams(programId: string, cursor?: CursorInfo): Record<string, number> {
     const out: Record<string, number> = {};
     const prog = this.blueprint?.program?.find((p) => p.id === programId);
     for (const [name, place] of Object.entries(prog?.params ?? {})) {
       if (!place || typeof place !== 'object') continue;
       const r = place as ParamRef;
       let v: unknown;
-      if (r.state !== undefined) {
+      if (r.state === 'cursor' && cursor) {
+        if (r.field === 'live') v = cursor.live;
+        else if (r.field === 'first') v = cursor.first;
+        else if (r.field === 'latest') v = cursor.latest;
+        else if (r.field === 'playing') v = cursor.playing;
+        else if (r.field === 'speed') v = cursor.speed;
+        else if (!r.field || r.field === 'step') v = cursor.live && cursor.has_history ? cursor.latest : cursor.step;
+      } else if (r.state !== undefined) {
         v = this.localState[r.state];
       } else if (r.selection !== undefined) {
         const pick = r.selection in this.localPicks
@@ -317,6 +323,8 @@ export class UiPieceViews {
       speed = this.localCursor.speed;
       if (live && hasHistory) {
         step = latest;
+      } else if (live) {
+        step = typeof base?.step === 'number' && Number.isFinite(base.step) ? base.step : this.localCursor.step;
       } else if (steps.length > 0) {
         step = nearestKeptStep(steps, this.localCursor.step);
       } else {
@@ -368,7 +376,7 @@ export class UiPieceViews {
       m.lastDataJson = dataJson;
     }
 
-    const mergedParams = { ...(piece.params ?? {}), ...this.localParams(piece.id) };
+    const mergedParams = { ...(piece.params ?? {}), ...this.localParams(piece.id, effectiveCursor) };
     const { resources: _res, selections: _sel, ...pieceBase } = piece;
     const effectivePiece: UiPieceDescriptor = { ...pieceBase, params: mergedParams };
     const pieceJson = JSON.stringify(effectivePiece);

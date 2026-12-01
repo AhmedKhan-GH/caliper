@@ -52,6 +52,7 @@ interface Handle {
   select(picks: { program: string; item: number; index: number[]; newest: boolean }[]): boolean;
   setStarting(scene: Record<string, unknown>): boolean;
   setCursor?(step: number, live: boolean): boolean;
+  clearResources?(): boolean;
   destroy(): void;
 }
 interface Loader {
@@ -69,6 +70,29 @@ type Ref = { state?: string; selection?: string; control?: string; field?: strin
 // RGBA8 or R32 texels (kPublishedTextureBytesMax, docs/reference/piece-format.md). A published buffer
 // has the lower limit of 128 MiB (kPublishedResourceBytesMax).
 const MAX_RESOURCE_B64 = Math.ceil((256 * 1024 * 1024) / 3) * 4;
+const KEEP_DEFAULT = 256;
+const KEEP_MAX = 4096;
+
+function keepLimitOf(p: ViewerProgram, resource: string): number {
+  const manifest = (p.instance as { manifest?: { resources?: { id?: unknown; keep?: unknown }[] } } | null)?.manifest;
+  const res = Array.isArray(manifest?.resources) ? manifest.resources.find((r) => r?.id === resource) : undefined;
+  const raw = typeof res?.keep === 'number' && Number.isFinite(res.keep) ? Math.trunc(res.keep) : KEEP_DEFAULT;
+  return Math.max(1, Math.min(KEEP_MAX, raw));
+}
+
+function resourceToken(r: ViewerResource): string {
+  if (typeof r.version === 'string' && r.version.length > 0) return `v:${r.version}`;
+  const b64 = r.base64;
+  let h = 0x811c9dc5;
+  const stride = b64.length > 65536 ? Math.ceil(b64.length / 4096) : 1;
+  for (let i = 0; i < b64.length; i += stride) {
+    h ^= b64.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const head = b64.slice(0, 16);
+  const tail = b64.length > 16 ? b64.slice(-16) : '';
+  return `b:${b64.length}:${r.count}:${r.stride}:${h.toString(16)}:${head}:${tail}`;
+}
 
 function bytesOf(b64: string): Uint8Array | null {
   if (b64.length > MAX_RESOURCE_B64) return null;
@@ -102,9 +126,9 @@ class PanelMount {
   stageDone: number | null = null;
   stageTotal: number | null = null;
   startedAtMs = 0;
-  readonly fed = new Map<string, string>();       // program id -> pin hash it was set with
-  readonly params = new Map<string, string>();    // program id -> params JSON last sent
-  readonly versions = new Map<string, string>();  // program/resource@step -> version last sent
+  readonly fed = new Map<string, string>();                    // program id -> pin hash it was set with
+  readonly params = new Map<string, string>();                 // program id -> params JSON last sent
+  readonly versions = new Map<string, Map<number, string>>();  // program/resource -> (step -> lightweight version token)
   programs: ViewerProgram[] = [];
   pick: ProgramPick | null = null;
   camera = '';                                     // the starting camera last given, as JSON text
@@ -135,13 +159,24 @@ export class ProgramViews {
 
   setCursor(step: number, live: boolean): void {
     if (!Number.isFinite(step)) return;
-    this.cursor = { step: Math.trunc(step), live: Boolean(live) };
+    const s = Math.trunc(step);
+    const lv = Boolean(live);
+    if (this.cursor && this.cursor.step === s && this.cursor.live === lv) return;
+    this.cursor = { step: s, live: lv };
     for (const m of this.mounts.values()) this.feed(m);
   }
 
   clearCursor(): void {
     this.cursor = null;
     for (const m of this.mounts.values()) m.lastCursor = '';
+  }
+
+  clearResources(): void {
+    for (const m of this.mounts.values()) {
+      m.programs = m.programs.map((p) => ({ ...p, resources: [] }));
+      m.versions.clear();
+      m.handle?.clearResources?.();
+    }
   }
 
   private applyCursor(m: PanelMount): void {
@@ -279,12 +314,27 @@ export class ProgramViews {
         if (h.feedProgram({ op: 'params', id: p.id, params })) m.params.set(p.id, JSON.stringify(params));
       }
       for (const r of p.resources) {
-        const key = `${p.id}/${r.resource}@${r.step}`, v = r.version ?? r.base64;
-        if (m.versions.get(key) === v) continue;
+        const resKey = `${p.id}/${r.resource}`;
+        let sent = m.versions.get(resKey);
+        if (!sent) {
+          sent = new Map<number, string>();
+          m.versions.set(resKey, sent);
+        }
+        const tok = resourceToken(r);
+        if (sent.get(r.step) === tok) continue;
         const bytes = bytesOf(r.base64);
         if (!bytes || bytes.length !== r.count * r.stride) continue;
         const { base64: _, ...meta } = r;
-        if (h.feedResource({ ...meta, program: p.id }, bytes)) m.versions.set(key, v);
+        if (h.feedResource({ ...meta, program: p.id }, bytes)) {
+          sent.set(r.step, tok);
+          const keep = keepLimitOf(p, r.resource);
+          while (sent.size > keep) {
+            let oldest = Infinity;
+            for (const s of sent.keys()) if (s < oldest) oldest = s;
+            if (!Number.isFinite(oldest)) break;
+            sent.delete(oldest);
+          }
+        }
       }
     }
     this.applyCursor(m);

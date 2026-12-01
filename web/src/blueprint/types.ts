@@ -251,7 +251,6 @@ export interface PanelDataResult {
   state: { kind: 'empty' | 'mismatch'; detail: string } | null;
   bounds: string[];
   data: SeriesData | HeatmapData | ImageData | PointsData | HistogramData | TableData | TextData | SceneData | UiPiecePayload | null;
-  cursor_info?: CursorInfo;
 }
 
 /** Decodes a wire array into a Float32Array or Float64Array. */

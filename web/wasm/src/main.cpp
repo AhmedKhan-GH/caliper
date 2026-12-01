@@ -1440,7 +1440,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_resource(const char* program, const 
     r.data.shape = {(int64_t)n};
     r.data.data = bytes;
     r.data.size = n;
-    g.programs->on_resource(r);
+    g.programs->on_resource(r, /*allow_earlier_steps=*/true);
     g.publish_soon = true;
     return 1;
 }
@@ -1450,6 +1450,14 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_set_cursor(double step, int live) {
     if (!g.cfg.page_feed || !g.programs) return 0;
     if (!std::isfinite(step) || step < -1.0 || step > 9.007199254740992e15) return 0;
     g.programs->set_cursor(static_cast<std::int64_t>(step), live != 0);
+    g.publish_soon = true;
+    return 1;
+}
+
+// feed "page": clears kept resource rings on run restart so stale higher steps do not mask step 0.
+EMSCRIPTEN_KEEPALIVE int caliper_views_clear_resources() {
+    if (!g.cfg.page_feed || !g.programs) return 0;
+    g.programs->clear_resources();
     g.publish_soon = true;
     return 1;
 }
@@ -1534,14 +1542,6 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_data(const char* data_json) {
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_state(const char* state_json) {
     if (!g.cfg.ui_feed || !g.ui_piece || !state_json) return 0;
     if (!g.ui_piece->feed_state(state_json)) return 0;
-    g.publish_soon = true;
-    return 1;
-}
-
-// feed "ui": cursor info JSON {step, first, latest, live, playing, speed, has_history, steps}.
-EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_cursor(const char* cursor_json) {
-    if (!g.cfg.ui_feed || !g.ui_piece || !cursor_json) return 0;
-    if (!g.ui_piece->feed_cursor(cursor_json)) return 0;
     g.publish_soon = true;
     return 1;
 }

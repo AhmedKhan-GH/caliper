@@ -284,10 +284,15 @@ export async function mountCaliperViews(container, options = {}) {
     },
     // feed 'page': moves the page-local step cursor for scrubbing kept resource versions.
     setCursor(step, live) {
-      if (destroyed || feed !== 'page') return false;
+      if (destroyed || feed !== 'page' || typeof module._caliper_views_set_cursor !== 'function') return false;
       const n = Number(step);
       if (!Number.isFinite(n)) return false;
       return module._caliper_views_set_cursor(n, live ? 1 : 0) === 1;
+    },
+    // feed 'page': clears kept resource rings on run restart.
+    clearResources() {
+      if (destroyed || feed !== 'page' || typeof module._caliper_views_clear_resources !== 'function') return false;
+      return module._caliper_views_clear_resources() === 1;
     },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
     feedFrame(bytes) {
@@ -325,24 +330,6 @@ export async function mountCaliperViews(container, options = {}) {
       const ptr = module.stringToNewUTF8(JSON.stringify(stateObj ?? {}));
       try {
         return module._caliper_views_feed_ui_state(ptr) === 1;
-      } finally {
-        module._free(ptr);
-      }
-    },
-    // feed 'ui': cursor info ({step, first, latest, live, playing, speed, has_history, steps}).
-    feedUiCursor(cursorObj) {
-      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
-      const ptr = module.stringToNewUTF8(JSON.stringify(cursorObj ?? {}));
-      try {
-        if (typeof module._caliper_views_feed_ui_cursor === 'function') {
-          return module._caliper_views_feed_ui_cursor(ptr) === 1;
-        }
-        const wrap = module.stringToNewUTF8(JSON.stringify({ cursor: cursorObj ?? {} }));
-        try {
-          return module._caliper_views_feed_ui_data(wrap) === 1;
-        } finally {
-          module._free(wrap);
-        }
       } finally {
         module._free(ptr);
       }

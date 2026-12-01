@@ -807,3 +807,354 @@ return { draw = draw }
   ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
   expect(pageErrors).toEqual([]);
 });
+
+test('page-local cursor.set({ playing = true }), live resume after cursor.follow(), and run restart update UI and WGSL { state: cursor }', async ({ page }) => {
+  test.setTimeout(120_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+
+  const cursorBoundManifest = {
+    draw: {
+      camera: 'pan_zoom',
+      passes: [
+        {
+          blend: 'opaque',
+          depth: 'none',
+          fragment: 'quad_fs',
+          kind: 'render',
+          vertex: 'quad_vs',
+          vertices: 6,
+        },
+      ],
+    },
+    name: 'cursor_param_probe',
+    params: [
+      { max: 100, min: 0, name: 'cursor_step' },
+      { max: 1, min: 0, name: 'cursor_live', type: 'u32' },
+    ],
+    resources: [
+      { count: 1, element: 'vec4<f32>', id: 'swatch', keep: 16, kind: 'buffer' },
+    ],
+    version: 1,
+  };
+
+  const cursorBoundDrawWgsl = `struct QuadOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn quad_vs(@builtin(vertex_index) v: u32) -> QuadOut {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    var out: QuadOut;
+    out.position = vec4<f32>(pos[min(v, 5u)], 0.0, 1.0);
+    out.uv = uvs[min(v, 5u)];
+    return out;
+}
+
+@fragment
+fn quad_fs(in: QuadOut) -> @location(0) vec4<f32> {
+    if (in.uv.x < 0.5) {
+        return vec4<f32>(clamp(swatch[0].rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+    let p_step = clamp(params.cursor_step / 40.0, 0.0, 1.0);
+    let v_step = clamp(f32(caliper_view.step.x) / 40.0, 0.0, 1.0);
+    let p_live = select(0.0, 1.0, params.cursor_live != 0u);
+    return vec4<f32>(p_step, v_step, p_live, 1.0);
+}
+`;
+
+  const drawHash = channelPieceHash(cursorBoundManifest, cursorBoundDrawWgsl);
+  const scrubUiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local cur = cursor.get()
+    ui.text_mono(string.format("step=%d live=%s play=%s", cur.step, tostring(cur.live), tostring(cur.playing)))
+    if ui.button("Play", 120, 26) then
+        cursor.set({ playing = true })
+    end
+    if ui.button("Step 10", 120, 26) then
+        cursor.set(10)
+    end
+    if ui.button("Follow Live", 120, 26) then
+        cursor.follow()
+    end
+end
+return { draw = draw }
+`;
+
+  const mirrorUiScript = `--!strict
+local function draw(_ctx: UiContext): ()
+    local cur = cursor.get()
+    local raw_pstep = params.get("p_step")
+    local pstep = if type(raw_pstep) == "number" then raw_pstep else -1
+    if math.abs(pstep - cur.step) > 0.5 then
+        error(string.format("mirror param p_step=%.1f diverged from cur.step=%d", pstep, cur.step))
+    end
+    ui.text_mono(string.format("mirror step=%d p=%.0f live=%s play=%s", cur.step, pstep, tostring(cur.live), tostring(cur.playing)))
+end
+return { draw = draw }
+`;
+
+  const instId = 'channel_cursor_live_resume';
+  const cursorInfoV1 = {
+    step: 30,
+    first: 10,
+    latest: 30,
+    live: true,
+    playing: false,
+    speed: 10,
+    has_history: true,
+    steps: [10, 20, 30],
+  };
+
+  const blueprint: Json = {
+    caliper_blueprint: 4,
+    instrument: { title: 'Live Resume and Playback' },
+    panel: [
+      { id: 'scrubber', primitive: 'ui', title: 'Scrubber' },
+      { id: 'mirror', primitive: 'ui', title: 'Mirror' },
+      { id: 'view', primitive: 'scene', title: 'Scene' },
+    ],
+    program: [
+      {
+        id: 'scrub_prog',
+        panel: 'scrubber',
+        piece: { name: 'cursor_play_scrub', version: 1, from: 'inline', hash: 'sha256:' + 'd'.repeat(64) },
+      },
+      {
+        id: 'mirror_prog',
+        panel: 'mirror',
+        piece: { name: 'cursor_param_mirror', version: 1, from: 'inline', hash: 'sha256:' + 'e'.repeat(64) },
+        params: { p_step: { state: 'cursor' } },
+      },
+      {
+        id: 'probe',
+        panel: 'view',
+        piece: { name: 'cursor_param_probe', version: 1, from: 'inline', hash: drawHash },
+        params: {
+          cursor_step: { state: 'cursor' },
+          cursor_live: { state: 'cursor', field: 'live' },
+        },
+      },
+    ],
+    layout: {
+      split: 'horizontal',
+      ratio: 0.45,
+      children: [
+        { split: 'vertical', ratio: 0.65, children: ['scrubber', 'mirror'] },
+        'view',
+      ],
+    },
+  };
+
+  const makePanels = (ci: Json, resources: Json[], ver: string) => ({
+    scrubber: ready('scrubber', 'ui', {
+      series: {},
+      tensors: {},
+      tables: {},
+      states: {},
+      step: ci.step,
+      cursor_info: ci,
+      ui_piece: {
+        id: 'scrub_prog',
+        title: 'Scrubber',
+        piece: { name: 'cursor_play_scrub', version: 1, from: 'inline', hash: 'sha256:' + 'd'.repeat(64) },
+        state: 'ready',
+        error: null,
+        frame_ms: 16.0,
+        params: {},
+        source: scrubUiScript,
+        resources: {},
+        selections: {},
+      },
+    }, ver),
+    mirror: ready('mirror', 'ui', {
+      series: {},
+      tensors: {},
+      tables: {},
+      states: {},
+      step: ci.step,
+      cursor_info: ci,
+      ui_piece: {
+        id: 'mirror_prog',
+        title: 'Mirror',
+        piece: { name: 'cursor_param_mirror', version: 1, from: 'inline', hash: 'sha256:' + 'e'.repeat(64) },
+        state: 'ready',
+        error: null,
+        frame_ms: 16.0,
+        params: { p_step: ci.step },
+        source: mirrorUiScript,
+        resources: {},
+        selections: {},
+      },
+    }, ver),
+    view: ready('view', 'scene', {
+      scene: null,
+      cursor_info: ci,
+      programs: [
+        {
+          id: 'probe',
+          title: 'Cursor Param Probe',
+          piece: { name: 'cursor_param_probe', version: 1, from: 'inline' },
+          state: 'ready',
+          error: null,
+          params: { cursor_step: ci.step, cursor_live: ci.live ? 1 : 0 },
+          instance: {
+            op: 'set',
+            id: 'probe',
+            piece: { name: 'cursor_param_probe', version: 1, hash: drawHash, from: 'inline' },
+            manifest: cursorBoundManifest,
+            bind: {},
+            params: { cursor_step: ci.step, cursor_live: ci.live ? 1 : 0 },
+            panel: 'view',
+            segments: [],
+            common: '',
+            draw: cursorBoundDrawWgsl,
+          },
+          resources,
+        },
+      ],
+    }, ver),
+  });
+
+  const resourcesV1 = [
+    swatchResource(10, [1.0, 0.0, 0.0, 1.0], 'v10'),
+    swatchResource(20, [0.0, 1.0, 0.0, 1.0], 'v20'),
+    swatchResource(30, [0.0, 0.0, 1.0, 1.0], 'v30'),
+  ];
+  const app: MockApp = {
+    blueprints: { [instId]: blueprint },
+    data: { [instId]: makePanels(cursorInfoV1, resourcesV1, 'v1') },
+    requests: [],
+  };
+  await mockApp(page, app, WASM);
+  await page.setViewportSize({ width: 960, height: 540 });
+  await openBlueprint(page, instId);
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    const sc = s?.uiPieces?.scrubber?.stats;
+    const mi = s?.uiPieces?.mirror?.stats;
+    const prog = s?.programs?.view?.programs?.[0];
+    return Boolean(sc) && sc.state === 'ready' && !sc.errorCard && sc.frames >= 2 &&
+      Boolean(mi) && mi.state === 'ready' && !mi.errorCard && mi.frames >= 2 &&
+      Boolean(prog) && prog.module === 'running' && prog.frames >= 2;
+  }, null, { timeout: 60_000, polling: 100 });
+
+  // 1. Click "Play" -> cursor.set({ playing = true }) detaches live and preserves playing = true across frames.
+  await clickUiWidget(page, 'scrubber', 'Play');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.live === false &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.playing === true &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.live === false &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.playing === true &&
+      !s?.uiPieces?.mirror?.stats?.errorCard &&
+      s?.localCursor?.live === false &&
+      s?.localCursor?.playing === true;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  // Wait two extra animation frames to confirm decode_cursor_object does not wipe playing back to false.
+  const rightPlay = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(rightPlay[2]).toBeLessThan(15); // params.cursor_live == 0
+  const afterPlayFrames = await page.evaluate(() => (window as any).caliperBlueprint.debugState());
+  expect(afterPlayFrames.uiPieces.scrubber.stats.cursorState).toMatchObject({ step: 30, live: false, playing: true });
+  expect(afterPlayFrames.uiPieces.mirror.stats.cursorState).toMatchObject({ step: 30, live: false, playing: true });
+
+  // 2. Scrub to Step 10, then click Follow Live (returns to live at step 30).
+  await clickUiWidget(page, 'scrubber', 'Step 10');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 10 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === false &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.playing === false &&
+      s?.programs?.view?.programs?.[0]?.step === 10;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  await clickUiWidget(page, 'scrubber', 'Follow Live');
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 30 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === true &&
+      s?.programs?.view?.programs?.[0]?.step === 30;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  // 3. New live step 40 arrives after cursor.follow(): UI, debugState().localCursor, WGSL { state: 'cursor' },
+  //    and WebPrograms resource draws must all advance to step 40 (yellow swatch, right half RGB = 255, 255, 255).
+  const cursorInfoV2 = {
+    step: 40,
+    first: 10,
+    latest: 40,
+    live: true,
+    playing: false,
+    speed: 10,
+    has_history: true,
+    steps: [10, 20, 30, 40],
+  };
+  const resourcesV2 = [...resourcesV1, swatchResource(40, [1.0, 1.0, 0.0, 1.0], 'v40')];
+  app.data[instId] = makePanels(cursorInfoV2, resourcesV2, 'v2');
+  await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.uiPieces?.scrubber?.stats?.cursorState?.step === 40 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === true &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.step === 40 &&
+      !s?.uiPieces?.mirror?.stats?.errorCard &&
+      s?.localCursor?.step === 40 &&
+      s?.localCursor?.live === true &&
+      s?.programs?.view?.programs?.[0]?.step === 40;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const left40 = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const right40 = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(left40[0]).toBeGreaterThan(235);
+  expect(left40[1]).toBeGreaterThan(235);
+  expect(left40[2]).toBeLessThan(15);
+  expect(right40[0]).toBeGreaterThan(235); // params.cursor_step == 40
+  expect(right40[1]).toBeGreaterThan(235); // caliper_view.step.x == 40
+  expect(right40[2]).toBeGreaterThan(235); // params.cursor_live == 1
+
+  // 4. Run restart: latest drops from 40 back to 0 (cyan swatch). localCursor and resource ring reset cleanly.
+  const cursorInfoV3 = {
+    step: 0,
+    first: 0,
+    latest: 0,
+    live: true,
+    playing: false,
+    speed: 10,
+    has_history: true,
+    steps: [0],
+  };
+  app.data[instId] = makePanels(cursorInfoV3, [swatchResource(0, [0.0, 1.0, 1.0, 1.0], 'v0_restart')], 'v3');
+  await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.localCursor === null &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.step === 0 &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.live === true &&
+      s?.programs?.view?.programs?.[0]?.step === 0;
+  }, null, { timeout: 10_000, polling: 50 });
+
+  const leftRestart = await sampleSceneRgb(page, 'view', 0.25, 0.5);
+  const rightRestart = await sampleSceneRgb(page, 'view', 0.75, 0.5);
+  expect(leftRestart[0]).toBeLessThan(15);
+  expect(leftRestart[1]).toBeGreaterThan(235);
+  expect(leftRestart[2]).toBeGreaterThan(235);
+  expect(rightRestart[0]).toBeLessThan(15);
+  expect(rightRestart[1]).toBeLessThan(15);
+  expect(rightRestart[2]).toBeGreaterThan(235);
+
+  expect(app.requests.every((r) =>
+    r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
+  ), `unexpected requests: ${JSON.stringify(app.requests.map((r) => r.name))}`).toBe(true);
+  expect(pageErrors).toEqual([]);
+});
