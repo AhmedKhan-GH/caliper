@@ -17,8 +17,8 @@
 .pl-fill { position: absolute; inset: 0; background: var(--bronze); transform: scaleX(0); transform-origin: 0 50%; }
 .pl-marks { position: absolute; inset: 0; }
 .pl-mark { position: absolute; top: 50%; width: 17px; height: 17px; margin: -8.5px 0 0 -8.5px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.pl-mark::before { content: ""; position: absolute; left: 8px; top: 3px; width: 1px; height: 11px; background: var(--parchment); opacity: .75; }
-.pl-mark.is-past::before { background: #12110f; opacity: .9; }
+/* A marker is a break in the bar, as tall as the bar, cut in the header's own colour. */
+.pl-mark::before { content: ""; position: absolute; left: 7px; top: 7px; width: 3px; height: 3px; background: var(--ground); }
 .pl-mark:focus-visible { outline: none; }
 .pl-tip { position: absolute; top: 20px; left: 50%; padding: 6px 9px; transform: translateX(-50%); background: #181715; border: 1px solid var(--rule);
           font: 11px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--parchment);
