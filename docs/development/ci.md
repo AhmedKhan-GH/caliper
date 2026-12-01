@@ -1,6 +1,6 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Eight workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, packaged releases, and documentation.
+Caliper builds and checks code on GitHub Actions. Nine workflows validate native binaries, Caliper Web, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
 
 ## Workflows
 
@@ -12,10 +12,17 @@ Caliper builds and checks code on GitHub Actions. Eight workflows validate nativ
 | WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
 | Interpretability | `.github/workflows/interp.yml` | Pull requests and pushes to `main` that change `python/`, `tools/interp/`, `tests/interp/`, library pieces, or `pyproject.toml`, plus manual runs | Runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. |
 | Release | `.github/workflows/release.yml` | Tag pushes matching `v*` and manual runs | Builds `Caliper.app`, the Caliper Python wheel, WebAssembly views, `install.sh`, and `SHA256SUMS` on `macos-15`, runs `scripts/acceptance_packaged_install.py`, and creates a draft release. |
-| Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs | Runs roadmap, heading, symbol-reference, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
+| Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs. A change to `site/` alone runs Site instead. | Runs roadmap, heading, symbol-reference, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
+| Site | `.github/workflows/site.yml` | Pull requests that change `site/`, `examples/`, `registry/`, or the site check scripts, plus manual runs | Builds the examples page, checks that every site script parses and every local file a page names exists, runs the site examples tests, and opens the landing page in headless Chrome. It builds no docs, so it finishes in under a minute. |
 | Deploy Pages | `.github/workflows/pages.yml` | Pushes to `main` that change `site/`, `docs/`, `design/`, `roadmap/`, or embedded sources, plus manual runs | Checks headings and roadmap, builds docs and design sites strictly, and deploys `site/` and `build/wiki-site/` to GitHub Pages. |
 
 A newer push to the same branch cancels an active run in the same concurrency group. A manual `WGSL Library` publish run uses a run-specific group and never cancels.
+
+## Workflow Selection and Merging
+
+GitHub selects the workflows of a pull request from the files that it changes. Each workflow names its paths with `paths` or `paths-ignore`, and a pull request runs every workflow whose paths match. A pull request that changes only `site/` runs Site. A pull request that changes only documentation or the roadmap runs Docs. A pull request that changes code runs Build, and each other workflow whose paths match. A mixed pull request runs all the workflows that its files select.
+
+Branch protection is off on `main`, so GitHub does not require checks. The person or agent that merges waits until every check that ran on the pull request passes, then merges. A required check would block a pull request on which its workflow does not run, because path filters skip that workflow.
 
 ## Two Lanes
 
@@ -70,6 +77,15 @@ On a manual `workflow_dispatch` from `main` with `publish` enabled, an Ubuntu jo
 python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-markers
 ```
 
+## Site Checks
+
+`.github/workflows/site.yml` checks the landing site in `site/` on pull requests and manual runs:
+
+- `python site/build_examples.py`: Generates the examples page, which the next check looks for.
+- `python scripts/check_site.py`: Fails when a site script does not parse with `node --check`, or when a page or module names a local file that does not exist. Links into `docs/` are left to the Docs workflow, because the deploy adds the docs site there.
+- `python -m unittest scripts/test_site_examples.py`: Tests the examples page generator and its template.
+- `python scripts/smoke_site.py`: Serves `site/`, opens the landing page in the Chrome of the runner image, scrolls through every section, and fails on an uncaught page error.
+
 ## Documentation Checks
 
 `.github/workflows/docs.yml` validates documentation on pull requests and manual runs with dependencies pinned in `[project.optional-dependencies].docs` in `pyproject.toml`:
@@ -81,7 +97,7 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 - `python scripts/generate_piece_reference.py --check`: Fails if `docs/reference/piece-format.md` drifts from piece headers, validator checks, or JSON Schema.
 - `python scripts/registry.py --check`: Fails if generated registry files or listed literal copies drift from `registry/`.
 - `python scripts/check_doc_references.py`: Fails on broken links or anchors, stale paths, unknown commands or Caliper CLI subcommands, or unknown Python symbols in `docs/`, `CONTRIBUTING.md`, and `README.md`.
-- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests.
+- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests. The site examples tests run in the Site workflow.
 - `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of both sites, and generates [Packages and Dependencies](../reference/packages-and-dependencies.md) through `mkdocs-gen-files`.
 
 ## Caliper Web Tests
@@ -99,6 +115,8 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 **LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
 
 **Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
+
+**Docs packages.** `.github/workflows/docs.yml` and `.github/workflows/pages.yml` cache pip downloads through `actions/setup-python`, with a key from `pyproject.toml`. When the pinned docs packages do not change, the install step reads them from the cache.
 
 **Cache scope.** Pull requests read their own entries and `main` entries, while `main` reads only its own. The first `main` run after a merge warms the cache for later pull requests.
 
