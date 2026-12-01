@@ -377,6 +377,8 @@ return {
 
 The repository ships a complete UI piece instrument at `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` ([MNIST](../examples/mnist.md)). Its `mnist_training_control@1` piece pairs `cmd.run` run controls with a live `loss` plot, a clickable `10x10` `plot.heatmap` confusion matrix with a hover readout, and clickable per-class `plot.bars`. Its `mnist_probe_digits@1` piece filters an 80-digit GPU probe bank and draws matching `28x28` test digits through `ui.image` in Caliper App and Caliper Web. A smaller three-panel fixture lives at `tests/fixtures/signal_gain_explorer/` for offscreen and formatting tests.
 
+The canonical MNIST workspace (`examples/mnist/`) holds two parts in `examples/mnist/instruments/` ([MNIST](../examples/mnist.md#draw-and-morph)). **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`) pairs `digit_draw_pad@1` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@1` to trace class flips across probe digits. All six pieces live under `examples/mnist/pieces/` as versioned workspace pieces.
+
 ## Sandbox and Resource Limits
 
 Every UI piece runs inside an isolated Luau VM with strict capability removal, bounded memory, bounded steps, and a frame watchdog. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken, infinite-loop, or memory-heavy script never aborts or freezes Caliper App or Caliper Web.

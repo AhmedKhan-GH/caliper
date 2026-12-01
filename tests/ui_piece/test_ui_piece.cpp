@@ -12,9 +12,16 @@
 #include <implot.h>
 #include <implot_internal.h>
 
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -4822,6 +4829,710 @@ return {
         CHECK(d[4].get<double>() == doctest::Approx(8.0));
         CHECK(d[5].get<double>() == doctest::Approx(8.0));  // scaled by 1/2
         CHECK(d[6].get<double>() == doctest::Approx(4.0));  // scaled by 1/2
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+namespace {
+
+std::string sha256_hex_str(std::string_view data) {
+    static constexpr std::array<std::uint32_t, 64> kRound = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+    auto rotr = [](std::uint32_t x, unsigned n) -> std::uint32_t {
+        return (x >> n) | (x << (32u - n));
+    };
+
+    std::array<std::uint32_t, 8> h = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+
+    std::vector<std::uint8_t> msg(data.size());
+    for (std::size_t i = 0; i < data.size(); ++i)
+        msg[i] = static_cast<std::uint8_t>(data[i]);
+    const std::uint64_t bit_len = static_cast<std::uint64_t>(data.size()) * 8u;
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u)
+        msg.push_back(0u);
+    for (int shift = 56; shift >= 0; shift -= 8)
+        msg.push_back(static_cast<std::uint8_t>((bit_len >> shift) & 0xffu));
+
+    std::array<std::uint32_t, 64> w{};
+    for (std::size_t chunk = 0; chunk < msg.size(); chunk += 64u) {
+        for (std::size_t i = 0; i < 16u; ++i) {
+            const std::size_t p = chunk + i * 4u;
+            w[i] = (static_cast<std::uint32_t>(msg[p]) << 24u) |
+                   (static_cast<std::uint32_t>(msg[p + 1]) << 16u) |
+                   (static_cast<std::uint32_t>(msg[p + 2]) << 8u) |
+                   static_cast<std::uint32_t>(msg[p + 3]);
+        }
+        for (std::size_t i = 16u; i < 64u; ++i) {
+            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        std::uint32_t e = h[4], f = h[5], g = h[6], k = h[7];
+        for (std::size_t i = 0; i < 64u; ++i) {
+            const std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const std::uint32_t ch = (e & f) ^ ((~e) & g);
+            const std::uint32_t t1 = k + s1 + ch + kRound[i] + w[i];
+            const std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t t2 = s0 + maj;
+            k = g;
+            g = f;
+            f = e;
+            e = d + t1;
+            d = c;
+            c = b;
+            b = a;
+            a = t1 + t2;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += k;
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (std::uint32_t word : h) {
+        for (int shift = 28; shift >= 0; shift -= 4)
+            out.push_back(kHex[(word >> shift) & 0xfu]);
+    }
+    return out;
+}
+
+std::string normalize_lf(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n')
+                ++i;
+            out.push_back('\n');
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+std::string read_text_file(const std::filesystem::path& path) {
+    std::ifstream fh(path, std::ios::binary);
+    if (!fh)
+        return {};
+    std::ostringstream ss;
+    ss << fh.rdbuf();
+    return ss.str();
+}
+
+std::string trim_ascii(std::string_view s) {
+    std::size_t lo = 0;
+    while (lo < s.size() && (s[lo] == ' ' || s[lo] == '\t' || s[lo] == '\r' || s[lo] == '\n'))
+        ++lo;
+    std::size_t hi = s.size();
+    while (hi > lo && (s[hi - 1] == ' ' || s[hi - 1] == '\t' || s[hi - 1] == '\r' || s[hi - 1] == '\n'))
+        --hi;
+    return std::string(s.substr(lo, hi - lo));
+}
+
+bool extract_quoted_field(std::string_view body, std::string_view key, std::string* value_out) {
+    std::size_t pos = 0;
+    while (pos < body.size()) {
+        const std::size_t found = body.find(key, pos);
+        if (found == std::string_view::npos)
+            return false;
+        const bool boundary_ok = found == 0 ||
+                                 (!std::isalnum(static_cast<unsigned char>(body[found - 1])) &&
+                                  body[found - 1] != '_');
+        std::size_t cur = found + key.size();
+        while (cur < body.size() && (body[cur] == ' ' || body[cur] == '\t'))
+            ++cur;
+        if (boundary_ok && cur < body.size() && body[cur] == '=') {
+            ++cur;
+            while (cur < body.size() && (body[cur] == ' ' || body[cur] == '\t'))
+                ++cur;
+            if (cur < body.size() && body[cur] == '"') {
+                ++cur;
+                std::string val;
+                while (cur < body.size() && body[cur] != '"') {
+                    if (body[cur] == '\\' && cur + 1 < body.size()) {
+                        ++cur;
+                        if (body[cur] == 'n')
+                            val.push_back('\n');
+                        else if (body[cur] == 't')
+                            val.push_back('\t');
+                        else
+                            val.push_back(body[cur]);
+                    } else {
+                        val.push_back(body[cur]);
+                    }
+                    ++cur;
+                }
+                if (cur < body.size() && body[cur] == '"') {
+                    *value_out = std::move(val);
+                    return true;
+                }
+            }
+        }
+        pos = found + 1;
+    }
+    return false;
+}
+
+bool extract_number_field(std::string_view body, std::string_view key, double* value_out) {
+    std::size_t pos = 0;
+    while (pos < body.size()) {
+        const std::size_t found = body.find(key, pos);
+        if (found == std::string_view::npos)
+            return false;
+        const bool boundary_ok = found == 0 ||
+                                 (!std::isalnum(static_cast<unsigned char>(body[found - 1])) &&
+                                  body[found - 1] != '_');
+        std::size_t cur = found + key.size();
+        while (cur < body.size() && (body[cur] == ' ' || body[cur] == '\t'))
+            ++cur;
+        if (boundary_ok && cur < body.size() && body[cur] == '=') {
+            ++cur;
+            while (cur < body.size() && (body[cur] == ' ' || body[cur] == '\t'))
+                ++cur;
+            std::size_t end = cur;
+            while (end < body.size() &&
+                   (std::isdigit(static_cast<unsigned char>(body[end])) || body[end] == '.' || body[end] == '-'))
+                ++end;
+            if (end > cur) {
+                const std::string tok(body.substr(cur, end - cur));
+                char* stop = nullptr;
+                const double v = std::strtod(tok.c_str(), &stop);
+                if (stop && *stop == '\0') {
+                    *value_out = v;
+                    return true;
+                }
+            }
+        }
+        pos = found + 1;
+    }
+    return false;
+}
+
+struct ParsedBlueprintPiecePin {
+    std::string from;
+    std::string name;
+    std::string hash;
+    int version = 0;
+};
+
+std::vector<ParsedBlueprintPiecePin> parse_blueprint_piece_pins(const std::string& blueprint_toml) {
+    std::vector<ParsedBlueprintPiecePin> out;
+    std::istringstream lines(blueprint_toml);
+    std::string line;
+    while (std::getline(lines, line)) {
+        const std::string trimmed = trim_ascii(line);
+        if (trimmed.rfind("piece", 0) != 0)
+            continue;
+        const std::size_t open = trimmed.find('{');
+        const std::size_t close = trimmed.rfind('}');
+        if (open == std::string::npos || close == std::string::npos || close <= open)
+            continue;
+        const std::string_view inner(trimmed.data() + open + 1, close - open - 1);
+        ParsedBlueprintPiecePin pin;
+        double ver = 0.0;
+        const bool ok_from = extract_quoted_field(inner, "from", &pin.from);
+        const bool ok_name = extract_quoted_field(inner, "name", &pin.name);
+        const bool ok_hash = extract_quoted_field(inner, "hash", &pin.hash);
+        const bool ok_ver = extract_number_field(inner, "version", &ver);
+        if (ok_from && ok_name && ok_hash && ok_ver) {
+            pin.version = static_cast<int>(std::llround(ver));
+            out.push_back(std::move(pin));
+        }
+    }
+    return out;
+}
+
+std::string compute_ui_piece_hash(
+    const std::string& piece_toml,
+    const std::string& ui_luau,
+    std::string* manifest_name_out,
+    int* manifest_version_out,
+    std::string* manifest_hash_out) {
+    std::string name;
+    std::string description;
+    std::string declared_hash;
+    double version_d = 0.0;
+    double frame_ms = 0.0;
+    const bool has_name = extract_quoted_field(piece_toml, "name", &name);
+    const bool has_ver = extract_number_field(piece_toml, "version", &version_d);
+    const bool has_desc = extract_quoted_field(piece_toml, "description", &description);
+    const bool has_hash = extract_quoted_field(piece_toml, "hash", &declared_hash);
+    const bool has_ui_section = piece_toml.find("[ui]") != std::string::npos;
+    const bool has_frame_ms = has_ui_section && extract_number_field(piece_toml, "frame_ms", &frame_ms);
+
+    if (manifest_name_out && has_name)
+        *manifest_name_out = name;
+    if (manifest_version_out && has_ver)
+        *manifest_version_out = static_cast<int>(std::llround(version_d));
+    if (manifest_hash_out && has_hash)
+        *manifest_hash_out = declared_hash;
+
+    nlohmann::json manifest = nlohmann::json::object();
+    manifest["name"] = name;
+    manifest["version"] = static_cast<std::uint64_t>(std::llround(version_d));
+    if (has_desc && !description.empty())
+        manifest["description"] = description;
+    if (has_ui_section) {
+        nlohmann::json ui_obj = nlohmann::json::object();
+        if (has_frame_ms) {
+            const double rounded = std::round(frame_ms);
+            if (std::fabs(frame_ms - rounded) < 1e-9)
+                ui_obj["frame_ms"] = static_cast<std::int64_t>(rounded);
+            else
+                ui_obj["frame_ms"] = frame_ms;
+        }
+        manifest["ui"] = std::move(ui_obj);
+    }
+
+    const std::string body = normalize_lf(ui_luau);
+    const std::string payload =
+        "caliper-piece/1\n" + manifest.dump() + "\n--- ui.luau " + std::to_string(body.size()) + "\n" + body;
+    return "sha256:" + sha256_hex_str(payload);
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pieces compile and render headlessly") {
+    namespace fs = std::filesystem;
+    auto find_repo_root = []() -> fs::path {
+        const fs::path file_path(__FILE__);
+        if (file_path.is_absolute())
+            return (file_path.parent_path() / ".." / "..").lexically_normal();
+        fs::path cur = fs::current_path();
+        for (int depth = 0; depth < 6; ++depth) {
+            const fs::path via_file = (cur / file_path).parent_path().parent_path().parent_path().lexically_normal();
+            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+                return via_file;
+            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+                return cur;
+            if (!cur.has_parent_path() || cur.parent_path() == cur)
+                break;
+            cur = cur.parent_path();
+        }
+        return (file_path.parent_path() / ".." / "..").lexically_normal();
+    };
+    const fs::path repo_root = find_repo_root();
+    const fs::path mnist_dir = repo_root / "examples" / "mnist";
+    const fs::path pieces_root = mnist_dir / "pieces";
+    const fs::path draw_dir = mnist_dir / "instruments" / "draw";
+    const fs::path morph_dir = mnist_dir / "instruments" / "morph";
+
+    struct InstrumentCheck {
+        const char* id;
+        fs::path manifest_path;
+        fs::path blueprint_path;
+        const char* blueprint_filename;
+        std::size_t expected_piece_count;
+    };
+    const InstrumentCheck instruments[] = {
+        {
+            "draw",
+            draw_dir / "draw.caliper.toml",
+            draw_dir / "draw.blueprint.toml",
+            "draw.blueprint.toml",
+            4u,
+        },
+        {
+            "morph",
+            morph_dir / "morph.caliper.toml",
+            morph_dir / "morph.blueprint.toml",
+            "morph.blueprint.toml",
+            2u,
+        },
+    };
+
+    std::set<std::string> verified_pieces;
+
+    for (const InstrumentCheck& inst : instruments) {
+        CAPTURE(inst.id);
+        REQUIRE_MESSAGE(fs::is_regular_file(inst.manifest_path), inst.manifest_path.string());
+        REQUIRE_MESSAGE(fs::is_regular_file(inst.blueprint_path), inst.blueprint_path.string());
+
+        const std::string manifest_toml = read_text_file(inst.manifest_path);
+        const std::string blueprint_toml = read_text_file(inst.blueprint_path);
+        REQUIRE_FALSE(manifest_toml.empty());
+        REQUIRE_FALSE(blueprint_toml.empty());
+
+        std::string kind_val;
+        std::string blueprint_val;
+        REQUIRE(extract_quoted_field(manifest_toml, "kind", &kind_val));
+        REQUIRE(extract_quoted_field(manifest_toml, "blueprint", &blueprint_val));
+        CHECK(kind_val == "blueprint");
+        CHECK(blueprint_val == inst.blueprint_filename);
+
+        const std::vector<ParsedBlueprintPiecePin> pins = parse_blueprint_piece_pins(blueprint_toml);
+        REQUIRE(pins.size() == inst.expected_piece_count);
+
+        for (const ParsedBlueprintPiecePin& pin : pins) {
+            CAPTURE(pin.name);
+            CHECK(pin.from == "workspace");
+            CHECK(pin.version == 1);
+            CHECK(pin.hash.rfind("sha256:", 0) == 0);
+            CHECK(pin.hash.size() == 71u);
+
+            const fs::path piece_dir = pieces_root / pin.name / "1";
+            const fs::path piece_toml_path = piece_dir / "piece.toml";
+            const fs::path ui_luau_path = piece_dir / "ui.luau";
+            REQUIRE_MESSAGE(fs::is_regular_file(piece_toml_path), piece_toml_path.string());
+            REQUIRE_MESSAGE(fs::is_regular_file(ui_luau_path), ui_luau_path.string());
+
+            const std::string piece_toml = read_text_file(piece_toml_path);
+            const std::string ui_luau = read_text_file(ui_luau_path);
+            REQUIRE_FALSE(piece_toml.empty());
+            REQUIRE_FALSE(ui_luau.empty());
+
+            std::string manifest_name;
+            int manifest_version = 0;
+            std::string manifest_hash;
+            const std::string computed_hash = compute_ui_piece_hash(
+                piece_toml, ui_luau, &manifest_name, &manifest_version, &manifest_hash);
+            CHECK(manifest_name == pin.name);
+            CHECK(manifest_version == 1);
+            CHECK(manifest_hash == computed_hash);
+            CHECK(pin.hash == computed_hash);
+
+            verified_pieces.insert(pin.name);
+        }
+    }
+
+    // Confirm every workspace UI piece directory under examples/mnist/pieces/*/1/ui.luau
+    // is accounted for, passes strict Luau compilation, loads into UiVm, and renders a
+    // clean headless initial frame on both HeadlessVectorBackend and HeadlessImGui.
+    std::set<std::string> disk_pieces;
+    REQUIRE(fs::is_directory(pieces_root));
+    for (const fs::directory_entry& entry : fs::directory_iterator(pieces_root)) {
+        if (!entry.is_directory())
+            continue;
+        disk_pieces.insert(entry.path().filename().string());
+    }
+    CHECK(disk_pieces.size() == 6u);
+    CHECK(disk_pieces == verified_pieces);
+
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    auto make_tensor = [](std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    };
+
+    auto build_probe_bank = [&]() {
+        std::vector<double> bank(280u * 224u, 0.0);
+        for (int digit = 0; digit < 10; ++digit) {
+            for (int ex = 0; ex < 8; ++ex) {
+                const double cx = 7.0 + static_cast<double>(ex) * 2.0;
+                const double cy = 7.0 + static_cast<double>(digit) * 1.5;
+                for (int py = 0; py < 28; ++py) {
+                    const int row = (digit * 28 + py) * 224 + ex * 28;
+                    for (int px = 0; px < 28; ++px) {
+                        const double dx = static_cast<double>(px) - cx;
+                        const double dy = static_cast<double>(py) - cy;
+                        const double d2 = dx * dx + dy * dy;
+                        bank[static_cast<std::size_t>(row + px)] = std::exp(-d2 / 28.0);
+                    }
+                }
+            }
+        }
+        return make_tensor({280, 224}, std::move(bank));
+    };
+
+    auto build_probe_meta = [&]() {
+        std::vector<double> meta(80u * 4u, 0.0);
+        for (int slot = 0; slot < 80; ++slot) {
+            const int true_cls = slot / 8;
+            const bool wrong = (slot % 8 == 7);
+            const int pred_cls = wrong ? ((true_cls + 1) % 10) : true_cls;
+            const std::size_t base = static_cast<std::size_t>(slot) * 4u;
+            meta[base + 0u] = static_cast<double>(true_cls);
+            meta[base + 1u] = static_cast<double>(pred_cls);
+            meta[base + 2u] = wrong ? 0.44 : 0.96;
+            meta[base + 3u] = static_cast<double>(slot * 11 + 3);
+        }
+        return make_tensor({80, 4}, std::move(meta));
+    };
+
+    auto build_populated_input = [&](const std::string& piece_name, std::uint64_t frame_num) {
+        caliper_ui::UiFrameInput in;
+        in.width = 940.0f;
+        in.height = 620.0f;
+        in.dt = 1.0f / 60.0f;
+        in.frame = frame_num;
+        in.step = 80;
+
+        auto make_pattern = [](std::size_t n, double freq, bool relu_only) {
+            std::vector<double> vals(n, 0.0);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double v = std::sin(static_cast<double>(i) * freq) * 1.4;
+                vals[i] = (relu_only && v < 0.0) ? 0.0 : v;
+            }
+            return vals;
+        };
+
+        if (piece_name == "digit_draw_pad") {
+            std::vector<double> ev_in(784u, -0.1307 / 0.3081);
+            for (int py = 0; py < 28; ++py) {
+                for (int px = 0; px < 28; ++px) {
+                    const double dx = static_cast<double>(px) - 14.0;
+                    const double dy = static_cast<double>(py) - 14.0;
+                    const double ink = std::exp(-(dx * dx + dy * dy) / 24.0);
+                    ev_in[static_cast<std::size_t>(py * 28 + px)] = (ink - 0.1307) / 0.3081;
+                }
+            }
+            in.tensors["eval_input"] = make_tensor({1, 1, 28, 28}, std::move(ev_in));
+            in.tensors["eval_probs"] = make_tensor(
+                {1, 10}, {0.01, 0.02, 0.03, 0.01, 0.72, 0.02, 0.03, 0.06, 0.02, 0.08});
+            in.states = nlohmann::json{{"stamp_digit", -1}};
+        } else if (piece_name == "conv_layer_maps") {
+            in.tensors["eval_conv1"] = make_tensor({1, 32, 26, 26}, make_pattern(32u * 26u * 26u, 0.031, false));
+            in.tensors["eval_conv2"] = make_tensor({1, 64, 24, 24}, make_pattern(64u * 24u * 24u, 0.023, false));
+            in.tensors["eval_probs"] = make_tensor(
+                {1, 10}, {0.01, 0.02, 0.03, 0.01, 0.72, 0.02, 0.03, 0.06, 0.02, 0.08});
+            in.states = nlohmann::json{
+                {"act_mode", "relu"},
+                {"sort_mode", "index"},
+                {"colormap", "magma"},
+                {"selected_layer", "conv1"},
+                {"selected_channel", 3},
+            };
+        } else if (piece_name == "pool_and_channel_detail") {
+            in.tensors["conv1_filters"] = make_tensor({32, 1, 3, 3}, make_pattern(32u * 9u, 0.37, false));
+            in.tensors["eval_conv1"] = make_tensor({1, 32, 26, 26}, make_pattern(32u * 26u * 26u, 0.031, false));
+            in.tensors["eval_conv2"] = make_tensor({1, 64, 24, 24}, make_pattern(64u * 24u * 24u, 0.023, false));
+            in.tensors["eval_pool1"] = make_tensor({1, 64, 12, 12}, make_pattern(64u * 12u * 12u, 0.047, true));
+            in.tensors["eval_probs"] = make_tensor(
+                {1, 10}, {0.01, 0.02, 0.03, 0.01, 0.72, 0.02, 0.03, 0.06, 0.02, 0.08});
+            in.states = nlohmann::json{
+                {"selected_layer", "conv1"},
+                {"selected_channel", 2},
+                {"act_mode", "relu"},
+                {"sort_mode", "index"},
+                {"colormap", "magma"},
+            };
+        } else if (piece_name == "dense_layer_response") {
+            in.tensors["eval_conv1"] = make_tensor({1, 32, 26, 26}, make_pattern(32u * 26u * 26u, 0.031, true));
+            in.tensors["eval_conv2"] = make_tensor({1, 64, 24, 24}, make_pattern(64u * 24u * 24u, 0.023, true));
+            in.tensors["eval_pool1"] = make_tensor({1, 64, 12, 12}, make_pattern(64u * 12u * 12u, 0.047, true));
+            in.tensors["eval_fc1"] = make_tensor({1, 128}, make_pattern(128u, 0.21, true));
+            in.tensors["eval_fc1_pre"] = make_tensor({1, 128}, make_pattern(128u, 0.21, false));
+            in.tensors["eval_fc2"] = make_tensor(
+                {1, 10}, {-1.8, -0.5, 0.3, -2.1, 4.2, -0.8, 0.1, 1.5, -1.2, 2.4});
+            in.tensors["eval_probs"] = make_tensor(
+                {1, 10}, {0.01, 0.02, 0.03, 0.01, 0.72, 0.02, 0.03, 0.06, 0.02, 0.08});
+            in.states = nlohmann::json{
+                {"act_mode", "relu"},
+                {"colormap", "magma"},
+                {"selected_layer", "conv1"},
+            };
+        } else if (piece_name == "morph_digit_selector") {
+            in.tensors["bank"] = build_probe_bank();
+            in.tensors["meta"] = build_probe_meta();
+            in.series["acc"] = caliper_ui::UiSeriesData{{1.0, 2.0, 3.0}, {0.82, 0.91, 0.97}};
+            in.series["loss"] = caliper_ui::UiSeriesData{{1.0, 2.0, 3.0}, {0.55, 0.24, 0.09}};
+            in.states = nlohmann::json{
+                {"digit_a", 32},
+                {"digit_b", 72},
+                {"morph_mode", "linear"},
+                {"flip_alpha", 0.48},
+                {"flip_from", 4},
+                {"flip_to", 9},
+                {"flip_prob", 0.49},
+                {"flip_slope", 3.8},
+                {"flip_count", 1},
+            };
+        } else if (piece_name == "morph_boundary_stage") {
+            in.tensors["bank"] = build_probe_bank();
+            in.tensors["meta"] = build_probe_meta();
+            in.states = nlohmann::json{
+                {"digit_a", 32},
+                {"digit_b", 72},
+                {"morph_mode", "linear"},
+                {"morph_alpha", 0.48},
+                {"rescan_seq", 0},
+                {"plot_mode", 1},
+                {"zoom_flip", false},
+            };
+        }
+        return in;
+    };
+
+    for (const std::string& piece_name : disk_pieces) {
+        CAPTURE(piece_name);
+        const fs::path piece_toml_path = pieces_root / piece_name / "1" / "piece.toml";
+        const fs::path ui_luau_path = pieces_root / piece_name / "1" / "ui.luau";
+        REQUIRE_MESSAGE(fs::is_regular_file(piece_toml_path), piece_toml_path.string());
+        REQUIRE_MESSAGE(fs::is_regular_file(ui_luau_path), ui_luau_path.string());
+        const std::string piece_toml = read_text_file(piece_toml_path);
+        const std::string source = read_text_file(ui_luau_path);
+        REQUIRE_FALSE(source.empty());
+        CHECK(source.rfind("--!strict", 0) == 0);
+
+        caliper_ui::UiFrameLimits lim;
+        double declared_frame_ms = 0.0;
+        if (extract_number_field(piece_toml, "frame_ms", &declared_frame_ms) && declared_frame_ms > 0.0)
+            lim.max_frame_ms = declared_frame_ms;
+
+        const caliper_ui::UiCheckResult checked = caliper_ui::check_and_compile_ui_piece(source);
+        REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.code << ": " << checked.diagnostic.message);
+        CHECK_FALSE(checked.bytecode.empty());
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(source, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(vm.ready());
+        CHECK(vm.diagnostic().ok());
+
+        HeadlessVectorBackend backend;
+        caliper_ui::UiFrameInput cold_input;
+        cold_input.width = 480.0f;
+        cold_input.height = 640.0f;
+        cold_input.dt = 1.0f / 60.0f;
+        cold_input.frame = 1;
+        cold_input.step = 80;
+        const caliper_ui::UiFrameResult cold_res = vm.frame(cold_input, backend);
+        CHECK_MESSAGE(cold_res.ok(), cold_res.error.code << ": " << cold_res.error.message);
+
+        const caliper_ui::UiFrameInput pop_input = build_populated_input(piece_name, 2);
+        const caliper_ui::UiFrameResult pop_res = vm.frame(pop_input, backend);
+        CHECK_MESSAGE(pop_res.ok(), pop_res.error.code << ": " << pop_res.error.message);
+
+        HeadlessImGui ui;
+        ImGuiErrorCounter errors;
+        caliper_ui::UiPanelHost host;
+        host.set_piece("mnist_" + piece_name, "sha256:" + piece_name, source, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        auto draw_host_frame = [&](const caliper_ui::UiFrameInput& frame_in) {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f));
+            ImGui::Begin(("MNIST " + piece_name).c_str());
+            const caliper_ui::UiPanelDrawOutput frame_out =
+                host.draw(ImVec2(10.0f, 30.0f), ImVec2(940.0f, 620.0f), frame_in, look);
+            ImGui::End();
+            ui.end_frame();
+            return frame_out;
+        };
+
+        // Frame 1: cold start with empty tensors.
+        const caliper_ui::UiPanelDrawOutput cold_out = draw_host_frame(cold_input);
+        CHECK_FALSE(cold_out.error_card);
+        CHECK_MESSAGE(cold_out.error.ok(), cold_out.error.code << ": " << cold_out.error.message);
+
+        // Frame 2: populated synthetic tensors exercising data-driven canvas/ImPlot draw loops.
+        const caliper_ui::UiPanelDrawOutput pop_out = draw_host_frame(pop_input);
+        CHECK_FALSE(pop_out.error_card);
+        CHECK_MESSAGE(pop_out.error.ok(), pop_out.error.code << ": " << pop_out.error.message);
+        CHECK(pop_out.canvas_primitives_drawn > 0u);
+
+        // Exercise morph_boundary_stage coarse sweep ingestion, all three ImPlot trajectory modes,
+        // and zero-flip boundary state publishing.
+        if (piece_name == "morph_boundary_stage") {
+            auto run_coarse_batch = [&](caliper_ui::UiFrameInput frame_in, bool trigger_flip) {
+                // Frame A: submit coarse batch via run.eval.
+                frame_in.frame += 1;
+                const caliper_ui::UiPanelDrawOutput submit_out = draw_host_frame(frame_in);
+                REQUIRE_FALSE(submit_out.error_card);
+                REQUIRE_MESSAGE(submit_out.error.ok(), submit_out.error.code << ": " << submit_out.error.message);
+                REQUIRE(submit_out.commands.size() == 1u);
+                REQUIRE(submit_out.commands[0].name == "run.eval");
+                const nlohmann::json& cmd_vals = submit_out.commands[0].args.at("values");
+                REQUIRE(cmd_vals.size() == 16u * 784u);
+                std::vector<double> eval_in_vals;
+                eval_in_vals.reserve(cmd_vals.size());
+                for (const auto& v : cmd_vals)
+                    eval_in_vals.push_back(v.get<double>());
+
+                // Frame B: rebuild filmstrip.
+                frame_in.frame += 1;
+                const caliper_ui::UiPanelDrawOutput film_out = draw_host_frame(frame_in);
+                REQUIRE_FALSE(film_out.error_card);
+                REQUIRE_MESSAGE(film_out.error.ok(), film_out.error.code << ": " << film_out.error.message);
+
+                // Frame C: ingest coarse batch reply (16 items) and draw full ImPlot curves.
+                std::vector<double> probs(16u * 10u, 0.01);
+                std::vector<double> logits(16u * 10u, -4.0);
+                std::vector<double> fc1(16u * 128u, 0.0);
+                for (std::size_t b = 0; b < 16u; ++b) {
+                    const double t = (b == 0u) ? 0.48 : static_cast<double>(b - 1u) / 14.0;
+                    const double p_b = trigger_flip ? t : 0.05;
+                    const double p_a = 1.0 - p_b;
+                    probs[b * 10u + 4u] = p_a * 0.92;
+                    probs[b * 10u + 9u] = p_b * 0.92;
+                    logits[b * 10u + 4u] = std::log(probs[b * 10u + 4u] + 1e-6);
+                    logits[b * 10u + 9u] = std::log(probs[b * 10u + 9u] + 1e-6);
+                    for (std::size_t j = 0; j < 128u; ++j) {
+                        fc1[b * 128u + j] = (1.0 - t) * std::sin(static_cast<double>(j) * 0.1) +
+                                            t * std::cos(static_cast<double>(j) * 0.1);
+                    }
+                }
+                frame_in.tensors["eval_input"] = make_tensor({16, 1, 28, 28}, std::move(eval_in_vals));
+                frame_in.tensors["eval_probs"] = make_tensor({16, 10}, std::move(probs));
+                frame_in.tensors["eval_output"] = make_tensor({16, 10}, std::move(logits));
+                frame_in.tensors["eval_fc1"] = make_tensor({16, 128}, std::move(fc1));
+                frame_in.frame += 1;
+                return draw_host_frame(frame_in);
+            };
+
+            const caliper_ui::UiPanelDrawOutput flip_out = run_coarse_batch(pop_input, true);
+            CHECK_FALSE(flip_out.error_card);
+            CHECK_MESSAGE(flip_out.error.ok(), flip_out.error.code << ": " << flip_out.error.message);
+            CHECK(flip_out.plot_points_drawn > 0u);
+
+            // Render Logits & Margin and fc1 Drift ImPlot views over the populated sweep samples.
+            for (int pm = 2; pm <= 3; ++pm) {
+                caliper_ui::UiFrameInput mode_in = pop_input;
+                mode_in.frame = static_cast<std::uint64_t>(5 + pm);
+                mode_in.states["plot_mode"] = pm;
+                const caliper_ui::UiPanelDrawOutput mode_out = draw_host_frame(mode_in);
+                CHECK_FALSE(mode_out.error_card);
+                CHECK_MESSAGE(mode_out.error.ok(), mode_out.error.code << ": " << mode_out.error.message);
+                CHECK(mode_out.plot_points_drawn > 0u);
+            }
+
+            // Switch to a same-class pair with zero flips and verify flip_alpha writes -0.25.
+            caliper_ui::UiFrameInput no_flip_in = pop_input;
+            no_flip_in.frame = 10;
+            no_flip_in.states["digit_b"] = 33;
+            const caliper_ui::UiPanelDrawOutput pair_out = draw_host_frame(no_flip_in);
+            CHECK_FALSE(pair_out.error_card);
+            CHECK_MESSAGE(pair_out.error.ok(), pair_out.error.code << ": " << pair_out.error.message);
+
+            const caliper_ui::UiPanelDrawOutput no_flip_out = run_coarse_batch(no_flip_in, false);
+            CHECK_FALSE(no_flip_out.error_card);
+            CHECK_MESSAGE(no_flip_out.error.ok(), no_flip_out.error.code << ": " << no_flip_out.error.message);
+            bool saw_no_flip_alpha = false;
+            for (const caliper_ui::UiStateWrite& sw : no_flip_out.state_writes) {
+                if (sw.id == "flip_alpha" && sw.value.is_number() &&
+                    std::fabs(sw.value.get<double>() - (-0.25)) < 1e-6) {
+                    saw_no_flip_alpha = true;
+                }
+            }
+            CHECK(saw_no_flip_alpha);
+        }
+
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
