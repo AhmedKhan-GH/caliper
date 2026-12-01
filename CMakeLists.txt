@@ -334,6 +334,7 @@ add_library(caliper_net STATIC
     src/host/net/hub_viewer.cpp
     src/host/net/hub_flow.cpp
     src/host/net/hub_scene.cpp
+    src/host/net/net_sender.cpp
 )
 target_include_directories(caliper_net PUBLIC
     ${CMAKE_SOURCE_DIR}/src/host
@@ -1034,6 +1035,10 @@ endif()
 # design/gpu-programs.md), which the native module caliper._producer links, with
 # its tests.
 add_subdirectory(src/host/producer)
+
+# The Caliper C++ sending library (Caliper::Caliper) and optional lazy GPU
+# producer shared library (cpp/).
+add_subdirectory(cpp)
 
 # The builder session in the app (src/host/builder/app_session.h): with the
 # builder, the caliper executable links the session library, the blueprint runtime
