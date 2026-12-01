@@ -44,8 +44,8 @@ The manifest declares four required services and two optional services:
 
 The `CMakeLists.txt` file finds `caliper-sdk` `0.3` and passes `TORCH` to `caliper_add_instrument()`:
 
-```cmake title="examples/mnist/CMakeLists.txt"
---8<-- "examples/mnist/CMakeLists.txt"
+```cmake title="examples/mnist/CMakeLists.txt (instrument)"
+--8<-- "examples/mnist/CMakeLists.txt:instrument"
 ```
 
 `caliper_add_instrument(mnist ... TORCH)` links the LibTorch recorded by the package and stamps `[compat].torch` beside `[build].sdk` and `[build].ui_stack` into the built manifest ([Caliper SDK Package](sdk-package.md#libtorch-linking)). Copy `examples/mnist` (or `$HOME/caliper-sdk/share/caliper-sdk/examples/mnist`) to a standalone folder and build against `$HOME/caliper-sdk`:

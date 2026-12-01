@@ -176,12 +176,12 @@ cmake --build cmake-build-release --target mnist_train
 # Connect to an active caliper serve hub for Caliper Web
 ./cmake-build-release/examples/mnist/mnist_train --mode connect --url ws://127.0.0.1:8765/v3/stream?token=<token>
 
-# Render live views in a native window or offscreen PNG with Caliper::Embed
+# Render live views in a native macOS window or an offscreen PNG with Caliper::Embed
 ./cmake-build-release/examples/mnist/mnist_train --mode window
 ./cmake-build-release/examples/mnist/mnist_train --mode offscreen --steps 20 --png out/mnist-offscreen.png
 ```
 
-Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none` and `Session::serve()` writes the stream link file atomically.
+`--mode window` opens a native macOS window through AppKit, while `--mode offscreen` renders without a window on macOS and Windows. Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` (or `CALIPER_HIDDEN=1`) to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none`, and `Session::serve()` writes the stream link file atomically.
 
 ### Notebook
 

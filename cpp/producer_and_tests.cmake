@@ -48,6 +48,8 @@ if(APPLE AND TARGET caliper_producer AND NOT TARGET caliper_producer_shared)
         CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17
         OBJCXX_STANDARD_REQUIRED ON
+        BUILD_RPATH "@loader_path"
+        INSTALL_RPATH "@loader_path"
         LINK_DEPENDS "${_producer_exports}"
     )
     if(TARGET mnist_train)

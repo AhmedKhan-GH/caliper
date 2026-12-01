@@ -12,7 +12,9 @@ namespace {
 
 bool env_no_window() {
     const char* v = std::getenv("CALIPER_TEST_NO_WINDOW");
-    return v != nullptr && std::strcmp(v, "1") == 0;
+    if (v != nullptr && std::strcmp(v, "1") == 0) return true;
+    const char* h = std::getenv("CALIPER_HIDDEN");
+    return h != nullptr && std::strcmp(h, "1") == 0;
 }
 
 void mouse_xy(NSView* v, NSEvent* e, float* x, float* y) {
@@ -86,7 +88,7 @@ void mouse_xy(NSView* v, NSEvent* e, float* x, float* y) {
 
 @interface MnistWindowDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic, assign) caliper::embed::Core* core;
-@property(nonatomic, assign) BOOL closed;
+@property(nonatomic, assign) std::atomic<bool>* closedFlag;
 @end
 
 @implementation MnistWindowDelegate
@@ -103,7 +105,12 @@ void mouse_xy(NSView* v, NSEvent* e, float* x, float* y) {
 - (void)windowDidChangeBackingProperties:(NSNotification*)n { [self pushResize:n.object]; }
 - (void)windowDidBecomeKey:(NSNotification*)n { if (self.core) self.core->focus(true); }
 - (void)windowDidResignKey:(NSNotification*)n { if (self.core) self.core->focus(false); }
-- (void)windowWillClose:(NSNotification*)n { self.closed = YES; }
+- (void)windowWillClose:(NSNotification*)n {
+    (void)n;
+    if (self.closedFlag != nullptr) {
+        self.closedFlag->store(true, std::memory_order_release);
+    }
+}
 @end
 
 namespace mnist {
@@ -134,6 +141,11 @@ EmbedWindowMac::EmbedWindowMac(int width, int height, bool hidden, const std::st
             view_ = (__bridge_retained void*)view;
         } else {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            static bool app_launched = false;
+            if (!app_launched) {
+                [NSApp finishLaunching];
+                app_launched = true;
+            }
             NSWindow* win = [[NSWindow alloc]
                 initWithContentRect:frame
                           styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -145,6 +157,7 @@ EmbedWindowMac::EmbedWindowMac(int width, int height, bool hidden, const std::st
             [win setAcceptsMouseMovedEvents:YES];
 
             MnistWindowDelegate* del = [[MnistWindowDelegate alloc] init];
+            del.closedFlag = &closed_;
             [win setDelegate:del];
 
             MnistCanvasView* view = [[MnistCanvasView alloc] initWithFrame:frame];
@@ -169,6 +182,10 @@ EmbedWindowMac::EmbedWindowMac(int width, int height, bool hidden, const std::st
 EmbedWindowMac::~EmbedWindowMac() {
     @autoreleasepool {
         set_core(nullptr);
+        if (delegate_ != nullptr) {
+            MnistWindowDelegate* del = (__bridge MnistWindowDelegate*)delegate_;
+            del.closedFlag = nullptr;
+        }
         if (window_ != nullptr) {
             NSWindow* win = (__bridge_transfer NSWindow*)window_;
             [win setDelegate:nil];
@@ -215,11 +232,7 @@ bool EmbedWindowMac::is_prohibited_and_invisible() const {
 }
 
 bool EmbedWindowMac::should_close() const noexcept {
-    if (hidden_ || delegate_ == nullptr) return false;
-    @autoreleasepool {
-        MnistWindowDelegate* del = (__bridge MnistWindowDelegate*)delegate_;
-        return del.closed ? true : false;
-    }
+    return closed_.load(std::memory_order_acquire);
 }
 
 void EmbedWindowMac::pump_events() {

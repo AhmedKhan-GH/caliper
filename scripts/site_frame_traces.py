@@ -20,6 +20,7 @@ REPO = "https://github.com/AhmedKhan-GH/caliper"
 PAGE = Path(__file__).resolve().parents[1] / "site/index.html"
 
 MN = "examples/mnist/mnist.cpp"
+MN_COMMON = "examples/mnist/mnist_common.hpp"
 TORCH = "sdk/include/caliper/adapters/torch.hpp"
 MR = "src/host/renderer/metal_renderer.mm"
 VR = "src/host/renderer/vulkan_renderer.cpp"
@@ -27,12 +28,12 @@ KERNEL = "src/host/renderer/kernels/cmap_direct.cu"
 
 # A ref is (path, text) or (path, text, anchor): the line holding text, the first one after the anchor's line when
 # an anchor is given. Without an anchor the text must occur once in the file.
-STEP = "for (auto& batch : *train_loader) {"
-FORWARD = (MN, "auto output = model->forward(data);", STEP)
-BACKWARD = (MN, "loss.backward();", STEP)
-OPT_STEP = (MN, "optimizer.step();", STEP)
-LOSS = (MN, "const float loss_val = loss.item<float>();", STEP)
-ACC_READ = (MN, "output.argmax(1).eq(targets).to(torch::kFloat32).mean().item<float>();", STEP)
+STEP = "inline BatchMetrics train_batch("
+FORWARD = (MN_COMMON, "auto output = model->forward(data);", STEP)
+BACKWARD = (MN_COMMON, "loss.backward();", STEP)
+OPT_STEP = (MN_COMMON, "optimizer.step();", STEP)
+LOSS = (MN_COMMON, "const float loss_val = loss.item<float>();", STEP)
+ACC_READ = (MN_COMMON, "output.argmax(1).eq(targets).to(torch::kFloat32).mean().item<float>();", STEP)
 HANDOFF = (MN, "auto ct = caliper::adapters::to_tensor(cpu_f32);")
 UPDATE = (MN, "if (tex && bridge.update_texture(tex, &*ct)) return;")
 WIDGETS = (MN, 'ImGui::SeparatorText("conv1 filters (10 x 5x5, RdBu)");')

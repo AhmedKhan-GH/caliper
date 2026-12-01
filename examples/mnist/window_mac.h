@@ -1,10 +1,11 @@
 #pragma once
 // window_mac.h: native AppKit NSWindow/NSView host for mnist_train --mode window.
 //
-// In hidden mode (--hidden or CALIPER_TEST_NO_WINDOW=1), uses
+// In hidden mode (--hidden, CALIPER_HIDDEN=1, or CALIPER_TEST_NO_WINDOW=1), uses
 // NSApplicationActivationPolicyProhibited and an un-ordered borderless NSWindow
 // (defer:NO) without ever calling makeKeyAndOrderFront: or orderFront:, ensuring
 // zero visible window, zero Dock icon, and zero focus theft.
+#include <atomic>
 #include <string>
 
 namespace caliper::embed {
@@ -40,6 +41,7 @@ private:
     int phys_height_ = 0;
     float content_scale_ = 1.0f;
     bool hidden_ = false;
+    std::atomic<bool> closed_{false};
 };
 
 }  // namespace mnist

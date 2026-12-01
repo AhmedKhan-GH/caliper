@@ -79,10 +79,11 @@ Throws `std::invalid_argument` if `opts.every < 1` or if a `std::shared_ptr` mod
 | `group_prefix` | `std::string` | empty | Optional prefix prepended with `.` to grouped view names |
 | `scene` | `bool` | `true` | Publish the `model` 3-D module-box scene when an optimizer is attached |
 | `session` | `Session*` | `nullptr` | Target session (`nullptr` uses `default_session()`) |
+| `serve_options` | `std::optional<ServeOptions>` | unset | Optional `ServeOptions` passed when `watch()` calls `serve()` |
 
 ## Optimizer Watch Contract
 
-When you pass an optimizer, `watch()` enables GPU programs and registers `torch::mps::commit()` on macOS. It also calls `serve()` when no server or hub link is active. When group 0 has a positive finite rate, it registers a log-scale `lr` parameter over `[start_lr / 1000, start_lr * 10]`.
+When you pass an optimizer, `watch()` enables GPU programs and registers `torch::mps::commit()` on macOS. It registers the `lr` parameter and `model` scene, then calls `serve()` when no server or hub link is active. When group 0 has a positive finite rate, it registers a log-scale `lr` parameter over `[start_lr / 1000, max(start_lr * 10, 2.0)]`.
 
 At the end of `backward()`, an autograd callback publishes the `loss` series and calls `Session::step()`. It then scales every optimizer group if `lr` changed and publishes the `lr` series. When watched, it also updates `model` 3-D box colors at up to 10 Hz. Do not call `Session::step()` manually alongside an optimizer watch.
 

@@ -9,6 +9,7 @@
 #              -DCMAKE_PREFIX_PATH="<caliper prefix>;<libtorch dir>"
 #        cmake --build build
 
+# --8<-- [start:instrument]
 option(CALIPER_MNIST_CPP_ONLY "Configure only the standalone mnist_train C++ program" OFF)
 
 set(_mnist_standalone FALSE)
@@ -43,6 +44,7 @@ if(COMMAND caliper_add_instrument
         MANIFEST mnist.caliper.toml
         TORCH)
 endif()
+# --8<-- [end:instrument]
 
 if(TARGET Caliper::Caliper)
     set(_mnist_have_embed FALSE)
@@ -134,10 +136,22 @@ if(TARGET Caliper::Caliper)
                     $<TARGET_FILE:Caliper::Caliper> $<TARGET_FILE_DIR:mnist_train>
                 COMMENT "Copying caliper_cpp.dll next to mnist_train"
             )
-            if(TARGET Caliper::_embed_core)
+            if(DEFINED CALIPER_EMBED_SHARED_LIB AND EXISTS "${CALIPER_EMBED_SHARED_LIB}")
+                add_custom_command(TARGET mnist_train POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${CALIPER_EMBED_SHARED_LIB}" $<TARGET_FILE_DIR:mnist_train>
+                    COMMENT "Copying caliper_embed.dll next to mnist_train"
+                )
+            elseif(TARGET Caliper::_embed_core)
                 add_custom_command(TARGET mnist_train POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         $<TARGET_FILE:Caliper::_embed_core> $<TARGET_FILE_DIR:mnist_train>
+                    COMMENT "Copying caliper_embed.dll next to mnist_train"
+                )
+            elseif(TARGET caliper::embed)
+                add_custom_command(TARGET mnist_train POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        $<TARGET_FILE:caliper::embed> $<TARGET_FILE_DIR:mnist_train>
                     COMMENT "Copying caliper_embed.dll next to mnist_train"
                 )
             endif()

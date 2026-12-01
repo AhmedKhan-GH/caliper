@@ -200,6 +200,7 @@ private:
     void handle_view_request(caliper_net::ConnId conn, const caliper_net::wire::ViewRequest& msg);
     void drop_sub_locked(caliper_net::ConnId conn, uint32_t sub);
     void drop_conn_locked(caliper_net::ConnId conn);
+    void reconcile_groups_locked(const std::string& name, const OfferDesc& offer);
 
     void sync_views();
     std::shared_ptr<caliper_net::NetSender::Snap> make_net_snap(const std::string& view_name, uint64_t seq,

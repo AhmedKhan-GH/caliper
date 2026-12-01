@@ -1012,32 +1012,30 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
 endif()
 
 if(TARGET mnist_train)
-    set(_mnist_smoke_python "")
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
-        set(_mnist_smoke_python "${Python3_EXECUTABLE}")
+        set(_mnist_smoke_have_embed OFF)
+        if((APPLE OR WIN32) AND TARGET Caliper::Embed)
+            set(_mnist_smoke_have_embed ON)
+        endif()
+        set(_mnist_smoke_apple OFF)
+        if(APPLE)
+            set(_mnist_smoke_apple ON)
+        endif()
+        add_test(NAME caliper_mnist_cpp_smoke COMMAND "${CMAKE_COMMAND}"
+            "-DEXE=$<TARGET_FILE:mnist_train>"
+            "-DDATA_DIR=${CMAKE_BINARY_DIR}/mnist_cpp_smoke_data"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/mnist-cpp-smoke-work"
+            "-DPYTHON=${Python3_EXECUTABLE}"
+            "-DHAVE_EMBED=${_mnist_smoke_have_embed}"
+            "-DAPPLE=${_mnist_smoke_apple}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/mnist_cpp_smoke.cmake")
+        set_tests_properties(caliper_mnist_cpp_smoke PROPERTIES
+            LABELS "cpp;mnist;torch"
+            TIMEOUT 180
+            RUN_SERIAL TRUE
+            RESOURCE_LOCK "gpu")
     endif()
-    set(_mnist_smoke_have_embed OFF)
-    if((APPLE OR WIN32) AND TARGET Caliper::Embed)
-        set(_mnist_smoke_have_embed ON)
-    endif()
-    set(_mnist_smoke_apple OFF)
-    if(APPLE)
-        set(_mnist_smoke_apple ON)
-    endif()
-    add_test(NAME caliper_mnist_cpp_smoke COMMAND "${CMAKE_COMMAND}"
-        "-DEXE=$<TARGET_FILE:mnist_train>"
-        "-DDATA_DIR=${CMAKE_BINARY_DIR}/mnist_cpp_smoke_data"
-        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/mnist-cpp-smoke-work"
-        "-DPYTHON=${_mnist_smoke_python}"
-        "-DHAVE_EMBED=${_mnist_smoke_have_embed}"
-        "-DAPPLE=${_mnist_smoke_apple}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/mnist_cpp_smoke.cmake")
-    set_tests_properties(caliper_mnist_cpp_smoke PROPERTIES
-        LABELS "cpp;mnist;torch"
-        TIMEOUT 180
-        RUN_SERIAL TRUE
-        RESOURCE_LOCK "gpu")
 endif()
 
 # The tests of programmable graphics (design/programmable-graphics.md), each

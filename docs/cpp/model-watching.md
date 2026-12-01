@@ -36,7 +36,7 @@ An optimizer argument activates five behaviors automatically:
 - **Automatic server:** Calls `serve()` on the session when no server or hub link is active.
 - **Post-backward checkpoint:** Queues a callback at the end of `loss.backward()` that calls `Session::step()` before `optimizer.step()` updates weights. Do not call `caliper::step()` manually when you pass an optimizer.
 - **Loss and `lr` curves:** Publishes the `loss` series from the last 0-D loss tensor and `lr` from group 0.
-- **Live `lr` slider:** Registers a log-scale `lr` parameter from `start_lr / 1000` to `start_lr * 10`. A viewer edit scales every parameter group by the same factor.
+- **Live `lr` slider:** Registers a log-scale `lr` parameter from `start_lr / 1000` to `max(start_lr * 10, 2.0)`. A viewer edit scales every parameter group by the same factor.
 - **3-D module graph:** Publishes the `model` 3-D scene with one box per module. It also enables GPU programs and installs `torch::mps::commit()` on macOS.
 
 ## Model-Only Watch

@@ -21,6 +21,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,11 +30,13 @@
 #include <thread>
 #include <vector>
 
+#if !defined(_WIN32)
+#  include <sys/stat.h>
+#endif
 #if defined(__APPLE__)
 #  include "live/live_shm.h"
 #  include <fcntl.h>
 #  include <sys/mman.h>
-#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -1250,6 +1253,80 @@ TEST_CASE("regression: ParamHandle, ActionHandle, ItemSpace, and Scene remain sa
 }
 
 #if !defined(_WIN32)
+TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change without throwing") {
+    caliper::Session sess;
+    caliper::ServeOptions serve_opts;
+    serve_opts.port = 0;
+    serve_opts.script = "stale_dv_regression";
+    sess.serve(serve_opts);
+
+    // 1. Publish a 3-D tiled heatmap (same shape/view pattern as conv1 probe activations).
+    std::vector<float> act3d(10 * 4 * 4, 1.0f);
+    caliper::ShowOptions opts3d;
+    opts3d.dims = {"channel", "height", "width"};
+    opts3d.data_view_json = R"({"tile":"channel"})";
+    opts3d.rate_hz = 0.0;
+    REQUIRE(sess.show(caliper::TensorView::from_vector(act3d, {10, 4, 4}), "conv1.act", opts3d));
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(sess.stream_url()));
+    wire::Views views1;
+    REQUIRE(viewer.wait_for<wire::Views>(&views1));
+
+    // Subscribe to the 3-D tiled view so the subscriber group holds {"source":"default","tile":"channel"}.
+    wire::Subscribe sub;
+    sub.sub = 1;
+    sub.view = "conv1.act";
+    sub.request_id = 1;
+    REQUIRE(viewer.send(sub));
+
+    wire::ViewReply vr1;
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&vr1, [](const wire::ViewReply& r) { return r.request_id == 1; }));
+    REQUIRE(vr1.error.is_null());
+    REQUIRE(vr1.data_view.find("tile") != nullptr);
+    CHECK(vr1.data_view.find("tile")->as_string() == "channel");
+
+    wire::Snapshot sn1;
+    std::shared_ptr<const caliper_net::Bytes> raw1;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn1, [](const wire::Snapshot& s) { return s.view == "conv1.act"; },
+                                            5000, &raw1));
+    CHECK(sn1.data.shape.size() == 2);
+    const uint64_t seq1 = sn1.seq;
+
+    // 2. Replace the same view name with a 4-D tensor where {"tile":"channel"} is invalid.
+    // Must not throw DataViewError into the producer; must fall back to the new default layout.
+    std::vector<float> act4d(2 * 10 * 4 * 4, 2.5f);
+    caliper::ShowOptions opts4d;
+    opts4d.dims = {"batch", "channel", "height", "width"};
+    opts4d.rate_hz = 0.0;
+    CHECK_NOTHROW(REQUIRE(
+        sess.show(caliper::TensorView::from_vector(act4d, {2, 10, 4, 4}), "conv1.act", opts4d)));
+
+    wire::Snapshot sn2;
+    std::shared_ptr<const caliper_net::Bytes> raw2;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &sn2, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq1; }, 5000, &raw2));
+    CHECK(sn2.data.shape == std::vector<int64_t>{4, 4});
+    const uint64_t seq2 = sn2.seq;
+
+    // 3. Replace again with a 2-D tensor with completely different dimension names.
+    std::vector<float> mat2d(3 * 5, 4.0f);
+    caliper::ShowOptions opts2d;
+    opts2d.dims = {"row", "col"};
+    opts2d.rate_hz = 0.0;
+    CHECK_NOTHROW(REQUIRE(sess.show(caliper::TensorView::from_vector(mat2d, {3, 5}), "conv1.act", opts2d)));
+
+    wire::Snapshot sn3;
+    std::shared_ptr<const caliper_net::Bytes> raw3;
+    REQUIRE(viewer.wait_for<wire::Snapshot>(
+        &sn3, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq2; }, 5000, &raw3));
+    CHECK(sn3.data.shape == std::vector<int64_t>{3, 5});
+
+    viewer.close();
+    sess.close();
+}
+#endif
+
 TEST_CASE("serve() writes CALIPER_RUN_LINK_FILE atomically when set") {
     const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "run_link_file_test";
     std::error_code ec;
@@ -1259,23 +1336,47 @@ TEST_CASE("serve() writes CALIPER_RUN_LINK_FILE atomically when set") {
     struct EnvGuard {
         std::string prev;
         bool had = false;
+        static bool set_var(const char* name, const std::string& val) {
+#if defined(_WIN32)
+            return _putenv_s(name, val.c_str()) == 0;
+#else
+            return setenv(name, val.c_str(), 1) == 0;
+#endif
+        }
+        static void unset_var(const char* name) {
+#if defined(_WIN32)
+            _putenv_s(name, "");
+#else
+            unsetenv(name);
+#endif
+        }
         EnvGuard() {
+#if defined(_WIN32)
+            char* p = nullptr;
+            size_t len = 0;
+            if (_dupenv_s(&p, &len, "CALIPER_RUN_LINK_FILE") == 0 && p != nullptr) {
+                had = true;
+                prev = p;
+                std::free(p);
+            }
+#else
             const char* p = std::getenv("CALIPER_RUN_LINK_FILE");
             if (p != nullptr) {
                 had = true;
                 prev = p;
             }
+#endif
         }
         ~EnvGuard() {
             if (had) {
-                setenv("CALIPER_RUN_LINK_FILE", prev.c_str(), 1);
+                set_var("CALIPER_RUN_LINK_FILE", prev);
             } else {
-                unsetenv("CALIPER_RUN_LINK_FILE");
+                unset_var("CALIPER_RUN_LINK_FILE");
             }
         }
     } env_guard;
 
-    REQUIRE(setenv("CALIPER_RUN_LINK_FILE", link_file.c_str(), 1) == 0);
+    REQUIRE(EnvGuard::set_var("CALIPER_RUN_LINK_FILE", link_file.u8string()));
 
     caliper::Session sess;
     caliper::ServeOptions sopts;
@@ -1285,18 +1386,22 @@ TEST_CASE("serve() writes CALIPER_RUN_LINK_FILE atomically when set") {
     REQUIRE(sess.serving());
 
     REQUIRE(fs::is_regular_file(link_file));
+#if !defined(_WIN32)
+    struct stat st {};
+    REQUIRE(::stat(link_file.c_str(), &st) == 0);
+    CHECK((st.st_mode & 0777) == 0600);
+#endif
     std::ifstream in(link_file, std::ios::binary);
     std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(contents == sess.url() + "\n");
 
-    // Verify no leftover .tmp.<pid> sibling remains.
-    int tmp_count = 0;
+    // Verify no leftover temporary sibling remains.
+    int extra_count = 0;
     for (const auto& entry : fs::directory_iterator(link_file.parent_path())) {
-        if (entry.path().filename().string().find(".tmp.") != std::string::npos) ++tmp_count;
+        if (entry.path() != link_file) ++extra_count;
     }
-    CHECK(tmp_count == 0);
+    CHECK(extra_count == 0);
 
     sess.close();
     fs::remove_all(scratch_dir, ec);
 }
-#endif

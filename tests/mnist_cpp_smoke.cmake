@@ -106,6 +106,7 @@ assert len(raw) == h * (stride + 1), f'unexpected raw len {len(raw)} for {w}x{h}
 distinct = set()
 for y in range(0, h, max(1, h // 64)):
     base = y * (stride + 1) + 1
+    assert raw[base - 1] == 0, f'unexpected PNG scanline filter {raw[base - 1]} at row {y}'
     for x in range(0, w, max(1, w // 64)):
         p = base + x * bpp
         distinct.add((raw[p], raw[p+1], raw[p+2]))
@@ -117,7 +118,7 @@ assert len(distinct) >= 2, f'PNG {path} is uniform (distinct RGB samples: {disti
 print(f'PNG OK {path} {w}x{h} distinct>={len(distinct)}')
 ")
 
-# 1. Headless mode (--mode none --steps 3 --print-lr) + CALIPER_RUN_LINK_FILE check.
+# 1. Headless mode (--mode none --steps 3 --print-lr --no-eval) + CALIPER_RUN_LINK_FILE check.
 set(link_file "${run_dir}/run-link.txt")
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env
@@ -125,7 +126,7 @@ execute_process(
         "CALIPER_MNIST_DATA_DIR=${DATA_DIR}"
         "CALIPER_RUN_LINK_FILE=${link_file}"
         "CALIPER_TEST_NO_WINDOW=1"
-        "${EXE}" --mode none --steps 3 --print-lr --device cpu
+        "${EXE}" --mode none --steps 3 --print-lr --no-eval --device cpu
     RESULT_VARIABLE rc_none
     OUTPUT_VARIABLE out_none
     ERROR_VARIABLE err_none
@@ -149,7 +150,7 @@ if(NOT link_text MATCHES "^http://127\\.0\\.0\\.1:[0-9]+/\\?token=")
     message(FATAL_ERROR "CALIPER_RUN_LINK_FILE has unexpected contents: ${link_text}")
 endif()
 
-# 2. Offscreen mode (--mode offscreen --steps 3 --png ...).
+# 2. Offscreen mode (--mode offscreen --steps 3 --no-eval --png ...).
 if(HAVE_EMBED)
     set(off_png "${run_dir}/offscreen.png")
     execute_process(
@@ -157,7 +158,7 @@ if(HAVE_EMBED)
             "CALIPER_DATA_DIR=${run_dir}/app-data-offscreen"
             "CALIPER_MNIST_DATA_DIR=${DATA_DIR}"
             "CALIPER_TEST_NO_WINDOW=1"
-            "${EXE}" --mode offscreen --steps 3 --device cpu --width 640 --height 400 --png "${off_png}"
+            "${EXE}" --mode offscreen --steps 3 --no-eval --device cpu --width 640 --height 400 --png "${off_png}"
         RESULT_VARIABLE rc_off
         OUTPUT_VARIABLE out_off
         ERROR_VARIABLE err_off
@@ -182,7 +183,7 @@ if(HAVE_EMBED)
     endif()
 endif()
 
-# 3. Hidden window mode on macOS (--mode window --hidden --steps 3 --linger 0 --png ...).
+# 3. Hidden window mode on macOS (--mode window --hidden --steps 3 --no-eval --linger 0 --png ...).
 if(HAVE_EMBED AND APPLE)
     set(win_png "${run_dir}/window.png")
     execute_process(
@@ -190,7 +191,7 @@ if(HAVE_EMBED AND APPLE)
             "CALIPER_DATA_DIR=${run_dir}/app-data-window"
             "CALIPER_MNIST_DATA_DIR=${DATA_DIR}"
             "CALIPER_TEST_NO_WINDOW=1"
-            "${EXE}" --mode window --hidden --steps 3 --linger 0 --device cpu --width 640 --height 400 --png "${win_png}"
+            "${EXE}" --mode window --hidden --steps 3 --no-eval --linger 0 --device cpu --width 640 --height 400 --png "${win_png}"
         RESULT_VARIABLE rc_win
         OUTPUT_VARIABLE out_win
         ERROR_VARIABLE err_win
