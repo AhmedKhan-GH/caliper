@@ -738,12 +738,33 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
         const size_t count = in.feature_titles.size();
         L.feature_labels.reserve(count);
         L.feature_buttons.reserve(count);
+        L.feature_secondary_buttons.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             const std::string action = (i < in.feature_actions.size() && !in.feature_actions[i].empty())
                                            ? in.feature_actions[i]
                                            : std::string("Install");
-            const float btn_w = std::min(fw_full * 0.45f, bw(action));
-            const float label_w = std::max(0.0f, fw_full - btn_w - m.gap);
+            const std::string secondary =
+                (i < in.feature_secondary_actions.size()) ? in.feature_secondary_actions[i] : std::string();
+            WidgetRect pri_rect{};
+            WidgetRect sec_rect{};
+            float label_w = 0.0f;
+            if (!secondary.empty()) {
+                float pri_w = bw(action);
+                float sec_w = bw(secondary);
+                const float max_ctrl = fw_full * 0.45f;
+                if (pri_w + m.gap + sec_w > max_ctrl) {
+                    const float scale = max_ctrl / std::max(1.0f, pri_w + m.gap + sec_w);
+                    pri_w = std::floor(pri_w * scale);
+                    sec_w = std::floor(sec_w * scale);
+                }
+                sec_rect = {x0 + fw_full - sec_w, y, sec_w, m.row};
+                pri_rect = {sec_rect.x - m.gap - pri_w, y, pri_w, m.row};
+                label_w = std::max(0.0f, pri_rect.x - m.gap - x0);
+            } else {
+                const float btn_w = std::min(fw_full * 0.45f, bw(action));
+                pri_rect = {x0 + fw_full - btn_w, y, btn_w, m.row};
+                label_w = std::max(0.0f, fw_full - btn_w - m.gap);
+            }
             const bool wrap = i < in.feature_wrap_summary.size() && in.feature_wrap_summary[i] &&
                               i < in.feature_summaries.size() && !in.feature_summaries[i].empty();
             float row_h = m.row;
@@ -753,8 +774,92 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
                 row_h = std::max(m.row, m.line + lines * m.line);
             }
             L.feature_labels.push_back({x0, y, label_w, row_h});
-            L.feature_buttons.push_back({x0 + fw_full - btn_w, y, btn_w, m.row});
+            L.feature_buttons.push_back(pri_rect);
+            L.feature_secondary_buttons.push_back(sec_rect);
             y += row_h + m.gap;
+        }
+    }
+    // Demos: below Python Features (or below Permissions/Capabilities), across
+    // the full window width.
+    if (in.show_demos) {
+        const float fw_full = std::max(0.0f, inner);
+        auto wrapped_lines = [&](const std::string& text, float col_w) -> float {
+            if (text.empty()) return 0.0f;
+            const float tw = measure(text, WidgetFont::label);
+            if (tw <= col_w * 0.85f) return 1.0f;
+            return std::ceil(tw / std::max(1.0f, col_w)) + 1.0f;
+        };
+        y = std::max(y, cy) + m.gap * 2;
+        L.demos_title = {x0, y, fw_full, m.line};
+        y += m.line + m.gap;
+        if (!in.demo_note.empty()) {
+            const float lines = wrapped_lines(in.demo_note, fw_full);
+            L.demos_note = {x0, y, fw_full, lines * m.line};
+            y += lines * m.line + m.gap;
+        }
+        if (!in.demo_progress.empty()) {
+            const float lines = wrapped_lines(in.demo_progress, fw_full);
+            L.demos_progress = {x0, y, fw_full, lines * m.line};
+            y += lines * m.line + m.gap;
+        }
+        L.demo_rows.reserve(in.demos.size());
+        for (const DemoRowLayoutInput& d : in.demos) {
+            DemoRowLayout row;
+            float rx = x0 + fw_full;
+            if (!d.secondary_action.empty()) {
+                const float w = std::min(fw_full * 0.25f, bw(d.secondary_action));
+                row.secondary_button = {rx - w, y, w, m.row};
+                rx = row.secondary_button.x - m.gap;
+            }
+            if (!d.primary_action.empty()) {
+                const float w = std::min(fw_full * 0.30f, bw(d.primary_action));
+                row.primary_button = {rx - w, y, w, m.row};
+                rx = row.primary_button.x - m.gap;
+            }
+            if (!d.status.empty()) {
+                const float w = std::min(fw_full * 0.35f, bw(d.status));
+                row.status = {rx - w, y, w, m.row};
+                rx = row.status.x - m.gap;
+            }
+            const float label_w = std::max(0.0f, rx - x0);
+            float label_h = m.row;
+            if (!d.meta.empty()) {
+                const float meta_lines = wrapped_lines(d.meta, label_w);
+                label_h = std::max(m.row, m.line + 2.0f + meta_lines * m.line);
+            }
+            row.label = {x0, y, label_w, label_h};
+            y += label_h + m.gap;
+
+            if (!d.license_prompt.empty()) {
+                const float box_pad = m.gap;
+                const float box_inner = std::max(0.0f, fw_full - 2.0f * box_pad);
+                const float accept_w = bw("Accept & Install");
+                const float cancel_w = bw("Cancel");
+                const float btns_w = accept_w + m.gap + cancel_w;
+                if (box_inner - btns_w - m.gap >= 160.0f) {
+                    const float text_w = box_inner - btns_w - m.gap;
+                    const float text_lines = wrapped_lines(d.license_prompt, text_w);
+                    const float inner_h = std::max(m.row, text_lines * m.line);
+                    row.license_box = {x0, y, fw_full, inner_h + 2.0f * box_pad};
+                    row.license_text = {x0 + box_pad, y + box_pad, text_w, inner_h};
+                    const float btn_y = y + box_pad + std::round((inner_h - m.row) * 0.5f);
+                    row.license_cancel = {x0 + fw_full - box_pad - cancel_w, btn_y, cancel_w, m.row};
+                    row.license_accept = {row.license_cancel.x - m.gap - accept_w, btn_y, accept_w, m.row};
+                } else {
+                    const float text_w = box_inner;
+                    const float text_lines = std::max(1.0f, wrapped_lines(d.license_prompt, text_w));
+                    const float text_h = text_lines * m.line;
+                    row.license_box = {x0, y, fw_full, text_h + m.gap + m.row + 2.0f * box_pad};
+                    row.license_text = {x0 + box_pad, y + box_pad, text_w, text_h};
+                    const float btn_y = row.license_text.bottom() + m.gap;
+                    const float aw = std::min(accept_w, box_inner);
+                    const float cw = std::min(cancel_w, std::max(0.0f, box_inner - aw - m.gap));
+                    row.license_accept = {x0 + box_pad, btn_y, aw, m.row};
+                    row.license_cancel = {row.license_accept.right() + m.gap, btn_y, cw, m.row};
+                }
+                y = row.license_box.bottom() + m.gap;
+            }
+            L.demo_rows.push_back(row);
         }
     }
     *bottom = std::max(y, cy);
@@ -1058,16 +1163,66 @@ std::string last_non_empty_line(const std::string& text) {
     return last;
 }
 
+std::string strip_caliper_prefix(std::string line) {
+    constexpr const char* kPrefix = "caliper: ";
+    if (line.rfind(kPrefix, 0) == 0) line.erase(0, 9);
+    return trim_ascii(line);
+}
+
 std::string extract_install_error_note(const std::string& err, const std::string& out,
-                                       bool timed_out, const caliper_builder::Error& spawn_err) {
+                                       bool timed_out, const caliper_builder::Error& spawn_err,
+                                       const char* verb = "Install") {
     if (spawn_err) {
         const std::string msg = sanitize_single_line(spawn_err.message);
-        return msg.empty() ? std::string("Install failed") : msg;
+        return msg.empty() ? (std::string(verb) + " failed") : msg;
     }
-    if (timed_out) return "Install timed out";
-    if (const std::string line = last_non_empty_line(err); !line.empty()) return line;
-    if (const std::string line = last_non_empty_line(out); !line.empty()) return line;
-    return "Install failed";
+    if (timed_out) return std::string(verb) + " timed out";
+    if (const std::string line = last_non_empty_line(err); !line.empty()) return strip_caliper_prefix(line);
+    if (const std::string line = last_non_empty_line(out); !line.empty()) return strip_caliper_prefix(line);
+    return std::string(verb) + " failed";
+}
+
+std::string demo_kind_label(const std::string& kind) {
+    if (kind == "built in") return "Built in";
+    if (kind == "external") return "External";
+    return kind;
+}
+
+std::string demo_status_label(DemoInstallStatus status) {
+    switch (status) {
+        case DemoInstallStatus::BuiltIn: return "Built in";
+        case DemoInstallStatus::NotInstalled: return "Not installed";
+        case DemoInstallStatus::Installed: return "Installed";
+        case DemoInstallStatus::UpdateAvailable: return "Update available";
+    }
+    return "Not installed";
+}
+
+std::string join_demo_licenses(const std::vector<std::string>& licenses) {
+    std::string out;
+    for (size_t i = 0; i < licenses.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += licenses[i];
+    }
+    return out;
+}
+
+std::string demo_meta_line(const DemoStatus& d) {
+    std::string out = demo_kind_label(d.spec.kind);
+    out += " \xc2\xb7 ";
+    out += format_demo_size(d.total_download_bytes, d.any_size_estimate);
+    const std::string lics = join_demo_licenses(d.combined_licenses);
+    if (!lics.empty()) {
+        out += " \xc2\xb7 ";
+        out += lics;
+    }
+    return out;
+}
+
+std::string demo_license_prompt_text(const DemoStatus& d) {
+    const std::string lics = join_demo_licenses(d.combined_licenses);
+    return lics.empty() ? std::string("License: Review demo repository terms before installing.")
+                        : ("License: " + lics);
 }
 
 constexpr const char* kFirstLaunchSubtitle =
@@ -1109,11 +1264,15 @@ struct AgentSettings::FeatureProbeShared {
     std::mutex m;
     std::atomic<bool> cancel{false};
     bool done = false;
+    bool probe_setup = false;
     SetupEnvironmentState state;
+    bool probe_demos_flag = false;
+    DemoCatalogState demos;
+    std::string demo_error;
 };
 
 struct AgentSettings::FeatureInstallShared {
-    enum class Kind { feature, cli, runtime };
+    enum class Kind { feature, remove_feature, cli, runtime };
 
     std::mutex m;
     std::atomic<bool> cancel{false};
@@ -1126,12 +1285,15 @@ struct AgentSettings::FeatureInstallShared {
     bool ok = false;
     std::string note;
     SetupEnvironmentState state;
+    DemoCatalogState demos;
+    std::string demo_error;
 
     static void run(const std::shared_ptr<FeatureInstallShared>& shared,
                     const acp::SpawnOptions& spawn,
                     const std::string& runtime_dir,
                     const std::string& installer_script,
-                    const std::string& home_dir) {
+                    const std::string& home_dir,
+                    const std::string& demo_catalog_path) {
         constexpr std::size_t kMaxOutput = 4u << 20;
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
@@ -1229,9 +1391,19 @@ struct AgentSettings::FeatureInstallShared {
         const bool ok = r.error.ok() && !r.timed_out && r.status.success();
         std::string note;
         if (!ok) {
-            note = extract_install_error_note(r.err, r.out, r.timed_out, r.error);
+            const char* verb = shared->kind == Kind::remove_feature ? "Remove" : "Install";
+            note = extract_install_error_note(r.err, r.out, r.timed_out, r.error, verb);
         }
         SetupEnvironmentState refreshed = probe_setup_environment(runtime_dir, installer_script, home_dir);
+        if (shared->cancel.load()) {
+            std::lock_guard<std::mutex> lock(shared->m);
+            shared->done = true;
+            return;
+        }
+        std::string demo_err;
+        const std::string resolved_rt = refreshed.runtime_dir.empty() ? runtime_dir : refreshed.runtime_dir;
+        DemoCatalogState refreshed_demos =
+            probe_demos(resolved_rt, demo_catalog_path, &refreshed, &demo_err);
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
@@ -1241,6 +1413,119 @@ struct AgentSettings::FeatureInstallShared {
         shared->ok = ok;
         shared->note = std::move(note);
         shared->state = std::move(refreshed);
+        shared->demos = std::move(refreshed_demos);
+        shared->demo_error = std::move(demo_err);
+        shared->done = true;
+    }
+};
+
+struct AgentSettings::DemoActionShared {
+    enum class Kind { install, update, remove };
+
+    std::mutex m;
+    std::atomic<bool> cancel{false};
+    bool done = false;
+    std::int64_t pid = 0;   // active child pid while running and not yet reaped
+    Kind kind = Kind::install;
+    std::string demo_id;
+    std::string demo_title;
+    std::string progress;
+    bool ok = false;
+    std::string note;
+    bool has_setup_state = false;
+    SetupEnvironmentState setup_state;
+    DemoCatalogState demos_state;
+    std::string demo_probe_error;
+
+    static void run(const std::shared_ptr<DemoActionShared>& shared,
+                    const std::string& runtime_dir,
+                    const std::string& installer_script,
+                    const std::string& home_dir,
+                    const std::string& demo_catalog_path,
+                    bool probe_setup) {
+        if (shared->cancel.load()) {
+            std::lock_guard<std::mutex> lock(shared->m);
+            shared->done = true;
+            return;
+        }
+
+        DemoInstallOptions opts;
+        opts.accept_license = true;
+        opts.no_models = false;
+        opts.json_output = false;
+        opts.override_runtime_dir = runtime_dir;
+        opts.override_catalog_path = demo_catalog_path;
+        opts.cancel = &shared->cancel;
+        opts.on_child_pid = [shared](std::int64_t child_pid) {
+            std::lock_guard<std::mutex> lock(shared->m);
+            if (child_pid > 0 && shared->cancel.load()) {
+                end_child(child_pid);
+                shared->pid = 0;
+            } else {
+                shared->pid = child_pid;
+            }
+        };
+        opts.on_progress = [shared](const std::string& line) {
+            const std::string clean = sanitize_single_line(line);
+            if (clean.empty()) return;
+            std::lock_guard<std::mutex> lock(shared->m);
+            shared->progress = clean;
+        };
+
+        std::ostringstream out_ss;
+        std::ostringstream err_ss;
+        int rc = 1;
+        if (shared->kind == Kind::install) {
+            rc = caliper_host::install_demo(shared->demo_id, opts, out_ss, err_ss);
+        } else if (shared->kind == Kind::update) {
+            rc = caliper_host::update_demos(shared->demo_id, opts, out_ss, err_ss);
+        } else {
+            rc = caliper_host::remove_demo(shared->demo_id, opts, out_ss, err_ss);
+        }
+
+        if (shared->cancel.load()) {
+            std::lock_guard<std::mutex> lock(shared->m);
+            shared->done = true;
+            return;
+        }
+
+        const bool ok = (rc == 0);
+        std::string note;
+        if (!ok) {
+            const char* verb = shared->kind == Kind::install ? "Install"
+                               : shared->kind == Kind::update ? "Update"
+                                                              : "Remove";
+            note = extract_install_error_note(err_ss.str(), out_ss.str(), false, {}, verb);
+        }
+
+        SetupEnvironmentState refreshed_setup;
+        if (probe_setup) {
+            refreshed_setup = probe_setup_environment(runtime_dir, installer_script, home_dir);
+            if (shared->cancel.load()) {
+                std::lock_guard<std::mutex> lock(shared->m);
+                shared->done = true;
+                return;
+            }
+        }
+        std::string probe_err;
+        const SetupEnvironmentState empty_setup;
+        const std::string resolved_rt =
+            (probe_setup && !refreshed_setup.runtime_dir.empty()) ? refreshed_setup.runtime_dir : runtime_dir;
+        DemoCatalogState refreshed_demos = probe_demos(
+            resolved_rt, demo_catalog_path, probe_setup ? &refreshed_setup : &empty_setup, &probe_err);
+        if (shared->cancel.load()) {
+            std::lock_guard<std::mutex> lock(shared->m);
+            shared->done = true;
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(shared->m);
+        shared->ok = ok;
+        shared->note = std::move(note);
+        shared->has_setup_state = probe_setup;
+        shared->setup_state = std::move(refreshed_setup);
+        shared->demos_state = std::move(refreshed_demos);
+        shared->demo_probe_error = std::move(probe_err);
         shared->done = true;
     }
 };
@@ -1269,7 +1554,15 @@ void AgentSettings::start(Options o) {
     first_launch_shown_ = false;
     installing_step_.clear();
     installing_feature_.clear();
+    removing_feature_.clear();
     feature_note_.clear();
+    demos_state_ = {};
+    demos_probed_ = false;
+    active_demo_id_.clear();
+    active_demo_verb_.clear();
+    demo_progress_.clear();
+    demo_note_.clear();
+    pending_license_demo_id_.clear();
     std::string why;
     if (!read_agent_settings(options_.settings_path, &data_, &why) && options_.log)
         options_.log("settings", std::string(caliper_names::kProductAgentTitle), why);
@@ -1287,7 +1580,7 @@ void AgentSettings::start(Options o) {
             shared->done = true;
         }).detach();
     }
-    if (!options_.setup_runtime_dir.empty() || !options_.installer_script.empty()) {
+    if (has_demos_source()) {
         refresh_features();
     }
 }
@@ -1314,6 +1607,15 @@ bool AgentSettings::accept_ollama_offer() {
     return true;
 }
 
+bool AgentSettings::has_demos_source() const {
+    return !options_.setup_runtime_dir.empty() || !options_.installer_script.empty() ||
+           !options_.demo_catalog_path.empty();
+}
+
+bool AgentSettings::has_demos() const {
+    return has_demos_source() && demos_probed_ && (!demos_state_.demos.empty() || !demo_note_.empty());
+}
+
 bool AgentSettings::has_setup_controls() const {
     return setup_probed_ && (!setup_state_.installer_script.empty() || setup_state_.has_python);
 }
@@ -1338,6 +1640,24 @@ bool AgentSettings::features_busy() const {
         if (!feature_install_->done) return true;
     }
     return false;
+}
+
+bool AgentSettings::demos_busy() const {
+    if (feature_probe_) {
+        std::lock_guard<std::mutex> lock(feature_probe_->m);
+        if (!feature_probe_->done) return true;
+    }
+    if (demo_action_) {
+        std::lock_guard<std::mutex> lock(demo_action_->m);
+        if (!demo_action_->done) return true;
+    }
+    return false;
+}
+
+bool AgentSettings::setup_or_demo_busy() const {
+    return features_busy() || demos_busy() || !installing_feature_.empty() || !removing_feature_.empty() ||
+           !installing_step_.empty() || !active_demo_id_.empty() || feature_install_ != nullptr ||
+           demo_action_ != nullptr;
 }
 
 std::string AgentSettings::cli_action_text() const {
@@ -1373,10 +1693,16 @@ std::string AgentSettings::first_launch_close_label() const {
 }
 
 std::string AgentSettings::feature_action_text(const SetupFeatureStatus& feature) const {
+    if (removing_feature_ == feature.id) return "Removing...";
     if (feature.installed) return "Installed";
     if (installing_feature_ == feature.id) return "Installing...";
     if (setup_state_.uv_exe.empty()) return "Unavailable";
     return "Install";
+}
+
+bool AgentSettings::feature_removable(const SetupFeatureStatus& feature) const {
+    return feature.installed && removing_feature_ != feature.id && setup_state_.has_python &&
+           !setup_state_.uv_exe.empty();
 }
 
 bool AgentSettings::has_first_launch_offer() const {
@@ -1412,33 +1738,57 @@ void AgentSettings::dismiss_first_launch() {
 }
 
 void AgentSettings::refresh_features() {
-    if ((options_.setup_runtime_dir.empty() && options_.installer_script.empty()) ||
-        !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+    if (!has_demos_source() || !installing_feature_.empty() || !removing_feature_.empty() ||
+        !installing_step_.empty() || !active_demo_id_.empty() || feature_install_ || demo_action_) {
         return;
     }
     if (feature_probe_) {
         feature_probe_->cancel.store(true);
     }
     auto shared = std::make_shared<FeatureProbeShared>();
+    const bool probe_setup = !options_.setup_runtime_dir.empty() || !options_.installer_script.empty();
+    shared->probe_setup = probe_setup;
+    shared->probe_demos_flag = true;
     feature_probe_ = shared;
     const std::string runtime_dir = options_.setup_runtime_dir;
     const std::string installer_script = options_.installer_script;
     const std::string home_dir = options_.setup_home_dir;
-    std::thread([shared, runtime_dir, installer_script, home_dir] {
+    const std::string demo_catalog_path = options_.demo_catalog_path;
+    std::thread([shared, probe_setup, runtime_dir, installer_script, home_dir, demo_catalog_path] {
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
             return;
         }
-        SetupEnvironmentState found = probe_setup_environment(runtime_dir, installer_script, home_dir);
+        SetupEnvironmentState found;
+        if (probe_setup) {
+            found = probe_setup_environment(runtime_dir, installer_script, home_dir);
+            if (shared->cancel.load()) {
+                std::lock_guard<std::mutex> lock(shared->m);
+                shared->done = true;
+                return;
+            }
+        }
+        std::string demo_err;
+        const SetupEnvironmentState empty_setup;
+        const std::string resolved_rt =
+            (probe_setup && !found.runtime_dir.empty()) ? found.runtime_dir : runtime_dir;
+        DemoCatalogState found_demos =
+            probe_demos(resolved_rt, demo_catalog_path, probe_setup ? &found : &empty_setup, &demo_err);
         std::lock_guard<std::mutex> lock(shared->m);
-        if (!shared->cancel.load()) shared->state = std::move(found);
+        if (!shared->cancel.load()) {
+            if (probe_setup) shared->state = std::move(found);
+            shared->demos = std::move(found_demos);
+            shared->demo_error = std::move(demo_err);
+        }
         shared->done = true;
     }).detach();
 }
 
+void AgentSettings::refresh_demos() { refresh_features(); }
+
 bool AgentSettings::install_cli() {
-    if (features_busy() || !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+    if (setup_or_demo_busy()) {
         return false;
     }
     if (setup_state_.has_cli) return false;
@@ -1456,6 +1806,7 @@ bool AgentSettings::install_cli() {
         feature_probe_.reset();
     }
     feature_note_.clear();
+    pending_license_demo_id_.clear();
     installing_step_ = "cli";
 
     const std::string runtime_dir =
@@ -1463,6 +1814,7 @@ bool AgentSettings::install_cli() {
     const std::string installer_script = options_.installer_script;
     const std::string home_override = options_.setup_home_dir;
     const std::string home_env = !setup_state_.home_dir.empty() ? setup_state_.home_dir : options_.setup_home_dir;
+    const std::string demo_catalog_path = options_.demo_catalog_path;
 
     acp::SpawnOptions spawn;
     spawn.argv = argv;
@@ -1479,14 +1831,14 @@ bool AgentSettings::install_cli() {
     shared->kind = FeatureInstallShared::Kind::cli;
     shared->feature_title = "caliper command";
     feature_install_ = shared;
-    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
-        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path);
     }).detach();
     return true;
 }
 
 bool AgentSettings::install_runtime() {
-    if (features_busy() || !installing_feature_.empty() || !installing_step_.empty() || feature_install_) {
+    if (setup_or_demo_busy()) {
         return false;
     }
     if (setup_state_.has_python) return false;
@@ -1505,6 +1857,7 @@ bool AgentSettings::install_runtime() {
         feature_probe_.reset();
     }
     feature_note_.clear();
+    pending_license_demo_id_.clear();
     installing_step_ = "python";
 
     const std::string runtime_dir =
@@ -1512,6 +1865,7 @@ bool AgentSettings::install_runtime() {
     const std::string installer_script = options_.installer_script;
     const std::string home_override = options_.setup_home_dir;
     const std::string home_env = !setup_state_.home_dir.empty() ? setup_state_.home_dir : options_.setup_home_dir;
+    const std::string demo_catalog_path = options_.demo_catalog_path;
 
     acp::SpawnOptions spawn;
     spawn.argv = argv;
@@ -1531,15 +1885,14 @@ bool AgentSettings::install_runtime() {
     shared->from_first_launch = from_first_launch;
     shared->feature_title = "Python environment";
     feature_install_ = shared;
-    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
-        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path);
     }).detach();
     return true;
 }
 
 bool AgentSettings::install_feature(const std::string& id) {
-    if (!has_python_features() || features_busy() || !installing_feature_.empty() || !installing_step_.empty() ||
-        feature_install_) {
+    if (!has_python_features() || setup_or_demo_busy()) {
         return false;
     }
     const SetupFeatureStatus* target = nullptr;
@@ -1564,12 +1917,14 @@ bool AgentSettings::install_feature(const std::string& id) {
         feature_probe_.reset();
     }
     feature_note_.clear();
+    pending_license_demo_id_.clear();
     installing_feature_ = id;
 
     const std::string runtime_dir =
         setup_state_.runtime_dir.empty() ? options_.setup_runtime_dir : setup_state_.runtime_dir;
     const std::string installer_script = options_.installer_script;
     const std::string home_override = options_.setup_home_dir;
+    const std::string demo_catalog_path = options_.demo_catalog_path;
     acp::SpawnOptions spawn;
     spawn.argv = argv;
     spawn.inherit_environment = true;
@@ -1584,16 +1939,193 @@ bool AgentSettings::install_feature(const std::string& id) {
     shared->feature_id = target->id;
     shared->feature_title = target->title;
     feature_install_ = shared;
-    std::thread([shared, spawn, runtime_dir, installer_script, home_override] {
-        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override);
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path);
     }).detach();
     return true;
+}
+
+bool AgentSettings::remove_feature(const std::string& id) {
+    if (!has_python_features() || setup_or_demo_busy()) {
+        return false;
+    }
+    const SetupFeatureStatus* target = nullptr;
+    for (const SetupFeatureStatus& f : setup_state_.features) {
+        if (f.id == id) {
+            target = &f;
+            break;
+        }
+    }
+    if (!target || !target->installed) return false;
+    if (setup_state_.uv_exe.empty()) {
+        feature_note_ = kUvMissingNote;
+        return false;
+    }
+    const std::vector<std::string> argv = build_feature_remove_argv(setup_state_, {id});
+    if (argv.empty()) {
+        feature_note_ = "Packages are still required by other installed features";
+        return false;
+    }
+    if (feature_probe_) {
+        feature_probe_->cancel.store(true);
+        feature_probe_.reset();
+    }
+    feature_note_.clear();
+    pending_license_demo_id_.clear();
+    removing_feature_ = id;
+
+    const std::string runtime_dir =
+        setup_state_.runtime_dir.empty() ? options_.setup_runtime_dir : setup_state_.runtime_dir;
+    const std::string installer_script = options_.installer_script;
+    const std::string home_override = options_.setup_home_dir;
+    const std::string demo_catalog_path = options_.demo_catalog_path;
+    acp::SpawnOptions spawn;
+    spawn.argv = argv;
+    spawn.inherit_environment = true;
+    spawn.new_process_group = true;
+    if (!runtime_dir.empty()) {
+        spawn.env.push_back(
+            {"UV_PYTHON_INSTALL_DIR", (std::filesystem::path(runtime_dir) / "python").string()});
+    }
+
+    auto shared = std::make_shared<FeatureInstallShared>();
+    shared->kind = FeatureInstallShared::Kind::remove_feature;
+    shared->feature_id = target->id;
+    shared->feature_title = target->title;
+    feature_install_ = shared;
+    std::thread([shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path] {
+        FeatureInstallShared::run(shared, spawn, runtime_dir, installer_script, home_override, demo_catalog_path);
+    }).detach();
+    return true;
+}
+
+const DemoStatus* AgentSettings::find_demo_status(const std::string& id) const {
+    for (const DemoStatus& d : demos_state_.demos) {
+        if (d.spec.id == id) return &d;
+    }
+    for (const DemoStatus& d : demos_state_.demos) {
+        if (!d.spec.example_id.empty() && d.spec.example_id == id) return &d;
+    }
+    for (const DemoStatus& d : demos_state_.demos) {
+        if (!d.spec.id.empty() && ("ai.caliperapp." + d.spec.id) == id) return &d;
+    }
+    return nullptr;
+}
+
+bool AgentSettings::request_install_demo(const std::string& id) {
+    if (!has_demos() || setup_or_demo_busy()) return false;
+    const DemoStatus* target = find_demo_status(id);
+    if (!target || target->spec.kind == "built in" || target->status != DemoInstallStatus::NotInstalled) {
+        return false;
+    }
+    if (!setup_state_.has_python) {
+        demo_note_ = "Set up the Python environment before installing external demos";
+        return false;
+    }
+    if (setup_state_.uv_exe.empty()) {
+        demo_note_ = kUvMissingNote;
+        return false;
+    }
+    demo_note_.clear();
+    pending_license_demo_id_ = target->spec.id;
+    return true;
+}
+
+void AgentSettings::cancel_demo_license() { pending_license_demo_id_.clear(); }
+
+bool AgentSettings::confirm_install_demo() {
+    if (pending_license_demo_id_.empty()) return false;
+    const std::string id = pending_license_demo_id_;
+    pending_license_demo_id_.clear();
+    return install_demo(id);
+}
+
+bool AgentSettings::start_demo_action(const DemoStatus& target, int kind_code, const std::string& verb) {
+    if (feature_probe_) {
+        feature_probe_->cancel.store(true);
+        feature_probe_.reset();
+    }
+    demo_note_.clear();
+    pending_license_demo_id_.clear();
+    active_demo_id_ = target.spec.id;
+    active_demo_verb_ = verb;
+    const std::string initial_progress =
+        (kind_code == 0 ? "Installing " : kind_code == 1 ? "Updating " : "Removing ") + target.spec.title + "...";
+    demo_progress_ = initial_progress;
+
+    const std::string runtime_dir = !setup_state_.runtime_dir.empty() ? setup_state_.runtime_dir
+                                    : !demos_state_.runtime_dir.empty() ? demos_state_.runtime_dir
+                                                                        : options_.setup_runtime_dir;
+    const std::string installer_script = options_.installer_script;
+    const std::string home_override = options_.setup_home_dir;
+    const std::string demo_catalog_path = options_.demo_catalog_path;
+    const bool probe_setup = !options_.setup_runtime_dir.empty() || !options_.installer_script.empty();
+
+    auto shared = std::make_shared<DemoActionShared>();
+    shared->kind = kind_code == 0 ? DemoActionShared::Kind::install
+                   : kind_code == 1 ? DemoActionShared::Kind::update
+                                    : DemoActionShared::Kind::remove;
+    shared->demo_id = target.spec.id;
+    shared->demo_title = target.spec.title;
+    shared->progress = initial_progress;
+    demo_action_ = shared;
+    std::thread([shared, runtime_dir, installer_script, home_override, demo_catalog_path, probe_setup] {
+        DemoActionShared::run(shared, runtime_dir, installer_script, home_override, demo_catalog_path, probe_setup);
+    }).detach();
+    return true;
+}
+
+bool AgentSettings::install_demo(const std::string& id) {
+    if (!has_demos() || setup_or_demo_busy()) return false;
+    const DemoStatus* target = find_demo_status(id);
+    if (!target || target->spec.kind == "built in" || target->status != DemoInstallStatus::NotInstalled) {
+        return false;
+    }
+    if (!setup_state_.has_python) {
+        demo_note_ = "Set up the Python environment before installing external demos";
+        return false;
+    }
+    if (setup_state_.uv_exe.empty()) {
+        demo_note_ = kUvMissingNote;
+        return false;
+    }
+    return start_demo_action(*target, 0, "Installing...");
+}
+
+bool AgentSettings::update_demo(const std::string& id) {
+    if (!has_demos() || setup_or_demo_busy()) return false;
+    const DemoStatus* target = find_demo_status(id);
+    if (!target || target->spec.kind == "built in" || target->status != DemoInstallStatus::UpdateAvailable) {
+        return false;
+    }
+    if (!setup_state_.has_python) {
+        demo_note_ = "Set up the Python environment before updating external demos";
+        return false;
+    }
+    if (setup_state_.uv_exe.empty()) {
+        demo_note_ = kUvMissingNote;
+        return false;
+    }
+    return start_demo_action(*target, 1, "Updating...");
+}
+
+bool AgentSettings::remove_demo(const std::string& id) {
+    if (!has_demos() || setup_or_demo_busy()) return false;
+    const DemoStatus* target = find_demo_status(id);
+    if (!target || target->spec.kind == "built in" ||
+        (target->status != DemoInstallStatus::Installed && target->status != DemoInstallStatus::UpdateAvailable)) {
+        return false;
+    }
+    return start_demo_action(*target, 2, "Removing...");
 }
 
 void AgentSettings::set_open(bool open) {
     if (open && !open_) focus_ = true;
     open_ = open;
-    if (!open) cancel_key();
+    if (!open) {
+        cancel_key();
+        cancel_demo_license();
+    }
 }
 
 void AgentSettings::changed() {
@@ -1830,25 +2362,46 @@ void AgentSettings::frame() {
     }
     if (feature_probe_) {
         bool ready = false;
+        bool probe_setup = false;
         SetupEnvironmentState found;
+        bool probe_demos_flag = false;
+        DemoCatalogState found_demos;
+        std::string demo_err;
         {
             std::lock_guard<std::mutex> lock(feature_probe_->m);
             if (feature_probe_->done) {
                 ready = true;
+                probe_setup = feature_probe_->probe_setup;
                 found = std::move(feature_probe_->state);
+                probe_demos_flag = feature_probe_->probe_demos_flag;
+                found_demos = std::move(feature_probe_->demos);
+                demo_err = std::move(feature_probe_->demo_error);
             }
         }
         if (ready) {
             feature_probe_.reset();
-            setup_probed_ = true;
-            setup_state_ = std::move(found);
-            if (options_.python.empty() && setup_state_.has_python && !setup_state_.python_exe.empty()) {
-                options_.python = setup_state_.python_exe;
+            if (probe_setup) {
+                setup_probed_ = true;
+                setup_state_ = std::move(found);
+                if (options_.python.empty() && setup_state_.has_python && !setup_state_.python_exe.empty()) {
+                    options_.python = setup_state_.python_exe;
+                }
+                if (has_python_features() && setup_state_.uv_exe.empty()) {
+                    feature_note_ = kUvMissingNote;
+                } else if (feature_note_ == kUvMissingNote) {
+                    feature_note_.clear();
+                }
             }
-            if (has_python_features() && setup_state_.uv_exe.empty()) {
-                feature_note_ = kUvMissingNote;
-            } else if (feature_note_ == kUvMissingNote) {
-                feature_note_.clear();
+            if (probe_demos_flag) {
+                demos_probed_ = true;
+                demos_state_ = std::move(found_demos);
+                demo_note_ = std::move(demo_err);
+                if (!pending_license_demo_id_.empty()) {
+                    const DemoStatus* d = find_demo_status(pending_license_demo_id_);
+                    if (!d || d->status != DemoInstallStatus::NotInstalled) {
+                        pending_license_demo_id_.clear();
+                    }
+                }
             }
             bump();
         }
@@ -1861,6 +2414,8 @@ void AgentSettings::frame() {
         bool ok = false;
         std::string note;
         SetupEnvironmentState found;
+        DemoCatalogState found_demos;
+        std::string demo_err;
         {
             std::lock_guard<std::mutex> lock(feature_install_->m);
             if (feature_install_->done) {
@@ -1871,14 +2426,24 @@ void AgentSettings::frame() {
                 ok = feature_install_->ok;
                 note = std::move(feature_install_->note);
                 found = std::move(feature_install_->state);
+                found_demos = std::move(feature_install_->demos);
+                demo_err = std::move(feature_install_->demo_error);
             }
         }
         if (ready) {
             feature_install_.reset();
             installing_feature_.clear();
+            removing_feature_.clear();
             installing_step_.clear();
             setup_probed_ = true;
             setup_state_ = std::move(found);
+            demos_probed_ = true;
+            demos_state_ = std::move(found_demos);
+            if (!demo_err.empty()) {
+                demo_note_ = std::move(demo_err);
+            } else {
+                demo_note_.clear();
+            }
             if (ok) {
                 feature_note_.clear();
                 if (kind == FeatureInstallShared::Kind::runtime) {
@@ -1890,16 +2455,79 @@ void AgentSettings::frame() {
                     }
                 }
             } else {
-                feature_note_ = note.empty() ? std::string("Install failed") : note;
+                const char* fallback =
+                    kind == FeatureInstallShared::Kind::remove_feature ? "Remove failed" : "Install failed";
+                feature_note_ = note.empty() ? std::string(fallback) : note;
             }
             if (options_.log) {
                 if (kind == FeatureInstallShared::Kind::cli) {
                     options_.log("setup", "caliper command", ok ? "installed" : feature_note_);
                 } else if (kind == FeatureInstallShared::Kind::runtime) {
                     options_.log("setup", "Python environment", ok ? "installed" : feature_note_);
+                } else if (kind == FeatureInstallShared::Kind::remove_feature) {
+                    options_.log("python feature", title, ok ? "removed" : feature_note_);
                 } else {
                     options_.log("python feature", title, ok ? "installed" : feature_note_);
                 }
+            }
+            bump();
+        }
+    }
+    if (demo_action_) {
+        bool ready = false;
+        DemoActionShared::Kind kind = DemoActionShared::Kind::install;
+        std::string title;
+        std::string progress_line;
+        bool ok = false;
+        std::string note;
+        bool has_setup = false;
+        SetupEnvironmentState found_setup;
+        DemoCatalogState found_demos;
+        std::string demo_probe_err;
+        {
+            std::lock_guard<std::mutex> lock(demo_action_->m);
+            progress_line = demo_action_->progress;
+            if (demo_action_->done) {
+                ready = true;
+                kind = demo_action_->kind;
+                title = std::move(demo_action_->demo_title);
+                ok = demo_action_->ok;
+                note = std::move(demo_action_->note);
+                has_setup = demo_action_->has_setup_state;
+                found_setup = std::move(demo_action_->setup_state);
+                found_demos = std::move(demo_action_->demos_state);
+                demo_probe_err = std::move(demo_action_->demo_probe_error);
+            }
+        }
+        if (!ready) {
+            if (!progress_line.empty()) demo_progress_ = std::move(progress_line);
+        } else {
+            demo_action_.reset();
+            active_demo_id_.clear();
+            active_demo_verb_.clear();
+            demo_progress_.clear();
+            pending_license_demo_id_.clear();
+            if (has_setup) {
+                setup_probed_ = true;
+                setup_state_ = std::move(found_setup);
+            }
+            demos_probed_ = true;
+            demos_state_ = std::move(found_demos);
+            if (!ok) {
+                const char* fallback = kind == DemoActionShared::Kind::install ? "Install failed"
+                                       : kind == DemoActionShared::Kind::update ? "Update failed"
+                                                                                : "Remove failed";
+                demo_note_ = note.empty() ? std::string(fallback) : note;
+            } else if (!demo_probe_err.empty()) {
+                demo_note_ = std::move(demo_probe_err);
+            } else {
+                demo_note_.clear();
+            }
+            if (options_.log) {
+                const char* ok_word = kind == DemoActionShared::Kind::install ? "installed"
+                                      : kind == DemoActionShared::Kind::update ? "updated"
+                                                                               : "removed";
+                options_.log("demo", title, ok ? ok_word : demo_note_);
             }
             bump();
         }
@@ -2081,6 +2709,40 @@ std::vector<std::string> AgentSettings::visible_text() const {
             for (const SetupFeatureStatus& f : setup_state_.features) {
                 out.push_back(f.title);
                 out.push_back(feature_action_text(f));
+                if (feature_removable(f)) out.push_back("Remove");
+            }
+        }
+    }
+    if (has_demos()) {
+        out.push_back("Demos");
+        if (!demo_note_.empty()) out.push_back(demo_note_);
+        if (!demo_progress_.empty()) out.push_back(demo_progress_);
+        const bool can_run_demo_env = setup_state_.has_python && !setup_state_.uv_exe.empty();
+        for (const DemoStatus& d : demos_state_.demos) {
+            out.push_back(d.spec.title);
+            out.push_back(demo_kind_label(d.spec.kind));
+            out.push_back(format_demo_size(d.total_download_bytes, d.any_size_estimate));
+            const std::string lics = join_demo_licenses(d.combined_licenses);
+            if (!lics.empty()) out.push_back(lics);
+            out.push_back(demo_meta_line(d));
+            if (active_demo_id_ == d.spec.id && !active_demo_verb_.empty()) {
+                out.push_back(active_demo_verb_);
+            } else {
+                out.push_back(demo_status_label(d.status));
+                if (d.status == DemoInstallStatus::NotInstalled) {
+                    if (pending_license_demo_id_ == d.spec.id) {
+                        out.push_back(demo_license_prompt_text(d));
+                        out.push_back("Accept & Install");
+                        out.push_back("Cancel");
+                    } else {
+                        out.push_back(can_run_demo_env ? "Install" : "Unavailable");
+                    }
+                } else if (d.status == DemoInstallStatus::Installed) {
+                    out.push_back("Remove");
+                } else if (d.status == DemoInstallStatus::UpdateAvailable) {
+                    out.push_back(can_run_demo_env ? "Update" : "Unavailable");
+                    out.push_back("Remove");
+                }
             }
         }
     }
@@ -2171,11 +2833,13 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
             in.feature_titles.push_back("caliper Command");
             in.feature_summaries.push_back(cli_setup_change_summary(setup_state_));
             in.feature_actions.push_back(cli_action_text());
+            in.feature_secondary_actions.emplace_back();
             in.feature_wrap_summary.push_back(true);
 
             in.feature_titles.push_back("Python Environment");
             in.feature_summaries.push_back(runtime_setup_change_summary(setup_state_));
             in.feature_actions.push_back(runtime_action_text());
+            in.feature_secondary_actions.emplace_back();
             in.feature_wrap_summary.push_back(true);
         }
         if (has_python_features()) {
@@ -2183,18 +2847,49 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
                 in.feature_titles.push_back(f.title);
                 in.feature_summaries.push_back(f.summary);
                 in.feature_actions.push_back(feature_action_text(f));
+                in.feature_secondary_actions.push_back(feature_removable(f) ? std::string("Remove") : std::string());
                 if (has_installer) in.feature_wrap_summary.push_back(false);
             }
         }
-        in.feature_actions_enabled = installing_feature_.empty() && installing_step_.empty() &&
-                                     (has_installer || !setup_state_.uv_exe.empty());
+        in.feature_actions_enabled = !setup_or_demo_busy() && (has_installer || !setup_state_.uv_exe.empty());
         in.feature_note = feature_note_;
+    }
+    if (has_demos()) {
+        in.show_demos = true;
+        in.demo_note = demo_note_;
+        in.demo_progress = demo_progress_;
+        const bool can_run_demo_env = setup_state_.has_python && !setup_state_.uv_exe.empty();
+        in.demos.reserve(demos_state_.demos.size());
+        for (const DemoStatus& d : demos_state_.demos) {
+            DemoRowLayoutInput row;
+            row.title = d.spec.title;
+            row.meta = demo_meta_line(d);
+            if (active_demo_id_ == d.spec.id && !active_demo_verb_.empty()) {
+                row.primary_action = active_demo_verb_;
+            } else {
+                row.status = demo_status_label(d.status);
+                if (d.status == DemoInstallStatus::NotInstalled) {
+                    if (pending_license_demo_id_ == d.spec.id) {
+                        row.license_prompt = demo_license_prompt_text(d);
+                    } else {
+                        row.primary_action = can_run_demo_env ? "Install" : "Unavailable";
+                    }
+                } else if (d.status == DemoInstallStatus::Installed) {
+                    row.secondary_action = "Remove";
+                } else if (d.status == DemoInstallStatus::UpdateAvailable) {
+                    row.primary_action = can_run_demo_env ? "Update" : "Unavailable";
+                    row.secondary_action = "Remove";
+                }
+            }
+            in.demos.push_back(std::move(row));
+        }
     }
     return in;
 }
 
 void AgentSettings::shutdown() {
     cancel_key();
+    cancel_demo_license();
     if (ollama_detect_) {
         ollama_detect_->cancel.store(true);
         ollama_detect_.reset();
@@ -2211,8 +2906,20 @@ void AgentSettings::shutdown() {
         }
         feature_install_.reset();
     }
+    if (demo_action_) {
+        {
+            std::lock_guard<std::mutex> lock(demo_action_->m);
+            demo_action_->cancel.store(true);
+            end_child(demo_action_->pid);
+        }
+        demo_action_.reset();
+    }
     installing_step_.clear();
     installing_feature_.clear();
+    removing_feature_.clear();
+    active_demo_id_.clear();
+    active_demo_verb_.clear();
+    demo_progress_.clear();
     if (runner_ && runner_->shared) {
         // A probe still running: its child, which may hold the key in its
         // environment, ends now; its thread reaps it. Nothing here waits.
@@ -2342,6 +3049,20 @@ void shift_body_layout(AgentSettingsLayout* L, float dy) {
     s(L->features_note);
     sv(L->feature_labels);
     sv(L->feature_buttons);
+    sv(L->feature_secondary_buttons);
+    s(L->demos_title);
+    s(L->demos_note);
+    s(L->demos_progress);
+    for (DemoRowLayout& d : L->demo_rows) {
+        s(d.label);
+        s(d.status);
+        s(d.primary_button);
+        s(d.secondary_button);
+        s(d.license_box);
+        s(d.license_text);
+        s(d.license_accept);
+        s(d.license_cancel);
+    }
 }
 
 }  // namespace
@@ -2618,27 +3339,31 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
             std::string title;
             std::string summary;
             std::string action;
+            std::string secondary_action;
             bool wrap_summary = false;
         };
         std::vector<SetupRow> rows;
         if (has_installer) {
             rows.push_back({SetupRow::Kind::cli, "cli", "caliper Command",
-                            cli_setup_change_summary(setup_state_), cli_action_text(), true});
+                            cli_setup_change_summary(setup_state_), cli_action_text(), "", true});
             rows.push_back({SetupRow::Kind::runtime, "python", "Python Environment",
-                            runtime_setup_change_summary(setup_state_), runtime_action_text(), true});
+                            runtime_setup_change_summary(setup_state_), runtime_action_text(), "", true});
         }
         if (has_python_features()) {
             for (const SetupFeatureStatus& f : python_features()) {
-                rows.push_back({SetupRow::Kind::feature, f.id, f.title, f.summary, feature_action_text(f), false});
+                rows.push_back({SetupRow::Kind::feature, f.id, f.title, f.summary, feature_action_text(f),
+                                feature_removable(f) ? std::string("Remove") : std::string(), false});
             }
         }
         const float small_ty = (m.row - extent(L.ui, L.small_size, "Ag").y) * 0.5f;
         const float line_ty = (m.line - extent(L.ui, L.ui_size, "Ag").y) * 0.5f;
-        const bool idle = installing_feature_.empty() && installing_step_.empty() && !features_busy();
+        const bool idle = !setup_or_demo_busy();
         for (size_t i = 0; i < rows.size() && i < lay.feature_labels.size() && i < lay.feature_buttons.size(); ++i) {
             const SetupRow& row = rows[i];
             const WidgetRect& lr = lay.feature_labels[i];
             const WidgetRect& br = lay.feature_buttons[i];
+            const WidgetRect sbr =
+                i < lay.feature_secondary_buttons.size() ? lay.feature_secondary_buttons[i] : WidgetRect{};
             if (!lr.empty()) {
                 dl->PushClipRect(ImVec2(lr.x, lr.y), ImVec2(lr.right(), lr.bottom()), true);
                 if (row.wrap_summary) {
@@ -2664,7 +3389,14 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
                 const ImVec2 e = extent(L.ui, L.ui_size, row.action);
                 text_at(dl, L.ui, L.ui_size,
                         ImVec2(br.x + (br.w - e.x) * 0.5f, br.y + (br.h - e.y) * 0.5f), L.faint, row.action);
-            } else if (row.action == "Installing..." || row.action == "Setting up...") {
+                if (!sbr.empty() && row.kind == SetupRow::Kind::feature && row.secondary_action == "Remove") {
+                    const bool can_remove = idle && !setup_state_.uv_exe.empty();
+                    if (house_button(L, dl, sbr, ("##feature.remove." + row.id).c_str(), "Remove", can_remove)) {
+                        remove_feature(row.id);
+                    }
+                }
+            } else if (row.action == "Installing..." || row.action == "Removing..." ||
+                       row.action == "Setting up...") {
                 tag(L, dl, br, row.action, L.accent);
             } else if (row.kind == SetupRow::Kind::cli) {
                 if (house_button(L, dl, br, "##setup.install.cli", row.action, idle)) {
@@ -2678,6 +3410,118 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
                 const bool can_install = idle && !setup_state_.uv_exe.empty();
                 if (house_button(L, dl, br, ("##feature.install." + row.id).c_str(), row.action, can_install)) {
                     install_feature(row.id);
+                }
+            }
+        }
+    }
+
+    // Demos: built-in and external demo environments.
+    if (!lay.demos_title.empty() && has_demos()) {
+        dl->AddLine(ImVec2(lay.demos_title.x, lay.demos_title.y - m.gap),
+                    ImVec2(lay.demos_title.right(), lay.demos_title.y - m.gap), L.rule_faint);
+        text_at(dl, L.ui, L.small_size, ImVec2(lay.demos_title.x, lay.demos_title.y), L.faint, "Demos");
+        if (!lay.demos_note.empty() && !demo_note_.empty()) {
+            dl->PushClipRect(ImVec2(lay.demos_note.x, lay.demos_note.y),
+                             ImVec2(lay.demos_note.right(), lay.demos_note.bottom()), true);
+            dl->AddText(L.ui ? L.ui : ImGui::GetFont(), L.ui_size,
+                        ImVec2(lay.demos_note.x, lay.demos_note.y), L.accent,
+                        demo_note_.c_str(), nullptr, lay.demos_note.w);
+            dl->PopClipRect();
+        }
+        if (!lay.demos_progress.empty() && !demo_progress_.empty()) {
+            dl->PushClipRect(ImVec2(lay.demos_progress.x, lay.demos_progress.y),
+                             ImVec2(lay.demos_progress.right(), lay.demos_progress.bottom()), true);
+            dl->AddText(L.ui ? L.ui : ImGui::GetFont(), L.small_size,
+                        ImVec2(std::round(lay.demos_progress.x), std::round(lay.demos_progress.y)), L.secondary,
+                        demo_progress_.c_str(), nullptr, lay.demos_progress.w);
+            dl->PopClipRect();
+        }
+        const float line_ty = (m.line - extent(L.ui, L.ui_size, "Ag").y) * 0.5f;
+        const bool idle = !setup_or_demo_busy();
+        const bool can_run_demo_env = setup_state_.has_python && !setup_state_.uv_exe.empty();
+        for (size_t i = 0; i < demos_state_.demos.size() && i < lay.demo_rows.size(); ++i) {
+            const DemoStatus& d = demos_state_.demos[i];
+            const DemoRowLayout& dr = lay.demo_rows[i];
+            if (!dr.label.empty()) {
+                dl->PushClipRect(ImVec2(dr.label.x, dr.label.y), ImVec2(dr.label.right(), dr.label.bottom()), true);
+                text_at(dl, L.ui, L.ui_size, ImVec2(dr.label.x, dr.label.y + line_ty), L.text, d.spec.title);
+                const std::string meta = demo_meta_line(d);
+                if (!meta.empty()) {
+                    dl->AddText(L.ui ? L.ui : ImGui::GetFont(), L.small_size,
+                                ImVec2(std::round(dr.label.x), std::round(dr.label.y + m.line + 2.0f)), L.faint,
+                                meta.c_str(), nullptr, dr.label.w);
+                }
+                dl->PopClipRect();
+            }
+            const bool is_active = active_demo_id_ == d.spec.id && !active_demo_verb_.empty();
+            if (is_active) {
+                tag(L, dl, dr.primary_button, active_demo_verb_, L.accent);
+            } else {
+                if (!dr.status.empty()) {
+                    const std::string st_label = demo_status_label(d.status);
+                    const ImVec2 e = extent(L.ui, L.ui_size, st_label);
+                    const ImU32 col = d.status == DemoInstallStatus::UpdateAvailable ? L.accent : L.faint;
+                    text_at(dl, L.ui, L.ui_size,
+                            ImVec2(dr.status.x + (dr.status.w - e.x) * 0.5f,
+                                   dr.status.y + (dr.status.h - e.y) * 0.5f),
+                            col, st_label);
+                }
+                if (d.status == DemoInstallStatus::NotInstalled && !dr.primary_button.empty()) {
+                    if (!can_run_demo_env) {
+                        const ImVec2 e = extent(L.ui, L.ui_size, "Unavailable");
+                        text_at(dl, L.ui, L.ui_size,
+                                ImVec2(dr.primary_button.x + (dr.primary_button.w - e.x) * 0.5f,
+                                       dr.primary_button.y + (dr.primary_button.h - e.y) * 0.5f),
+                                L.faint, "Unavailable");
+                    } else if (house_button(L, dl, dr.primary_button, ("##demo.install." + d.spec.id).c_str(),
+                                            "Install", idle)) {
+                        request_install_demo(d.spec.id);
+                    }
+                } else if (d.status == DemoInstallStatus::UpdateAvailable && !dr.primary_button.empty()) {
+                    if (!can_run_demo_env) {
+                        const ImVec2 e = extent(L.ui, L.ui_size, "Unavailable");
+                        text_at(dl, L.ui, L.ui_size,
+                                ImVec2(dr.primary_button.x + (dr.primary_button.w - e.x) * 0.5f,
+                                       dr.primary_button.y + (dr.primary_button.h - e.y) * 0.5f),
+                                L.faint, "Unavailable");
+                    } else if (house_button(L, dl, dr.primary_button, ("##demo.update." + d.spec.id).c_str(),
+                                            "Update", idle, idle)) {
+                        update_demo(d.spec.id);
+                    }
+                }
+                if (!dr.secondary_button.empty() &&
+                    (d.status == DemoInstallStatus::Installed || d.status == DemoInstallStatus::UpdateAvailable)) {
+                    if (house_button(L, dl, dr.secondary_button, ("##demo.remove." + d.spec.id).c_str(),
+                                     "Remove", idle)) {
+                        remove_demo(d.spec.id);
+                    }
+                }
+                if (!dr.license_box.empty() && pending_license_demo_id_ == d.spec.id) {
+                    dl->AddRectFilled(ImVec2(dr.license_box.x, dr.license_box.y),
+                                      ImVec2(dr.license_box.right(), dr.license_box.bottom()), L.deep);
+                    dl->AddRect(ImVec2(dr.license_box.x, dr.license_box.y),
+                                ImVec2(dr.license_box.right(), dr.license_box.bottom()), L.accent, 0.0f, 0, 1.0f);
+                    if (!dr.license_text.empty()) {
+                        const std::string prompt = demo_license_prompt_text(d);
+                        dl->PushClipRect(ImVec2(dr.license_text.x, dr.license_text.y),
+                                         ImVec2(dr.license_text.right(), dr.license_text.bottom()), true);
+                        const ImVec2 pe = extent(L.ui, L.small_size, prompt);
+                        const float py = pe.x <= dr.license_text.w
+                                             ? dr.license_text.y + (dr.license_text.h - pe.y) * 0.5f
+                                             : dr.license_text.y + 2.0f;
+                        dl->AddText(L.ui ? L.ui : ImGui::GetFont(), L.small_size,
+                                    ImVec2(std::round(dr.license_text.x), std::round(py)), L.text,
+                                    prompt.c_str(), nullptr, dr.license_text.w);
+                        dl->PopClipRect();
+                    }
+                    if (house_button(L, dl, dr.license_accept, ("##demo.accept." + d.spec.id).c_str(),
+                                     "Accept & Install", idle, true)) {
+                        confirm_install_demo();
+                    }
+                    if (house_button(L, dl, dr.license_cancel, ("##demo.cancel." + d.spec.id).c_str(),
+                                     "Cancel", true, false)) {
+                        cancel_demo_license();
+                    }
                 }
             }
         }
@@ -2791,7 +3635,7 @@ void AgentSettings::draw_first_launch(float x, float y, float w, float h, const 
     }
 
     if (body_open) {
-        const bool idle = installing_feature_.empty() && installing_step_.empty() && !features_busy();
+        const bool idle = !setup_or_demo_busy();
         auto draw_wrapped = [&](const WidgetRect& r, float font_size, ImU32 col, const std::string& text) {
             if (r.empty() || text.empty()) return;
             dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.right(), r.bottom()), true);
@@ -2872,7 +3716,7 @@ void AgentSettings::draw_first_launch(float x, float y, float w, float h, const 
                     const ImVec2 e = extent(L.ui, L.ui_size, action);
                     text_at(dl, L.ui, L.ui_size,
                             ImVec2(br.x + (br.w - e.x) * 0.5f, br.y + (br.h - e.y) * 0.5f), L.faint, action);
-                } else if (action == "Installing...") {
+                } else if (action == "Installing..." || action == "Removing...") {
                     tag(L, dl, br, action, L.accent);
                 } else {
                     const bool can_install = idle && !setup_state_.uv_exe.empty();

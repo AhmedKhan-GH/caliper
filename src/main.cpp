@@ -881,10 +881,15 @@ public:
             }
             const std::string bundled_installer =
                 caliper_host::find_bundled_installer(caliper::bundle_resources_dir());
-            if (!bundled_installer.empty() || !caliper::managed_python_executable().empty()) {
+            const char* env_demo_catalog = std::getenv(caliper_env::kDemoCatalog);
+            if (!bundled_installer.empty() || !caliper::managed_python_executable().empty() ||
+                (env_demo_catalog && *env_demo_catalog)) {
                 ao.setup_runtime_dir = caliper::managed_runtime_dir();
                 ao.installer_script = bundled_installer;
                 ao.first_launch_path = caliper::app_data_path("first-launch.json");
+                if (env_demo_catalog && *env_demo_catalog) {
+                    ao.demo_catalog_path = env_demo_catalog;
+                }
             }
             agent_settings_.start(std::move(ao));
             blueprint_page_.set_agent_settings(&agent_settings_);

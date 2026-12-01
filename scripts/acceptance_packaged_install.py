@@ -9,17 +9,23 @@ produced by scripts/package_macos.py without touching /Applications,
      exposing an ACP v1 stub agent.
   2. Idempotent installation via install.sh --from <dist> --prefix <work>/prefix
      executed twice.
-  3. CLI health checks (caliper info, caliper list, caliper setup --json),
+  3. Offline Demo Manager fixture verification: create a local git fixture demo
+     repository with a pure-Python wheel and local weights file, install it via
+     install.sh --runtime-only --from <app> --demos fixture-demo --accept-license,
+     verify caliper demo list --json, isolated venv imports, weights copy,
+     commit-pin update via caliper demo update, and clean removal via
+     caliper demo remove.
+  4. CLI health checks (caliper info, caliper list, caliper setup --json),
      optional feature installation (caliper setup examples), and private
      caliper-agent invocation.
-  4. Canonical MNIST live streaming (caliper.watch) with Finder-like hidden
+  5. Canonical MNIST live streaming (caliper.watch) with Finder-like hidden
      Caliper.app attachment, automatic login-shell environment loading, ACP v1
      agent discovery, and live catalog inspection through bundled caliper-mcp.
-  5. Uninstall verification checking that --uninstall preserves seeded user
+  6. Uninstall verification checking that --uninstall preserves seeded user
      data (workspace, database, and settings) while removing all installer
      files, --uninstall --purge removes the app-data folder completely, and a
      fresh-home uninstall leaves zero files behind.
-  6. Disk-image installation route: mount Caliper-macos-arm64.dmg with
+  7. Disk-image installation route: mount Caliper-macos-arm64.dmg with
      `hdiutil attach -nobrowse` at a scratch mount point, copy Caliper.app into
      a scratch Applications directory under a temporary HOME, detach the image,
      drive First-Launch Setup and Settings headlessly, verify caliper CLI and
@@ -40,6 +46,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -523,13 +530,351 @@ def _feature_map(setup_state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return by_id
 
 
+def _parse_demo_list_json(raw: str) -> dict[str, Any]:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AcceptanceError(f"caliper demo list --json did not return valid JSON: {exc}\n{raw}") from exc
+    _assert(
+        isinstance(data, dict),
+        f"expected JSON object from caliper demo list --json, got: {type(data).__name__}",
+    )
+    return data
+
+
+def _demo_map(demo_state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    demos = demo_state.get("demos")
+    _assert(isinstance(demos, list), f"missing demos list in demo JSON: {demo_state}")
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in demos:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            by_id[entry["id"]] = entry
+    return by_id
+
+
+def _build_pure_python_wheel(
+    wheel_path: Path,
+    pkg_name: str,
+    version: str,
+    init_code: str,
+) -> None:
+    wheel_path.parent.mkdir(parents=True, exist_ok=True)
+    dist_info = f"{pkg_name}-{version}.dist-info"
+    with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{pkg_name}/__init__.py", init_code)
+        zf.writestr(
+            f"{dist_info}/METADATA",
+            f"Metadata-Version: 2.1\nName: {pkg_name}\nVersion: {version}\n"
+            "Summary: Offline fixture demo wheel for packaged acceptance\n",
+        )
+        zf.writestr(
+            f"{dist_info}/WHEEL",
+            "Wheel-Version: 1.0\n"
+            "Generator: acceptance_packaged_install\n"
+            "Root-Is-Purelib: true\n"
+            "Tag: py3-none-any\n",
+        )
+        zf.writestr(
+            f"{dist_info}/RECORD",
+            f"{pkg_name}/__init__.py,,\n"
+            f"{dist_info}/METADATA,,\n"
+            f"{dist_info}/WHEEL,,\n"
+            f"{dist_info}/RECORD,,\n",
+        )
+
+
+def _write_fixture_demo_catalog(
+    catalog_path: Path,
+    repo_dir: Path,
+    commit: str,
+    wheel_rel: str,
+) -> None:
+    payload = {
+        "schema_version": 1,
+        "demos": [
+            {
+                "id": "fixture-demo",
+                "example_id": "ai.caliperapp.fixture-demo",
+                "title": "Fixture Demo",
+                "kind": "external",
+                "summary": "Offline local git fixture demo for packaged acceptance.",
+                "bundled_path": "",
+                "repository": str(repo_dir),
+                "commit": commit,
+                "caliper_min": "",
+                "python_version": "3.12",
+                "install_args": [wheel_rel],
+                "python_features": [],
+                "license": "Apache-2.0",
+                "downloads": [
+                    {
+                        "id": "weights",
+                        "title": "Fixture Weights",
+                        "kind": "file",
+                        "source_repo": "weights/model.bin",
+                        "approximate_bytes": 16,
+                        "estimate": False,
+                        "size_source": "Fixture",
+                        "license": "CC-BY-4.0",
+                        "gated": False,
+                    }
+                ],
+            }
+        ],
+    }
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    catalog_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _step_demo_manager_fixture(
+    dist_dir: Path,
+    work_dir: Path,
+    home_dir: Path,
+    prefix_dir: Path,
+    app_bundle: Path,
+    tmp_dir: Path,
+    uv_cache_dir: str | None,
+) -> None:
+    _log("Step 3: Verifying offline Demo Manager install, list, update, and remove")
+    install_sh = dist_dir / "install.sh"
+    data_dir = prefix_dir / "share" / "caliper"
+
+    bundled_demos_json = app_bundle / "Contents" / "Resources" / "demos.json"
+    _assert(
+        bundled_demos_json.is_file(),
+        f"packaged Caliper.app missing Contents/Resources/demos.json: {bundled_demos_json}",
+    )
+
+    base_cli_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(data_dir),
+    }
+    bundled_list_proc = _run(
+        ["caliper", "demo", "list", "--json"],
+        env=base_cli_env,
+        label="caliper demo list --json (bundled catalog)",
+    )
+    bundled_demos = _demo_map(_parse_demo_list_json(bundled_list_proc.stdout))
+    _assert(
+        bundled_demos.get("mnist", {}).get("status") == "built in",
+        f"expected bundled mnist status='built in': {bundled_demos}",
+    )
+    _assert(
+        bundled_demos.get("circuit-trace", {}).get("status") == "not installed",
+        f"expected bundled circuit-trace status='not installed': {bundled_demos}",
+    )
+    _assert(
+        not (data_dir / "demos").exists(),
+        f"caliper demo list unexpectedly created {data_dir / 'demos'}",
+    )
+
+    fixture_root = work_dir / "demo-fixture"
+    repo_dir = fixture_root / "fixture-demo-repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git_env = {
+        "PATH": CLEAN_PATH,
+        "HOME": str(home_dir),
+        "TMPDIR": str(tmp_dir),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Caliper Acceptance",
+        "GIT_AUTHOR_EMAIL": "acceptance@caliper.invalid",
+        "GIT_COMMITTER_NAME": "Caliper Acceptance",
+        "GIT_COMMITTER_EMAIL": "acceptance@caliper.invalid",
+    }
+
+    _run(["/usr/bin/git", "init", str(repo_dir)], env=git_env, label="git init fixture demo repo")
+    _run(
+        ["/usr/bin/git", "-C", str(repo_dir), "config", "commit.gpgsign", "false"],
+        env=git_env,
+        label="git config commit.gpgsign false",
+    )
+    _run(
+        ["/usr/bin/git", "-C", str(repo_dir), "config", "user.name", "Caliper Acceptance"],
+        env=git_env,
+        label="git config user.name",
+    )
+    _run(
+        ["/usr/bin/git", "-C", str(repo_dir), "config", "user.email", "acceptance@caliper.invalid"],
+        env=git_env,
+        label="git config user.email",
+    )
+
+    weights_a = b"fixture-weights1"
+    weights_b = b"fixture-weights2"
+    _assert(len(weights_a) == 16 and len(weights_b) == 16, "fixture weights must be 16 bytes")
+
+    wheel_a_rel = "dist/fixture_demo-0.1.0-py3-none-any.whl"
+    wheel_b_rel = "dist/fixture_demo-0.2.0-py3-none-any.whl"
+    _build_pure_python_wheel(repo_dir / wheel_a_rel, "fixture_demo", "0.1.0", 'VERSION = "A"\n')
+    (repo_dir / "weights").mkdir(parents=True, exist_ok=True)
+    (repo_dir / "weights" / "model.bin").write_bytes(weights_a)
+    _run(["/usr/bin/git", "-C", str(repo_dir), "add", "-A"], env=git_env, label="git add commit A")
+    _run(["/usr/bin/git", "-C", str(repo_dir), "commit", "-m", "Commit A"], env=git_env, label="git commit A")
+    commit_a = _run(
+        ["/usr/bin/git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        env=git_env,
+        label="git rev-parse commit A",
+    ).stdout.strip()
+    _assert(len(commit_a) == 40, f"unexpected commit A SHA: {commit_a!r}")
+
+    _build_pure_python_wheel(repo_dir / wheel_b_rel, "fixture_demo", "0.2.0", 'VERSION = "B"\n')
+    (repo_dir / "weights" / "model.bin").write_bytes(weights_b)
+    _run(["/usr/bin/git", "-C", str(repo_dir), "add", "-A"], env=git_env, label="git add commit B")
+    _run(["/usr/bin/git", "-C", str(repo_dir), "commit", "-m", "Commit B"], env=git_env, label="git commit B")
+    commit_b = _run(
+        ["/usr/bin/git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        env=git_env,
+        label="git rev-parse commit B",
+    ).stdout.strip()
+    _assert(len(commit_b) == 40 and commit_b != commit_a, f"unexpected commit B SHA: {commit_b!r}")
+
+    catalog_path = fixture_root / "demos_fixture.json"
+    _write_fixture_demo_catalog(catalog_path, repo_dir, commit_a, wheel_a_rel)
+
+    demo_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
+        "TMPDIR": str(tmp_dir),
+        "SHELL": "/bin/zsh",
+        "CALIPER_DATA_DIR": str(data_dir),
+        "CALIPER_DEMO_CATALOG": str(catalog_path),
+        "UV_OFFLINE": "1",
+        "UV_PYTHON_DOWNLOADS": "never",
+    }
+    if uv_cache_dir:
+        demo_env["UV_CACHE_DIR"] = uv_cache_dir
+
+    _run(
+        [
+            "/bin/sh",
+            str(install_sh),
+            "--runtime-only",
+            "--from",
+            str(app_bundle),
+            "--demos",
+            "fixture-demo",
+            "--accept-license",
+        ],
+        env=demo_env,
+        label="install.sh --runtime-only --demos fixture-demo --accept-license (offline)",
+    )
+
+    after_install_proc = _run(
+        ["caliper", "demo", "list", "--json"],
+        env=demo_env,
+        label="caliper demo list --json (after install)",
+    )
+    after_install = _demo_map(_parse_demo_list_json(after_install_proc.stdout))
+    fixture_entry = after_install.get("fixture-demo")
+    _assert(isinstance(fixture_entry, dict), f"missing fixture-demo in list JSON: {after_install}")
+    _assert(
+        fixture_entry.get("status") == "installed",
+        f"expected fixture-demo status='installed', got: {fixture_entry}",
+    )
+    _assert(
+        fixture_entry.get("installed_commit") == commit_a
+        and fixture_entry.get("pinned_commit") == commit_a,
+        f"expected fixture-demo pinned and installed at {commit_a}: {fixture_entry}",
+    )
+    _assert(
+        fixture_entry.get("models_downloaded") is True,
+        f"expected fixture-demo models_downloaded=true: {fixture_entry}",
+    )
+
+    demo_dir = data_dir / "demos" / "fixture-demo"
+    demo_python = demo_dir / "venv" / "bin" / "python"
+    demo_weights = demo_dir / "models" / "weights"
+    _assert(demo_python.is_file() and os.access(demo_python, os.X_OK), f"missing demo venv python: {demo_python}")
+    _assert((demo_dir / "demo.json").is_file(), f"missing demo receipt: {demo_dir / 'demo.json'}")
+    _assert(demo_weights.is_file(), f"missing downloaded fixture weights: {demo_weights}")
+    _assert(demo_weights.read_bytes() == weights_a, "unexpected fixture weights content at commit A")
+    _run(
+        [str(demo_python), "-c", "import caliper, fixture_demo; assert fixture_demo.VERSION == 'A'"],
+        env=demo_env,
+        label="demo venv python import caliper, fixture_demo (commit A)",
+    )
+
+    # Advance catalog pin to commit B and verify update detection and offline update.
+    _write_fixture_demo_catalog(catalog_path, repo_dir, commit_b, wheel_b_rel)
+    pending_update_proc = _run(
+        ["caliper", "demo", "list", "--json"],
+        env=demo_env,
+        label="caliper demo list --json (commit B pin)",
+    )
+    pending_entry = _demo_map(_parse_demo_list_json(pending_update_proc.stdout)).get("fixture-demo")
+    _assert(isinstance(pending_entry, dict), f"missing fixture-demo after catalog advance: {pending_update_proc.stdout}")
+    _assert(
+        pending_entry.get("status") == "update available",
+        f"expected fixture-demo status='update available', got: {pending_entry}",
+    )
+    _assert(
+        pending_entry.get("installed_commit") == commit_a
+        and pending_entry.get("pinned_commit") == commit_b,
+        f"expected installed={commit_a} pinned={commit_b}: {pending_entry}",
+    )
+
+    _run(
+        ["caliper", "demo", "update", "fixture-demo", "--accept-license"],
+        env=demo_env,
+        label="caliper demo update fixture-demo --accept-license (offline)",
+    )
+
+    after_update_proc = _run(
+        ["caliper", "demo", "list", "--json"],
+        env=demo_env,
+        label="caliper demo list --json (after update)",
+    )
+    updated_entry = _demo_map(_parse_demo_list_json(after_update_proc.stdout)).get("fixture-demo")
+    _assert(isinstance(updated_entry, dict), f"missing fixture-demo after update: {after_update_proc.stdout}")
+    _assert(
+        updated_entry.get("status") == "installed",
+        f"expected fixture-demo status='installed' after update, got: {updated_entry}",
+    )
+    _assert(
+        updated_entry.get("installed_commit") == commit_b
+        and updated_entry.get("pinned_commit") == commit_b,
+        f"expected fixture-demo at commit B ({commit_b}): {updated_entry}",
+    )
+    _assert(demo_weights.is_file() and demo_weights.read_bytes() == weights_b, "fixture weights did not update to commit B")
+    _run(
+        [str(demo_python), "-c", "import caliper, fixture_demo; assert fixture_demo.VERSION == 'B'"],
+        env=demo_env,
+        label="demo venv python import caliper, fixture_demo (commit B)",
+    )
+
+    # Remove fixture-demo and verify clean deletion with zero leftover directories.
+    _run(
+        ["caliper", "demo", "remove", "fixture-demo"],
+        env=demo_env,
+        label="caliper demo remove fixture-demo",
+    )
+    _assert(not demo_dir.exists(), f"fixture demo directory remained after removal: {demo_dir}")
+    _assert(not (data_dir / "demos").exists(), f"empty demos directory remained after removal: {data_dir / 'demos'}")
+
+    after_remove_proc = _run(
+        ["caliper", "demo", "list", "--json"],
+        env=demo_env,
+        label="caliper demo list --json (after remove)",
+    )
+    removed_entry = _demo_map(_parse_demo_list_json(after_remove_proc.stdout)).get("fixture-demo")
+    _assert(
+        isinstance(removed_entry, dict) and removed_entry.get("status") == "not installed",
+        f"expected fixture-demo status='not installed' after remove, got: {removed_entry}",
+    )
+    _log("Offline Demo Manager fixture install, list, update, and remove verified")
+
+
 def _step_cli_and_setup(
     home_dir: Path,
     prefix_dir: Path,
     tmp_dir: Path,
     uv_cache_dir: str | None,
 ) -> None:
-    _log("Step 3: Checking caliper CLI, setup --json, feature installation, and caliper-agent")
+    _log("Step 4: Checking caliper CLI, setup --json, feature installation, and caliper-agent")
     env = {
         "HOME": str(home_dir),
         "PATH": f"{prefix_dir / 'bin'}:{CLEAN_PATH}",
@@ -612,7 +957,7 @@ def _step_mnist_and_finder_app(
     *,
     expected_cli_bin_dir: Path | None = None,
     steps: int = 30,
-    step_label: str = "Step 4: Running canonical MNIST + Finder-like Caliper.app attachment + ACP agent discovery",
+    step_label: str = "Step 5: Running canonical MNIST + Finder-like Caliper.app attachment + ACP agent discovery",
 ) -> None:
     _log(step_label)
     cli_bin_dir = expected_cli_bin_dir if expected_cli_bin_dir is not None else (prefix_dir / "bin")
@@ -860,7 +1205,7 @@ def _step_clean_uninstall(
     login_agents_dir: Path,
     uv_cache_dir: str | None,
 ) -> None:
-    _log("Step 5: Verifying user-data preservation on --uninstall, --uninstall --purge, and fresh home")
+    _log("Step 6: Verifying user-data preservation on --uninstall, --uninstall --purge, and fresh home")
     install_sh = dist_dir / "install.sh"
 
     # Seed user data in ~/Library/Application Support/Caliper (workspace, database, settings)
@@ -1045,7 +1390,7 @@ def _step_disk_image_route(
     uv_cache_dir: str | None,
     mnist_data_dir: Path,
 ) -> None:
-    _log("Step 6: Verifying disk-image mount, First-Launch Setup, live MNIST, and dual-mode uninstall")
+    _log("Step 7: Verifying disk-image mount, First-Launch Setup, live MNIST, and dual-mode uninstall")
     dmg_path = dist_dir / "Caliper-macos-arm64.dmg"
     dmg_root = work_dir / "dmg-test"
     mnt_dir = dmg_root / "mnt"
@@ -1228,7 +1573,7 @@ def _step_disk_image_route(
         mnist_data_dir=mnist_data_dir,
         expected_cli_bin_dir=cli_bin_dir,
         steps=20,
-        step_label="Step 6b: Running canonical MNIST + Finder-like attachment on disk-image install",
+        step_label="Step 7b: Running canonical MNIST + Finder-like attachment on disk-image install",
     )
 
     # Seed user data and cache in dmg_home, then run bundled install.sh --uninstall (offline, no download).
@@ -1352,6 +1697,10 @@ def main(argv: list[str] | None = None) -> int:
         _check_clean_path()
         dist_dir = _validate_dist_dir(args.dist_dir)
         work_dir = _prepare_work_dir(args.work_dir, outer_home)
+        if uv_cache_dir is None:
+            fallback_uv_cache = work_dir / "uv-cache"
+            fallback_uv_cache.mkdir(parents=True, exist_ok=True)
+            uv_cache_dir = str(fallback_uv_cache)
 
         _log("Step 1: Preparing isolated clean environment")
         home_dir = work_dir / "home"
@@ -1377,6 +1726,15 @@ def main(argv: list[str] | None = None) -> int:
             prefix_dir=prefix_dir,
             tmp_dir=tmp_dir,
             login_agents_dir=login_agents_dir,
+            uv_cache_dir=uv_cache_dir,
+        )
+        _step_demo_manager_fixture(
+            dist_dir=dist_dir,
+            work_dir=work_dir,
+            home_dir=home_dir,
+            prefix_dir=prefix_dir,
+            app_bundle=app_bundle,
+            tmp_dir=tmp_dir,
             uv_cache_dir=uv_cache_dir,
         )
         _step_cli_and_setup(

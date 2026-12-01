@@ -768,18 +768,32 @@ bool run_capture_stdout(const std::vector<std::string>& args,
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+bool is_cancelled(const DemoInstallOptions& opts) {
+    return opts.cancel && opts.cancel->load();
+}
+
+void emit_progress(const DemoInstallOptions& opts, const std::string& msg) {
+    if (opts.on_progress && !msg.empty()) opts.on_progress(msg);
+}
+
 // Runs a child command with optional working directory and environment overrides,
-// streaming output to `out`/`err` (or capturing into `captured_out`/`captured_err` when quiet).
+// streaming output to `out`/`err` (or capturing into `captured_output` when quiet),
+// with optional async cancellation and progress-line forwarding from `opts`.
 int run_process_ex(const std::vector<std::string>& args,
                    const std::string& cwd,
                    const std::vector<std::pair<std::string, std::string>>& env_overrides,
                    const std::set<std::string>& env_unset,
-                   bool quiet,
+                   const DemoInstallOptions& opts,
                    std::ostream& out,
                    std::ostream& err,
                    std::string* captured_output = nullptr) {
     if (args.empty()) return 1;
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return 1;
+    }
 
+    const bool quiet = opts.json_output;
     std::vector<std::string> copy = args;
     std::vector<char*> argv;
     argv.reserve(copy.size() + 1);
@@ -836,21 +850,57 @@ int run_process_ex(const std::vector<std::string>& args,
         return 1;
     }
 
+    posix_spawnattr_t attr;
+    if (::posix_spawnattr_init(&attr) != 0) {
+        err << "caliper: failed to initialize process attributes for " << args[0] << "\n";
+        return 1;
+    }
+    struct AttrGuard {
+        posix_spawnattr_t* ptr;
+        ~AttrGuard() { ::posix_spawnattr_destroy(ptr); }
+    } attr_guard{&attr};
+    short flags = POSIX_SPAWN_SETPGROUP;
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+    if (::posix_spawnattr_setflags(&attr, flags) != 0 ||
+        ::posix_spawnattr_setpgroup(&attr, 0) != 0) {
+        err << "caliper: failed to configure process group for " << args[0] << "\n";
+        return 1;
+    }
+
     pid_t pid = 0;
-    const int spawn_rc = ::posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), envp.data());
+    const int spawn_rc = ::posix_spawn(&pid, argv[0], &actions, &attr, argv.data(), envp.data());
     out_write.reset();
     err_write.reset();
     if (spawn_rc != 0) {
         err << "caliper: could not run " << args[0] << ": " << std::strerror(spawn_rc) << "\n";
         return 1;
     }
+    if (opts.on_child_pid) opts.on_child_pid(static_cast<std::int64_t>(pid));
 
-    auto drain_fd = [&](ScopedFd& sfd, std::ostream& dst) {
+    std::string out_line, err_line;
+    auto feed_progress = [&](std::string& line_buf, const char* data, size_t len) {
+        if (!opts.on_progress) return;
+        for (size_t i = 0; i < len; ++i) {
+            const char c = data[i];
+            if (c == '\n' || c == '\r') {
+                const std::string line = trim_copy(line_buf);
+                if (!line.empty()) opts.on_progress(line);
+                line_buf.clear();
+            } else if (line_buf.size() < 512) {
+                line_buf.push_back(c);
+            }
+        }
+    };
+
+    auto drain_fd = [&](ScopedFd& sfd, std::ostream& dst, std::string& line_buf) {
         char buf[4096];
         for (;;) {
             const ssize_t n = ::read(sfd.fd, buf, sizeof(buf));
             if (n > 0) {
                 if (captured_output) captured_output->append(buf, static_cast<size_t>(n));
+                feed_progress(line_buf, buf, static_cast<size_t>(n));
                 if (!quiet) {
                     dst.write(buf, n);
                     dst.flush();
@@ -858,6 +908,11 @@ int run_process_ex(const std::vector<std::string>& args,
                 continue;
             }
             if (n == 0) {
+                if (opts.on_progress && !line_buf.empty()) {
+                    const std::string line = trim_copy(line_buf);
+                    if (!line.empty()) opts.on_progress(line);
+                    line_buf.clear();
+                }
                 sfd.reset();
                 return;
             }
@@ -868,7 +923,8 @@ int run_process_ex(const std::vector<std::string>& args,
         }
     };
 
-    while (out_read.fd >= 0 || err_read.fd >= 0) {
+    bool cancelled = is_cancelled(opts);
+    while (!cancelled && (out_read.fd >= 0 || err_read.fd >= 0)) {
         struct pollfd pfds[2]{};
         int idx_out = -1;
         int idx_err = -1;
@@ -885,24 +941,52 @@ int run_process_ex(const std::vector<std::string>& args,
             pfds[count].events = POLLIN;
             ++count;
         }
-        const int prc = ::poll(pfds, count, -1);
+        const int prc = ::poll(pfds, count, opts.cancel ? 50 : -1);
         if (prc < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) {
+                cancelled = is_cancelled(opts);
+                continue;
+            }
             break;
         }
         if (idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
-            drain_fd(out_read, out);
+            drain_fd(out_read, out, out_line);
         }
         if (idx_err >= 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
-            drain_fd(err_read, err);
+            drain_fd(err_read, err, err_line);
         }
+        cancelled = is_cancelled(opts);
     }
 
     out_read.reset();
     err_read.reset();
 
+    if (opts.on_child_pid) opts.on_child_pid(0);
+    if (cancelled || is_cancelled(opts)) {
+        kill_and_reap(pid);
+        err << "caliper: cancelled\n";
+        return 1;
+    }
+
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    if (opts.cancel) {
+        for (;;) {
+            const pid_t w = ::waitpid(pid, &status, WNOHANG);
+            if (w == pid) break;
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return 1;
+            }
+            if (is_cancelled(opts)) {
+                kill_and_reap(pid);
+                err << "caliper: cancelled\n";
+                return 1;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    } else {
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return 1;
@@ -1035,10 +1119,15 @@ bool download_demo_models(const DemoSpec& demo,
     const auto uv_env = build_uv_env(runtime_dir, demo_dir);
 
     for (const DemoDownloadSpec& dl : demo.downloads) {
+        if (is_cancelled(opts)) {
+            err << "caliper: cancelled\n";
+            return false;
+        }
         if (!is_safe_relative_subpath(dl.id)) {
             err << "caliper: invalid download id '" << dl.id << "' in demo '" << demo.id << "'\n";
             return false;
         }
+        emit_progress(opts, "Downloading " + (dl.title.empty() ? dl.id : dl.title) + "...");
         const fs::path dst = models_dir / dl.id;
         std::error_code ec;
         if (dl.kind == "file") {
@@ -1084,11 +1173,12 @@ bool download_demo_models(const DemoSpec& demo,
                 repo_dir.string(),
                 uv_env,
                 {},
-                opts.json_output,
+                opts,
                 out,
                 err,
                 &captured);
             if (rc != 0) {
+                if (is_cancelled(opts)) return false;
                 if (opts.json_output && !captured.empty()) err << captured;
                 err << "caliper: failed to download Hugging Face repo '" << dl.source_repo
                     << "' for demo '" << demo.id << "'\n";
@@ -1111,6 +1201,10 @@ bool install_demo_packages(const DemoSpec& demo,
                            const DemoInstallOptions& opts,
                            std::ostream& out,
                            std::ostream& err) {
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return false;
+    }
     std::vector<std::string> pip_argv = {uv_exe, "pip", "install", "--python", demo_python.string()};
     const std::string caliper_spec = build_caliper_package_spec(bundled_wheel, opts.exe_dir, demo.python_features);
     if (!caliper_spec.empty()) {
@@ -1123,6 +1217,7 @@ bool install_demo_packages(const DemoSpec& demo,
         // Nothing to install.
         return true;
     }
+    emit_progress(opts, "Installing packages for " + demo.title + "...");
     const auto uv_env = build_uv_env(runtime_dir, demo_dir);
     std::string captured;
     const int rc = run_process_ex(
@@ -1130,11 +1225,12 @@ bool install_demo_packages(const DemoSpec& demo,
         (demo_dir / "repo").string(),
         uv_env,
         {},
-        opts.json_output,
+        opts,
         out,
         err,
         &captured);
     if (rc != 0) {
+        if (is_cancelled(opts)) return false;
         if (opts.json_output && !captured.empty()) err << captured;
         err << "caliper: uv pip install failed for demo '" << demo.id << "' with exit status " << rc << "\n";
         return false;
@@ -1152,6 +1248,10 @@ bool update_single_demo(const DemoStatus& st,
                         std::ostream& out,
                         std::ostream& err,
                         caliper_net::Json* json_item_out) {
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return false;
+    }
     const DemoSpec& demo = st.spec;
     std::string ver_err;
     if (!check_caliper_min(demo, opts.host_version, &ver_err)) {
@@ -1189,32 +1289,36 @@ bool update_single_demo(const DemoStatus& st,
 
     std::string captured;
     if (!fs::is_directory(repo_dir, ec)) {
+        emit_progress(opts, "Cloning " + demo.title + " repository...");
         const int clone_rc = run_process_ex(
             {git_exe, "clone", "--no-checkout", demo.repository, repo_dir.string()},
             "",
             {},
             git_unset_env(),
-            opts.json_output,
+            opts,
             out,
             err,
             &captured);
         if (clone_rc != 0) {
+            if (is_cancelled(opts)) return false;
             if (opts.json_output && !captured.empty()) err << captured;
             err << "caliper: git clone failed for demo '" << demo.id << "'\n";
             return false;
         }
     } else {
+        emit_progress(opts, "Fetching " + demo.title + " updates...");
         captured.clear();
         const int fetch_rc = run_process_ex(
             {git_exe, "-C", repo_dir.string(), "fetch", demo.repository},
             "",
             {},
             git_unset_env(),
-            opts.json_output,
+            opts,
             out,
             err,
             &captured);
         if (fetch_rc != 0) {
+            if (is_cancelled(opts)) return false;
             // Try fetching the specific commit directly before giving up.
             captured.clear();
             const int fetch_commit_rc = run_process_ex(
@@ -1222,11 +1326,12 @@ bool update_single_demo(const DemoStatus& st,
                 "",
                 {},
                 git_unset_env(),
-                opts.json_output,
+                opts,
                 out,
                 err,
                 &captured);
             if (fetch_commit_rc != 0) {
+                if (is_cancelled(opts)) return false;
                 if (opts.json_output && !captured.empty()) err << captured;
                 err << "caliper: git fetch failed for demo '" << demo.id << "'\n";
                 return false;
@@ -1234,24 +1339,26 @@ bool update_single_demo(const DemoStatus& st,
         }
     }
 
+    emit_progress(opts, "Checking out pinned commit...");
     captured.clear();
     int co_rc = run_process_ex(
         {git_exe, "-C", repo_dir.string(), "checkout", "--detach", demo.commit},
         "",
         {},
         git_unset_env(),
-        opts.json_output,
+        opts,
         out,
         err,
         &captured);
     if (co_rc != 0) {
+        if (is_cancelled(opts)) return false;
         captured.clear();
         const int fetch_commit_rc = run_process_ex(
             {git_exe, "-C", repo_dir.string(), "fetch", demo.repository, demo.commit},
             "",
             {},
             git_unset_env(),
-            opts.json_output,
+            opts,
             out,
             err,
             &captured);
@@ -1262,18 +1369,23 @@ bool update_single_demo(const DemoStatus& st,
                 "",
                 {},
                 git_unset_env(),
-                opts.json_output,
+                opts,
                 out,
                 err,
                 &captured);
         }
     }
     if (co_rc != 0) {
+        if (is_cancelled(opts)) return false;
         if (opts.json_output && !captured.empty()) err << captured;
         err << "caliper: failed to check out pinned commit " << demo.commit << " for demo '" << demo.id << "'\n";
         return false;
     }
 
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return false;
+    }
     const std::string actual_commit = git_rev_parse_head(git_exe, repo_dir);
     if (actual_commit != demo.commit) {
         err << "caliper: commit pin mismatch for demo '" << demo.id << "': expected " << demo.commit
@@ -1282,6 +1394,7 @@ bool update_single_demo(const DemoStatus& st,
     }
 
     if (!fs::is_regular_file(demo_python, ec)) {
+        emit_progress(opts, "Creating Python environment...");
         const std::string requested_py = demo.python_version.empty() ? std::string("3.12") : demo.python_version;
         const std::string py_arg =
             (!managed_python.empty() && requested_py == "3.12") ? managed_python : requested_py;
@@ -1291,11 +1404,12 @@ bool update_single_demo(const DemoStatus& st,
             "",
             build_uv_env(runtime_dir, demo_dir),
             {},
-            opts.json_output,
+            opts,
             out,
             err,
             &captured);
         if (venv_rc != 0 || !fs::is_regular_file(demo_python, ec)) {
+            if (is_cancelled(opts)) return false;
             if (opts.json_output && !captured.empty()) err << captured;
             err << "caliper: uv venv failed for demo '" << demo.id << "'\n";
             return false;
@@ -1311,6 +1425,10 @@ bool update_single_demo(const DemoStatus& st,
         if (!download_demo_models(demo, demo_dir, demo_python, runtime_dir, opts, out, err)) {
             return false;
         }
+    }
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return false;
     }
     const bool models_downloaded = opts.no_models ? prev.models_downloaded : !demo.downloads.empty();
 
@@ -1677,40 +1795,44 @@ int install_demo(const std::string& id_or_example_id,
     }
 
     const fs::path repo_dir = demo_dir / "repo";
+    emit_progress(opts, "Cloning " + demo.title + " repository...");
     std::string captured;
     const int clone_rc = run_process_ex(
         {git_exe, "clone", "--no-checkout", demo.repository, repo_dir.string()},
         "",
         {},
         git_unset_env(),
-        opts.json_output,
+        opts,
         out,
         err,
         &captured);
     if (clone_rc != 0) {
+        if (is_cancelled(opts)) return 1;
         if (opts.json_output && !captured.empty()) err << captured;
         err << "caliper: git clone failed for demo '" << demo.id << "'\n";
         return 1;
     }
 
+    emit_progress(opts, "Checking out pinned commit...");
     captured.clear();
     int co_rc = run_process_ex(
         {git_exe, "-C", repo_dir.string(), "checkout", "--detach", demo.commit},
         "",
         {},
         git_unset_env(),
-        opts.json_output,
+        opts,
         out,
         err,
         &captured);
     if (co_rc != 0) {
+        if (is_cancelled(opts)) return 1;
         captured.clear();
         const int fetch_rc = run_process_ex(
             {git_exe, "-C", repo_dir.string(), "fetch", "origin", demo.commit},
             "",
             {},
             git_unset_env(),
-            opts.json_output,
+            opts,
             out,
             err,
             &captured);
@@ -1721,18 +1843,23 @@ int install_demo(const std::string& id_or_example_id,
                 "",
                 {},
                 git_unset_env(),
-                opts.json_output,
+                opts,
                 out,
                 err,
                 &captured);
         }
     }
     if (co_rc != 0) {
+        if (is_cancelled(opts)) return 1;
         if (opts.json_output && !captured.empty()) err << captured;
         err << "caliper: commit pin mismatch for demo '" << demo.id << "': could not check out " << demo.commit << "\n";
         return 1;
     }
 
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return 1;
+    }
     const std::string actual_commit = git_rev_parse_head(git_exe, repo_dir);
     if (actual_commit != demo.commit) {
         err << "caliper: commit pin mismatch for demo '" << demo.id << "': expected " << demo.commit
@@ -1746,17 +1873,19 @@ int install_demo(const std::string& id_or_example_id,
     const std::string py_arg =
         (!managed_python.empty() && requested_py == "3.12") ? managed_python : requested_py;
 
+    emit_progress(opts, "Creating Python environment...");
     captured.clear();
     const int venv_rc = run_process_ex(
         {uv_exe, "venv", "--python", py_arg, venv_dir.string()},
         "",
         build_uv_env(runtime_dir, demo_dir),
         {},
-        opts.json_output,
+        opts,
         out,
         err,
         &captured);
     if (venv_rc != 0 || !fs::is_regular_file(demo_python, ec)) {
+        if (is_cancelled(opts)) return 1;
         if (opts.json_output && !captured.empty()) err << captured;
         err << "caliper: uv venv failed for demo '" << demo.id << "'\n";
         return 1;
@@ -1771,6 +1900,10 @@ int install_demo(const std::string& id_or_example_id,
         if (!download_demo_models(demo, demo_dir, demo_python, runtime_dir, opts, out, err)) {
             return 1;
         }
+    }
+    if (is_cancelled(opts)) {
+        err << "caliper: cancelled\n";
+        return 1;
     }
 
     std::string write_err;
@@ -1967,6 +2100,7 @@ int remove_demo(const std::string& id_or_example_id,
         return 1;
     }
 
+    emit_progress(opts, "Removing " + demo.title + "...");
     fs::remove_all(demo_dir, ec);
     if (ec) {
         err << "caliper: could not remove " << demo_dir.string() << ": " << ec.message() << "\n";

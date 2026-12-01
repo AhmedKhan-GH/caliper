@@ -1750,9 +1750,10 @@ entries:
   - PLT-19
 - page: docs/introduction/installation.md#packaged-install
   item: One-command Apple Silicon packaged install of Caliper.app, Caliper CLI, private Python environment,
-    feature setup, and uninstall.
+    feature and demo setup (--features, --demos, --accept-license, --no-models), and uninstall.
   ids:
   - PLT-20
+  - PLT-22
 - page: docs/introduction/installation.md#feature-setup
   item: Optional Python feature installation, inspection, and removal in the private environment through
     caliper setup.
@@ -1761,7 +1762,7 @@ entries:
   - PLT-22
 - page: docs/introduction/installation.md#demo-setup
   item: Built-in MNIST and optional external demo setup, license acceptance, isolated storage, and removal
-    through caliper demo.
+    through caliper demo and install.sh --demos.
   ids:
   - PLT-22
 - page: docs/reference/cli.md#caliper-setup
@@ -1780,7 +1781,13 @@ entries:
   ids:
   - PLT-21
 - page: docs/agents/widget-agent-setup.md#python-features
-  item: Automatic private Python environment discovery for Caliper Agent and the Settings Python Features
-    section.
+  item: Automatic private Python environment discovery for Caliper Agent and optional feature install and
+    removal in the Settings Python Features section.
   ids:
   - AGT-10
+  - PLT-22
+- page: docs/agents/widget-agent-setup.md#demos
+  item: Settings Demos section for viewing built-in and external demos, inline license acceptance, and
+    installing, updating, and removing external demos.
+  ids:
+  - PLT-22
