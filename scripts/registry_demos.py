@@ -62,7 +62,7 @@ DEMOS_DOWNLOAD_KEYS: frozenset[str] = frozenset(
         "gated",
     }
 )
-DEMOS_DOWNLOAD_KINDS: frozenset[str] = frozenset({"torchvision", "huggingface", "file"})
+DEMOS_DOWNLOAD_KINDS: frozenset[str] = frozenset({"torchvision", "huggingface", "diffusers", "file"})
 
 DEMO_ENTRY_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 DEMO_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*\Z")

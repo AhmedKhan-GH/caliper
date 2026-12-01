@@ -15,8 +15,12 @@ REPO_ROOT = SITE_DIR.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+if str(SITE_DIR) not in sys.path:
+    sys.path.insert(0, str(SITE_DIR))
 
+from build_lists import NAV_MENUS_PLACEHOLDER, render_nav_menus
 from registry_examples import load_examples
+from registry_offerings import load_interfaces, load_offerings
 
 CARDS_PLACEHOLDER = "<!-- EXAMPLES_CARDS -->"
 DEFAULT_TEMPLATE_REL = pathlib.Path("site") / "templates" / "examples.html"
@@ -126,12 +130,21 @@ def render_card(
     )
 
 
+def _resolve_nav_root(root: pathlib.Path) -> pathlib.Path:
+    if (root / "registry" / "names.toml").is_file() and (
+        root / "registry" / "offerings.toml"
+    ).is_file():
+        return root
+    return REPO_ROOT
+
+
 def render_examples_page(
     template_html: str,
     entries: list[dict[str, Any]],
     *,
     root: pathlib.Path,
     output_dir: pathlib.Path,
+    nav_menus_html: str | None = None,
 ) -> str:
     """Render the complete examples gallery HTML document."""
     if CARDS_PLACEHOLDER not in template_html:
@@ -156,7 +169,15 @@ def render_examples_page(
             '        <p class="empty-note">No active examples appear in the registry.</p>'
         )
 
-    return template_html.replace(CARDS_PLACEHOLDER, rendered_cards, 1)
+    rendered = template_html.replace(CARDS_PLACEHOLDER, rendered_cards, 1)
+    if NAV_MENUS_PLACEHOLDER in rendered:
+        if nav_menus_html is None:
+            nav_root = _resolve_nav_root(root)
+            interfaces = load_interfaces(nav_root)["entries"]
+            offerings = load_offerings(nav_root)["entries"]
+            nav_menus_html = render_nav_menus(interfaces, offerings, page="examples")
+        rendered = rendered.replace(NAV_MENUS_PLACEHOLDER, nav_menus_html, 1)
+    return rendered
 
 
 def _resolve_template_path(

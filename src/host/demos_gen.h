@@ -91,6 +91,29 @@ inline constexpr DemoDownloadDef kDemo1Downloads[] = {
     },
 };
 
+inline constexpr const char* kDemo2InstallArgs[] = {
+    "-e",
+    ".",
+};
+
+inline constexpr const char* kDemo2PythonFeatures[] = {
+    "torch",
+};
+
+inline constexpr DemoDownloadDef kDemo2Downloads[] = {
+    {
+        "sd-v1-5-fp16",
+        "Stable Diffusion 1.5 (fp16)",
+        "diffusers",
+        "stable-diffusion-v1-5/stable-diffusion-v1-5",
+        2743164928ULL,
+        false,
+        "Measured Hugging Face cache size of stable-diffusion-v1-5/stable-diffusion-v1-5 fp16 safetensors snapshot at revision 451f4fe16113bff5a5d2269ed5ad43b0592e9a14 (2,678,872 KiB).",
+        "CreativeML OpenRAIL-M",
+        false,
+    },
+};
+
 }  // namespace detail
 
 inline constexpr DemoDef kDemos[] = {
@@ -132,8 +155,27 @@ inline constexpr DemoDef kDemos[] = {
         detail::kDemo1Downloads,
         2,
     },
+    {
+        "stable-diffusion",
+        "",
+        "Stable Diffusion",
+        "external",
+        "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning.",
+        "",
+        "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
+        "3725b1e3774ab6aa4d0ba8bec56a248e5f1d924f",
+        "0.6.0",
+        "3.12",
+        "Apache-2.0",
+        detail::kDemo2InstallArgs,
+        2,
+        detail::kDemo2PythonFeatures,
+        1,
+        detail::kDemo2Downloads,
+        1,
+    },
 };
 
-inline constexpr std::size_t kDemosCount = 2;
+inline constexpr std::size_t kDemosCount = 3;
 
 }  // namespace caliper_demos

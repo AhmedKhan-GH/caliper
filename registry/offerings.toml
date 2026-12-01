@@ -1,0 +1,64 @@
+# Canonical registry of Caliper offerings.
+# scripts/registry.py validates every entry and checks listed documentation paths.
+# The Site and Pages builds generate the site page and header menu from this file.
+
+schema_version = 1
+
+intro = "Caliper Local is free and open source, and runs on your own machine. The other offerings build on it for hosted compute, specific fields of research and engineering, and for authors and compute providers. They are planned and not yet available."
+
+[entries.local]
+id = "caliper-local"
+order = 1
+title = "Caliper Local"
+summary = "Caliper on your own machine and GPU, free and open source."
+menu_summary = "On your own machine and GPU"
+status = "available"
+doc = "docs/introduction/installation.md"
+
+[entries.cloud]
+id = "caliper-cloud"
+order = 2
+title = "Caliper Cloud"
+summary = "Caliper sessions on Sternbild's GPUs, opened from the app or a browser."
+menu_summary = "Sessions on Sternbild's GPUs"
+status = "planned"
+
+[entries.bench]
+id = "caliper-bench"
+order = 3
+title = "Caliper Bench"
+summary = "Live robot and instrument telemetry beside the predictions of the model trained on it."
+menu_summary = "Robot and instrument telemetry"
+status = "planned"
+
+[entries.lab]
+id = "caliper-lab"
+order = 4
+title = "Caliper Lab"
+summary = "Biological models beside laboratory instrument data, installed on site."
+menu_summary = "Biological models and lab data"
+status = "planned"
+
+[entries.fab]
+id = "caliper-fab"
+order = 5
+title = "Caliper Fab"
+summary = "The machine learning models in a chip-design and hardware research pipeline, beside the design, simulation and test data."
+menu_summary = "Chip design and hardware pipelines"
+status = "planned"
+
+[entries.platform]
+id = "caliper-platform"
+order = 6
+title = "Caliper Platform"
+summary = "An exchange where authors publish instruments and widgets."
+menu_summary = "Exchange for instruments and widgets"
+status = "planned"
+
+[entries.router]
+id = "caliper-router"
+order = 7
+title = "Caliper Router"
+summary = "Enroll a GPU cluster over the Caliper Protocol and get paid for the compute that Caliper sessions use."
+menu_summary = "Enroll a GPU cluster"
+status = "planned"
