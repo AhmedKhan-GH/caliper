@@ -172,12 +172,14 @@ if (line) {
     seek(((e.clientX - r.left) / Math.max(1, r.width)) * maxScroll());
   });
 }
-// Links to the Download section glide there.
+// Links to the Download section jump straight there, with no glide through the demo.
 document.querySelectorAll('a[href="#download"]').forEach((a) => a.addEventListener('click', (e) => {
   const target = marks.find((mark) => mark.label === 'Download');
   if (!target) return;
   e.preventDefault();
-  seek(target.y);
+  cancelSeek();
+  setPlaying(false);
+  window.scrollTo({ top: target.y, behavior: 'instant' });
   history.replaceState(null, '', '#download');
 }));
 
