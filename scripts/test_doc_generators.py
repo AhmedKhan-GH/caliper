@@ -518,11 +518,15 @@ class ExamplesDocsGeneratorTest(unittest.TestCase):
         self.assertTrue(binary_assets[poster_key].is_file())
 
         nav_yml = rendered_files[gen_examples.NAV_REL]
-        self.assertLess(nav_yml.index("index.md"), nav_yml.index("MNIST: mnist.md"))
-        self.assertLess(nav_yml.index("MNIST: mnist.md"), nav_yml.index("Grand Tour of MNIST: grand-tour.md"))
-        self.assertLess(
-            nav_yml.index("Grand Tour of MNIST: grand-tour.md"),
-            nav_yml.index("Circuit Trace: circuit-trace.md"),
+        nav_lines = nav_yml.splitlines()
+        self.assertEqual(
+            nav_lines[1:5],
+            [
+                "nav:",
+                "  - index.md",
+                "  - MNIST: mnist.md",
+                "  - Circuit Trace: circuit-trace.md",
+            ],
         )
 
         index_md = rendered_files[gen_examples.INDEX_REL]
@@ -531,12 +535,10 @@ class ExamplesDocsGeneratorTest(unittest.TestCase):
         self.assertIn("## Example Catalog", index_md)
         self.assertIn("[Installation](../introduction/installation.md)", index_md)
         self.assertIn("[MNIST Example](../instruments/mnist-example.md)", index_md)
+        self.assertNotIn("### Grand Tour of MNIST", index_md)
+        self.assertIn("Grand Tour of MNIST", index_md)
         self.assertLess(
             index_md.index("[MNIST](mnist.md)"),
-            index_md.index("[Grand Tour of MNIST](grand-tour.md)"),
-        )
-        self.assertLess(
-            index_md.index("[Grand Tour of MNIST](grand-tour.md)"),
             index_md.index("[Circuit Trace](circuit-trace.md)"),
         )
         self.assertIn(circuit["question"], index_md)

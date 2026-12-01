@@ -122,7 +122,8 @@ def test_a_turn_through_the_cpp_client(tmp_path):
 
 @pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_file(),
                     reason=f"{CALIPER_ACP_HARNESS} does not name a built caliper-acp-harness")
-def test_agent_builds_mnist_ui_piece_instrument(tmp_path):
+def test_agent_builds_mnist_dashboard_instrument(tmp_path):
+    """Agent builds the MNIST dashboard UI piece instrument (cf. tests/fixtures/mnist_dashboard/)."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     fake = FakeCaliper(tmp_path)

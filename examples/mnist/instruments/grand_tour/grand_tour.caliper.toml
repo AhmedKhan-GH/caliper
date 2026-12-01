@@ -1,0 +1,8 @@
+[instrument]
+id = "ai.caliperapp.grand-tour"
+name = "Grand Tour"
+version = "0.1.0"
+kind = "blueprint"
+tag = "Demo"
+summary = "Projects 10-D softmax outputs of 512 MNIST test digits onto draggable orthonormal class axes across training steps."
+blueprint = "grand_tour.blueprint.toml"

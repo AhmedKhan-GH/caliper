@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Automated acceptance test for the Grand Tour of MNIST flagship blueprint instrument.
+"""Automated acceptance test for the Grand Tour blueprint instrument in examples/mnist/.
 
-Drives the hidden Caliper App through ``caliper-mcp`` on canonical
-``python/caliper/examples/mnist.py`` (unmodified) with
-``examples/grand_tour/grand_tour.blueprint.toml`` and its workspace UI pieces:
+Drives the hidden Caliper App through ``caliper-mcp`` on the built-in MNIST
+demo workspace (``examples/mnist/``):
 
-1. Copies ``examples/grand_tour/`` blueprint + pieces and canonical ``mnist.py``
-   into an isolated workspace and opens ``grand_tour.blueprint.toml``.
-2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` and waits
-   until probe frames populate ``StepHistory``, then pauses the run.
+1. Copies ``examples/mnist/{demo.toml,mnist.py,instruments/,pieces/}`` into an
+   isolated workspace and opens the ``grand_tour`` instrument via
+   ``instrument_open``.
+2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` (which
+   delegates to canonical ``caliper.examples.mnist.main``) and waits until
+   probe frames populate ``StepHistory``, then pauses the run.
 3. Scrubs ``cursor.set`` across multiple historical probe steps and selects
    digit ``259`` via ``state.set("selected_digit", 259)``.
 4. Verifies both UI panels (``class_projection`` and ``digit_inspector``) report
@@ -57,8 +58,7 @@ from caliper._env_gen import (  # noqa: E402
     CALIPER_WORKSPACE,
 )
 
-TRAIN_SCRIPT = ROOT / "python" / "caliper" / "examples" / "mnist.py"
-EXAMPLE_DIR = ROOT / "examples" / "grand_tour"
+EXAMPLE_DIR = ROOT / "examples" / "mnist"
 DEFAULT_DATA_DIR = Path(
     os.environ.get(CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
@@ -70,7 +70,7 @@ META = {
     "io.modelcontextprotocol/clientInfo": {"name": "grand-tour-acceptance", "version": "1"},
 }
 MCP_CARDS = {
-    "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
+    "blueprint_new", "blueprint_open", "instrument_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
     "piece_update", "state_create", "state_set", "panel_create", "panel_patch",
     "program_create", "source_add", "layout_place", "layout_set", "control_create",
     "control_patch", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
@@ -306,8 +306,16 @@ def drive(args) -> dict:
         if not exe or not Path(exe).is_file():
             raise Skip(f"{label} binary is not built")
 
-    if not (EXAMPLE_DIR / "grand_tour.blueprint.toml").is_file():
-        raise Fail(f"missing example blueprint under {EXAMPLE_DIR}")
+    for rel in (
+        "demo.toml",
+        "mnist.py",
+        "instruments/grand_tour/grand_tour.caliper.toml",
+        "instruments/grand_tour/grand_tour.blueprint.toml",
+    ):
+        if not (EXAMPLE_DIR / rel).is_file():
+            raise Fail(f"missing MNIST demo workspace file: {EXAMPLE_DIR / rel}")
+    if not (EXAMPLE_DIR / "pieces").is_dir():
+        raise Fail(f"missing MNIST demo pieces directory under {EXAMPLE_DIR}")
 
     env = {
         k: v for k, v in os.environ.items()
@@ -345,11 +353,11 @@ def drive(args) -> dict:
     capture_dir = Path(args.capture_dir).resolve()
     capture_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy examples/grand_tour/ manifest, blueprint + workspace pieces, and canonical mnist.py unchanged.
-    shutil.copy2(EXAMPLE_DIR / "grand_tour.caliper.toml", ws / "grand_tour.caliper.toml")
-    shutil.copy2(EXAMPLE_DIR / "grand_tour.blueprint.toml", ws / "grand_tour.blueprint.toml")
+    # Copy examples/mnist/ workspace files (demo.toml, mnist.py, instruments/, pieces/).
+    shutil.copy2(EXAMPLE_DIR / "demo.toml", ws / "demo.toml")
+    shutil.copy2(EXAMPLE_DIR / "mnist.py", ws / "mnist.py")
+    shutil.copytree(EXAMPLE_DIR / "instruments", ws / "instruments")
     shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
-    (ws / "mnist.py").write_bytes(TRAIN_SCRIPT.read_bytes())
 
     approvals = work / "approvals.txt"
     approvals.write_text("", encoding="utf-8")
@@ -397,12 +405,12 @@ def drive(args) -> dict:
         mcp.request("server/discover", {})
         s = AgentSession(mcp, approvals, transcript)
 
-        # 1. Open grand_tour.blueprint.toml before starting the run so probe steps stream from step 1.
-        opened = s.call("blueprint_open", {"path": "grand_tour.blueprint.toml"})
-        if opened.get("path") != "grand_tour.blueprint.toml":
-            raise Fail(f"unexpected opened path: {opened}")
+        # 1. Open the workspace's grand_tour instrument before starting the run so probe steps stream from step 1.
+        opened = s.call("instrument_open", {"id": "grand_tour"})
+        if opened.get("id") != "grand_tour":
+            raise Fail(f"unexpected opened instrument: {opened}")
 
-        # 2. Launch canonical mnist.py unchanged with gradual lr=0.1 and probe_every=2 (120 steps).
+        # 2. Launch workspace mnist.py (caliper.examples.mnist.main) with gradual lr=0.1 and probe_every=2 (120 steps).
         started = s.call("run_start", {
             "script": "mnist.py",
             "args": [

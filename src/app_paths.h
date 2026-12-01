@@ -84,6 +84,18 @@ std::string default_workspace_dir();
 // (Contents/MacOS -> Contents/Resources), "" otherwise.
 std::string bundle_resources_dir();
 
+// The folder holding shipped built-in demos (each in <sub >/demo.toml):
+// Contents/Resources/examples inside a macOS .app bundle when present;
+// outside a bundle, walks up at most three parent directories from
+// executable_dir() looking for examples/ containing at least one <sub >/demo.toml.
+// Returns "" when none is found.
+std::string shipped_examples_dir();
+
+// The root folder where built-in demos materialize their writable workspaces:
+// demos/ under the app-data folder (so CALIPER_DATA_DIR moves it too, matching
+// default_workspace_dir()). Creates nothing.
+std::string demo_workspaces_root();
+
 // The directory holding Caliper's private Python environment (venv/ and
 // bin/uv), without creating anything: checks the app-data folder first when
 // allowed by the guard, then bundle-relative and executable-relative

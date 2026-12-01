@@ -1,0 +1,10 @@
+caliper_demo = 1
+id = "mnist"
+title = "MNIST"
+summary = "Handwritten digit training and live inspection on the published PyTorch MNIST network."
+python_features = ["examples"]
+default_instrument = "grand_tour"
+
+[run]
+script = "mnist.py"
+args = ["--mode", "app", "--lr", "0.1", "--probe-every", "2", "--steps", "400", "--seed", "1"]

@@ -90,7 +90,6 @@ def render_nav(entries: list[dict[str, Any]]) -> str:
         "nav:",
         "  - index.md",
         "  - MNIST: mnist.md",
-        "  - Grand Tour of MNIST: grand-tour.md",
     ]
     for entry in entries:
         title = _yaml_nav_title(entry["title"])
@@ -122,19 +121,10 @@ def render_index(entries: list[dict[str, Any]]) -> str:
         "### MNIST",
         "",
         (
-            "[MNIST](mnist.md) is the in-tree PyTorch example for desktop, Caliper Web, notebook, "
-            "and agent instrument workflows. "
-            "It inspects how edge detectors, digit clusters, and class boundaries emerge over 14 epochs, "
-            "and how filter ablation shifts per-digit accuracy."
-        ),
-        "",
-        "### Grand Tour of MNIST",
-        "",
-        (
-            "[Grand Tour of MNIST](grand-tour.md) projects 10-D softmax outputs of 512 MNIST test digits "
-            "onto a 2-D orthonormal plane across optimizer steps. "
-            "Drag class handles to rotate the basis, scrub StepHistory, and click any digit to inspect "
-            "its path and 28x28 image."
+            "[MNIST](mnist.md) is the built-in PyTorch demo in Caliper App for live training, "
+            "Caliper Web, notebook, and agent workflows. "
+            "It tracks edge detectors, digit clusters, filter ablation, and the Grand Tour of MNIST "
+            "over 10-D softmax probabilities across steps."
         ),
     ]
 

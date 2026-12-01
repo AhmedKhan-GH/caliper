@@ -1,7 +1,7 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "MNIST Probe Explorer"
+title = "MNIST Dashboard"
 
 [[source]]
 id = "loss_raw"
@@ -59,7 +59,7 @@ max = 9.0
 [[panel]]
 id = "mnist_ctrl"
 primitive = "ui"
-title = "MNIST Probe Explorer"
+title = "MNIST Dashboard"
 bind = { confusion = "confusion", loss = "loss_win", lr_series = "lr_series" }
 options = { select = { field = "row", state = "selected_true" } }
 

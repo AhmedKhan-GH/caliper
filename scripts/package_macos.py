@@ -41,6 +41,7 @@ INSTALL_SCRIPT_SRC = REPO_ROOT / "scripts" / "install.sh"
 BUILD_WASM_SCRIPT = REPO_ROOT / "scripts" / "build_wasm.py"
 CHECK_MACOS_MIN_SCRIPT = REPO_ROOT / "scripts" / "check_macos_min.py"
 PACKAGE_WEB_DIR = REPO_ROOT / "python" / "caliper" / "_web"
+EXAMPLES_MNIST_SRC = REPO_ROOT / "examples" / "mnist"
 
 WASM_VIEW_FILES = (
     "caliper-views-loader.js",
@@ -276,6 +277,9 @@ def _validate_inputs(
         if not required.is_file():
             raise PackageError(f"missing required repository file: {required}")
 
+    if not EXAMPLES_MNIST_SRC.is_dir():
+        raise PackageError(f"missing required examples directory: {EXAMPLES_MNIST_SRC}")
+
     if app_bundle is not None:
         if not app_bundle.is_dir():
             raise PackageError(f"--app-bundle directory does not exist: {app_bundle}")
@@ -297,8 +301,9 @@ def stage_bundle(
     uv_lock: Path = UV_LOCK_SRC,
     requirements_lock: Path = REQ_LOCK_SRC,
     install_script: Path = INSTALL_SCRIPT_SRC,
+    mnist_example_dir: Path = EXAMPLES_MNIST_SRC,
 ) -> Path:
-    """Create a clean staged Caliper.app containing the wheel, lockfiles, and install.sh."""
+    """Create a clean staged Caliper.app containing the wheel, lockfiles, install.sh, and bundled examples."""
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -319,6 +324,18 @@ def stage_bundle(
     bundled_installer = resources_dir / INSTALLER_NAME
     shutil.copy2(install_script, bundled_installer)
     os.chmod(bundled_installer, 0o755)
+
+    if mnist_example_dir.is_dir():
+        bundled_mnist = resources_dir / "examples" / "mnist"
+        if bundled_mnist.exists():
+            shutil.rmtree(bundled_mnist)
+        bundled_mnist.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            mnist_example_dir,
+            bundled_mnist,
+            symlinks=False,
+            ignore=shutil.ignore_patterns(".DS_Store", "__pycache__", "*.pyc", "build", "cmake-build-*"),
+        )
     return staged_app
 
 

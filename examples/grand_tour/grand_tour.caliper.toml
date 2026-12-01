@@ -1,7 +1,0 @@
-[instrument]
-id = "ai.caliperapp.grand-tour"
-name = "Grand Tour of MNIST"
-version = "0.1.0"
-kind = "blueprint"
-summary = "Interactive 10-D orthonormal Grand Tour of MNIST softmax outputs across training steps with draggable class axes, per-digit trajectories, and 28x28 inspection."
-blueprint = "grand_tour.blueprint.toml"

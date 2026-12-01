@@ -312,7 +312,8 @@ TEST_CASE("the BYOK agent builds the MNIST training-control UI piece instrument 
         std::fflush(stdout);
         return;
     }
-    const std::string root = fresh_dir("byok-mnist-ui-piece");
+    // Mirrors the UI piece layout in tests/fixtures/mnist_dashboard/.
+    const std::string root = fresh_dir("byok-mnist-dashboard");
     const std::string ws = root + "/workspace";
     write_parquet(ws + "/data/mnist_loss.parquet",
                   "SELECT range AS step, 2.3 / CAST(range + 1 AS DOUBLE) AS loss FROM range(20)");

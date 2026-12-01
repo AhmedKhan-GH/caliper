@@ -131,6 +131,9 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "fonts" / "IBMPlexSansCondensed-Regular.ttf",
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
             contents / "Resources" / "fonts" / "SternbildDisplay-Regular.otf",
+            contents / "Resources" / "examples" / "mnist" / "demo.toml",
+            contents / "Resources" / "examples" / "mnist" / "mnist.py",
+            contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
         ]
         for path in required_files:
             self.assertTrue(path.is_file(), f"missing bundle file: {path}")

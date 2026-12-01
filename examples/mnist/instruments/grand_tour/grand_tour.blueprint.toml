@@ -1,7 +1,7 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "Grand Tour of MNIST"
+title = "Grand Tour"
 
 [[source]]
 id = "probe_logits"

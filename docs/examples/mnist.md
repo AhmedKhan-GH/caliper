@@ -1,18 +1,18 @@
 # MNIST
 
-This example trains the published MNIST convolutional network from PyTorch and inspects live representations across desktop, browser, notebook, and agent workflows. For the C++ instrument that trains the same network with LibTorch, see [MNIST Example](../instruments/mnist-example.md).
+MNIST is the built-in PyTorch demo in Caliper App (`examples/mnist/`). It trains the published MNIST network from PyTorch and inspects live representations across desktop, browser, notebook, and agent workflows. For the C++ instrument that trains the same network with LibTorch (`examples/mnist/mnist.cpp`), see [MNIST Example](../instruments/mnist-example.md).
 
 ## Question and Model
 
-This example answers two concrete questions during a live run. First, how do first-layer edge detectors, hidden-layer digit clusters, and class boundaries emerge over 14 training epochs? Second, how does ablation of one first-layer convolutional filter shift per-digit accuracy and misclassified test digits?
+This demo answers three concrete questions during a live run. First, how do first-layer edge detectors, hidden-layer digit clusters, and class boundaries emerge over 14 epochs? Second, when do confusable digit classes separate in the 10-D softmax simplex, and which test digits stay confused at step 400? Third, how does ablation of one first-layer convolutional filter shift per-digit accuracy and misclassified test digits?
 
-The model, optimizer, schedule, and pixel normalization follow the official PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
+The model, optimizer, schedule, and pixel normalization follow the PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
 
-To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes three script-side GPU program inputs: `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`), `live:probe.labels` (`[512]` `u32` class indices `0..9`), and `live:probe.logits` (`[512, 10]` `f32` `fc2` logits). Item `0` of that batch drives the `conv1.act` feature-map mosaic, and a fixed orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` when filter interventions are needed, and pass `--lr 0.1 --probe-every 2` when gradual early class separation across steps is needed.
+To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`) and `live:probe.labels` (`[512]` `u32` class indices `0..9`). It also exposes `live:probe.logits` (`[512, 10]` `f32` `fc2` logits) for live GPU programs. Item `0` of that batch drives the `conv1.act` feature-map mosaic, and an orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` for filter interventions, and pass `--lr 0.1 --probe-every 2` for gradual early class separation.
 
 ## Recorded Run
 
-This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, the first epoch of a training run recorded at every step, and renders inside the browser with WebGPU. Play advances from random weights one step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason.
+This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a full first-epoch run recorded at every step, and renders in WebGPU. Play advances from random weights one step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason.
 
 <div>
 <script type="module" src="../../assets/caliper-replay/caliper-replay.js"></script>
@@ -24,6 +24,97 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, the f
   height="260"
 ></caliper-replay>
 </div>
+
+## Built-In Demo
+
+MNIST ships built into Caliper App under `examples/mnist/` as the canonical built-in demo. You open **MNIST** directly from the start screen of Caliper App without a separate download. When the `examples` Python feature is absent, Caliper App offers `caliper setup examples` to install PyTorch and TorchVision in its private environment.
+
+The demo workspace stores its parts in two folders under `examples/mnist/`. Blueprint instruments live under `examples/mnist/instruments/`, and shared UI pieces live under `examples/mnist/pieces/`. Each milestone adds its user-facing feature as a part of this single MNIST demo. The first part is **Grand Tour** below.
+
+## Grand Tour
+
+Grand Tour is the first part of the built-in MNIST demo (`examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument runs on the unchanged MNIST script in Caliper App and Caliper Web.
+
+### Projection Method
+
+The projection method comes from Mingwei Li, Zhenge Zhao, and Carlos Scheidegger, ["Visualizing Neural Networks with the Grand Tour"](https://distill.pub/2020/grand-tour/), Distill, 2020. A 10-by-10 orthonormal matrix `GT` projects each 10-D softmax vector `p` onto 2-D coordinates `sum_c p_c (GT_{c,1}, GT_{c,2})`. The view starts from a symmetric Fourier basis with all 10 class axes on the circle `r = sqrt(0.2)`.
+
+Direct manipulation lets you inspect any pair of classes in real time. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
+
+### Data Pipeline and Step History
+
+The instrument attaches to `python/caliper/examples/mnist.py` without code edits. Four WGSL programs copy the probe tensors of 512 fixed digits from the script into blueprint sources:
+
+- `probe_logits`: Copies `live:probe.logits` (`[512, 10]` `f32`) on every pass into a `history = 1024` buffer in `StepHistory`.
+- `probe_labels`: Copies `live:probe.labels` (`[512]` `u32`) to `f32` (`history = 0`).
+- `probe_img_top`: Copies pixels `0..391` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
+- `probe_img_bot`: Copies pixels `392..783` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
+
+Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. That transform yields at most `5,120` floats for the selected digit across all probe steps. The `selected_img_top` and `selected_img_bot` sources slice axis `0` by `selected_digit`. As a result, the inspector stitches one `28x28` digit image on demand.
+
+The `StepHistory` buffer holds all probe steps for `cursor.*` step scrub controls with zero second GPU history. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
+
+### Interactive Views
+
+Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist/pieces/` render the instrument beside a step transport bar and a pause control. Both pieces read the shared `selected_digit` and `projection_space` states and stay synchronized when you click a digit or move the step cursor.
+
+| Panel or Control | Implementation | Role |
+|---|---|---|
+| `class_projection` | `mnist_class_axes@1` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` digit image (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
+| `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
+| `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
+
+In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). When you hover or drag a class-axis handle (`0..9`), the script sets `interactive = false` on `scene.begin`. Thus, the pan-zoom camera stays locked during axis rotation. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
+
+In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix at the cursor step. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line.
+
+### Separation Milestones
+
+With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe frames across 400 optimizer steps. That slower learning rate spreads class separation across dozens of scrub steps. As a result, you can inspect each transition cleanly.
+
+| Step Range | Simplex State | Observed Milestones (`lr=0.1`, `probe_every=2`, `seed=1`) |
+|---|---|---|
+| `1..14` | Uncommitted center | `95.7%` to `100.0%` of digits stay below `max p < 0.5`, and mean centroid distance rises from `0.015` to `0.307`. Class `1` sustains `>= 80%` recall from step `10`. |
+| `16..50` | Early breakouts | Digits `0` and `7` join class `1` outside the center, and both sustain `>= 80%` recall by step `50`. |
+| `52..194` | Confusable separation | Centroid distance `d >= 0.80` holds for `4-9` at step `86`, `5-8` at step `90`, and `3-5` at step `100`. All 10 classes sustain `>= 80%` recall by step `194`. |
+| `200..400` | Convergence and outliers | Probe accuracy climbs from `92.4%` to `95.7%` (`88.1%` committed `> 0.85`), while `22` digits stay misclassified at step `400`. |
+
+At step `400`, three confident misclassifications sit deep inside wrong class corners:
+
+- Digit `#259`: True class `6`, predicted `0` (`p0 = 0.968`).
+- Digit `#445`: True class `6`, predicted `0` (`p0 = 0.949`).
+- Digit `#321`: True class `2`, predicted `7` (`p7 = 0.915`).
+
+Other hard test digits stay on the decision boundary between two classes. Digit `#63` splits between `3` (`0.491`) and `2` (`0.494`), while digit `#508` splits between `6` (`0.422`) and `5` (`0.434`). Digit `#449` sits between `3` (`0.422`) and `5` (`0.569`). Drag the two relevant class handles outward to inspect how each outlier moves across the simplex.
+
+### Grand Tour Execution
+
+Install `caliper[examples]` on [Installation](../introduction/installation.md), or run `caliper setup examples` in a packaged install.
+
+1. Open **MNIST** from the Caliper App start screen, or pass `--workspace examples/mnist` and open `Grand Tour`:
+
+    ```sh
+    caliper --workspace examples/mnist
+    ```
+
+2. Start the MNIST script with a gradual learning rate and dense probe cadence:
+
+    ```sh
+    python -m caliper.examples.mnist --mode app --lr 0.1 --probe-every 2 --steps 400 --seed 1
+    ```
+
+3. Attach Caliper App to the script (`F4`) and wait while 201 probe frames populate `StepHistory`.
+
+4. Pause the run and move the step cursor across steps `10`, `90`, and `400`.
+
+5. Drag class handles `4` and `9`, then click digit `#259` to inspect its trail and `28x28` image.
+
+6. Run the automated acceptance test to verify both UI pieces, step controls, and frame capture:
+
+    ```sh
+    python tests/acceptance/grand_tour_instrument.py
+    ```
 
 ## Execution Modes
 
@@ -57,7 +148,7 @@ Scripts connect to the hub through `caliper.connect()` or serve one run directly
 
 ### Notebook
 
-Open `examples/mnist/train.ipynb` in JupyterLab after you install the `caliper[notebook]` extra from [Installation](../introduction/installation.md). The notebook places six live `caliper.widget` views beside `caliper.controls()`. That control bar displays the run state, the Pause, Resume, and Step buttons, and the live learning rate slider while the training cell runs.
+Open `examples/mnist/train.ipynb` in JupyterLab after you install the `caliper[notebook]` extra from [Installation](../introduction/installation.md). The notebook places six live `caliper.widget` views beside `caliper.controls()`. That control bar displays run state, Pause, Resume, and Step buttons, and a live learning rate slider while the notebook runs.
 
 ### Agent Instrument
 
@@ -76,22 +167,9 @@ The script launches a hidden Caliper App instance and starts `python/caliper/exa
 
 After 80 training steps, the script pauses the run and captures the baseline instrument. It then ablates `conv1#3` (or the next active candidate filter), confirms that per-digit accuracy and misclassified tiles change, and captures the second frame. Finally, it clears the intervention and verifies that per-digit accuracy recovers toward baseline.
 
-### UI Piece Instrument
-
-Open `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` or run `tests/acceptance/ui_piece_instrument.py` to launch the interactive Luau UI piece instrument ([UI Pieces](../development/ui-pieces.md)) on `python/caliper/examples/mnist.py`:
-
-```sh
-python tests/acceptance/ui_piece_instrument.py
-```
-
-Three one-pass WGSL compute programs (`probe_confusion`, `probe_digit_bank`, and `probe_digit_meta`) reduce the 512 probe digits on GPU into a `10x10` confusion matrix and an 80-sample `28x28` probe atlas. Two strict Luau UI pieces render the interface in Caliper App and Caliper Web:
-
-1. `mnist_training_control@1` (`mnist_ctrl`): Provides a logarithmic learning-rate slider, preset buttons, and `Apply LR`, `Pause`, `Step`, and `Resume` buttons through `cmd.run`. It draws the live `loss` curve, a `10x10` `plot.heatmap` confusion matrix with a cell hover readout and direct cell selection, and a clickable per-class `plot.bars` chart.
-2. `mnist_probe_digits@1` (`digit_samples`): Filters the 80-sample GPU probe bank by the selected `(true, predicted)` matrix cell or true digit bar. It renders matching `28x28` MNIST digits inline with `ui.image` beside a clickable prediction table.
-
 ## Visual Signals
 
-Inspect the seven views from `python/caliper/examples/mnist.py` alongside the agent instrument panels as training progresses. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within the first two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 distinct digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Grand Tour and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -107,8 +185,8 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `mnist_ctrl` | `mnist_training_control@1` (`ui`) | Run controls over `cmd.run`, live `loss` curve, clickable `10x10` `plot.heatmap` with hover readout, and clickable class `plot.bars`. |
-| `digit_samples` | `mnist_probe_digits@1` (`ui`) | Filtered `28x28` `ui.image` digit gallery and prediction breakdown linked to matrix cells and class bars. |
+| `class_projection` | `mnist_class_axes@1` (`ui`) | Orthonormal 10-D softmax simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` `ui.image` digit view, class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 
 ## Training Script Source
 
@@ -116,6 +194,14 @@ The complete script lives at `python/caliper/examples/mnist.py` (`python -m cali
 
 ```python
 --8<-- "python/caliper/examples/mnist.py"
+```
+
+## Grand Tour Blueprint Source
+
+The complete Grand Tour blueprint lives at `examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml` and appears below.
+
+```toml
+--8<-- "examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml"
 ```
 
 ## Agent Instrument Source

@@ -56,6 +56,7 @@
 
 namespace {
 
+using caliper_host::BuiltInDemo;
 using caliper_host::InstrumentEntry;
 using caliper_host::InstrumentKind;
 using caliper_host::InstrumentLoader;
@@ -127,6 +128,48 @@ std::string lower(std::string s) {
 std::string upper(std::string s) {
     for (char& c : s) c = (char)std::toupper((unsigned char)c);
     return s;
+}
+
+std::string title_case_word(std::string s) {
+    if (!s.empty()) s[0] = (char)std::toupper((unsigned char)s[0]);
+    return s;
+}
+
+std::string join_strings(const std::vector<std::string>& items, const char* sep) {
+    std::string out;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) out += sep;
+        out += items[i];
+    }
+    return out;
+}
+
+std::vector<std::string> split_filter_terms(const std::string& command) {
+    std::vector<std::string> terms;
+    const std::string needle = lower(command);
+    size_t i = 0;
+    while (i < needle.size()) {
+        while (i < needle.size() && std::isspace((unsigned char)needle[i])) ++i;
+        size_t j = i;
+        while (j < needle.size() && !std::isspace((unsigned char)needle[j])) ++j;
+        if (j > i) terms.push_back(needle.substr(i, j - i));
+        i = j;
+    }
+    return terms;
+}
+
+std::string demo_status_text(const LandingScreen::DemoEntry& entry) {
+    if (!entry.installing_feature.empty()) return "Installing " + entry.installing_feature + "...";
+    if (entry.checking) return "Checking...";
+    if (!entry.missing_features.empty()) return "Needs " + join_strings(entry.missing_features, ", ");
+    return "Ready";
+}
+
+ImU32 demo_status_colour(const LandingScreen::DemoEntry& entry) {
+    if (!entry.installing_feature.empty()) return col::bronze;
+    if (entry.checking) return col::secondary;
+    if (!entry.missing_features.empty()) return col::warning;
+    return col::secondary;
 }
 
 // Case-insensitive compare that orders digit runs by value, so version
@@ -362,7 +405,73 @@ double now_epoch() {
 // Frame
 // ============================================================================
 
+std::string LandingScreen::demo_missing_feature_message(const std::string& title,
+                                                        const std::vector<std::string>& missing_features) {
+    if (missing_features.empty()) return {};
+    if (missing_features.size() == 1) {
+        const std::string& f = missing_features.front();
+        return title + " requires the " + f + " Python feature (caliper setup " + f + ")";
+    }
+    return title + " requires Python features: " + join_strings(missing_features, ", ") +
+           " (caliper setup " + join_strings(missing_features, " ") + ")";
+}
+
+bool LandingScreen::item_rect(const std::string& name, float rect[4]) const {
+    const auto it = item_rects_.find(name);
+    if (it == item_rects_.end()) return false;
+    for (int i = 0; i < 4; ++i) rect[i] = it->second.v[i];
+    return true;
+}
+
+const LandingScreen::DemoEntry* LandingScreen::find_selected_demo(const Context& ctx) const {
+    if (selected_demo_.empty()) return nullptr;
+    for (const DemoEntry& entry : ctx.demos) {
+        if (entry.demo.id == selected_demo_) return &entry;
+    }
+    return nullptr;
+}
+
+void LandingScreen::apply_selection_step(int step) {
+    const size_t demo_count = demo_row_ids_.size();
+    const size_t total = demo_count + rows_.size();
+    if (step == 0 || total == 0) return;
+
+    int cur = -1;
+    if (!selected_demo_.empty()) {
+        const auto it = std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_);
+        if (it != demo_row_ids_.end()) cur = (int)(it - demo_row_ids_.begin());
+    } else if (selected_ >= 0) {
+        const auto it = std::find(rows_.begin(), rows_.end(), selected_);
+        if (it != rows_.end()) cur = (int)(demo_count + (size_t)(it - rows_.begin()));
+    }
+
+    const int last = (int)total - 1;
+    const int pos = cur < 0 ? (step > 0 ? 0 : last) : std::clamp(cur + step, 0, last);
+    if ((size_t)pos < demo_count) {
+        selected_demo_ = demo_row_ids_[(size_t)pos];
+        selected_ = -1;
+    } else {
+        selected_ = rows_[(size_t)pos - demo_count];
+        selected_demo_.clear();
+    }
+    scroll_to_selected_ = true;
+}
+
+void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
+    selected_demo_ = entry.demo.id;
+    selected_ = -1;
+    if (!entry.missing_features.empty()) {
+        log("demo", entry.demo.title,
+            demo_missing_feature_message(entry.demo.title, entry.missing_features));
+        return;
+    }
+    if (!entry.installing_feature.empty() || entry.checking) return;
+    if (ctx.launch_demo) pending_demo_launch_ = entry.demo.id;
+}
+
 void LandingScreen::draw(const Context& ctx) {
+    item_rects_.clear();
+    inspector_requires_text_.clear();
     // The landing (re)appears on the first frame and after every Home. Its
     // panes "just appeared", so ImGui would hand focus to whichever was begun
     // last; the overview table takes it instead, so ↑↓ and Enter work without
@@ -400,25 +509,49 @@ void LandingScreen::draw(const Context& ctx) {
     // Overview first, details on demand, keyboard first: a row is always
     // selected while any is visible, so the Inspector has something to show
     // and Enter has something to launch. With nothing selected yet, the first
-    // launchable row takes the selection; when typing hides the selected row,
-    // the top match takes it, as in the VS Code palette, so the bronze row is
-    // always what Enter will launch.
+    // launchable row takes the selection (or the first built-in demo when no
+    // instruments are listed); when typing hides the selected row, the top
+    // match takes it, as in the VS Code palette, so the bronze row is always
+    // what Enter will launch.
     if (ctx.loader) rebuild_rows(*ctx.loader);
-    else rows_.clear();
-    const bool visible =
-        std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
-    if (!visible && !rows_.empty()) {
-        int pick = rows_.front();
-        if (selected_ < 0) {
-            for (const int i : rows_) {
-                if (launchable(ctx.loader->at(i))) {
-                    pick = i;
-                    break;
+    else {
+        rows_.clear();
+        project_rows_.clear();
+        dashboards_ = 0;
+    }
+    rebuild_demo_rows(ctx);
+
+    if (!selected_demo_.empty()) {
+        const bool demo_visible =
+            std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_) != demo_row_ids_.end();
+        if (demo_visible) {
+            selected_ = -1;
+        } else {
+            selected_demo_.clear();
+        }
+    }
+    if (selected_demo_.empty()) {
+        const bool visible =
+            std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
+        if (!visible) {
+            if (!rows_.empty()) {
+                int pick = rows_.front();
+                if (selected_ < 0) {
+                    for (const int i : rows_) {
+                        if (launchable(ctx.loader->at(i))) {
+                            pick = i;
+                            break;
+                        }
+                    }
                 }
+                selected_ = pick;
+                scroll_to_selected_ = true;
+            } else if (!demo_row_ids_.empty()) {
+                selected_demo_ = demo_row_ids_.front();
+                selected_ = -1;
+                scroll_to_selected_ = true;
             }
         }
-        selected_ = pick;
-        scroll_to_selected_ = true;
     }
 
     // ⌘1–⌘4 focus a pane (VS Code panel focus, Bloomberg panel keys); the
@@ -482,15 +615,21 @@ void LandingScreen::draw(const Context& ctx) {
         ctx.new_blueprint(title);
     }
     if (enter_requested_) {
-        const bool visible =
-            std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
-        const int target = visible ? selected_
-                                   : (rows_.empty() ? -1 : rows_.front());
-        if (target >= 0 && launchable(ctx.loader->at(target))) {
-            selected_ = target;
-            pending_launch_ = target;
-        } else if (enter_from_command_) {
-            focus_instruments_ = std::max(focus_instruments_, 1);
+        if (const DemoEntry* demo = find_selected_demo(ctx)) {
+            activate_demo(*demo, ctx);
+        } else {
+            const bool visible =
+                std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
+            const int target = visible ? selected_
+                                       : (rows_.empty() ? -1 : rows_.front());
+            if (target >= 0 && ctx.loader && launchable(ctx.loader->at(target))) {
+                selected_ = target;
+                pending_launch_ = target;
+            } else if (target < 0 && !demo_rows_.empty()) {
+                activate_demo(ctx.demos[demo_rows_.front()], ctx);
+            } else if (enter_from_command_) {
+                focus_instruments_ = std::max(focus_instruments_, 1);
+            }
         }
         enter_requested_ = enter_from_command_ = false;
     }
@@ -498,6 +637,16 @@ void LandingScreen::draw(const Context& ctx) {
     // Launch after every window of this frame has ended, so the instrument's
     // initialize() never runs inside a half-built landing frame. A restart
     // is a launch too (it ends in initialize()), so it waits the same way.
+    if (!pending_install_feature_.empty()) {
+        const std::string feat = std::move(pending_install_feature_);
+        pending_install_feature_.clear();
+        if (ctx.install_feature) ctx.install_feature(feat);
+    }
+    if (!pending_demo_launch_.empty()) {
+        const std::string demo_id = std::move(pending_demo_launch_);
+        pending_demo_launch_.clear();
+        if (ctx.launch_demo) ctx.launch_demo(demo_id);
+    }
     if (pending_launch_ >= 0) {
         const int i = pending_launch_;
         pending_launch_ = -1;
@@ -731,7 +880,7 @@ void LandingScreen::draw_command_bar() {
     const bool updown_drawn = updown_fits || updown_w_ == 0.0f;
     if (updown_drawn) {
         const float x = ImGui::GetItemRectMax().x;
-        const bool any = !rows_.empty();
+        const bool any = !rows_.empty() || !demo_row_ids_.empty();
         const char* none = "no instruments to select";
         ImGui::SameLine(0.0f, metric::pad);
         if (sternbild::key_button(key(kKeyUp), nullptr, any, none)) select_step_ -= 1;
@@ -769,18 +918,7 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     // Space-separated terms, all of which must appear (case-insensitive) in
     // the name, id or tag: "embed train" narrows the way a terminal filter
     // does; a single term is a plain substring match.
-    std::vector<std::string> terms;
-    {
-        const std::string needle = lower(command_);
-        size_t i = 0;
-        while (i < needle.size()) {
-            while (i < needle.size() && std::isspace((unsigned char)needle[i])) ++i;
-            size_t j = i;
-            while (j < needle.size() && !std::isspace((unsigned char)needle[j])) ++j;
-            if (j > i) terms.push_back(needle.substr(i, j - i));
-            i = j;
-        }
-    }
+    const std::vector<std::string> terms = split_filter_terms(command_);
 
     rows_.clear();
     for (int i = 0; i < loader.count(); ++i) {
@@ -825,6 +963,25 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     project_rows_.assign(rows_.begin(), first_instrument);
     dashboards_ = 0;
     for (int i = 0; i < loader.count(); ++i) dashboards_ += dashboard(loader, i);
+}
+
+void LandingScreen::rebuild_demo_rows(const Context& ctx) {
+    const std::vector<std::string> terms = split_filter_terms(command_);
+    demo_rows_.clear();
+    demo_row_ids_.clear();
+    for (size_t i = 0; i < ctx.demos.size(); ++i) {
+        const BuiltInDemo& d = ctx.demos[i].demo;
+        if (!terms.empty()) {
+            const std::string hay = lower(d.title) + '\n' + lower(d.id) + '\n' +
+                                    lower(d.summary) + '\n' +
+                                    lower(join_strings(d.part_names, " "));
+            bool all = true;
+            for (const auto& t : terms) all = all && hay.find(t) != std::string::npos;
+            if (!all) continue;
+        }
+        demo_rows_.push_back(i);
+        demo_row_ids_.push_back(d.id);
+    }
 }
 
 // ============================================================================
@@ -948,18 +1105,28 @@ void LandingScreen::draw_projects(const Context& ctx) {
         for (const auto& e : ctx.sessions->sessions()) live += caliper_live::can_attach(e);
     }
     {
-        std::string subtitle = dashboards_ == 0   ? std::string("none yet")
-                               : dashboards_ == 1 ? std::string("1 dashboard")
-                                                  : std::to_string(dashboards_) + " dashboards";
+        std::string subtitle;
+        if (!ctx.demos.empty()) {
+            subtitle = ctx.demos.size() == 1 ? std::string("1 demo")
+                                             : std::to_string(ctx.demos.size()) + " demos";
+        }
+        if (dashboards_ > 0) {
+            if (!subtitle.empty()) subtitle += " \xc2\xb7 ";
+            subtitle += dashboards_ == 1 ? std::string("1 dashboard")
+                                         : std::to_string(dashboards_) + " dashboards";
+        } else if (subtitle.empty()) {
+            subtitle = "none yet";
+        }
         if (live > 0)
             subtitle += " \xc2\xb7 " + std::to_string(live) + (live == 1 ? " live session" : " live sessions");
         pane_header(kProjects, subtitle.c_str(), kKeyPane[0]);
     }
 
     // Keyboard: while Projects has focus, the arrows and Enter move and open
-    // as in Instruments, over the one list of both (the step is applied
-    // there, by draw_instruments()).
-    if (dashboards_ > 0 && ctx.loader && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+    // as in Instruments, over the one list of demos, dashboards and instruments
+    // (the step is applied in draw_instruments()).
+    if ((dashboards_ > 0 || !ctx.demos.empty()) &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
         !command_active_ && !any_popup_open()) {
         const ImGuiID owner = ImGui::GetID("##project_keys");
         ImGui::SetKeyOwner(ImGuiKey_UpArrow, owner);
@@ -993,11 +1160,23 @@ void LandingScreen::draw_projects(const Context& ctx) {
     const float way_row = metric::key_button + 2.0f * ImGui::GetStyle().CellPadding.y;
     const float text_dy = std::floor((metric::key_button - font_size::ui) * 0.5f);
     const float ways_h = metric::row + way_row * 3.0f + 2.0f;
+    const float gap = std::round(metric::row * 0.5f);
+
+    // Built-in demos, right above dashboards / Way in.
+    const bool show_demos = !ctx.demos.empty();
+    const bool show_dash = dashboards_ > 0 && ctx.loader != nullptr;
+    if (show_demos) {
+        const float need_demos = metric::row * (1.0f + (float)std::max<size_t>(1, demo_rows_.size())) + 2.0f;
+        const float reserve_below = ways_h + gap + (show_dash ? kEmptyTableSize.y + gap : 0.0f);
+        const float room = ImGui::GetContentRegionAvail().y - reserve_below;
+        const float h = std::max(kEmptyTableSize.y, std::min(need_demos, room));
+        draw_demos(ctx, h);
+        ImGui::Dummy(ImVec2(1.0f, gap));
+    }
 
     // The dashboards, over the ways in, in what the ways leave (at least a
     // row; the table scrolls inside).
-    if (dashboards_ > 0 && ctx.loader) {
-        const float gap = std::round(metric::row * 0.5f);
+    if (show_dash) {
         const float need = metric::row * (1.0f + (float)std::max<size_t>(1, project_rows_.size())) + 2.0f;
         const float room = ImGui::GetContentRegionAvail().y - ways_h - gap;
         const float h = std::max(kEmptyTableSize.y, std::min(need, room));
@@ -1038,6 +1217,62 @@ void LandingScreen::draw_projects(const Context& ctx) {
     }
 }
 
+// Built-in demos under Projects: title, parts and readiness status, sharing
+// selection and keyboard navigation with dashboards and instruments.
+void LandingScreen::draw_demos(const Context& ctx, float height) {
+    ImFont* ui = sternbild::fonts().ui;
+    if (!sternbild::begin_table("##demos", 3, ImVec2(0.0f, height),
+                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
+        return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Demo", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 150.0f);
+    ImGui::TableSetupColumn("Parts", ImGuiTableColumnFlags_WidthFixed, 160.0f);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    sternbild::table_header_row();
+    for (const size_t idx : demo_rows_) {
+        const DemoEntry& entry = ctx.demos[idx];
+        const BuiltInDemo& d = entry.demo;
+        const bool selected = !selected_demo_.empty() && selected_demo_ == d.id;
+        ImGui::PushID(d.id.c_str());
+        ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
+        ImGui::TableNextColumn();
+        const float cell_x = ImGui::GetCursorPosX();
+        bool double_clicked = false;
+        if (sternbild::table_row_selectable("##demo", selected, &double_clicked)) {
+            selected_demo_ = d.id;
+            selected_ = -1;
+        }
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            item_rects_["demo:" + d.id] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        }
+        if (double_clicked) activate_demo(entry, ctx);
+        if (selected && scroll_to_selected_) {
+            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
+            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
+            if (ImGui::GetItemRectMin().y < clip_min.y || ImGui::GetItemRectMax().y > clip_max.y)
+                ImGui::SetScrollHereY(0.5f);
+            scroll_to_selected_ = false;
+        }
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(cell_x);
+        cell_text(d.title.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
+        ImGui::TableNextColumn();
+        const std::string parts = d.part_names.empty() ? std::string("none")
+                                                       : join_strings(d.part_names, ", ");
+        cell_text(parts.c_str(), ui, font_size::ui,
+                  sternbild::row_text(selected, d.part_names.empty() ? col::faint : col::secondary));
+        ImGui::TableNextColumn();
+        const std::string status = demo_status_text(entry);
+        cell_text(status.c_str(), ui, font_size::ui,
+                  sternbild::row_text(selected, demo_status_colour(entry)));
+        ImGui::PopID();
+    }
+    if (demo_rows_.empty()) empty_row(("No demos match \"" + command_ + "\".").c_str());
+    sternbild::end_table();
+}
+
 // The workspace's dashboards under Projects: name, id and status, as the
 // Instruments rows show them, with the same selection, hover and bronze.
 void LandingScreen::draw_dashboards(const Context& ctx, float height) {
@@ -1054,13 +1289,16 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
     sternbild::table_header_row();
     for (const int idx : project_rows_) {
         const InstrumentEntry& e = loader.at(idx);
-        const bool selected = idx == selected_;
+        const bool selected = selected_demo_.empty() && idx == selected_;
         ImGui::PushID(idx);
         ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
         ImGui::TableNextColumn();
         const float cell_x = ImGui::GetCursorPosX();
         bool double_clicked = false;
-        if (sternbild::table_row_selectable("##dash", selected, &double_clicked)) selected_ = idx;
+        if (sternbild::table_row_selectable("##dash", selected, &double_clicked)) {
+            selected_ = idx;
+            selected_demo_.clear();
+        }
         if (double_clicked && launchable(e)) pending_launch_ = idx;
         if (selected && scroll_to_selected_) {
             const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
@@ -1348,15 +1586,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                                  ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
             enter_requested_ = true;
     }
-    if (step != 0 && !rows_.empty()) {
-        const auto it = std::find(rows_.begin(), rows_.end(), selected_);
-        const int last = (int)rows_.size() - 1;
-        const int pos = it == rows_.end()
-                            ? (step > 0 ? 0 : last)
-                            : std::clamp((int)(it - rows_.begin()) + step, 0, last);
-        selected_ = rows_[(size_t)pos];
-        scroll_to_selected_ = true;
-    }
+    if (step != 0) apply_selection_step(step);
     if (!loader || installed <= 0) {
         faint_line("No instruments found. Drop a dylib + <name>.caliper.toml "
                    "into the instruments folder.");
@@ -1414,15 +1644,17 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 
         for (const int idx : shown) {
             const InstrumentEntry& e = loader->at(idx);
-            const bool selected = idx == selected_;
+            const bool selected = selected_demo_.empty() && idx == selected_;
             ImGui::PushID(idx);
             ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
 
             ImGui::TableNextColumn();
             const float cell_x = ImGui::GetCursorPosX();
             bool double_clicked = false;
-            if (sternbild::table_row_selectable("##row", selected, &double_clicked))
+            if (sternbild::table_row_selectable("##row", selected, &double_clicked)) {
                 selected_ = idx;
+                selected_demo_.clear();
+            }
             if (double_clicked && launchable(e)) pending_launch_ = idx;
 
             // Keep a keyboard-moved selection in view. The cell clip rect of an
@@ -1461,8 +1693,9 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             empty_row(("No instruments match \"" + command_ + "\".").c_str());
         sternbild::end_table();
     }
-    // A dashboard's row scrolls into view in Projects on the next frame.
-    if (std::find(project_rows_.begin(), project_rows_.end(), selected_) == project_rows_.end())
+    // A dashboard's or demo's row scrolls into view in Projects on the next frame.
+    if (selected_demo_.empty() &&
+        std::find(project_rows_.begin(), project_rows_.end(), selected_) == project_rows_.end())
         scroll_to_selected_ = false;
 }
 
@@ -1471,13 +1704,17 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 // holding the one primary action (Fitts: a single target per pane, always in
 // the same place and never scrolled out of reach by a long summary).
 void LandingScreen::draw_inspector(const Context& ctx) {
+    if (const DemoEntry* demo = find_selected_demo(ctx)) {
+        draw_demo_inspector(*demo, ctx);
+        return;
+    }
     const InstrumentLoader* loader = ctx.loader;
     const bool any = loader && selected_ >= 0 && selected_ < loader->count();
     pane_header(kInspector,
                 any ? loader->at(selected_).manifest.name.c_str() : "none selected",
                 kKeyPane[2]);
     if (!any) {
-        faint_line("Select an instrument.");
+        faint_line("Select a demo or instrument.");
         return;
     }
     const InstrumentEntry& e = loader->at(selected_);
@@ -1509,6 +1746,11 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     ImGui::BeginDisabled(!ready);
     if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
         pending_launch_ = selected_;
+    {
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const ImVec2 mx = ImGui::GetItemRectMax();
+        item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+    }
     ImGui::EndDisabled();
     if (!ready && loader->restartable(selected_)) {
         // key_button sits on the plate's text baseline, so the two share a
@@ -1639,6 +1881,150 @@ void LandingScreen::draw_inspector_rows(const caliper_host::InstrumentEntry& e, 
     field("Summary");
     if (m.summary.empty()) cell_text("none", ui, font_size::ui, col::faint);
     else cell_wrapped(m.summary.c_str(), ui, font_size::ui, col::parchment);
+}
+
+void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& ctx) {
+    const BuiltInDemo& d = entry.demo;
+    ImFont* ui = sternbild::fonts().ui;
+    ImFont* mono = sternbild::fonts().mono;
+
+    pane_header(kInspector, d.title.c_str(), kKeyPane[2]);
+
+    constexpr float kPlate = 24.0f;
+    const float footer_h = kPlate + 2.0f * metric::pad;
+    const float table_y = ImGui::GetCursorPosY();
+    const float table_h = std::max(metric::row, ImGui::GetContentRegionAvail().y - footer_h);
+
+    const bool has_missing = !entry.missing_features.empty();
+    const std::string primary_missing = has_missing ? entry.missing_features.front() : std::string();
+    const std::string req_text =
+        has_missing ? ("Python feature '" + join_strings(entry.missing_features, "', '") +
+                       "' (caliper setup " + join_strings(entry.missing_features, " ") + ")")
+                    : std::string();
+    if (has_missing) inspector_requires_text_ = req_text;
+
+    if (sternbild::begin_table("##inspector", 2, ImVec2(0.0f, table_h), ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+        const float label_dy = std::max(0.0f, ascent(ui, font_size::ui) - ascent(ui, font_size::ui_small));
+        auto field = [label_dy](const char* name) {
+            ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
+            ImGui::TableNextColumn();
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + label_dy);
+            sternbild::label(name);
+            ImGui::TableNextColumn();
+        };
+
+        field("Name");
+        cell_wrapped(d.title.c_str(), ui, font_size::ui, col::parchment);
+        field("Kind");
+        cell_text("built-in demo", mono, font_size::mono, col::parchment);
+        field("Parts");
+        if (d.part_names.empty()) {
+            cell_text("none", ui, font_size::ui, col::faint);
+        } else {
+            const std::string parts = join_strings(d.part_names, ", ");
+            cell_wrapped(parts.c_str(), ui, font_size::ui, col::parchment);
+        }
+        field("Requires");
+        if (has_missing) {
+            cell_wrapped(req_text.c_str(), ui, font_size::ui, col::warning);
+        } else if (!d.python_features.empty()) {
+            const std::string installed =
+                "Python feature '" + join_strings(d.python_features, "', '") + "' (installed)";
+            cell_wrapped(installed.c_str(), ui, font_size::ui, col::secondary);
+        } else {
+            cell_text("none", ui, font_size::ui, col::faint);
+        }
+        field("Status");
+        const std::string status = demo_status_text(entry);
+        cell_text(upper(status).c_str(), ui, font_size::ui, demo_status_colour(entry));
+        if (!entry.installing_feature.empty()) {
+            const std::string msg = "Installing " + entry.installing_feature + "...";
+            cell_wrapped(msg.c_str(), ui, font_size::ui, col::secondary);
+        } else if (has_missing) {
+            const std::string msg = demo_missing_feature_message(d.title, entry.missing_features);
+            cell_wrapped(msg.c_str(), ui, font_size::ui, col::faint);
+        }
+        if (!entry.install_note.empty()) {
+            cell_wrapped(entry.install_note.c_str(), ui, font_size::ui, col::warning);
+        }
+        field("Summary");
+        if (d.summary.empty()) cell_text("none", ui, font_size::ui, col::faint);
+        else cell_wrapped(d.summary.c_str(), ui, font_size::ui, col::parchment);
+
+        sternbild::end_table();
+    }
+
+    ImGui::SetCursorPosY(table_y + table_h + metric::pad);
+    const float button_y = ImGui::GetCursorPosY();
+    auto draw_footer_note = [&](const std::string& text, ImU32 colour) {
+        if (text.empty()) return;
+        ImGui::SameLine(0.0f, metric::gap);
+        const float text_h = ImGui::GetTextLineHeight();
+        ImGui::SetCursorPosY(button_y + std::max(0.0f, (kPlate - text_h) * 0.5f));
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        ImGui::PushStyleColor(ImGuiCol_Text, colour);
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, ImVec2(at.x + w, at.y + text_h), at.x + w,
+                                  text.c_str(), nullptr, nullptr);
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(w, text_h));
+    };
+
+    if (!entry.installing_feature.empty()) {
+        const std::string label = "Installing " + entry.installing_feature + "...";
+        ImGui::BeginDisabled(true);
+        sternbild::primary_button(label.c_str(), ImVec2(0.0f, kPlate));
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        }
+        ImGui::EndDisabled();
+        draw_footer_note("installing in background", col::faint);
+    } else if (entry.checking) {
+        ImGui::BeginDisabled(true);
+        sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter));
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        }
+        ImGui::EndDisabled();
+        draw_footer_note("checking Python environment", col::faint);
+    } else if (has_missing) {
+        const std::string install_label = "Install " + title_case_word(primary_missing);
+        const bool can_install_now = entry.can_install && static_cast<bool>(ctx.install_feature);
+        ImGui::BeginDisabled(!can_install_now);
+        if (sternbild::primary_button(install_label.c_str(), ImVec2(0.0f, kPlate))) {
+            pending_install_feature_ = primary_missing;
+        }
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        }
+        ImGui::EndDisabled();
+        if (can_install_now) {
+            draw_footer_note("caliper setup " + primary_missing, col::faint);
+        } else {
+            draw_footer_note("Run: caliper setup " + primary_missing, col::secondary);
+        }
+    } else {
+        const bool ready = static_cast<bool>(ctx.launch_demo);
+        ImGui::BeginDisabled(!ready);
+        if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter))) {
+            pending_demo_launch_ = d.id;
+        }
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        }
+        ImGui::EndDisabled();
+    }
 }
 
 // Activity: what the machine is doing (running jobs, live) above what it did
