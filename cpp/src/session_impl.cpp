@@ -559,6 +559,7 @@ void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts
 }
 
 void SessionImpl::disconnect() {
+    controls_->flush_step_if_due(/*force=*/true);
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) net_->disconnect_upstream();
@@ -568,6 +569,9 @@ void SessionImpl::disconnect() {
 
 void SessionImpl::close() {
     closing_.store(true, std::memory_order_release);
+
+    // Flush any trailing unreported step count before tearing down pump/net.
+    controls_->flush_step_if_due(/*force=*/true);
 
     // 1. Stop and join pump_thread_ before shutting down programs so no concurrent
     // on_program() or control dispatch can race with teardown.
@@ -695,6 +699,7 @@ void SessionImpl::pump_loop_entry(std::weak_ptr<SessionImpl> weak) {
         auto self = weak.lock();
         if (!self || self->pump_stop_.load(std::memory_order_acquire)) break;
         const bool pending_scenes = self->flush_scene_pending();
+        self->controls_->flush_step_if_due();
         NetSender* net = nullptr;
         {
             std::lock_guard<std::mutex> lk(self->mu_);

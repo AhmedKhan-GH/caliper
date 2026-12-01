@@ -1325,6 +1325,92 @@ TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change wit
     viewer.close();
     sess.close();
 }
+
+TEST_CASE("regression: ControlsState::step() periodically broadcasts run.step and flushes trailing steps") {
+    auto run_step = [](const wire::Controls& c) -> std::optional<int64_t> {
+        const auto* sv = c.run.find("step");
+        int64_t v = 0;
+        if (sv && sv->is_int() && sv->get_i64(&v)) return v;
+        return std::nullopt;
+    };
+
+    caliper::Session sess;
+    caliper::ServeOptions so;
+    so.port = 0;
+    so.script = "periodic_step_report_test";
+    sess.serve(so);
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(sess.stream_url()));
+
+    wire::Controls init_ctl;
+    REQUIRE(viewer.wait_for<wire::Controls>(&init_ctl));
+    CHECK(caliper_test::controls_run_state(init_ctl) == CALIPER_NET_RUN_NONE);
+    CHECK_FALSE(run_step(init_ctl).has_value());
+
+    // 1. First step transitions NONE -> RUNNING and immediately broadcasts step 1.
+    sess.step();
+    wire::Controls ctl1;
+    REQUIRE(viewer.wait_for<wire::Controls>(
+        &ctl1,
+        [&](const wire::Controls& c) {
+            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 1;
+        },
+        3000));
+
+    // 2. Subsequent steps >= 100 ms apart periodically broadcast advancing run.step values.
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    sess.step();
+    wire::Controls ctl2;
+    REQUIRE(viewer.wait_for<wire::Controls>(
+        &ctl2,
+        [&](const wire::Controls& c) {
+            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 2;
+        },
+        3000));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    sess.step();
+    wire::Controls ctl3;
+    REQUIRE(viewer.wait_for<wire::Controls>(
+        &ctl3,
+        [&](const wire::Controls& c) {
+            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 3;
+        },
+        3000));
+
+    // 3. Tight burst of steps 4..13 inside <100 ms: no further step() calls, yet pump tick
+    // flushes the trailing unreported step 13 once the 100 ms interval elapses.
+    for (int i = 0; i < 10; ++i) sess.step();
+    CHECK(sess.current_step() == 13);
+
+    wire::Controls flushed_ctl;
+    REQUIRE(viewer.wait_for<wire::Controls>(
+        &flushed_ctl,
+        [&](const wire::Controls& c) {
+            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 13;
+        },
+        3000));
+
+    // Once step 13 is reported, idling with no new step advances emits no duplicate CONTROLS.
+    wire::Controls unexpected_ctl;
+    CHECK_FALSE(viewer.wait_for<wire::Controls>(&unexpected_ctl, nullptr, 220));
+
+    // 4. Trailing unreported steps immediately before Session::close() are flushed before shutdown.
+    for (int i = 0; i < 5; ++i) sess.step();
+    CHECK(sess.current_step() == 18);
+    sess.close();
+
+    wire::Controls final_ctl;
+    REQUIRE(viewer.wait_for<wire::Controls>(
+        &final_ctl,
+        [&](const wire::Controls& c) {
+            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 18;
+        },
+        3000));
+
+    viewer.close();
+}
 #endif
 
 TEST_CASE("serve() writes CALIPER_RUN_LINK_FILE atomically when set") {
