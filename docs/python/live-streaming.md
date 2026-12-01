@@ -23,12 +23,14 @@ flowchart TB
 
 A snapshot travels from a view call to the Caliper C++ view part through shared memory, an in-process render thread, or a loopback WebSocket stream.
 
-<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/snapshot-ring.png" aria-label="Recorded snapshot ring of the conv1.filters view in the MNIST example">
+<video autoplay muted loop playsinline width="1600" height="900" style="width: 100%; height: auto;" poster="../../assets/animations/snapshot-ring.png" aria-label="Measured data flow across Python training, POSIX shared memory, and Caliper Viewer in the MNIST example">
   <source src="../../assets/animations/snapshot-ring.webm" type="video/webm">
   <source src="../../assets/animations/snapshot-ring.mp4" type="video/mp4">
 </video>
 
-The animation replays 240 ms of `python -m caliper.examples.mnist --mode attach` on an Apple M5 Max at 1/60 speed, with a headless Caliper Viewer attached. The recorder (`docs/assets/animations/snapshot-ring/record.py`) logs each `caliper.show` call of the `conv1.filters` view, each slot choice and each publish, and the viewer logs each read. In 900 steps, the 60 Hz rate limit stops 719 calls, and 181 calls write a snapshot into a free slot. A snapshot waits a median of 2.8 ms from its call to its publish. Thus no call finds the ring full, and the drop counter stays at 0. The viewer reads 157 snapshots at 47.5 frames per second, and a newer snapshot replaces the other 24 before the viewer reads them.
+The animation replays 85 ms of `python -m caliper.examples.mnist --mode attach` on an Apple M5 Max at 1/200 speed. A headless Caliper Viewer attaches to the live session and writes heartbeats to `/session-ctl`. The recorder (`docs/assets/animations/snapshot-ring/record.py`) logs each `caliper.show` call on `conv1.filters`, each GPU copy, each publish, and each viewer read. Bronze highlights producer work and slot writes, while teal marks a viewer-claimed slot and the active viewer frame. Inside the 85 ms window across steps 459 to 482, the 60 Hz rate limit skips 19 of 24 calls. The producer publishes 5 snapshots across all 3 slots, and the viewer reads 4 while a newer publish replaces `seq 100`.
+
+Across all 900 steps in 3.40 s, the rate limit skips 716 calls and 184 calls write into a free slot. Each snapshot waits a median of 2.80 ms from its call to its publish, and the drop counter stays at 0. The viewer reads 159 snapshots at 49.3 frames per second through zero-copy Metal imports with 0 copies. A newer snapshot replaces the other 25 snapshots before the viewer polls them, and all four mini-views show recorded tensors.
 
 ## Sessions and Viewers
 
