@@ -44,10 +44,8 @@ html { overflow-x: clip; }
 .dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
 .dl-rows { display: flex; flex-direction: column; gap: 20px; }
 .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-/* The Python package sits on one row: its text at the left, its button at the right. */
-.dl-card.dl-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 24px; }
-.dl-row .dl-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.dl-card.dl-row .btn { margin-top: 0; align-self: center; flex: none; }
+/* The language packages share one row: Python, and C++ while it is in preparation. */
+.dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 /* Platforms not out yet are greyed. */
 .dl-card.is-soon { opacity: .5; }
 .dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(24, 23, 21, .9); border: 1px solid var(--rule-faint); }
@@ -70,7 +68,6 @@ html { overflow-x: clip; }
 }
 @media (max-width: 760px) {
   .download { padding-top: 80px; }
-  .dl-card.dl-row { flex-direction: column; align-items: flex-start; }
-  .dl-card.dl-row .btn { align-self: flex-start; }
+  .dl-pair { grid-template-columns: minmax(0, 1fr); }
   .dl-card { padding: 20px; }
 }

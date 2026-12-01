@@ -77,6 +77,7 @@ struct UiPanelDrawOutput {
     bool foreign_approved = false;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::vector<UiCursorWrite> cursor_writes;
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;

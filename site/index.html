@@ -84,7 +84,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="landing.css?v=202612011000">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
-<link rel="stylesheet" href="player.css?v=202612012000">
+<link rel="stylesheet" href="player.css?v=202612012200">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -412,14 +412,19 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <p>Run this command in a terminal to install Caliper.</p>
           <div class="dl-cmd"><code>curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code><button type="button" class="dl-copy" data-copy>Copy</button></div>
         </article>
-        <article class="dl-card dl-row">
-          <div class="dl-body">
+        <div class="dl-pair">
+          <article class="dl-card">
             <h3>Python Package</h3>
             <p>Caliper Python on its own, for Python 3.12 on Apple Silicon.</p>
             <span class="dl-file">caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl · 36 MB</span>
-          </div>
-          <a class="btn btn-outline" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl">Download</a>
-        </article>
+            <a class="btn btn-outline" href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/caliper-0.1.0-cp312-cp312-macosx_14_0_arm64.whl">Download</a>
+          </article>
+          <article class="dl-card is-soon" aria-disabled="true">
+            <h3>C++ Package</h3>
+            <p>Caliper C++ for C++ programs. It streams tensors with no Python, and it shows live views inside your own app.</p>
+            <span class="btn btn-outline is-disabled" role="link" aria-disabled="true">In Preparation</span>
+          </article>
+        </div>
         <div class="dl-grid">
           <article class="dl-card">
             <h3>macOS</h3>

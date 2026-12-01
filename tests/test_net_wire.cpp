@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include "net/json.h"
+#include "net/sha1.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -887,6 +888,133 @@ TEST_CASE("net/wire: interpretation encoding rejects invalid UTF-8 prompt bytes 
     Message decoded;
     REQUIRE(decode_bytes(bytes, &decoded).ok());
     CHECK(std::get<Control>(decoded).interpretation == request.interpretation);
+}
+
+TEST_CASE("net/wire: run.eval validates shape, chunked base64 length, and finite float32 payloads") {
+    auto encode_f32_chunks = [](const std::vector<float>& vals) {
+        std::vector<uint8_t> raw;
+        raw.reserve(vals.size() * 4);
+        for (float f : vals) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &f, 4);
+            raw.push_back(uint8_t(bits & 0xffu));
+            raw.push_back(uint8_t((bits >> 8) & 0xffu));
+            raw.push_back(uint8_t((bits >> 16) & 0xffu));
+            raw.push_back(uint8_t((bits >> 24) & 0xffu));
+        }
+        Json chunks = Json::array();
+        constexpr size_t kChunk = 3072;
+        for (size_t off = 0; off < raw.size(); off += kChunk) {
+            const size_t n = std::min(kChunk, raw.size() - off);
+            chunks.push(base64_encode(raw.data() + off, n));
+        }
+        return chunks;
+    };
+    auto make_eval = [](const std::vector<int64_t>& shape_vec, const Json& chunks) {
+        Control req;
+        req.request_id = 1;
+        req.op = CALIPER_NET_OP_INTERPRET;
+        Json shape = Json::array();
+        for (int64_t d : shape_vec) shape.push(d);
+        Json params = Json::object();
+        params.set("shape", shape);
+        params.set("data_b64", chunks);
+        req.interpretation = Json::object();
+        req.interpretation.set("version", 1);
+        req.interpretation.set("method", "run.eval");
+        req.interpretation.set("params", params);
+        return req;
+    };
+    auto accepts = [](const Control& req) {
+        std::vector<uint8_t> bytes;
+        std::string reason;
+        if (!encode(req, &bytes, &reason)) return false;
+        Message decoded;
+        return decode_bytes(bytes, &decoded).ok();
+    };
+
+    // Valid 1-D, 28x28 (2 chunks), 128x128 max (22 chunks), and rank-8 shapes.
+    CHECK(accepts(make_eval({4}, encode_f32_chunks({0.0f, -0.0f, 0.5f, 1.0f}))));
+    CHECK(accepts(make_eval({1, 1, 28, 28}, encode_f32_chunks(std::vector<float>(784, 0.25f)))));
+    {
+        const Json max_chunks = encode_f32_chunks(std::vector<float>(16384, 0.5f));
+        CHECK(max_chunks.size() == 22);
+        CHECK(accepts(make_eval({1, 1, 128, 128}, max_chunks)));
+    }
+    CHECK(accepts(make_eval({1, 1, 1, 1, 1, 1, 2, 2}, encode_f32_chunks({1.f, 2.f, 3.f, 4.f}))));
+
+    auto one_str = [](const char* s) {
+        Json a = Json::array();
+        a.push(s);
+        return a;
+    };
+
+    // Missing required keys or extra keys.
+    {
+        Control missing = make_eval({1}, encode_f32_chunks({1.f}));
+        Json shape = Json::array();
+        shape.push(1);
+        Json params = Json::object();
+        params.set("shape", shape);
+        missing.interpretation.set("params", params);
+        CHECK_FALSE(accepts(missing));
+    }
+    {
+        Control extra = make_eval({1}, encode_f32_chunks({1.f}));
+        Json params = *extra.interpretation.find("params");
+        params.set("extra", 1);
+        extra.interpretation.set("params", params);
+        CHECK_FALSE(accepts(extra));
+    }
+
+    // Invalid shapes: empty, rank 9, zero/negative, product > 16384, overflow.
+    CHECK_FALSE(accepts(make_eval({}, encode_f32_chunks({1.f}))));
+    CHECK_FALSE(accepts(make_eval({1, 1, 1, 1, 1, 1, 1, 1, 1}, encode_f32_chunks({1.f}))));
+    CHECK_FALSE(accepts(make_eval({0}, encode_f32_chunks({1.f}))));
+    CHECK_FALSE(accepts(make_eval({-1}, encode_f32_chunks({1.f}))));
+    CHECK_FALSE(accepts(make_eval({129, 128}, encode_f32_chunks(std::vector<float>(16384, 0.f)))));
+    CHECK_FALSE(accepts(make_eval({16384, 16384}, encode_f32_chunks({0.f}))));
+
+    // Invalid data_b64: empty array, 23 chunks, empty chunk, bad base64, length mismatch.
+    CHECK_FALSE(accepts(make_eval({1}, Json::array())));
+    {
+        Json too_many = Json::array();
+        const std::string one = base64_encode("abcd", 4);
+        for (int i = 0; i < 23; ++i) too_many.push(one);
+        CHECK_FALSE(accepts(make_eval({23}, too_many)));
+    }
+    CHECK_FALSE(accepts(make_eval({1}, one_str(""))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("not!b64="))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AAA"))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AA=A"))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("===="))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AAAA\n"))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AA==AAAA"))));
+    {
+        Json valid_pad2 = Json::array();
+        valid_pad2.push("AA==");
+        valid_pad2.push("AAAA");
+        CHECK(accepts(make_eval({1}, valid_pad2)));
+        Json bad_pad2 = Json::array();
+        bad_pad2.push("AB==");
+        bad_pad2.push("AAAA");
+        CHECK_FALSE(accepts(make_eval({1}, bad_pad2)));
+        Json valid_pad1 = Json::array();
+        valid_pad1.push("AAA=");
+        valid_pad1.push("AAA=");
+        CHECK(accepts(make_eval({1}, valid_pad1)));
+        Json bad_pad1 = Json::array();
+        bad_pad1.push("AAB=");
+        bad_pad1.push("AAA=");
+        CHECK_FALSE(accepts(make_eval({1}, bad_pad1)));
+    }
+    CHECK_FALSE(accepts(make_eval({2}, encode_f32_chunks({1.f}))));
+    CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({1.f, 2.f}))));
+
+    // Non-finite float32 values (NaN, +Inf, -Inf) must be rejected.
+    CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({std::numeric_limits<float>::quiet_NaN()}))));
+    CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({std::numeric_limits<float>::infinity()}))));
+    CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({-std::numeric_limits<float>::infinity()}))));
 }
 
 TEST_CASE("net/wire: M8 intervention cases match the shared Python fixtures") {

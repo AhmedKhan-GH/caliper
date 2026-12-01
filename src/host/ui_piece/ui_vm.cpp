@@ -46,6 +46,8 @@ constexpr int kTypeFunctionHeapLimitBytes = 4 * 1024 * 1024;
 constexpr int kMaxJsonNestingDepth = 32;
 constexpr int kCmdArgsMaxDepth = 8;
 constexpr std::size_t kCmdArgsMaxContainerEntries = 256;
+constexpr std::size_t kCmdArgsMaxTotalScalars = limits::kCmdArrayValuesMax + kCmdArgsMaxContainerEntries;
+constexpr std::size_t kCmdArgsMaxTables = kCmdArgsMaxContainerEntries;
 constexpr std::size_t kCmdNameMaxBytes = 64;
 constexpr std::size_t kPickAnnotationMaxBytes = 256;
 constexpr std::size_t kPickFieldsMaxKeys = 32;
@@ -83,19 +85,30 @@ bool is_valid_command_name(std::string_view name) {
     return true;
 }
 
+struct CmdJsonBudget {
+    std::size_t scalars = 0;
+    std::size_t tables = 0;
+};
+
 nlohmann::json lua_table_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors);
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget);
 
 nlohmann::json lua_value_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors) {
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget) {
     const int abs_idx = lua_absindex(state, idx);
     const int t = lua_type(state, abs_idx);
+    if (t == LUA_TTABLE)
+        return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors, budget);
+    if (++budget.scalars > kCmdArgsMaxTotalScalars)
+        luaL_error(state, "cmd.run args exceeds maximum total scalar values (%zu)", kCmdArgsMaxTotalScalars);
     if (t == LUA_TNIL)
         return nullptr;
     if (t == LUA_TBOOLEAN)
@@ -115,8 +128,6 @@ nlohmann::json lua_value_to_cmd_json(
             luaL_error(state, "cmd.run args string exceeds maximum byte length");
         return std::string(s, slen);
     }
-    if (t == LUA_TTABLE)
-        return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors);
 
     luaL_error(state, "cmd.run args values must be booleans, finite numbers, strings, or tables");
     return nullptr;
@@ -126,9 +137,12 @@ nlohmann::json lua_table_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors) {
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget) {
     if (depth > kCmdArgsMaxDepth)
         luaL_error(state, "cmd.run args exceeds maximum nesting depth (%d)", kCmdArgsMaxDepth);
+    if (++budget.tables > kCmdArgsMaxTables)
+        luaL_error(state, "cmd.run args exceeds maximum table count (%zu)", kCmdArgsMaxTables);
 
     const int abs_idx = lua_absindex(state, idx);
     const void* table_ptr = lua_topointer(state, abs_idx);
@@ -155,22 +169,22 @@ nlohmann::json lua_table_to_cmd_json(
     std::size_t total_keys = 0;
     bool has_string_key = false;
     bool has_int_key = false;
+    bool all_number_values = true;
     std::size_t max_int_key = 0;
 
     lua_pushnil(state);
     while (lua_next(state, abs_idx) != 0) {
         ++total_keys;
-        if (total_keys > kCmdArgsMaxContainerEntries) {
-            lua_pop(state, 2);
-            luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", kCmdArgsMaxContainerEntries);
-        }
         const int kt = lua_type(state, -2);
+        const int vt = lua_type(state, -1);
+        if (vt != LUA_TNUMBER)
+            all_number_values = false;
         if (kt == LUA_TSTRING) {
             has_string_key = true;
         } else if (kt == LUA_TNUMBER) {
             const double kd = lua_tonumber(state, -2);
             if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 ||
-                kd > static_cast<double>(kCmdArgsMaxContainerEntries)) {
+                kd > static_cast<double>(limits::kCmdArrayValuesMax)) {
                 lua_pop(state, 2);
                 luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
             }
@@ -181,6 +195,12 @@ nlohmann::json lua_table_to_cmd_json(
         } else {
             lua_pop(state, 2);
             luaL_error(state, "cmd.run args table keys must be strings or 1..n integers");
+        }
+        const bool flat_numeric_array = (depth > 1) && has_int_key && !has_string_key && all_number_values;
+        const std::size_t max_entries = flat_numeric_array ? limits::kCmdArrayValuesMax : kCmdArgsMaxContainerEntries;
+        if (total_keys > max_entries) {
+            lua_pop(state, 2);
+            luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", max_entries);
         }
         lua_pop(state, 1);
     }
@@ -194,9 +214,11 @@ nlohmann::json lua_table_to_cmd_json(
         if (max_int_key != total_keys)
             luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
         nlohmann::json arr = nlohmann::json::array();
+        if (all_number_values)
+            arr.get_ref<nlohmann::json::array_t&>().reserve(total_keys);
         for (std::size_t i = 1; i <= total_keys; ++i) {
             lua_rawgeti(state, abs_idx, static_cast<int>(i));
-            arr.push_back(lua_value_to_cmd_json(state, -1, depth, ancestors));
+            arr.push_back(lua_value_to_cmd_json(state, -1, depth, ancestors, budget));
             lua_pop(state, 1);
         }
         return arr;
@@ -212,7 +234,7 @@ nlohmann::json lua_table_to_cmd_json(
             luaL_error(state, "cmd.run args key exceeds maximum byte length");
         }
         std::string key(k, klen);
-        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors);
+        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors, budget);
         lua_pop(state, 1);
     }
     return obj;
@@ -886,6 +908,272 @@ int l_picks_select(lua_State* state) {
     return 0;
 }
 
+struct CursorFrameState {
+    UiVm::Impl* owner = nullptr;
+    UiCursorInfo working_cursor;
+    std::optional<UiCursorWrite> folded_write;
+    std::size_t write_count = 0;
+};
+
+UiCursorWrite fold_working_cursor(const UiCursorInfo& cur) {
+    UiCursorWrite out;
+    out.kind = UiCursorWrite::Kind::set;
+    out.live = cur.live;
+    out.playing = cur.playing;
+    out.speed = cur.speed;
+    if (!cur.live && cur.has_history)
+        out.step = cur.step;
+    return out;
+}
+
+void record_cursor_write(CursorFrameState* cf, UiCursorWrite w) {
+    ++cf->write_count;
+    if (cf->write_count == 1) {
+        cf->folded_write = std::move(w);
+    } else {
+        cf->folded_write = fold_working_cursor(cf->working_cursor);
+    }
+}
+
+thread_local CursorFrameState* t_active_cursor_frame = nullptr;
+
+CursorFrameState* require_cursor_frame(lua_State* state, UiVm::Impl* self) {
+    self->require_frame(state);
+    CursorFrameState* cf = t_active_cursor_frame;
+    if (!cf || cf->owner != self)
+        luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+    return cf;
+}
+
+std::int64_t snap_cursor_step(const std::vector<std::int64_t>& steps, std::int64_t step) {
+    if (steps.empty())
+        return step;
+    const auto hi = std::lower_bound(steps.begin(), steps.end(), step);
+    if (hi == steps.end())
+        return steps.back();
+    if (*hi == step || hi == steps.begin())
+        return *hi;
+    const std::int64_t below = *(hi - 1);
+    const std::uint64_t down = static_cast<std::uint64_t>(step) - static_cast<std::uint64_t>(below);
+    const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(step);
+    return down <= up ? below : *hi;
+}
+
+int l_cursor_get(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    CursorFrameState* cf = require_cursor_frame(state, self);
+    const UiCursorInfo& cur = cf->working_cursor;
+
+    lua_createtable(state, 0, 8);
+    lua_pushnumber(state, static_cast<double>(cur.step));
+    lua_setfield(state, -2, "step");
+    lua_pushnumber(state, static_cast<double>(cur.first));
+    lua_setfield(state, -2, "first");
+    lua_pushnumber(state, static_cast<double>(cur.latest));
+    lua_setfield(state, -2, "latest");
+    lua_pushboolean(state, cur.live ? 1 : 0);
+    lua_setfield(state, -2, "live");
+    lua_pushboolean(state, cur.playing ? 1 : 0);
+    lua_setfield(state, -2, "playing");
+    lua_pushnumber(state, cur.speed);
+    lua_setfield(state, -2, "speed");
+    lua_pushboolean(state, cur.has_history ? 1 : 0);
+    lua_setfield(state, -2, "has_history");
+
+    const std::size_t nsteps = std::min<std::size_t>(cur.steps.size(), limits::kResourceElementsMax);
+    const std::size_t start = cur.steps.size() - nsteps;
+    lua_createtable(state, static_cast<int>(nsteps), 0);
+    for (std::size_t i = 0; i < nsteps; ++i) {
+        lua_pushnumber(state, static_cast<double>(cur.steps[start + i]));
+        lua_rawseti(state, -2, static_cast<int>(i) + 1);
+    }
+    lua_setreadonly(state, -1, 1);
+    lua_setfield(state, -2, "steps");
+
+    lua_setreadonly(state, -1, 1);
+    return 1;
+}
+
+int l_cursor_set(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    CursorFrameState* cf = require_cursor_frame(state, self);
+
+    UiCursorWrite w;
+    w.kind = UiCursorWrite::Kind::set;
+
+    const int t = lua_type(state, 1);
+    if (t == LUA_TNUMBER) {
+        const double d = lua_tonumber(state, 1);
+        if (!std::isfinite(d) || std::fabs(d) > kMaxSafeInt)
+            luaL_argerror(state, 1, "cursor step must be a finite number");
+        w.step = static_cast<std::int64_t>(std::llround(d));
+        w.live = false;
+        w.playing = false;
+    } else if (t == LUA_TTABLE) {
+        const int tbl = lua_absindex(state, 1);
+        lua_pushnil(state);
+        while (lua_next(state, tbl) != 0) {
+            if (lua_type(state, -2) != LUA_TSTRING) {
+                lua_pop(state, 2);
+                luaL_error(state, "cursor.set options keys must be strings");
+            }
+            std::size_t klen = 0;
+            const char* k = lua_tolstring(state, -2, &klen);
+            const std::string_view key(k, klen);
+            if (key == "step") {
+                if (lua_type(state, -1) != LUA_TNUMBER) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'step' must be a finite number");
+                }
+                const double d = lua_tonumber(state, -1);
+                if (!std::isfinite(d) || std::fabs(d) > kMaxSafeInt) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'step' must be a finite number");
+                }
+                w.step = static_cast<std::int64_t>(std::llround(d));
+            } else if (key == "live") {
+                if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'live' must be a boolean");
+                }
+                w.live = (lua_toboolean(state, -1) != 0);
+            } else if (key == "playing") {
+                if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'playing' must be a boolean");
+                }
+                w.playing = (lua_toboolean(state, -1) != 0);
+            } else if (key == "speed") {
+                if (lua_type(state, -1) != LUA_TNUMBER) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'speed' must be a finite positive number");
+                }
+                const double d = lua_tonumber(state, -1);
+                if (!std::isfinite(d) || d <= 0.0) {
+                    lua_pop(state, 2);
+                    luaL_error(state, "cursor.set field 'speed' must be a finite positive number");
+                }
+                w.speed = d;
+            } else {
+                const std::string unknown(key);
+                lua_pop(state, 2);
+                luaL_error(state, "cursor.set unknown option '%s'", unknown.c_str());
+            }
+            lua_pop(state, 1);
+        }
+        if (w.step.has_value() && !w.live.has_value()) {
+            w.live = false;
+            if (!w.playing.has_value())
+                w.playing = false;
+        } else if (w.playing.value_or(false) && !w.live.has_value()) {
+            w.live = false;
+        }
+        if (w.live.value_or(false))
+            w.playing = false;
+    } else {
+        luaL_argerror(state, 1, "expected finite number or CursorSetOpts table");
+    }
+
+    if (!w.step && !w.live && !w.playing && !w.speed)
+        return 0;
+
+    UiCursorInfo& cur = cf->working_cursor;
+    double next_speed = cur.speed;
+    if (w.speed)
+        next_speed = std::clamp(*w.speed, 0.1, 1000.0);
+    bool want_live = cur.live;
+    bool want_playing = cur.playing;
+    if (w.step && !w.live.has_value()) {
+        want_live = false;
+        if (!w.playing.has_value())
+            want_playing = false;
+    } else if (w.playing && *w.playing && !w.live.has_value()) {
+        want_live = false;
+    }
+    if (w.playing)
+        want_playing = *w.playing;
+    if (w.live)
+        want_live = *w.live;
+    if (want_live)
+        want_playing = false;
+
+    const bool holds_or_moves =
+        w.step.has_value() || w.playing.has_value() || (w.live.has_value() && !*w.live);
+    if (holds_or_moves && !want_live && !cur.has_history)
+        return 0;
+
+    cur.speed = next_speed;
+    if (want_live) {
+        cur.live = true;
+        cur.playing = false;
+        cur.step = cur.latest;
+    } else {
+        cur.live = false;
+        cur.playing = want_playing;
+        if (w.step)
+            cur.step = snap_cursor_step(cur.steps, *w.step);
+    }
+
+    record_cursor_write(cf, std::move(w));
+    return 0;
+}
+
+int l_cursor_step(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    CursorFrameState* cf = require_cursor_frame(state, self);
+
+    if (lua_type(state, 1) != LUA_TNUMBER)
+        luaL_argerror(state, 1, "expected finite number");
+    const double raw = lua_tonumber(state, 1);
+    if (!std::isfinite(raw))
+        luaL_argerror(state, 1, "cursor step delta must be a finite number");
+
+    const std::int64_t d = static_cast<std::int64_t>(std::trunc(std::clamp(raw, -1000.0, 1000.0)));
+    if (d == 0)
+        return 0;
+
+    UiCursorInfo& cur = cf->working_cursor;
+    if (!cur.has_history || cur.steps.empty())
+        return 0;
+
+    const std::int64_t n = static_cast<std::int64_t>(cur.steps.size());
+    std::int64_t target = 0;
+    if (d < 0) {
+        const std::int64_t lo = std::lower_bound(cur.steps.begin(), cur.steps.end(), cur.step) - cur.steps.begin();
+        target = lo + d;
+    } else {
+        const std::int64_t up = std::upper_bound(cur.steps.begin(), cur.steps.end(), cur.step) - cur.steps.begin();
+        target = up + d - 1;
+    }
+    target = std::clamp<std::int64_t>(target, 0, n - 1);
+    cur.live = false;
+    cur.playing = false;
+    cur.step = cur.steps[static_cast<std::size_t>(target)];
+
+    UiCursorWrite w;
+    w.kind = UiCursorWrite::Kind::step_delta;
+    w.delta = d;
+    record_cursor_write(cf, std::move(w));
+    return 0;
+}
+
+int l_cursor_follow(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    CursorFrameState* cf = require_cursor_frame(state, self);
+
+    UiCursorInfo& cur = cf->working_cursor;
+    cur.live = true;
+    cur.playing = false;
+    cur.step = cur.latest;
+
+    UiCursorWrite w;
+    w.kind = UiCursorWrite::Kind::set;
+    w.live = true;
+    w.playing = false;
+    record_cursor_write(cf, std::move(w));
+    return 0;
+}
+
 int l_cmd_run(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -903,7 +1191,8 @@ int l_cmd_run(lua_State* state) {
         if (lua_type(state, 2) != LUA_TTABLE)
             luaL_error(state, "cmd.run args must be a table or nil");
         std::vector<const void*> ancestors;
-        args = lua_table_to_cmd_json(state, 2, 1, ancestors);
+        CmdJsonBudget budget;
+        args = lua_table_to_cmd_json(state, 2, 1, ancestors, budget);
     }
 
     self->consume_command(state);
@@ -961,6 +1250,13 @@ int setup_vm_protected(lua_State* state) {
         {"select", &l_picks_select},
         {nullptr, nullptr},
     };
+    static const luaL_Reg kCursorFuncs[] = {
+        {"get", &l_cursor_get},
+        {"set", &l_cursor_set},
+        {"step", &l_cursor_step},
+        {"follow", &l_cursor_follow},
+        {nullptr, nullptr},
+    };
     static const luaL_Reg kCmdFuncs[] = {
         {"run", &l_cmd_run},
         {nullptr, nullptr},
@@ -972,6 +1268,7 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "params", kParamsFuncs);
     register_table_funcs(state, "sources", kSourcesFuncs);
     register_table_funcs(state, "picks", kPicksFuncs);
+    register_table_funcs(state, "cursor", kCursorFuncs);
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     luaL_sandbox(state);
@@ -2070,12 +2367,26 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->active_backend = &backend;
     impl_->frame_start = std::chrono::steady_clock::now();
 
+    CursorFrameState cursor_frame;
+    cursor_frame.owner = impl_.get();
+    cursor_frame.working_cursor = input.cursor;
+    if (cursor_frame.working_cursor.steps.size() > limits::kResourceElementsMax) {
+        const std::size_t drop = cursor_frame.working_cursor.steps.size() - limits::kResourceElementsMax;
+        cursor_frame.working_cursor.steps.erase(
+            cursor_frame.working_cursor.steps.begin(),
+            cursor_frame.working_cursor.steps.begin() + static_cast<std::ptrdiff_t>(drop));
+    }
+    CursorFrameState* const prev_cursor_frame = t_active_cursor_frame;
+    t_active_cursor_frame = &cursor_frame;
+
     const int base_top = lua_gettop(impl_->T);
 
     struct FrameCleanup {
         Impl* impl;
         int top;
+        CursorFrameState* prev_cursor;
         ~FrameCleanup() {
+            t_active_cursor_frame = prev_cursor;
             if (impl->L)
                 lua_callbacks(impl->L)->interrupt = nullptr;
             if (impl->T)
@@ -2083,7 +2394,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             impl->active_input = nullptr;
             impl->active_backend = nullptr;
         }
-    } cleanup{impl_.get(), base_top};
+    } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
     lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
     lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
@@ -2124,6 +2435,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     out.state_writes = std::move(impl_->state_writes);
     out.pick_write = std::move(impl_->pending_pick_write);
+    out.cursor_writes.clear();
+    if (cursor_frame.folded_write.has_value())
+        out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
     return out;

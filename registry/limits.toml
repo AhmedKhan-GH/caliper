@@ -2241,6 +2241,71 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = 'maxString:\s*(?P<value>\d+),\s*maxList:' },
 ]
 
+[limit.eval_input_elements_max]
+summary = "Maximum float32 element count accepted in one run.eval input tensor."
+source = "Estimate derived from piece_ui_image_pixels_max (16,384 pixels) and wire_interpret_max_bytes (65,536 B raw float32 fits in 22 base64 chunks of at most 4,096 B)."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_INPUT_ELEMENTS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_input_rank_max]
+summary = "Maximum tensor rank (shape dimension count) accepted in one run.eval input tensor."
+source = "Matches piece tensor rank_max (8) across src/host/net/wire_controls.cpp, src/builder/session/intervene_commands.cpp, and python/caliper/_interpret_protocol.py."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputRankMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalInputRankMax = (?P<value>\d+);' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_INPUT_RANK_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_b64_chunks_max]
+summary = "Maximum 4,096-byte base64 chunks carrying float32 tensor bytes in one run.eval request."
+source = "Derived from eval_input_elements_max (65,536 B raw float32 divided by 3,072 raw bytes per 4,096-byte base64 chunk equals 22 chunks)."
+status = "active"
+class = "input_safety"
+value = 22
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputChunksMax = (?P<value>\d+);' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_B64_CHUNKS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_modules_max]
+summary = "Maximum leaf module activation sources published per run.eval pass."
+source = "Estimate of 60 module sources in python/caliper/_watch_eval.py so total published eval.* sources stay within the 64-source wire view cap."
+status = "active"
+class = "input_safety"
+value = 60
+copies = [
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_MODULES_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_waiters_max]
+summary = "Maximum coalesced run.eval reply callbacks awaiting one model step."
+source = "Estimate bounding pending coalesced run.eval reply callbacks in python/caliper/_watch_eval.py."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_WAITERS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.live_eval_aliases_max]
+summary = "Maximum coalesced run.eval request ID aliases retained in RunControls."
+source = "Matches the 64-entry retained interpretation reply cap in src/host/live/live_controls.cpp."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/host/live/live_controls.cpp", pattern = 'kMaxEvalAliases = (?P<value>\d+);' },
+]
+
 [limit.live_shm_max_views]
 summary = "Maximum live views held in the fixed shared-memory control table."
 source = "Fixed binary C struct layout of CaliperLiveControl in include/caliper/live.h."
@@ -3313,6 +3378,16 @@ class = "input_safety"
 value = 16384
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_cmd_array_values_max]
+summary = "Maximum finite numeric elements in one flat array argument passed to cmd.run in a UI piece."
+source = "Estimate of 16,384 elements in src/host/ui_piece/ui_limits.h matching eval_input_elements_max and piece_ui_image_pixels_max."
+status = "active"
+class = "input_safety"
+value = 16384
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCmdArrayValuesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_vector_primitives_max]

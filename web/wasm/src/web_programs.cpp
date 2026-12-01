@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 namespace caliper_web {
@@ -173,12 +174,23 @@ struct WebPrograms::Program {
     ModuleCheck check;
     bool checked = false;             // the browser check finished
     cd::Verdict refused;              // the decode, the browser check or a refused pipeline
-    std::map<std::string, Version> versions;   // resource id: the newest version
+    std::map<std::string, std::vector<Version>> versions;   // resource id: step-ordered kept versions
+    std::map<std::string, std::uint32_t> keep_limits;       // resource id: max kept versions (1..4096)
     std::map<std::string, PublishedSize> published;   // the resources it keeps versions of
-    std::uint64_t epoch = 0;          // a version at an earlier step than the newest starts a new epoch
+    std::uint64_t epoch = 0;          // incremented on program re-set, resource reset, or backwards live stream step
     cd::DrawStatus shown;             // the scene view's last report, which follows each encoded frame
     bool reported = false;
 };
+
+namespace {
+
+std::uint32_t keep_limit_of(const std::map<std::string, std::uint32_t>& limits, const std::string& resource) {
+    const auto it = limits.find(resource);
+    const std::uint32_t raw = it == limits.end() ? cs::piece_limits::kKeepDefault : it->second;
+    return std::clamp<std::uint32_t>(raw, 1u, cs::piece_limits::kKeepMax);
+}
+
+}  // namespace
 
 class WebPrograms::PanelFeed final : public cd::DrawFeed {
 public:
@@ -205,29 +217,17 @@ public:
         auto it = owner_.programs_.find(rt.instance().program);
         if (it == owner_.programs_.end()) return;
         Program& p = *it->second;
-        std::int64_t latest = -1;
-        auto give = [&](const Program& from, const std::string& resource, const std::string& as) {
-            const auto v = from.versions.find(resource);
-            if (v == from.versions.end()) return;
-            latest = std::max(latest, v->second.step);
-            const auto version = std::make_pair(from.epoch, v->second.serial);
-            if (rt.resource_step(as) == v->second.step && given_[p.id + "/" + as] == version) return;
-            cd::ResourceVersion r;
-            r.resource = as;
-            r.step = v->second.step;
-            r.serial = v->second.serial;
-            r.count = v->second.count;
-            r.width = v->second.width;
-            r.height = v->second.height;
-            r.format = v->second.format;
-            r.elements = v->second.elements;
-            r.bytes = v->second.bytes->data();
-            r.size = v->second.bytes->size();
-            if (rt.set_resource(r).ok()) given_[p.id + "/" + as] = version;
+
+        struct SourceBinding {
+            const Program* from = nullptr;
+            std::string resource;
+            std::string as;
         };
+        std::vector<SourceBinding> sources;
         std::uint64_t epoch = p.epoch;
-        for (const cs::Resource& res : p.piece.resources)
-            if (res.publish) give(p, res.id, res.id);
+        for (const cs::Resource& res : p.piece.resources) {
+            if (res.publish) sources.push_back(SourceBinding{&p, res.id, res.id});
+        }
         for (const cs::PieceInput& input : p.piece.inputs) {
             if (input.kind != cs::InputKind::buffer) continue;
             const auto b = p.instance.bind.find(input.name);
@@ -238,16 +238,61 @@ public:
             if (slash == std::string::npos) continue;
             const auto from = owner_.programs_.find(rest.substr(0, slash));
             if (from == owner_.programs_.end()) continue;
-            give(*from->second, rest.substr(slash + 1), input.name);
+            sources.push_back(SourceBinding{from->second.get(), rest.substr(slash + 1), input.name});
             epoch = std::max(epoch, from->second->epoch);
         }
+
+        bool has_versions = false;
+        std::int64_t first = 0;
+        std::int64_t latest = -1;
+        for (const SourceBinding& src : sources) {
+            const auto vit = src.from->versions.find(src.resource);
+            if (vit == src.from->versions.end() || vit->second.empty()) continue;
+            const std::int64_t lo = vit->second.front().step;
+            const std::int64_t hi = vit->second.back().step;
+            first = has_versions ? std::min(first, lo) : lo;
+            latest = has_versions ? std::max(latest, hi) : hi;
+            has_versions = true;
+        }
+
+        std::int64_t cursor_step = latest;
+        if (!owner_.cursor_live_) {
+            cursor_step = has_versions ? std::clamp(owner_.cursor_step_, first, latest) : owner_.cursor_step_;
+        } else if (!has_versions && owner_.cursor_step_ >= 0) {
+            cursor_step = owner_.cursor_step_;
+        }
+
+        for (const SourceBinding& src : sources) {
+            const auto vit = src.from->versions.find(src.resource);
+            if (vit == src.from->versions.end() || vit->second.empty()) continue;
+            const std::vector<Version>& ring = vit->second;
+            const auto up = std::upper_bound(ring.begin(), ring.end(), cursor_step,
+                                             [](std::int64_t s, const Version& v) { return s < v.step; });
+            const Version& chosen = (up == ring.begin()) ? ring.front() : *std::prev(up);
+            const auto version = std::make_pair(src.from->epoch, chosen.serial);
+            if (rt.resource_step(src.as) == chosen.step && given_[p.id + "/" + src.as] == version) continue;
+            cd::ResourceVersion r;
+            r.resource = src.as;
+            r.step = chosen.step;
+            r.serial = chosen.serial;
+            r.count = chosen.count;
+            r.width = chosen.width;
+            r.height = chosen.height;
+            r.format = chosen.format;
+            r.elements = chosen.elements;
+            r.bytes = chosen.bytes->data();
+            r.size = chosen.bytes->size();
+            if (rt.set_resource(r).ok()) given_[p.id + "/" + src.as] = version;
+        }
+
         in->params = pack_params(p.piece, p.values);
         in->selection = owner_.selection_;
-        // The module keeps no history: the newest version is the cursor's, and the view is live.
-        in->cursor_step = latest;
+        in->cursor_step = cursor_step;
         in->latest_step = latest;
-        in->live = true;
-        in->cursor_moved = false;
+        in->live = owner_.cursor_live_;
+        const std::uint64_t prev_moves = given_moves_[p.id];
+        in->cursor_moved = prev_moves != owner_.cursor_moves_;
+        given_moves_[p.id] = owner_.cursor_moves_;
         in->epoch = epoch;
     }
 
@@ -262,9 +307,27 @@ private:
     WebPrograms& owner_;
     std::string panel_;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> given_;
+    std::map<std::string, std::uint64_t> given_moves_;
 };
 
 WebPrograms::WebPrograms(WGPUDevice device) : device_(device) {}
+
+void WebPrograms::set_cursor(std::int64_t step, bool live) {
+    const bool changed = (cursor_live_ != live) || (cursor_step_ != step);
+    cursor_live_ = live;
+    cursor_step_ = step;
+    if (changed) ++cursor_moves_;
+}
+
+void WebPrograms::clear_resources() {
+    for (auto& [id, p] : programs_) {
+        if (!p->versions.empty()) {
+            p->versions.clear();
+            ++p->epoch;
+        }
+    }
+    ++cursor_moves_;
+}
 
 std::uint32_t WebPrograms::pick_id_of(const std::string& program) const {
     const auto it = programs_.find(program);
@@ -299,20 +362,36 @@ void WebPrograms::on_program(const caliper_net::wire::Program& m) {
     }
     p->revision = ++revision_;
     p->refused = decode_program(m, &p->piece, &p->instance);
-    if (p->refused.ok()) p->published = published_sizes(p->piece);
+    if (p->refused.ok()) {
+        p->published = published_sizes(p->piece);
+        p->keep_limits.clear();
+        for (const cs::Resource& res : p->piece.resources) {
+            if (!res.publish) continue;
+            p->keep_limits[res.id] =
+                std::clamp<std::uint32_t>(res.keep.value_or(cs::piece_limits::kKeepDefault), 1u, cs::piece_limits::kKeepMax);
+        }
+    }
     // The kept versions of a program set again: only those that its new piece publishes, within their sizes.
     for (auto v = p->versions.begin(); v != p->versions.end();) {
         const auto d = p->published.find(v->first);
-        const bool fits = d != p->published.end() && v->second.count <= d->second.count &&
-                          v->second.bytes->size() <= d->second.bytes;
-        v = fits ? std::next(v) : p->versions.erase(v);
+        if (d == p->published.end()) {
+            v = p->versions.erase(v);
+            continue;
+        }
+        auto& ring = v->second;
+        ring.erase(std::remove_if(ring.begin(), ring.end(), [&](const Version& ver) {
+            return !ver.bytes || ver.count > d->second.count || ver.bytes->size() > d->second.bytes;
+        }), ring.end());
+        const std::uint32_t keep = keep_limit_of(p->keep_limits, v->first);
+        if (ring.size() > keep) ring.erase(ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>(ring.size() - keep));
+        v = ring.empty() ? p->versions.erase(v) : std::next(v);
     }
     if (p->refused.ok()) p->refused = p->check.start(device_, p->piece);
     if (!p->refused.ok()) p->checked = true;
     programs_[m.id] = std::move(p);
 }
 
-void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
+void WebPrograms::on_resource(const caliper_net::wire::Resource& part, bool allow_earlier_steps) {
     // The parts of a version in parts are put together first: a version is shown whole or not at all.
     caliper_net::wire::WholeResource whole;
     std::string err;
@@ -322,25 +401,126 @@ void WebPrograms::on_resource(const caliper_net::wire::Resource& part) {
     if (it == programs_.end()) return;   // a resource before its program: the next version follows it
     Program& p = *it->second;
     if (!keeps_version(p.published, r)) return;   // no resource that the piece publishes, or above its size
-    // All kept versions stay within kKeptBytesMax, as the app's step history keeps its resources: a version
-    // that would pass it is not kept, and the program draws the version it has.
-    std::uint64_t kept = 0;
-    for (const auto& [id, q] : programs_)
-        for (const auto& [rid, v] : q->versions)
-            if (v.bytes && !(q.get() == &p && rid == r.resource)) kept += v.bytes->size();
-    if (kept + r.data.size > kKeptBytesMax) return;
-    Version& v = p.versions[r.resource];
+    if (r.data.size > kKeptBytesMax) return;      // a single version larger than the cap can never fit
     const std::int64_t step = std::int64_t(std::min<std::uint64_t>(r.step, std::uint64_t(INT64_MAX)));
-    if (v.step >= 0 && step < v.step) ++p.epoch;   // the run went back (a new attachment or a fork)
-    v.step = step;
-    v.serial = ++resource_serial_;
-    v.count = r.count;
-    v.width = r.width.value_or(0);
-    v.height = r.height.value_or(0);
-    v.format = r.format.value_or(std::string());
-    v.elements = r.elements;
-    v.bytes = whole.keep ? whole.keep
-                         : std::make_shared<const std::vector<std::uint8_t>>(r.data.data, r.data.data + r.data.size);
+
+    auto& ring = p.versions[r.resource];
+    if (!allow_earlier_steps && !ring.empty() && step < ring.back().step) {
+        // Live stream stepped backwards (run restart or fork): start a fresh ring and epoch.
+        ring.clear();
+        ++p.epoch;
+    }
+
+    const std::uint32_t keep = keep_limit_of(p.keep_limits, r.resource);
+    const auto existing = std::lower_bound(ring.begin(), ring.end(), step,
+                                           [](const Version& v, std::int64_t s) { return v.step < s; });
+    const bool replacing = existing != ring.end() && existing->step == step;
+    if (replacing) {
+        // Erase same-step entry before byte-cap accounting so it can never be double-subtracted.
+        ring.erase(existing);
+    } else if (ring.size() >= keep) {
+        if (step < ring.front().step) {
+            if (ring.empty()) p.versions.erase(r.resource);
+            return;
+        }
+        // Evict entries that the ring's own keep limit (including keep == 1) will drop anyway.
+        const std::size_t drop_n = ring.size() - keep + 1;
+        ring.erase(ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>(drop_n));
+    }
+
+    // All kept versions stay within kKeptBytesMax: evict oldest entries from multi-version rings first,
+    // then single-version slots from other resources (oldest step first), then this ring's sole older version.
+    std::uint64_t kept = 0;
+    for (const auto& [id, q] : programs_) {
+        for (const auto& [rid, vec] : q->versions) {
+            for (const Version& v : vec) {
+                if (v.bytes) kept += v.bytes->size();
+            }
+        }
+    }
+    while (kept + r.data.size > kKeptBytesMax) {
+        std::vector<Version>* victim = nullptr;
+        std::uint64_t victim_bytes = 0;
+        std::int64_t victim_step = std::numeric_limits<std::int64_t>::max();
+        for (auto& [id, q] : programs_) {
+            for (auto& [rid, vec] : q->versions) {
+                if (vec.size() < 2) continue;
+                std::uint64_t total = 0;
+                for (const Version& v : vec) {
+                    if (v.bytes) total += v.bytes->size();
+                }
+                const std::int64_t oldest = vec.front().step;
+                if (total > victim_bytes || (total == victim_bytes && oldest < victim_step)) {
+                    victim_bytes = total;
+                    victim_step = oldest;
+                    victim = &vec;
+                }
+            }
+        }
+        if (victim) {
+            const std::uint64_t dropped = victim->front().bytes ? victim->front().bytes->size() : 0;
+            victim->erase(victim->begin());
+            kept = kept >= dropped ? (kept - dropped) : 0;
+            continue;
+        }
+
+        // No multi-version rings remain: evict the oldest single-version slot from another resource/program.
+        Program* other_prog = nullptr;
+        std::string other_rid;
+        std::int64_t other_step = std::numeric_limits<std::int64_t>::max();
+        std::uint64_t other_bytes = 0;
+        for (auto& [id, q] : programs_) {
+            for (auto& [rid, vec] : q->versions) {
+                if (&vec == &ring || vec.empty()) continue;
+                const std::int64_t s = vec.front().step;
+                const std::uint64_t b = vec.front().bytes ? vec.front().bytes->size() : 0;
+                if (!other_prog || s < other_step || (s == other_step && b > other_bytes)) {
+                    other_prog = q.get();
+                    other_rid = rid;
+                    other_step = s;
+                    other_bytes = b;
+                }
+            }
+        }
+        if (other_prog) {
+            other_prog->versions.erase(other_rid);
+            kept = kept >= other_bytes ? (kept - other_bytes) : 0;
+            continue;
+        }
+
+        // Only this resource's single version remains: allow a newer step to replace it.
+        if (ring.size() == 1 && step >= ring.front().step) {
+            const std::uint64_t dropped = ring.front().bytes ? ring.front().bytes->size() : 0;
+            ring.erase(ring.begin());
+            kept = kept >= dropped ? (kept - dropped) : 0;
+            continue;
+        }
+        break;
+    }
+    if (kept + r.data.size > kKeptBytesMax) {
+        if (ring.empty()) p.versions.erase(r.resource);
+        return;
+    }
+
+    Version nv;
+    nv.step = step;
+    nv.serial = ++resource_serial_;
+    nv.count = r.count;
+    nv.width = r.width.value_or(0);
+    nv.height = r.height.value_or(0);
+    nv.format = r.format.value_or(std::string());
+    nv.elements = r.elements;
+    nv.bytes = whole.keep ? whole.keep
+                          : std::make_shared<const std::vector<std::uint8_t>>(r.data.data, r.data.data + r.data.size);
+
+    const auto pos = std::lower_bound(ring.begin(), ring.end(), step,
+                                      [](const Version& v, std::int64_t s) { return v.step < s; });
+    if (pos != ring.end() && pos->step == step) {
+        *pos = std::move(nv);
+    } else {
+        ring.insert(pos, std::move(nv));
+    }
+    while (ring.size() > keep) ring.erase(ring.begin());
 }
 
 void WebPrograms::pump(const std::vector<std::string>& device_errors) {
@@ -394,8 +574,11 @@ std::string WebPrograms::status_json() const {
         j.set("column", std::uint64_t(err.column));
         j.set("warning_code", p->shown.warning.code);
         j.set("warning", p->shown.warning.message);
-        std::int64_t step = -1;
-        for (const auto& [rid, v] : p->versions) step = std::max(step, v.step);
+        std::int64_t step = p->reported ? p->shown.resource_step : -1;
+        if (step < 0) {
+            for (const auto& [rid, ring] : p->versions)
+                if (!ring.empty()) step = std::max(step, ring.back().step);
+        }
         j.set("step", step);
         j.set("frames", std::uint64_t(p->shown.frames));
         j.set("draws", std::uint64_t(p->shown.draws));

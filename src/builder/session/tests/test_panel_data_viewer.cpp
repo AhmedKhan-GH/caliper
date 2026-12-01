@@ -872,3 +872,154 @@ options = { format = "Gain {gain:.2f} | Boosts {boosts:d} | Scale {scale:.1f} | 
 
     ses->set_run_control(nullptr);
 }
+
+TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps at 4096, and coerces boolean params") {
+    sp::Piece ui_piece;
+    ui_piece.name = "cursor_ui_test";
+    ui_piece.version = 1;
+    ui_piece.ui = sp::Ui{4.0};
+    ui_piece.files["ui.luau"] =
+        "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"cursor\")\nend\nreturn { draw = draw }\n";
+    const std::string ui_hash = programs::piece_hash(ui_piece);
+    const std::string pts_hash = library_hash();
+
+    sp::Blueprint bp;
+    bp.version = 4;
+
+    sp::Source live_src;
+    live_src.id = "live_scalar";
+    live_src.catalog = "live:metric.scalar";
+    live_src.history = 5000;
+    bp.sources.push_back(live_src);
+
+    sp::Panel ui_panel;
+    ui_panel.id = "ctrl";
+    ui_panel.primitive = sp::Primitive::ui;
+    bp.panels.push_back(ui_panel);
+
+    sp::Panel scene_panel;
+    scene_panel.id = "world";
+    scene_panel.primitive = sp::Primitive::scene;
+    bp.panels.push_back(scene_panel);
+
+    bp.pieces.push_back(ui_piece);
+
+    sp::Program ui_prog;
+    ui_prog.id = "ctrl_prog";
+    ui_prog.piece = sp::PieceRef{"cursor_ui_test", 1, ui_hash, sp::PieceFrom::inline_piece};
+    ui_prog.panel = "ctrl";
+    bp.programs.push_back(ui_prog);
+
+    sp::Program scene_prog;
+    scene_prog.id = "dots";
+    scene_prog.piece = sp::PieceRef{"points", 1, pts_hash, sp::PieceFrom::library};
+    scene_prog.panel = "world";
+    scene_prog.bind["positions"] = "live:emb.act";
+    scene_prog.params["size"] = 3.0;
+    bp.programs.push_back(scene_prog);
+
+    const std::string ws = fresh_dir("cursor-info-panel-data") + "/workspace";
+    std::unique_ptr<Session> ses = open_session(ws);
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(bp)}});
+
+    // 1. Before any steps are kept, cursor_info is present with has_history = false on both ui and scene panels.
+    const json ui0 = ok(*ses, "panel.data", {{"panel", "ctrl"}}, CommandOrigin::viewer);
+    const json sc0 = ok(*ses, "panel.data", {{"panel", "world"}}, CommandOrigin::viewer);
+    REQUIRE(ui0["data"].contains("cursor_info"));
+    REQUIRE(sc0["data"].contains("cursor_info"));
+    for (const json* ci : {&ui0["data"]["cursor_info"], &sc0["data"]["cursor_info"]}) {
+        CHECK((*ci)["step"] == 0);
+        CHECK((*ci)["first"] == 0);
+        CHECK((*ci)["latest"] == 0);
+        CHECK((*ci)["live"] == true);
+        CHECK((*ci)["playing"] == false);
+        CHECK((*ci)["speed"].get<double>() == doctest::Approx(10.0));
+        CHECK((*ci)["has_history"] == false);
+        CHECK((*ci)["steps"] == json::array());
+    }
+
+    // 2. Appending kept steps [10, 20, 30] populates cursor_info and invalidates panel.data versions.
+    ses->history().append_resource("dots", "points", 0, {}, version(10, 1));
+    ses->history().append_resource("dots", "points", 0, {}, version(20, 2));
+    ses->history().append_resource("dots", "points", 0, {}, version(30, 3));
+
+    const json ui1 = ok(*ses, "panel.data", {{"panel", "ctrl"}, {"known", ui0["version"]}}, CommandOrigin::viewer);
+    const json sc1 = ok(*ses, "panel.data", {{"panel", "world"}, {"known", sc0["version"]}}, CommandOrigin::viewer);
+    CHECK(ui1["unchanged"] == false);
+    CHECK(sc1["unchanged"] == false);
+    for (const json* ci : {&ui1["data"]["cursor_info"], &sc1["data"]["cursor_info"]}) {
+        CHECK((*ci)["step"] == 30);
+        CHECK((*ci)["first"] == 10);
+        CHECK((*ci)["latest"] == 30);
+        CHECK((*ci)["live"] == true);
+        CHECK((*ci)["playing"] == false);
+        CHECK((*ci)["speed"].get<double>() == doctest::Approx(10.0));
+        CHECK((*ci)["has_history"] == true);
+        CHECK((*ci)["steps"] == json::array({10, 20, 30}));
+    }
+
+    // 3. Scrubbing cursor updates cursor_info and invalidates version on both ui and scene panels.
+    ok(*ses, "cursor.set", {{"live", false}, {"step", 10}, {"playing", false}, {"speed", 25.0}});
+    const json ui2 = ok(*ses, "panel.data", {{"panel", "ctrl"}, {"known", ui1["version"]}}, CommandOrigin::viewer);
+    const json sc2 = ok(*ses, "panel.data", {{"panel", "world"}, {"known", sc1["version"]}}, CommandOrigin::viewer);
+    CHECK(ui2["unchanged"] == false);
+    CHECK(sc2["unchanged"] == false);
+    for (const json* ci : {&ui2["data"]["cursor_info"], &sc2["data"]["cursor_info"]}) {
+        CHECK((*ci)["step"] == 10);
+        CHECK((*ci)["first"] == 10);
+        CHECK((*ci)["latest"] == 30);
+        CHECK((*ci)["live"] == false);
+        CHECK((*ci)["playing"] == false);
+        CHECK((*ci)["speed"].get<double>() == doctest::Approx(25.0));
+        CHECK((*ci)["has_history"] == true);
+        CHECK((*ci)["steps"] == json::array({10, 20, 30}));
+    }
+
+    // 4. Kept steps array in cursor_info is capped at 4,096 entries (retaining the newest steps).
+    TensorResult tr = TensorData::allocate(DType::f32, {1});
+    REQUIRE(tr.error.ok());
+    *reinterpret_cast<float*>(tr.tensor.mutable_data()) = 1.0f;
+    for (std::int64_t step = 100; step < 4250; ++step) {
+        ses->history().append("live:metric.scalar", step, tr.tensor);
+    }
+    const json ui_cap = ok(*ses, "panel.data", {{"panel", "ctrl"}}, CommandOrigin::viewer);
+    const json sc_cap = ok(*ses, "panel.data", {{"panel", "world"}}, CommandOrigin::viewer);
+    for (const json* ci : {&ui_cap["data"]["cursor_info"], &sc_cap["data"]["cursor_info"]}) {
+        CHECK((*ci)["has_history"] == true);
+        CHECK((*ci)["steps"].size() == 4096);
+        CHECK((*ci)["steps"].back() == 4249);
+    }
+
+    // 5. Boolean state params coerce to 1.0 / 0.0 in viewer_programs and viewer_ui_piece (matching DrawHost).
+    sp::Blueprint bool_bp = bp;
+    sp::StateVar inv_state;
+    inv_state.id = "invert_flag";
+    inv_state.type = sp::StateType::boolean;
+    inv_state.default_value = true;
+    bool_bp.states.push_back(inv_state);
+
+    sp::Reference inv_ref;
+    inv_ref.kind = sp::Reference::Kind::state;
+    inv_ref.target = "invert_flag";
+    bool_bp.programs[0].params["invert"] = inv_ref;
+    bool_bp.programs[1].params["size"] = inv_ref;
+
+    ValueStore vals;
+    vals.reset(bool_bp);
+    ViewerInputs vin;
+    vin.library = &PieceLibrary::builtin();
+    vin.workspace = ws;
+    vin.values = &vals;
+    std::string digest;
+    const json ui_true = viewer_ui_piece(bool_bp, "ctrl", vin, &digest);
+    const json sc_true = viewer_programs(bool_bp, "world", vin, &digest);
+    CHECK(ui_true["params"]["invert"] == 1.0);
+    CHECK(sc_true[0]["params"]["size"] == 1.0);
+
+    REQUIRE(vals.set_state("invert_flag", json(false), "test", CommandOrigin::ui, nullptr).ok());
+    const json ui_false = viewer_ui_piece(bool_bp, "ctrl", vin, &digest);
+    const json sc_false = viewer_programs(bool_bp, "world", vin, &digest);
+    CHECK(ui_false["params"]["invert"] == 0.0);
+    CHECK(sc_false[0]["params"]["size"] == 0.0);
+}

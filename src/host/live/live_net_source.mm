@@ -366,9 +366,11 @@ public:
         {
             std::lock_guard<std::mutex> g(mu_);
             const ControlAccess a = access_locked();
-            const bool read = op == CALIPER_NET_OP_INTERPRET && value.find("method") &&
-                (value.find("method")->as_string().rfind("feature.", 0) == 0 ||
-                 value.find("method")->as_string() == "trace.read" || value.find("method")->as_string() == "trace.status");
+            const Json* method = op == CALIPER_NET_OP_INTERPRET ? value.find("method") : nullptr;
+            const bool read = method && method->is_string() &&
+                (method->as_string().rfind("feature.", 0) == 0 ||
+                 method->as_string() == "trace.read" || method->as_string() == "trace.status" ||
+                 method->as_string() == "run.eval");
             if (op == CALIPER_NET_OP_INTERPRET && !has_cap(session_caps_, CALIPER_NET_CAP_INTERPRETATION)) {
                 if (err) *err = "The script did not announce interpretation.";
                 return 0;

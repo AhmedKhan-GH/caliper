@@ -70,15 +70,19 @@ public:
     // one-pass form is not a draw half and is ignored), remove, and params.
     // A new program past CALIPER_NET_MAX_PROGRAMS is ignored.
     void on_program(const caliper_net::wire::Program& m);
-    // RESOURCE: the newest version of a resource of a program, copied, when
+    // RESOURCE: a version of a resource of a program, copied, when
     // the program's piece publishes that resource and the version holds at
     // most its declared count and bytes (program_frames.h, keeps_version).
     // The page keeps at most kKeptBytesMax of versions, 512 MiB as the app's step
-    // history keeps of resources; a version that would pass it is not kept. The
-    // parts of a version in parts are put together first
+    // history keeps of resources; a version that would pass it is not kept. When
+    // `allow_earlier_steps` is false (live stream), an earlier step resets the
+    // resource ring and advances the epoch for run restarts or forks. The parts
+    // of a version in parts are put together first
     // (caliper_net::wire::SplitResources), which holds at most two incomplete
     // versions of at most 128 MiB.
-    void on_resource(const caliper_net::wire::Resource& r);
+    void on_resource(const caliper_net::wire::Resource& r, bool allow_earlier_steps = false);
+    // Clears all kept resource versions and advances program epochs on run restart.
+    void clear_resources();
     // Once a frame: takes the browser checks that finished, and refuses a
     // program whose module or pipeline WebGPU refused since the last call
     // (`device_errors` is the backend's whole list).
@@ -98,6 +102,8 @@ public:
     // app's draw host gives it from the panels' picks; and the pick id of a
     // program, 0 when there is none.
     void set_selection(std::vector<caliper_draw::Selected> selection) { selection_ = std::move(selection); }
+    // Page-local step cursor for scrubbing kept resource versions without server writes.
+    void set_cursor(std::int64_t step, bool live);
     std::uint32_t pick_id_of(const std::string& program) const;
 
     static constexpr std::uint64_t kKeptBytesMax = caliper_builder::blueprint::piece_limits::kPublishedBytesMax;
@@ -124,6 +130,9 @@ private:
     std::uint32_t next_pick_ = 1u << 24;   // above the entities' ids, as the app's draw host gives them
     std::size_t errors_seen_ = 0;
     std::vector<caliper_draw::Selected> selection_;
+    std::int64_t cursor_step_ = -1;
+    bool cursor_live_ = true;
+    std::uint64_t cursor_moves_ = 0;
 };
 
 }  // namespace caliper_web

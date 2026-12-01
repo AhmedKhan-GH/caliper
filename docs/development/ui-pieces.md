@@ -197,13 +197,13 @@ The `canvas` module provides clipped 2-D primitives and small images through Dea
 
 ### Theme Tokens, Data Access, Picks, and Commands
 
-Four additional modules expose Sternbild design tokens, blueprint data, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
+Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
 
 State and source tables connect a UI piece to the open blueprint session without raw pointers. `state.get(id)` and `state.set(id, value)` read and update session `ValueStore` (`src/builder/include/caliper_builder/session/values.h`). `params.get(name)` reads resolved `[[program]]` parameters and reference bindings. `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, and `sources.resource(name)` expose read-only snapshots at the active time cursor step. Through `sources.resource(name)`, a script also reads published `[[resources]]` from a companion `derive.wgsl` half.
 
-Frame metadata and linked selections arrive through `ctx` and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `picks.selection(panel_id?)` reads the linked selection of the current panel or a named panel. `picks.hovered()` reads the active hover hit, and `picks.select(target)` updates linked selection.
+Frame metadata, cursor state, and linked selections arrive through `ctx`, `cursor`, and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `cursor.get()` returns a read-only `CursorInfo` table with the active step, kept step bounds, live flag, playback state, and kept `steps` array. `cursor.set(target)` jumps to a step number or applies a `CursorSetOpts` table, `cursor.step(delta)` steps through kept history, and `cursor.follow()` resumes live mode. `picks.selection(panel_id?)` reads the linked selection of the current panel or a named panel. `picks.hovered()` reads the active hover hit, and `picks.select(target)` updates linked selection.
 
-All side effects outside panel-local state go through `cmd.run(name, args?)`. Each call appends a typed request to an outbound per-frame buffer and never calls session code reentrantly inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`) undo, and `run.start` or `run.fork` review cards. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `state.set(id, value)` and `picks.select(target)` update only page-local `localState`, and `cmd.run(name, args?)` sends no HTTP write requests.
+Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` update values directly, and `cmd.run(name, args?)` queues typed commands. Each `cmd.run` call appends a typed request to a per-frame buffer and never invokes session code inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`), and `run.start` or `run.fork` review cards. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `cmd.run` sends no HTTP write requests, and `state.set`, `picks.select`, and `cursor.*` stay local to the page.
 
 | Module | Members and Signatures | Scope and Access |
 |---|---|---|
@@ -214,8 +214,15 @@ All side effects outside panel-local state go through `cmd.run(name, args?)`. Ea
 | `params` | `params.get(name)` | Read-only resolved program parameters and blueprint references |
 | `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
 | `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
+| `cursor` | `cursor.get()`, `cursor.set(target)`, `cursor.step(delta)`, `cursor.follow()` | Read-only `CursorInfo` snapshot and continuous step scrub in Caliper App and Caliper Web |
 | `picks` | `picks.selection(panel_id?)`, `picks.hovered()`, `picks.select(target)` | Linked selection and hover state across panels |
 | `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
+
+### Same-Frame Continuous Channel
+
+Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. In Caliper App, `BlueprintRuntime` executes `state.set` and `cursor.*` writes directly against `ValueStore` and `StepHistory` before GPU scene panels draw. Slider drags, toggles, and cursor scrubs thus update bound WGSL `params` and resource steps on the same frame. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps. A person can scrub freely across hundreds of frames without clutter or confirmation prompts.
+
+Caliper Web mirrors this continuous channel inside the browser page with zero HTTP write requests. Each `panel.data` response for `ui` and `scene` panels carries `cursor_info`, thus the page knows the kept step range immediately. When a UI piece calls `state.set(id, value)`, `BlueprintPage` updates `localState` and pushes `{ op: "params" }` to `ProgramViews` synchronously. When a UI piece calls `cursor.set(target)`, `cursor.step(delta)`, or `cursor.follow()`, `BlueprintPage` updates `localCursor`, syncs sibling UI pieces, and calls `ProgramViews.setCursor`. `WebPrograms` holds a step-ordered ring of kept resource versions up to the `keep` limit of each piece (at most 4,096 steps). Both `state.set` and `cursor.*` writes thus change the WebGPU scene pixels on the next animation frame.
 
 ### Option and Record Types
 
@@ -237,10 +244,47 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `ResourceData` | `step: number`, `count: number`, `stride: number`, `width: number`, `height: number`, `fields: { string }`, `values: { any }`, `truncated: boolean?` |
 | `PickData` | `entity: string?`, `index: number?`, `row_id: number?`, `row: number?`, `column: number?`, `x: number?`, `y: number?`, `z: number?`, `value: number?`, `step: number?`, `annotation: string?`, `program: string?`, `item: number?`, `fields: { [string]: number }?` |
 | `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
+| `CursorInfo` | `step: number`, `first: number`, `latest: number`, `live: boolean`, `playing: boolean`, `speed: number`, `has_history: boolean`, `steps: { number }` |
+| `CursorSetOpts` | `step: number?`, `live: boolean?`, `playing: boolean?`, `speed: number?` |
 | `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
 | `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
 | `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys` |
 | `ImageInput` | All `CanvasInput` fields plus `tex_x: number?`, `tex_y: number?` |
+
+### Live Model Evaluation
+
+A UI piece can evaluate interactive inputs on the attached watched model through `cmd.run("run.eval", { shape = ..., values = ... })`. The command accepts a flat row-major `values` array of 1 to `16,384` finite numbers and an optional `shape` array of 1 to `8` positive integers. When `shape` is absent, the runtime defaults to `[#values]`. Passing `request_id` alone polls a retained request reply without another model forward pass.
+
+`RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+
+Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
+
+```luau
+--!strict
+local pixels: { number } = table.create(784, 0.0)
+local dirty = false
+
+local function submit_digit(): ()
+    local normalized: { number } = table.create(784, 0.0)
+    for i = 1, 784 do
+        normalized[i] = (pixels[i] - 0.1307) / 0.3081
+    end
+    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
+end
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if dirty then
+            submit_digit()
+            dirty = false
+        end
+        local probs = sources.tensor("probs")
+        if probs then
+            ui.text_mono(string.format("classes: %d", #probs.values))
+        end
+    end,
+}
+```
 
 ### Example Instrument
 
@@ -254,7 +298,7 @@ Every UI piece runs inside an isolated Luau VM with strict capability removal, b
 
 Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
 
-Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
 
 ### Stack Recovery and Error Card
 
@@ -291,6 +335,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Heatmap cell cap per frame | `65,536` cells | Counter checked across all `plot.heatmap` calls per frame | Estimate (`limits::kHeatmapCellsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_heatmap_cells_max` in `registry/limits.toml`) |
 | Small-tensor image pixel cap per call | `16,384` pixels | Counter checked across `ui.image` and `canvas.image` calls per frame | Estimate (`limits::kImagePixelsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_image_pixels_max` in `registry/limits.toml`) |
 | Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
+| Command flat numeric array cap | `16,384` numbers | Checked in `cmd.run(name, args?)` for 1-D finite numeric arrays (total scalars capped at `16,640`) | Estimate (`limits::kCmdArrayValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_cmd_array_values_max` in `registry/limits.toml`) |
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
@@ -320,7 +365,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads Caliper's embedded `.d.luau` declaration file for `UiContext`, `CanvasRect`, `CanvasInput`, `ImageInput`, `PlotLimits`, and every v1 module signature. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `CanvasRect`, `CanvasInput`, `ImageInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -339,7 +384,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
 Two internal C++17 static libraries separate headless script validation from Dear ImGui, ImPlot, and graphics backends. This split preserves the dependency graph in [Code Conventions](code-conventions.md#module-boundaries-and-include-rules). Pure CPU unit tests thus run on macOS and Windows with no window or GPU.
 
 1. **Headless Luau core target:** Links `Luau.Ast`, `Luau.Bytecode`, `Luau.Compiler`, `Luau.Config`, `Luau.Analysis`, and `Luau.VM` with zero Dear ImGui, GLFW, Metal, Vulkan, or LibTorch dependencies. It implements strict type checks, AST guards, bytecode compilation, the sandboxed VM, custom allocator limits, interrupt step budgets, and the frame watchdog. Headless validation in `src/builder/` and CPU unit tests link only this target.
-2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `picks`, and `cmd` C++ bindings, `UiCheckpoint` stack recovery, and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
+2. **Shared UI binding target:** Links the headless Luau core target, Dear ImGui, ImPlot, and `sternbild::tokens`. It provides the v1 `ui`, `plot`, `canvas`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd` C++ bindings, `UiCheckpoint` stack recovery, and the Sternbild error card. Native `caliper_blueprint_runtime` (`src/host/blueprint_runtime/`) and Emscripten `web/wasm/` (`caliper-views.wasm`) both link this single target.
 
 Caliper Web runs the exact same C++ Luau runtime and ImGui/ImPlot bindings with zero JavaScript widget reimplementation. `web/wasm/` (`caliper-views.wasm`, pinned to Emscripten `6.0.13` in `web/wasm/emscripten-version.txt`) already compiles Dear ImGui, ImPlot, embedded Sternbild fonts (`web/wasm/src/fonts.cpp`), `web/wasm/src/web_input.cpp`, `src/host/ui/sternbild_theme.cpp`, and `src/host/renderer/webgpu_renderer.cpp`. In `blueprint.html` (`web/src/blueprint/`), each `primitive = "ui"` panel mounts a WebAssembly surface over its layout rectangle beside scene piece views (`web/src/blueprint/programs.ts`). When `navigator.gpu` is absent, the Canvas 2D fallback displays a clear WebGPU-required state notice inside the panel rectangle.
 
@@ -392,7 +437,7 @@ Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive
 | `text` | `ui.input_text(label, value, opts?)` | Submits bounded UTF-8 text to `state.set(id, value)` or `run.set_param` |
 | `segmented` | `ui.segmented(label, current, items)` | Maps active segment choice to `state.set(id, value)` or `run.set_param` |
 | `readout` | `ui.text_muted(label)` and `ui.text_mono(formatted_value)` | Reads `state.get(id)`, `params.get(name)`, or `sources.*` with zero writes |
-| `transport` | `ui.row` with `ui.small_button` step controls and `ui.slider_int` cursor scrubber | Reads `ctx.step` and queues cursor step commands through `cmd.run(...)` |
+| `transport` | `ui.row` with `ui.small_button` step controls and `ui.slider_int` cursor scrubber | Reads `cursor.get()` and scrubs through `cursor.set(target)`, `cursor.step(delta)`, and `cursor.follow()` |
 
 ## Delivery and Roadmap
 

@@ -304,7 +304,9 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
                 const blueprint::Reference& r = std::get<blueprint::Reference>(place);
                 const json now = read_reference(r, in);
                 if (now.is_number() && std::isfinite(now.get<double>())) v = now.get<double>();
+                else if (now.is_boolean()) v = now.get<bool>() ? 1.0 : 0.0;
                 else if (r.fallback.is_number()) v = r.fallback.get<double>();
+                else if (r.fallback.is_boolean()) v = r.fallback.get<bool>() ? 1.0 : 0.0;
             }
             params[name] = v;
         }
@@ -458,7 +460,9 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
             const blueprint::Reference& r = std::get<blueprint::Reference>(place);
             const json now = read_reference(r, in);
             if (now.is_number() && std::isfinite(now.get<double>())) v = now.get<double>();
+            else if (now.is_boolean()) v = now.get<bool>() ? 1.0 : 0.0;
             else if (r.fallback.is_number()) v = r.fallback.get<double>();
+            else if (r.fallback.is_boolean()) v = r.fallback.get<bool>() ? 1.0 : 0.0;
         }
         params[name] = v;
     }

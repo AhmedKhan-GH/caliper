@@ -894,17 +894,19 @@ void draw_page_ui(float w, float h) {
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     std::vector<caliper_ui::UiStateWrite> writes;
     std::optional<caliper_ui::UiPickWrite> pick_write;
+    std::vector<caliper_ui::UiCursorWrite> cursor_writes;
     bool changed = false;
     if (ImGui::Begin("##caliper_web_ui_piece", nullptr, flags)) {
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
-        changed = g.ui_piece->draw(ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes, &pick_write);
+        changed = g.ui_piece->draw(
+            ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, &writes, &pick_write, &cursor_writes);
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     }
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
-    if (changed || !writes.empty() || pick_write.has_value()) {
+    if (changed || !writes.empty() || pick_write.has_value() || !cursor_writes.empty()) {
         g.publish_soon = true;
     }
     for (const caliper_ui::UiStateWrite& sw : writes) {
@@ -920,6 +922,13 @@ void draw_page_ui(float w, float h) {
             var cb = Module["onUiPick"];
             if (cb) cb(UTF8ToString($0), UTF8ToString($1));
         }, g.cfg.view.c_str(), pick_json.c_str());
+    }
+    if (!cursor_writes.empty()) {
+        const std::string cur_json = g.ui_piece->cursor_json();
+        EM_ASM({
+            var cb = Module["onUiCursor"];
+            if (cb) cb(UTF8ToString($0), UTF8ToString($1));
+        }, g.cfg.view.c_str(), cur_json.c_str());
     }
 }
 
@@ -1397,6 +1406,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_program(const char* json) {
     text("derive", &m.derive);
     text("draw", &m.draw);
     g.programs->on_program(m);
+    g.publish_soon = true;
     return 1;
 }
 
@@ -1430,7 +1440,25 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_resource(const char* program, const 
     r.data.shape = {(int64_t)n};
     r.data.data = bytes;
     r.data.size = n;
-    g.programs->on_resource(r);
+    g.programs->on_resource(r, /*allow_earlier_steps=*/true);
+    g.publish_soon = true;
+    return 1;
+}
+
+// feed "page": sets the page-local step cursor for scrubbing kept resource versions.
+EMSCRIPTEN_KEEPALIVE int caliper_views_set_cursor(double step, int live) {
+    if (!g.cfg.page_feed || !g.programs) return 0;
+    if (!std::isfinite(step) || step < -1.0 || step > 9.007199254740992e15) return 0;
+    g.programs->set_cursor(static_cast<std::int64_t>(step), live != 0);
+    g.publish_soon = true;
+    return 1;
+}
+
+// feed "page": clears kept resource rings on run restart so stale higher steps do not mask step 0.
+EMSCRIPTEN_KEEPALIVE int caliper_views_clear_resources() {
+    if (!g.cfg.page_feed || !g.programs) return 0;
+    g.programs->clear_resources();
+    g.publish_soon = true;
     return 1;
 }
 
