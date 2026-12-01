@@ -46,6 +46,8 @@ constexpr int kTypeFunctionHeapLimitBytes = 4 * 1024 * 1024;
 constexpr int kMaxJsonNestingDepth = 32;
 constexpr int kCmdArgsMaxDepth = 8;
 constexpr std::size_t kCmdArgsMaxContainerEntries = 256;
+constexpr std::size_t kCmdArgsMaxTotalScalars = limits::kCmdArrayValuesMax + kCmdArgsMaxContainerEntries;
+constexpr std::size_t kCmdArgsMaxTables = kCmdArgsMaxContainerEntries;
 constexpr std::size_t kCmdNameMaxBytes = 64;
 constexpr std::size_t kPickAnnotationMaxBytes = 256;
 constexpr std::size_t kPickFieldsMaxKeys = 32;
@@ -83,19 +85,30 @@ bool is_valid_command_name(std::string_view name) {
     return true;
 }
 
+struct CmdJsonBudget {
+    std::size_t scalars = 0;
+    std::size_t tables = 0;
+};
+
 nlohmann::json lua_table_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors);
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget);
 
 nlohmann::json lua_value_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors) {
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget) {
     const int abs_idx = lua_absindex(state, idx);
     const int t = lua_type(state, abs_idx);
+    if (t == LUA_TTABLE)
+        return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors, budget);
+    if (++budget.scalars > kCmdArgsMaxTotalScalars)
+        luaL_error(state, "cmd.run args exceeds maximum total scalar values (%zu)", kCmdArgsMaxTotalScalars);
     if (t == LUA_TNIL)
         return nullptr;
     if (t == LUA_TBOOLEAN)
@@ -115,8 +128,6 @@ nlohmann::json lua_value_to_cmd_json(
             luaL_error(state, "cmd.run args string exceeds maximum byte length");
         return std::string(s, slen);
     }
-    if (t == LUA_TTABLE)
-        return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors);
 
     luaL_error(state, "cmd.run args values must be booleans, finite numbers, strings, or tables");
     return nullptr;
@@ -126,9 +137,12 @@ nlohmann::json lua_table_to_cmd_json(
     lua_State* state,
     int idx,
     int depth,
-    std::vector<const void*>& ancestors) {
+    std::vector<const void*>& ancestors,
+    CmdJsonBudget& budget) {
     if (depth > kCmdArgsMaxDepth)
         luaL_error(state, "cmd.run args exceeds maximum nesting depth (%d)", kCmdArgsMaxDepth);
+    if (++budget.tables > kCmdArgsMaxTables)
+        luaL_error(state, "cmd.run args exceeds maximum table count (%zu)", kCmdArgsMaxTables);
 
     const int abs_idx = lua_absindex(state, idx);
     const void* table_ptr = lua_topointer(state, abs_idx);
@@ -155,22 +169,22 @@ nlohmann::json lua_table_to_cmd_json(
     std::size_t total_keys = 0;
     bool has_string_key = false;
     bool has_int_key = false;
+    bool all_number_values = true;
     std::size_t max_int_key = 0;
 
     lua_pushnil(state);
     while (lua_next(state, abs_idx) != 0) {
         ++total_keys;
-        if (total_keys > kCmdArgsMaxContainerEntries) {
-            lua_pop(state, 2);
-            luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", kCmdArgsMaxContainerEntries);
-        }
         const int kt = lua_type(state, -2);
+        const int vt = lua_type(state, -1);
+        if (vt != LUA_TNUMBER)
+            all_number_values = false;
         if (kt == LUA_TSTRING) {
             has_string_key = true;
         } else if (kt == LUA_TNUMBER) {
             const double kd = lua_tonumber(state, -2);
             if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 ||
-                kd > static_cast<double>(kCmdArgsMaxContainerEntries)) {
+                kd > static_cast<double>(limits::kCmdArrayValuesMax)) {
                 lua_pop(state, 2);
                 luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
             }
@@ -181,6 +195,12 @@ nlohmann::json lua_table_to_cmd_json(
         } else {
             lua_pop(state, 2);
             luaL_error(state, "cmd.run args table keys must be strings or 1..n integers");
+        }
+        const bool flat_numeric_array = (depth > 1) && has_int_key && !has_string_key && all_number_values;
+        const std::size_t max_entries = flat_numeric_array ? limits::kCmdArrayValuesMax : kCmdArgsMaxContainerEntries;
+        if (total_keys > max_entries) {
+            lua_pop(state, 2);
+            luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", max_entries);
         }
         lua_pop(state, 1);
     }
@@ -194,9 +214,11 @@ nlohmann::json lua_table_to_cmd_json(
         if (max_int_key != total_keys)
             luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
         nlohmann::json arr = nlohmann::json::array();
+        if (all_number_values)
+            arr.get_ref<nlohmann::json::array_t&>().reserve(total_keys);
         for (std::size_t i = 1; i <= total_keys; ++i) {
             lua_rawgeti(state, abs_idx, static_cast<int>(i));
-            arr.push_back(lua_value_to_cmd_json(state, -1, depth, ancestors));
+            arr.push_back(lua_value_to_cmd_json(state, -1, depth, ancestors, budget));
             lua_pop(state, 1);
         }
         return arr;
@@ -212,7 +234,7 @@ nlohmann::json lua_table_to_cmd_json(
             luaL_error(state, "cmd.run args key exceeds maximum byte length");
         }
         std::string key(k, klen);
-        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors);
+        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors, budget);
         lua_pop(state, 1);
     }
     return obj;
@@ -1169,7 +1191,8 @@ int l_cmd_run(lua_State* state) {
         if (lua_type(state, 2) != LUA_TTABLE)
             luaL_error(state, "cmd.run args must be a table or nil");
         std::vector<const void*> ancestors;
-        args = lua_table_to_cmd_json(state, 2, 1, ancestors);
+        CmdJsonBudget budget;
+        args = lua_table_to_cmd_json(state, 2, 1, ancestors, budget);
     }
 
     self->consume_command(state);

@@ -51,12 +51,6 @@ candidates:
     serves: "Analysis after a run starts from the recording, with no export step."
     origin: cut
     depends_on: [STR-12, STR-28]
-  - key: caliper-lib-cpp
-    title: "C++ Sender Library"
-    summary: "A C++ library streams tensors, series, and scenes to Caliper as Caliper Python does."
-    serves: "Simulators, robot stacks and inference engines written in C++ stream without a Python process."
-    origin: cut
-    depends_on: [STR-02]
   - key: caliper-lib-rust
     title: "Rust Sender Crate"
     summary: "A Rust crate streams tensors, series, and scenes to Caliper."

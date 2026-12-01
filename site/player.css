@@ -9,8 +9,6 @@
 .pl-btn .i-pause { display: none; }
 .pl-btn[data-state="pause"] .i-play { display: none; }
 .pl-btn[data-state="pause"] .i-pause { display: block; }
-.pl-now { min-width: 0; max-width: 180px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-          font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--secondary); }
 
 .pl-line { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: rgba(75, 73, 69, .55); cursor: pointer; }
 .pl-line::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
@@ -20,26 +18,17 @@
 /* A marker is a break in the bar, as tall as the bar, cut in the header's own colour. */
 .pl-mark::before { content: ""; position: absolute; left: 7px; top: 7px; width: 3px; height: 3px; background: var(--ground); }
 .pl-mark:focus-visible { outline: none; }
-.pl-tip { position: absolute; top: 20px; left: 50%; padding: 6px 9px; transform: translateX(-50%); background: #181715; border: 1px solid var(--rule);
-          font: 11px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--parchment);
-          opacity: 0; pointer-events: none; transition: opacity .12s; }
-.pl-mark.is-start .pl-tip { left: 0; transform: none; }
-.pl-mark.is-end .pl-tip { left: auto; right: 0; transform: none; }
-.pl-mark:hover .pl-tip, .pl-mark:focus-visible .pl-tip { opacity: 1; }
+.pl-mark:focus-visible::before { background: var(--bronze-hover); }
 
 button.btn { border: 0; cursor: pointer; }
 button.btn-outline { border: 1px solid var(--bronze); }
 .hero-actions .btn svg { width: 11px; height: 11px; flex: none; }
 
-@media (min-width: 761px) and (max-width: 1100px) {
-  .pl-now { display: none; }
-}
 /* On a phone the header has no room, so play and reset float at the lower right, clear of the panels' captions. */
 @media (max-width: 760px) {
   .pl-ctl { position: fixed; right: 12px; bottom: 12px; z-index: 20; gap: 6px; margin: 0; padding: 6px; background: rgba(24, 23, 21, .94); border: 1px solid var(--rule); }
   .cal-head .pl-ctl ~ .cal-actions { margin-left: auto; }
   .pl-btn { width: 38px; height: 38px; }
-  .pl-now { display: none; }
 }
 
 /* The narrowest phones fit the nav row by showing Source as its icon. A stray pixel of overflow no longer scrolls the
@@ -53,7 +42,12 @@ html { overflow-x: clip; }
 /* Download: the published release, its files and the install command. */
 .download { padding: 112px 0 0; }
 .dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
+.dl-rows { display: flex; flex-direction: column; gap: 20px; }
 .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+/* The language packages share one row: Python, and C++ while it is in preparation. */
+.dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+/* Platforms not out yet are greyed. */
+.dl-card.is-soon { opacity: .5; }
 .dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(24, 23, 21, .9); border: 1px solid var(--rule-faint); }
 .dl-card h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
 .dl-card p { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
@@ -64,6 +58,7 @@ html { overflow-x: clip; }
 .dl-card .btn { align-self: flex-start; margin-top: auto; }
 .dl-cmd { display: flex; align-items: stretch; margin-top: auto; border: 1px solid var(--rule); background: #12110f; min-width: 0; }
 .dl-cmd code { flex: 1; min-width: 0; padding: 11px 12px; font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; color: var(--parchment); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 1001px) { .dl-cmd code { white-space: nowrap; } }
 .dl-copy { flex: none; padding: 0 14px; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--parchment);
            font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; cursor: pointer; transition: color .15s; }
 .dl-copy:hover, .dl-copy:focus-visible { color: var(--bronze-hover); outline: none; }
@@ -73,5 +68,6 @@ html { overflow-x: clip; }
 }
 @media (max-width: 760px) {
   .download { padding-top: 80px; }
+  .dl-pair { grid-template-columns: minmax(0, 1fr); }
   .dl-card { padding: 20px; }
 }

@@ -61,9 +61,11 @@ def capabilities(controls: bool) -> list:
     ``interventions`` while a ``caliper.watch(model, optimizer)`` is on."""
     if not controls:
         return [_wire.CAP_EVENTS]
+    has_interpretation = (_controls.CONTROLS.interpretation_service is not None
+                          or _controls.CONTROLS.eval_service is not None)
     return sorted([_wire.CAP_CONTROLS, _wire.CAP_EVENTS, _wire.CAP_SELECTION, _wire.CAP_TEXT_PARAMS]
                   + _net_programs.capabilities()
-                  + ([_wire.CAP_INTERPRETATION] if _controls.CONTROLS.interpretation_service is not None else []))
+                  + ([_wire.CAP_INTERPRETATION] if has_interpretation else []))
 
 
 def peer_caps(announced) -> frozenset:

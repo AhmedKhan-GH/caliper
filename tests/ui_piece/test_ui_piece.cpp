@@ -1647,6 +1647,120 @@ return {
             CHECK(res.error.code == caliper_codes::kProgramUiError);
         }
     }
+
+    SUBCASE("flat 1-D numeric arrays up to 16384 succeed and larger or non-numeric containers fail") {
+        const std::string mnist_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local pixels: { number } = table.create(784, 0)
+        for i = 1, 784 do
+            pixels[i] = (i - 1) / 784.0
+        end
+        cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = pixels })
+    end,
+}
+)luau";
+        {
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(mnist_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            input.viewer_only = false;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            REQUIRE(res.commands.size() == 1);
+            CHECK(res.commands[0].name == "run.eval");
+            CHECK(res.commands[0].args["shape"] == nlohmann::json::array({1, 1, 28, 28}));
+            REQUIRE(res.commands[0].args["values"].is_array());
+            REQUIRE(res.commands[0].args["values"].size() == 784);
+            CHECK(res.commands[0].args["values"][0].get<double>() == doctest::Approx(0.0));
+            CHECK(res.commands[0].args["values"][783].get<double>() == doctest::Approx(783.0 / 784.0));
+        }
+
+        const std::string max_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local pixels: { number } = table.create(16384, 0.25)
+        pixels[1] = 0.0
+        pixels[16384] = 1.0
+        cmd.run("run.eval", { shape = { 1, 1, 128, 128 }, values = pixels })
+    end,
+}
+)luau";
+        {
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(max_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            input.viewer_only = false;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            REQUIRE(res.commands.size() == 1);
+            CHECK(res.commands[0].args["shape"] == nlohmann::json::array({1, 1, 128, 128}));
+            REQUIRE(res.commands[0].args["values"].size() == 16384);
+            CHECK(res.commands[0].args["values"][0].get<double>() == doctest::Approx(0.0));
+            CHECK(res.commands[0].args["values"][16383].get<double>() == doctest::Approx(1.0));
+        }
+
+        const char* rejected_sources[] = {
+            // 16,385 numeric elements exceed kCmdArrayValuesMax (16,384).
+            R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local pixels: { number } = table.create(16385, 0.5)
+        cmd.run("run.eval", { values = pixels })
+    end,
+}
+)luau",
+            // Two large numeric arrays in one cmd.run exceed the 16,640 total scalar cap.
+            R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local a: { number } = table.create(10000, 0.5)
+        local b: { number } = table.create(10000, 0.5)
+        cmd.run("run.eval", { a = a, b = b })
+    end,
+}
+)luau",
+            // 257-key string dictionary still exceeds kCmdArgsMaxContainerEntries (256).
+            R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local dict: { [string]: number } = {}
+        for i = 1, 257 do
+            dict["k" .. tostring(i)] = i
+        end
+        cmd.run("run.eval", dict)
+    end,
+}
+)luau",
+            // 257-element non-numeric array still exceeds kCmdArgsMaxContainerEntries (256).
+            R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local labels: { string } = table.create(257, "x")
+        cmd.run("run.eval", { labels = labels })
+    end,
+}
+)luau",
+        };
+        for (const char* bad_src : rejected_sources) {
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(bad_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            caliper_ui::UiFrameInput input;
+            input.viewer_only = false;
+            const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
 }
 
 TEST_CASE("ui_piece: UiPanelHost::set_foreign_review renders Sternbild review card and approve button gate") {

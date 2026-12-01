@@ -53,6 +53,7 @@ import weakref
 
 from . import _dataview, _managed
 from ._convert import CMAPS
+from ._intervention_protocol import is_internal_forward
 
 __all__ = ["watch", "WatchHandle"]
 
@@ -73,6 +74,7 @@ class WatchHandle:
         self._handles: list = []
         self._entries: list = []            # the grouped views' registry entries
         self._run = None                    # caliper._watch_run.RunHooks of an optimizer
+        self._eval = None                   # caliper._watch_eval.WatchEvalService
         self._actions: list = []            # the actions of a managed run (caliper._managed)
         self.views: list[str] = []          # view names the hooks show into
         """The view names that the hooks show into."""
@@ -96,6 +98,9 @@ class WatchHandle:
         for a in self._actions:
             a.remove()
         self._actions.clear()
+        if self._eval is not None:
+            self._eval.detach()
+            self._eval = None
         if self._run is not None:
             self._run.close()
             self._run = None
@@ -211,85 +216,95 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
     picked = [(mname or type(model).__name__.lower(), mod) for mname, mod in model.named_modules()
               if pick(mname, mod)]
     managed = _managed.current()                      # started by the app's model runner
-    if managed is not None:
-        managed.prepare(pkg, model, optimizer)        # the server, the checkpoint of a fork
-    run = None
-    if optimizer is not None:                         # the checkpoint, lr, loss and the scene
-        from ._watch_run import RunHooks
-        run = RunHooks(pkg, h, optimizer, scene, rate, managed)
-        h._run = run
-    rec = run if run is not None and run.scene is not None else None
-    labels, mods = [], []
-    gw = ga = gg = None
-    if groups:
-        prefix = f"{groups}." if isinstance(groups, str) else ""
-        gw, ga, gg = _register_groups(h, picked, activations, gradients, rate, prefix)
-    for label, mod in picked:
-        hooked = False
-        wsrc = frozenset(n for n in (f"{label}.{pname}" for pname, p in
-                                     mod.named_parameters(recurse=False) if p.ndim >= 2)
-                         if n in gw.sources) if gw is not None else frozenset()
-        if activations:
-            view = f"{label}.act"
+    try:
+        from ._watch_eval import WatchEvalService
+        h._eval = WatchEvalService(pkg, model, picked).attach()
+        if managed is not None:
+            managed.prepare(pkg, model, optimizer)    # the server, the checkpoint of a fork
+        run = None
+        if optimizer is not None:                     # the checkpoint, lr, loss and the scene
+            from ._watch_run import RunHooks
+            run = RunHooks(pkg, h, optimizer, scene, rate, managed)
+            h._run = run
+        rec = run if run is not None and run.scene is not None else None
+        labels, mods = [], []
+        gw = ga = gg = None
+        if groups:
+            prefix = f"{groups}." if isinstance(groups, str) else ""
+            gw, ga, gg = _register_groups(h, picked, activations, gradients, rate, prefix)
+        for label, mod in picked:
+            hooked = False
+            wsrc = frozenset(n for n in (f"{label}.{pname}" for pname, p in
+                                         mod.named_parameters(recurse=False) if p.ndim >= 2)
+                             if n in gw.sources) if gw is not None else frozenset()
+            if activations:
+                view = f"{label}.act"
 
-            def fwd(m, inp, out, view=view, label=label, wsrc=wsrc, i=len(labels), count=[0]):
-                if rec is not None and rec.armed:
-                    rec.record(i, out)
-                count[0] += 1
-                if every > 1 and count[0] % every:
-                    return
-                t = out
-                if isinstance(t, (tuple, list)):
-                    t = next((x for x in t if isinstance(x, torch.Tensor)), None)
-                if isinstance(t, torch.Tensor) and t.is_floating_point() and t.numel():
-                    pkg.show(t, view, rate=rate)
-                    if ga is not None:
-                        pkg._dv_hook(ga, label, t)
-                for src in wsrc:              # usually one: the module's weight
-                    pkg._dv_hook(gw, src, None)
-            h._handles.append(mod.register_forward_hook(fwd))
-            h.views.append(view)
-            hooked = True
-        elif rec is not None:                         # the scene's colors only
-
-            def colors(m, inp, out, i=len(labels)):
-                if rec.armed:
-                    rec.record(i, out)
-            h._handles.append(mod.register_forward_hook(colors))
-            hooked = True
-        if gradients:
-            for pname, p in mod.named_parameters(recurse=False):
-                if p.ndim < 2 or not p.requires_grad:
-                    continue                  # biases / norms: not heatmap material
-                view = f"{label}.{pname}.grad"
-                src = f"{label}.{pname}"
-                wtrigger = gw is not None and not activations
-
-                def on_grad(g, view=view, src=src, wtrigger=wtrigger, count=[0]):
+                def fwd(m, inp, out, view=view, label=label, wsrc=wsrc, i=len(labels), count=[0]):
+                    if is_internal_forward():
+                        return
+                    if rec is not None and rec.armed:
+                        rec.record(i, out)
                     count[0] += 1
                     if every > 1 and count[0] % every:
                         return
-                    if g is not None:
-                        g2 = g.reshape(g.shape[0], -1) if g.ndim > 2 else g
-                        pkg.show(g2, view, cmap="rdbu", rate=rate)
-                        if gg is not None:
-                            pkg._dv_hook(gg, src, g2)
-                    if wtrigger:
+                    t = out
+                    if isinstance(t, (tuple, list)):
+                        t = next((x for x in t if isinstance(x, torch.Tensor)), None)
+                    if isinstance(t, torch.Tensor) and t.is_floating_point() and t.numel():
+                        pkg.show(t, view, rate=rate)
+                        if ga is not None:
+                            pkg._dv_hook(ga, label, t)
+                    for src in wsrc:                  # usually one: the module's weight
                         pkg._dv_hook(gw, src, None)
-
-                if hasattr(p, "register_post_accumulate_grad_hook"):
-                    hd = p.register_post_accumulate_grad_hook(lambda q, f=on_grad: f(q.grad))
-                else:
-                    hd = p.register_hook(lambda g, f=on_grad: f(g))
-                h._handles.append(hd)
+                h._handles.append(mod.register_forward_hook(fwd))
                 h.views.append(view)
                 hooked = True
-        if hooked:
-            h.modules.append(label)
-            labels.append(label)
-            mods.append(mod)
-    if run is not None:
-        run.modules(labels, mods)
-    if managed is not None:
-        managed.attach(h, model, optimizer)           # the two actions, then the link file
+            elif rec is not None:                     # the scene's colors only
+
+                def colors(m, inp, out, i=len(labels)):
+                    if is_internal_forward():
+                        return
+                    if rec.armed:
+                        rec.record(i, out)
+                h._handles.append(mod.register_forward_hook(colors))
+                hooked = True
+            if gradients:
+                for pname, p in mod.named_parameters(recurse=False):
+                    if p.ndim < 2 or not p.requires_grad:
+                        continue                      # biases / norms: not heatmap material
+                    view = f"{label}.{pname}.grad"
+                    src = f"{label}.{pname}"
+                    wtrigger = gw is not None and not activations
+
+                    def on_grad(g, view=view, src=src, wtrigger=wtrigger, count=[0]):
+                        count[0] += 1
+                        if every > 1 and count[0] % every:
+                            return
+                        if g is not None:
+                            g2 = g.reshape(g.shape[0], -1) if g.ndim > 2 else g
+                            pkg.show(g2, view, cmap="rdbu", rate=rate)
+                            if gg is not None:
+                                pkg._dv_hook(gg, src, g2)
+                        if wtrigger:
+                            pkg._dv_hook(gw, src, None)
+
+                    if hasattr(p, "register_post_accumulate_grad_hook"):
+                        hd = p.register_post_accumulate_grad_hook(lambda q, f=on_grad: f(q.grad))
+                    else:
+                        hd = p.register_hook(lambda g, f=on_grad: f(g))
+                    h._handles.append(hd)
+                    h.views.append(view)
+                    hooked = True
+            if hooked:
+                h.modules.append(label)
+                labels.append(label)
+                mods.append(mod)
+        if run is not None:
+            run.modules(labels, mods)
+        if managed is not None:
+            managed.attach(h, model, optimizer)       # the two actions, then the link file
+    except BaseException:
+        h.remove()
+        raise
     return h

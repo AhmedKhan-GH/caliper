@@ -3,6 +3,7 @@
 #include "net/wire_internal.h"
 
 #include <cmath>
+#include <cstring>
 #include <set>
 
 namespace caliper_net {
@@ -100,6 +101,50 @@ bool run_obj(const Json& r) {
 }
 
 // ---- 3.2 draft: interventions and interpretation ------------------------------------------------
+
+constexpr size_t kEvalInputElementsMax = 16384;
+constexpr size_t kEvalInputRankMax = 8;
+constexpr size_t kEvalInputChunksMax = 22;
+
+int eval_b64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+bool eval_base64_decode(const std::string& in, std::string* out) {
+    out->clear();
+    if (in.empty() || in.size() % 4 != 0) return false;
+    out->reserve((in.size() / 4) * 3);
+    for (size_t i = 0; i < in.size(); i += 4) {
+        const bool last = (i + 4 == in.size());
+        int v[4] = {0, 0, 0, 0};
+        int pad = 0;
+        for (int j = 0; j < 4; ++j) {
+            const char c = in[i + j];
+            if (c == '=') {
+                if (!last || j < 2) return false;
+                v[j] = 0;
+                ++pad;
+                continue;
+            }
+            if (pad != 0) return false;
+            v[j] = eval_b64_value(c);
+            if (v[j] < 0) return false;
+        }
+        if (pad == 2 && (v[1] & 0x0f) != 0) return false;
+        if (pad == 1 && (v[2] & 0x03) != 0) return false;
+        const uint32_t word = (uint32_t(v[0]) << 18) | (uint32_t(v[1]) << 12) |
+                              (uint32_t(v[2]) << 6) | uint32_t(v[3]);
+        out->push_back(static_cast<char>((word >> 16) & 0xffu));
+        if (pad < 2) out->push_back(static_cast<char>((word >> 8) & 0xffu));
+        if (pad < 1) out->push_back(static_cast<char>(word & 0xffu));
+    }
+    return true;
+}
 
 bool opt_step(const Json* v) { return !present(v) || is_safe_uint(*v); }
 bool point_ok(const Json* v) { return bounded_text(v, CALIPER_NET_POINT_MAX); }
@@ -293,6 +338,7 @@ bool interpretation_request(const Json& v) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -327,6 +373,44 @@ bool interpretation_request(const Json& v) {
         }
         auto* prompt = params->find("prompt");
         return prompt && interpretation_text(*prompt, CALIPER_NET_INTERPRET_STRING_MAX, false);
+    }
+    if (m == "run.eval") {
+        if (params->size() != 2 || !params->has("shape") || !params->has("data_b64")) return false;
+        const auto* shape = params->find("shape");
+        const auto* chunks = params->find("data_b64");
+        if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;
+        uint64_t numel = 1;
+        for (const auto& dim : shape->items()) {
+            if (!int_in(dim, 1, kEvalInputElementsMax)) return false;
+            const uint64_t d = u64(dim);
+            if (d > kEvalInputElementsMax / numel) return false;
+            numel *= d;
+        }
+        if (numel < 1 || numel > kEvalInputElementsMax) return false;
+        if (!chunks || !chunks->is_array() || chunks->size() < 1 || chunks->size() > kEvalInputChunksMax) return false;
+        const size_t expected_bytes = static_cast<size_t>(numel) * sizeof(float);
+        std::string raw;
+        raw.reserve(expected_bytes);
+        std::string decoded;
+        for (const auto& item : chunks->items()) {
+            if (!interpretation_text(item, CALIPER_NET_INTERPRET_STRING_MAX, false)) return false;
+            if (!eval_base64_decode(item.as_string(), &decoded)) return false;
+            if (decoded.empty() || raw.size() + decoded.size() > expected_bytes) return false;
+            raw.append(decoded);
+        }
+        if (raw.size() != expected_bytes) return false;
+        static_assert(sizeof(float) == sizeof(uint32_t), "IEEE-754 float32 expected");
+        for (size_t offset = 0; offset < expected_bytes; offset += sizeof(float)) {
+            const uint32_t bits =
+                uint32_t(static_cast<uint8_t>(raw[offset])) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 1])) << 8) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 2])) << 16) |
+                (uint32_t(static_cast<uint8_t>(raw[offset + 3])) << 24);
+            float f = 0.0f;
+            std::memcpy(&f, &bits, sizeof(float));
+            if (!std::isfinite(f)) return false;
+        }
+        return true;
     }
     return true;
 }

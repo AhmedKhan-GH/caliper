@@ -2501,7 +2501,18 @@ TEST_CASE("net/hub: interpretation reads preserve capability gates and write per
     legacy->send(request);
     REQUIRE(world.until([&] { return legacy->control_replies(3).size() == 1; }));
     CHECK(legacy->control_replies(3)[0]->error.find("code")->as_string() == "interpret.unsupported");
-    CHECK(producer_link->controls_in.size() == 1);
+    // Read-only viewer can send run.eval even when hub allow_control is false.
+    request.request_id = 4;
+    Json eval_shape = Json::array();
+    eval_shape.push(1);
+    Json eval_chunks = Json::array();
+    eval_chunks.push("AACAPw==");
+    request.interpretation = obj({{"version",1},{"method","run.eval"},
+                                  {"params",obj({{"shape",eval_shape},{"data_b64",eval_chunks}})}});
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(4).size() == 1; }));
+    CHECK(reader->control_replies(4)[0]->status == "ok");
+    CHECK(producer_link->controls_in.size() == 2);
 }
 
 TEST_CASE("net/hub: interpretation refuses a producer without the capability") {

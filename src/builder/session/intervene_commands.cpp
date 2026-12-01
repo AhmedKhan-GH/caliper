@@ -22,16 +22,50 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace caliper_builder {
 
 namespace {
 
 using nlohmann::json;
+
+constexpr std::size_t kEvalInputElementsMax = 16384;
+constexpr std::size_t kEvalInputRankMax = 8;
+
+std::string encode_base64(const std::uint8_t* data, std::size_t len) {
+    static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2) / 3) * 4);
+    std::size_t i = 0;
+    for (; i + 3 <= len; i += 3) {
+        const std::uint32_t v =
+            (std::uint32_t(data[i]) << 16) | (std::uint32_t(data[i + 1]) << 8) | std::uint32_t(data[i + 2]);
+        out.push_back(kAlphabet[(v >> 18) & 63u]);
+        out.push_back(kAlphabet[(v >> 12) & 63u]);
+        out.push_back(kAlphabet[(v >> 6) & 63u]);
+        out.push_back(kAlphabet[v & 63u]);
+    }
+    if (len - i == 1) {
+        const std::uint32_t v = std::uint32_t(data[i]) << 16;
+        out.push_back(kAlphabet[(v >> 18) & 63u]);
+        out.push_back(kAlphabet[(v >> 12) & 63u]);
+        out.append("==");
+    } else if (len - i == 2) {
+        const std::uint32_t v = (std::uint32_t(data[i]) << 16) | (std::uint32_t(data[i + 1]) << 8);
+        out.push_back(kAlphabet[(v >> 18) & 63u]);
+        out.push_back(kAlphabet[(v >> 12) & 63u]);
+        out.push_back(kAlphabet[(v >> 6) & 63u]);
+        out.push_back('=');
+    }
+    return out;
+}
 
 Error fail(std::string code, std::string message, std::string where = {}) {
     return Error(std::move(code), std::move(message), std::move(where));
@@ -287,6 +321,103 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         if (params["metric"]["positive_token"] == params["metric"]["negative_token"])
             return CommandOutput::fail(
                 fail(caliper_codes::kCommandInvalidArgs, "The metric token IDs must differ."));
+    }
+    if (!request && name == "run.eval") {
+        for (auto it = params.begin(); it != params.end(); ++it) {
+            if (it.key() != "values" && it.key() != "shape")
+                return CommandOutput::fail(
+                    fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
+        }
+        const auto values_it = params.find("values");
+        if (values_it == params.end() || !values_it->is_array() || values_it->empty() ||
+            values_it->size() > kEvalInputElementsMax) {
+            return CommandOutput::fail(fail(
+                caliper_codes::kCommandInvalidArgs,
+                "Supply a non-empty values array of at most " + std::to_string(kEvalInputElementsMax) +
+                    " finite numbers.",
+                "args.values"));
+        }
+        const json& values = *values_it;
+        json resolved_shape = json::array();
+        const auto shape_it = params.find("shape");
+        if (shape_it != params.end()) {
+            if (!shape_it->is_array() || shape_it->empty() || shape_it->size() > kEvalInputRankMax) {
+                return CommandOutput::fail(fail(
+                    caliper_codes::kCommandInvalidArgs,
+                    "shape must hold 1 to " + std::to_string(kEvalInputRankMax) + " positive integers.",
+                    "args.shape"));
+            }
+            std::uint64_t numel = 1;
+            for (const auto& dim : *shape_it) {
+                if (!dim.is_number_integer()) {
+                    return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                    "shape entries must be positive integers.", "args.shape"));
+                }
+                std::uint64_t d = 0;
+                if (dim.is_number_unsigned()) {
+                    d = dim.get<std::uint64_t>();
+                } else {
+                    const std::int64_t signed_d = dim.get<std::int64_t>();
+                    if (signed_d < 1) {
+                        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                        "shape entries must be positive integers.", "args.shape"));
+                    }
+                    d = static_cast<std::uint64_t>(signed_d);
+                }
+                if (d < 1 || d > kEvalInputElementsMax || d > kEvalInputElementsMax / numel) {
+                    return CommandOutput::fail(fail(
+                        caliper_codes::kCommandInvalidArgs,
+                        "shape product must be between 1 and " + std::to_string(kEvalInputElementsMax) + ".",
+                        "args.shape"));
+                }
+                numel *= d;
+                resolved_shape.push_back(static_cast<std::int64_t>(d));
+            }
+            if (numel != values.size()) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "shape product must equal the length of values.", "args.shape"));
+            }
+        } else {
+            resolved_shape.push_back(static_cast<std::int64_t>(values.size()));
+        }
+
+        std::vector<std::uint8_t> raw;
+        raw.reserve(values.size() * sizeof(float));
+        static_assert(sizeof(float) == sizeof(std::uint32_t), "IEEE-754 float32 expected");
+        for (const auto& entry : values) {
+            if (!entry.is_number()) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "values entries must be finite numbers.", "args.values"));
+            }
+            const double d = entry.get<double>();
+            if (!std::isfinite(d)) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "values entries must be finite numbers.", "args.values"));
+            }
+            if (std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "values entries must fit finite float32.", "args.values"));
+            }
+            const float f = static_cast<float>(d);
+            if (!std::isfinite(f)) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "values entries must fit finite float32.", "args.values"));
+            }
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &f, sizeof(float));
+            raw.push_back(static_cast<std::uint8_t>(bits & 0xffu));
+            raw.push_back(static_cast<std::uint8_t>((bits >> 8) & 0xffu));
+            raw.push_back(static_cast<std::uint8_t>((bits >> 16) & 0xffu));
+            raw.push_back(static_cast<std::uint8_t>((bits >> 24) & 0xffu));
+        }
+
+        constexpr std::size_t kEvalChunkRawBytes = (CALIPER_NET_INTERPRET_STRING_MAX / 4) * 3;
+        json chunks = json::array();
+        for (std::size_t offset = 0; offset < raw.size(); offset += kEvalChunkRawBytes) {
+            const std::size_t len = std::min(kEvalChunkRawBytes, raw.size() - offset);
+            chunks.push_back(encode_base64(raw.data() + offset, len));
+        }
+        params = json{{"shape", std::move(resolved_shape)}, {"data_b64", std::move(chunks)}};
     }
     for (const auto* key : {"prompt", "clean_prompt", "corrupted_prompt"}) {
         const auto it = params.find(key);

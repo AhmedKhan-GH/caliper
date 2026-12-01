@@ -251,6 +251,41 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys` |
 | `ImageInput` | All `CanvasInput` fields plus `tex_x: number?`, `tex_y: number?` |
 
+### Live Model Evaluation
+
+A UI piece can evaluate interactive inputs on the attached watched model through `cmd.run("run.eval", { shape = ..., values = ... })`. The command accepts a flat row-major `values` array of 1 to `16,384` finite numbers and an optional `shape` array of 1 to `8` positive integers. When `shape` is absent, the runtime defaults to `[#values]`. Passing `request_id` alone polls a retained request reply without another model forward pass.
+
+`RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+
+Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
+
+```luau
+--!strict
+local pixels: { number } = table.create(784, 0.0)
+local dirty = false
+
+local function submit_digit(): ()
+    local normalized: { number } = table.create(784, 0.0)
+    for i = 1, 784 do
+        normalized[i] = (pixels[i] - 0.1307) / 0.3081
+    end
+    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
+end
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if dirty then
+            submit_digit()
+            dirty = false
+        end
+        local probs = sources.tensor("probs")
+        if probs then
+            ui.text_mono(string.format("classes: %d", #probs.values))
+        end
+    end,
+}
+```
+
 ### Example Instrument
 
 The repository ships a complete UI piece instrument at `examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml` ([MNIST](../examples/mnist.md)). Its `mnist_training_control@1` piece pairs `cmd.run` run controls with a live `loss` plot, a clickable `10x10` `plot.heatmap` confusion matrix with a hover readout, and clickable per-class `plot.bars`. Its `mnist_probe_digits@1` piece filters an 80-digit GPU probe bank and draws matching `28x28` test digits through `ui.image` in Caliper App and Caliper Web. A smaller three-panel fixture lives at `tests/fixtures/signal_gain_explorer/` for offscreen and formatting tests.
@@ -300,6 +335,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Heatmap cell cap per frame | `65,536` cells | Counter checked across all `plot.heatmap` calls per frame | Estimate (`limits::kHeatmapCellsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_heatmap_cells_max` in `registry/limits.toml`) |
 | Small-tensor image pixel cap per call | `16,384` pixels | Counter checked across `ui.image` and `canvas.image` calls per frame | Estimate (`limits::kImagePixelsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_image_pixels_max` in `registry/limits.toml`) |
 | Outbound command cap per frame | `8` commands | Counter checked in `cmd.run(name, args?)` before queue append | Estimate (bounds per-frame `CommandQueue` submissions) |
+| Command flat numeric array cap | `16,384` numbers | Checked in `cmd.run(name, args?)` for 1-D finite numeric arrays (total scalars capped at `16,640`) | Estimate (`limits::kCmdArrayValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_cmd_array_values_max` in `registry/limits.toml`) |
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
@@ -369,7 +405,7 @@ The MIT License permits static use inside native Caliper App binaries and `calip
 
 ## Panel and Control Library Mapping
 
-Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) intact. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++. In M14 (Component Kit), Luau library components with design tokens re-express all eight panel primitives and nine control kinds. Each component uses `ui.luau` with optional `derive.wgsl` and `draw.wgsl` files when GPU passes apply. After each library component reaches parity, Caliper deletes its hard-coded C++ version.
+Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) intact. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++. In M15 (Component Kit), Luau library components with design tokens re-express all eight panel primitives and nine control kinds. Each component uses `ui.luau` with optional `derive.wgsl` and `draw.wgsl` files when GPU passes apply. After each library component reaches parity, Caliper deletes its hard-coded C++ version.
 
 ### Panel Primitives
 
@@ -405,11 +441,11 @@ M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones exte
 1. **M9 Phase 1 (Runtime Foundation):** Done in [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), and [#113](https://github.com/AhmedKhan-GH/caliper/pull/113). Caliper pinned Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Phase 1 shipped the strict type checker, sandbox caps, `UiCheckpoint` stack recovery, Sternbild error card, initial widget subset, and parity harness.
 2. **M9 Phase 2 (Full Interface and Builder Integration):** Done in [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), and [#128](https://github.com/AhmedKhan-GH/caliper/pull/128). Phase 2 completed the v1 `ui`, `plot`, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. It added `plot.heatmap`, interactive plot handles, canvas input, small-tensor images, Builder `bind` schemas, foreign-piece review cards (`SPC-53`), Caliper MCP tools, and the MNIST example.
 3. **M11 (Live Linked Views):** In progress. M11 fixes the `clicked` boolean and adds a same-frame continuous channel from UI pieces to GPU views and the step cursor. It embeds GPU views inside a UI piece panel and verifies a fresh agent on Grand Tour of MNIST.
-4. **M14 (Component Kit):** Planned. M14 re-expresses all eight panel primitives and nine control kinds as polished library components in `src/builder/programs/library/` with design tokens. After each component reaches parity, Caliper deletes its hard-coded C++ version, and M15 verifies browser parity per component. Native app chrome and C++ instruments stay native.
-5. **M16 (Saved Instruments):** Planned. M16 adds saved and editable blueprint-based instruments and workspace pieces.
+4. **M15 (Component Kit):** Planned. M15 re-expresses all eight panel primitives and nine control kinds as polished library components in `src/builder/programs/library/` with design tokens. After each component reaches parity, Caliper deletes its hard-coded C++ version, and M16 verifies browser parity per component. Native app chrome and C++ instruments stay native.
+5. **M17 (Saved Instruments):** Planned. M17 adds saved and editable blueprint-based instruments and workspace pieces.
 6. **Packages and Node Editor:** Deferred. Installable instrument packages and the node editor stay deferred outside the numbered milestone sequence.
 
-Between M11 and M16, M12 adds a GPU 2-D vector surface and a command for custom model input. M13 adds on-the-spot generation checks, and M15 brings M11 through M14 to Caliper Web with parity per component.
+Between M11 and M17, M12 adds a GPU 2-D vector surface and a command for custom model input. M13 delivers Caliper C++, and M14 adds on-the-spot generation checks. M16 brings M11 through M15 to Caliper Web with parity per component.
 
 ## Alternatives
 

@@ -1,6 +1,6 @@
 // The demo player. Play Demo in the hero, and play, pause and reset in the header, scroll the page at a steady pace,
 // so every scroll-driven panel plays as it does for a reader, without the steps of a mouse wheel. A progress line on
-// the header's bottom edge shows how far the page has come, with a marker for each part of the demo. Any scroll by
+// the header's bottom edge shows how far the page has come, with a break in the line at each part of the demo. Any scroll by
 // the reader (wheel, touch, keys or the scroll bar) pauses the player and leaves the page where the reader took it.
 
 const $ = (sel) => document.querySelector(sel);
@@ -11,7 +11,6 @@ const fill = line && line.querySelector('.pl-fill');
 const markBox = line && line.querySelector('.pl-marks');
 const playBtn = $('[data-player-play]');
 const resetBtn = $('[data-player-reset]');
-const nowEl = $('[data-player-now]');
 const heroBtn = $('[data-player-start]');
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -49,10 +48,6 @@ function measure() {
       b.type = 'button';
       b.className = 'pl-mark';
       b.setAttribute('aria-label', `Go to ${mark.label}`);
-      const tip = document.createElement('span');
-      tip.className = 'pl-tip';
-      tip.textContent = mark.label;
-      b.append(tip);
       b.addEventListener('click', (e) => { e.stopPropagation(); seek(marks[i].y); });
       return b;
     }));
@@ -61,25 +56,13 @@ function measure() {
     const b = markBox.children[i];
     const x = mark.y / max;
     b.style.left = `clamp(9px, ${(x * 100).toFixed(3)}%, calc(100% - 9px))`;
-    b.classList.toggle('is-end', x > 0.88);
-    b.classList.toggle('is-start', x < 0.12);
   });
   update();
 }
 
-// The progress line, the marks already passed and the name of the current part.
-let lastNow = '';
+// The progress line.
 function update() {
-  const max = maxScroll();
-  const y = scrollY;
-  if (fill) fill.style.transform = `scaleX(${Math.min(1, y / max).toFixed(5)})`;
-  let current = 'Overview';
-  marks.forEach((mark, i) => {
-    const past = y >= mark.y - 2;
-    if (past) current = mark.label;
-    if (markBox && markBox.children[i]) markBox.children[i].classList.toggle('is-past', past);
-  });
-  if (nowEl && current !== lastNow) { lastNow = current; nowEl.textContent = current; }
+  if (fill) fill.style.transform = `scaleX(${Math.min(1, scrollY / maxScroll()).toFixed(5)})`;
 }
 
 // Playing: a steady pace of about a quarter of the window per second, with a short hold at each part.

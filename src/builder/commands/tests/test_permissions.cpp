@@ -81,7 +81,7 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
     // The model runner's commands of design/hosted-runs.md: a start, a fork and
     // a stop act on runs; the list and the logs read.
     for (const char* name : {"run.start", "run.fork", "run.stop"}) CHECK(cmd(name).effect == CommandEffect::run);
-    for (const char* name : {"run.list", "run.logs"}) CHECK(cmd(name).effect == CommandEffect::read);
+    for (const char* name : {"run.list", "run.logs", "run.eval"}) CHECK(cmd(name).effect == CommandEffect::read);
     CHECK(cmd("events.wait").effect == CommandEffect::read);
     // design/instrument-interface.md, Commands: the edits are edits of the open blueprint, and the
     // commands that set state, a control, a pick, the cursor or the camera change the session.
