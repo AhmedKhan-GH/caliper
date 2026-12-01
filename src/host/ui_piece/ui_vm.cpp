@@ -1029,8 +1029,6 @@ int l_cursor_set(lua_State* state) {
         luaL_argerror(state, 1, "expected finite number or CursorSetOpts table");
     }
 
-    self->consume_command(state);
-
     UiCursorInfo& cur = cf->working_cursor;
     if (w.speed)
         cur.speed = std::clamp(*w.speed, 0.1, 1000.0);
@@ -1076,8 +1074,6 @@ int l_cursor_step(lua_State* state) {
     if (d == 0)
         return 0;
 
-    self->consume_command(state);
-
     UiCursorWrite w;
     w.kind = UiCursorWrite::Kind::step_delta;
     w.delta = d;
@@ -1105,8 +1101,6 @@ int l_cursor_step(lua_State* state) {
 int l_cursor_follow(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     CursorFrameState* cf = require_cursor_frame(state, self);
-
-    self->consume_command(state);
 
     UiCursorWrite w;
     w.kind = UiCursorWrite::Kind::set;
