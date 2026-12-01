@@ -102,7 +102,7 @@ target_sources(caliper_tests PRIVATE test_blueprint_instrument.cpp)
 # The command line's subcommands (src/host/host_cli.h) on temporary folders,
 # with caliper build's own source and the header's out-of-line part, which the
 # executable compiles too.
-target_sources(caliper_tests PRIVATE test_cli.cpp test_cli_setup.cpp
+target_sources(caliper_tests PRIVATE test_cli.cpp test_cli_setup.cpp test_cli_demo.cpp
     ${CMAKE_SOURCE_DIR}/src/host/cli_build.cpp
     ${CMAKE_SOURCE_DIR}/src/host/host_cli.cpp)
 target_link_libraries(caliper_tests PRIVATE caliper_new_template caliper_cli_setup)
@@ -496,10 +496,18 @@ if(TARGET caliper)
     # caliper serve as a process (tests/test_cli.cpp): it prints its link,
     # serves a viewer and a producer, stops on SIGTERM with BYE to both and
     # leaves neither its hub file nor a listening socket. POSIX only.
+    caliper_cli_test(setup_remove_needs_feature ARGS "setup|--remove" EXIT 2
+        ERROR "setup --remove needs at least one feature")
+    caliper_cli_test(demo_bad_action ARGS "demo|bogus" EXIT 2
+        ERROR "unknown demo action: bogus")
     if(NOT WIN32)
         add_test(NAME caliper_cli_serve
                  COMMAND caliper_tests "--test-case=cli: caliper serve runs as a process*")
         set_tests_properties(caliper_cli_serve PROPERTIES LABELS cli
+            ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1")
+        add_test(NAME caliper_cli_demo
+                 COMMAND caliper_tests "--test-case=cli demo: caliper demo runs as a process*")
+        set_tests_properties(caliper_cli_demo PROPERTIES LABELS cli TIMEOUT 180
             ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1")
     endif()
 
@@ -525,6 +533,8 @@ if(TARGET caliper)
             ERROR "caliper build is not available on Windows yet")
         caliper_cli_test(windows_setup ARGS "setup" EXIT 1
             ERROR "caliper setup is not available on Windows yet")
+        caliper_cli_test(windows_demo ARGS "demo" EXIT 1
+            ERROR "caliper demo is not available on Windows yet")
         caliper_cli_test(windows_api ARGS "--api|--api-port|0" EXIT 1
             ERROR "Caliper API \\(--api\\) is not available on Windows yet")
         caliper_cli_test(windows_shot_api

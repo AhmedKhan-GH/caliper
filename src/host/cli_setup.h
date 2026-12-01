@@ -18,6 +18,7 @@ struct SetupFeatureSpec {
     std::string summary;
     std::vector<std::string> probe_modules;
     std::vector<std::string> pip_requirements;
+    std::vector<std::string> uninstall_packages;
 };
 
 struct SetupFeatureStatus {
@@ -86,6 +87,20 @@ int install_setup_features(const SetupEnvironmentState& state,
                            const std::vector<std::string>& feature_ids,
                            std::ostream& out,
                            std::ostream& err);
+
+// Builds the `uv pip uninstall --python <python_exe> ...` argument vector for
+// the requested feature IDs, preserving packages required by other installed
+// features in `state`. When `torch` is removed, torch-dependent packages of
+// `examples` and `interp` are also included.
+std::vector<std::string> build_feature_remove_argv(const SetupEnvironmentState& state,
+                                                   const std::vector<std::string>& remove_ids);
+
+// Removes the requested feature IDs from the managed Python environment,
+// streaming output to `out` and diagnostics to `err`. Returns 0 on success.
+int remove_setup_features(const SetupEnvironmentState& state,
+                          const std::vector<std::string>& feature_ids,
+                          std::ostream& out,
+                          std::ostream& err);
 
 // Entry point for `caliper setup`.
 int run_setup(const CommandLine& cl, const CliContext& ctx, std::ostream& out, std::ostream& err);

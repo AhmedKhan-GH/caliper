@@ -18,6 +18,11 @@ usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [
                     [--workspace <dir>]
        caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]
        caliper setup [<feature>...] [--list] [--python] [--json]
+       caliper setup --remove <feature>...
+       caliper demo [list] [--json]
+       caliper demo install <id> [--accept-license] [--no-models] [--json]
+       caliper demo remove <id> [--json]
+       caliper demo update [<id>] [--accept-license] [--no-models] [--json]
        caliper --help
 ```
 
@@ -106,12 +111,40 @@ Manages optional Python features in the private Python environment of a packaged
 | Option | Meaning |
 |---|---|
 | `--list` | Prints the status of the managed Python environment and optional features. Takes no operands and no value. |
-| `--python` | Prints the path of the managed Python executable and exits with 0, or exits with 1 when no private environment exists. Cannot combine with `--list`, `--json`, or feature names. |
+| `--python` | Prints the path of the managed Python executable and exits with 0, or exits with 1 when no private environment exists. Cannot combine with `--list`, `--json`, `--remove`, or feature names. |
 | `--json` | Prints the status report from `setup` or `setup --list` as a single JSON object. Takes no operands and no value. |
+| `--remove` | Uninstalls the selected feature packages from the private environment and keeps packages that other installed features still need. Needs at least one feature name and takes no value. Cannot combine with `--list`, `--python`, or `--json`. |
 
-Pass feature names (`torch`, `examples`, `interp`, or `notebook`) to install optional stacks into the private environment with `uv`. Output from `uv` streams directly to standard output and standard error. `setup --list` and `setup --python` create nothing in the app-data folder.
+Pass feature names (`torch`, `examples`, `interp`, or `notebook`) to install optional stacks into the private environment with `uv`. Pass `caliper setup --remove <feature>...` to uninstall optional stacks from the private environment. Removal uninstalls the packages of each named feature, and it keeps packages that other installed features still need. If you remove `torch`, Caliper also removes `examples` and `interp` because both depend on PyTorch. Output from `uv` streams directly to standard output and standard error. `setup --list` and `setup --python` create nothing in the app-data folder.
 
-`setup` exits with 0 on success and 2 for an unknown feature, a bad option combination, or extra operands. It exits with 1 when no private Python environment or `uv` binary exists, when installation fails, or on Windows ([Windows Limits](#windows-limits)).
+`setup` exits with 0 on success and 2 for an unknown feature, no feature name with `--remove`, a bad option combination, or extra operands. It exits with 1 when no private Python environment or `uv` binary exists, when installation or removal fails, or on Windows ([Windows Limits](#windows-limits)).
+
+### `caliper demo`
+
+Lists, installs, updates, and removes Caliper demos from the command line ([Installation](../introduction/installation.md#demo-setup)). Without an action or with `list`, `demo` prints every built-in and external demo with its status.
+
+| Command | Meaning |
+|---|---|
+| `caliper demo [list] [--json]` | Lists every built-in and external demo with its status and location. Creates nothing in the app-data folder. |
+| `caliper demo install <id> [--accept-license] [--no-models] [--json]` | Installs an external demo into `<app_data>/demos/<id>/` after explicit license acceptance. |
+| `caliper demo remove <id> [--json]` | Deletes `<app_data>/demos/<id>/` to remove the repository, virtual environment, and cached models and return disk space. |
+| `caliper demo update [<id>] [--accept-license] [--no-models] [--json]` | Moves one installed external demo to the commit that the active Caliper version pins. Updates every installed external demo when you omit `<id>`. |
+
+`caliper demo` accepts three options:
+
+| Option | Meaning |
+|---|---|
+| `--accept-license` | Accepts the license terms of the demo and its models without an interactive prompt. Applies to `install` and `update` and takes no value. |
+| `--no-models` | Stops after repository checkout and environment setup, before model downloads start. Applies to `install` and `update` and takes no value. |
+| `--json` | Prints the command result as a single JSON object on standard output. Takes no value. |
+
+Caliper splits demos into built-in demos and external demos. Built-in demos such as `mnist` ship inside Caliper App, and their Python dependencies live in the `examples` feature (`caliper setup examples`). External demos such as `circuit-trace` come from separate repositories and install on demand into `<app_data>/demos/<id>/`. On macOS, that folder is `~/Library/Application Support/Caliper/demos/<id>/`, and `CALIPER_DATA_DIR` moves `<app_data>` ([App-Data Folder](folders-and-environment.md#app-data-folder)).
+
+Each external demo folder holds three isolated subdirectories. `repo/` holds the demo repository at the commit that Caliper pins. `venv/` holds a virtual environment that `uv` builds with Caliper Python and the demo dependencies. `models/` stores model weights and caches because Caliper points `HF_HOME` and `TORCH_HOME` to it. As a result, `caliper demo remove <id>` deletes `<app_data>/demos/<id>/`, removes every demo file, and returns all disk space.
+
+External demos require explicit license acceptance before installation or update starts. In an interactive terminal, `caliper demo` displays the license notice and asks for confirmation before it downloads code or weights. Pass `--accept-license` in scripts or CI to accept the terms without a prompt. Pass `--no-models` to stop after repository checkout and environment setup, before model downloads start. `caliper demo update` moves an installed external demo to the commit that the active Caliper version pins.
+
+`demo` exits with 0 on success. It exits with 1 when a demo action fails, when a required tool is absent, or when you decline a license prompt. It exits with 2 when the command line has an invalid action, option, or operand.
 
 ### `caliper --help`
 
@@ -122,12 +155,12 @@ Prints the usage to standard output and exits with 0. `-h` and `help` do the sam
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper API cannot listen. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. `setup` exits with 1 when no private Python environment or `uv` binary exists or when installation fails. On Windows, `serve`, `build`, `setup`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
-| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, and `--api-port` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot`, `serve` or `setup` with another subcommand, an unknown `setup` feature name, `--python` with `--list` or `--json`, operands with `setup --list`, `setup --python` or `setup --json`, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
+| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper API cannot listen. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. `setup` exits with 1 when no private Python environment or `uv` binary exists or when installation or removal fails. `demo` exits with 1 when a demo action fails, when a required tool is absent, or when you decline a license prompt. On Windows, `serve`, `build`, `setup`, `demo`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
+| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, and `--api-port` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot`, `serve`, `setup` or `demo` with another subcommand, `setup --remove` without a feature name, an unknown `setup` feature name, `--python` with `--list`, `--json` or `--remove`, operands with `setup --list`, `setup --python` or `setup --json`, an invalid `demo` action or option combination, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
 
 ## Windows Limits
 
-The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `--api` (when starting the app, with `dev` and with `shot`) and `--url` before anything starts. It prints one line, such as `caliper: caliper serve is not available on Windows yet` or `caliper: caliper setup is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
+The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `caliper demo`, `--api`, and `--url` before anything starts. That refusal applies to `--api` when you start the app and with `dev` or `shot`. Caliper prints one error line, such as `caliper: caliper demo is not available on Windows yet`, and exits with 1. A wrong command line is still a usage error with exit code 2. `CALIPER_API=1` is ignored on Windows, and a line on standard error says so. Every other subcommand behaves as this page describes.
 
 ## Environment Variables
 
@@ -135,7 +168,8 @@ The Windows build refuses `caliper serve`, `caliper build`, `caliper setup`, `--
 |---|---|
 | `CALIPER_INSTRUMENT_PATH` | Adds development folders after the `--instruments` folders. A build folder in it stands for its `instruments/` subfolder, as [Build Folders](#build-folders) describes. Read when starting the app, and by `dev`, `list` and `shot`. |
 | `CALIPER_USER_INSTRUMENTS_DIR` | Replaces the user instruments folder, for the app, `dev`, `list`, `install` and `shot`. |
-| `CALIPER_DATA_DIR` | Moves the whole app-data folder: the stores, `imgui.ini`, `data/`, `live/` and, unless `CALIPER_USER_INSTRUMENTS_DIR` is set, the user instruments folder `instruments/`. `check` reads its data-schema stamps there and `install` copies into its `instruments/`. `list`, `check`, `info`, `new` and `--help` create nothing in it, whether it is set or not. `shot` keeps its stores and the instrument's data folder there when it is set, and in a temporary folder when it is not. |
+| `CALIPER_DATA_DIR` | Moves the whole app-data folder: the stores, `imgui.ini`, `data/`, `live/`, `demos/` and, unless `CALIPER_USER_INSTRUMENTS_DIR` is set, the user instruments folder `instruments/`. `check` reads its data-schema stamps there and `install` copies into its `instruments/`. `list`, `check`, `info`, `new`, `demo list` and `--help` create nothing in it, whether it is set or not. `shot` keeps its stores and the instrument's data folder there when it is set, and in a temporary folder when it is not. |
+| `CALIPER_DEMO_CATALOG` | Replaces the bundled demo catalog with the JSON file at the given path, for `demo` and Settings. |
 | `CALIPER_CHROMELESS` | `1` draws the instrument page without the page bar, the status bar and the jobs tray, in the app and in `shot`. |
 | `CALIPER_HUB_FILE` | Replaces the path of the hub file that `serve` writes, `hub.json` in the app-data folder, when it is set and not empty. |
 | `CALIPER_API` | `1` serves [Caliper API](../agents/http-api.md) as `--api` does when you start the app and with `dev` and `shot`. Windows ignores this variable ([Windows Limits](#windows-limits)). |

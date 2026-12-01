@@ -73,6 +73,9 @@
 #include <system_error>
 #include <chrono>
 #include <thread>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 // The hidden window (--hidden, CALIPER_HIDDEN=1): SIGINT and SIGTERM ask for
 // the normal close of the window, which nobody can click, so the teardown runs
@@ -2394,6 +2397,12 @@ int main(int argc, char** argv) {
             ctx.workspace_dir =
                 caliper_host::workspace_choice(cl, std::getenv(caliper_env::kWorkspace), caliper::default_workspace_dir()).dir;
         ctx.exe_dir = caliper::executable_dir();   // build: the SDK may be installed beside it
+        ctx.input = &std::cin;
+#ifdef _WIN32
+        ctx.input_is_tty = _isatty(_fileno(stdin)) != 0;
+#else
+        ctx.input_is_tty = ::isatty(STDIN_FILENO) != 0;
+#endif
         if (cl.command == Command::Serve) {
             // Producers on this machine find the hub here (0600, removed on exit).
             const char* hub_file = std::getenv(caliper_env::kHubFile);

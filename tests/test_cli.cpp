@@ -497,6 +497,8 @@ TEST_CASE("cli: Windows refuses serve, build, --api and --url with one message, 
     CHECK(refused({"serve"}) == "caliper serve");
     CHECK(refused({"serve", "--port", "0", "--allow-control"}) == "caliper serve");
     CHECK(refused({"build", "/a"}) == "caliper build");
+    CHECK(refused({"setup"}) == "caliper setup");
+    CHECK(refused({"demo"}) == "caliper demo");
     CHECK(refused({"--api"}) == "Caliper API (--api)");
     CHECK(refused({"dev", "/a", "--api", "--api-port", "0"}) == "Caliper API (--api)");
     CHECK(refused({"shot", "--launch", "x", "--out", "o.png", "--api"}) == "Caliper API (--api)");
