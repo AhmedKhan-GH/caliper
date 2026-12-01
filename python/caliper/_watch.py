@@ -53,6 +53,7 @@ import weakref
 
 from . import _dataview, _managed
 from ._convert import CMAPS
+from ._intervention_protocol import is_internal_forward
 
 __all__ = ["watch", "WatchHandle"]
 
@@ -73,6 +74,7 @@ class WatchHandle:
         self._handles: list = []
         self._entries: list = []            # the grouped views' registry entries
         self._run = None                    # caliper._watch_run.RunHooks of an optimizer
+        self._eval = None                   # caliper._watch_eval.WatchEvalService
         self._actions: list = []            # the actions of a managed run (caliper._managed)
         self.views: list[str] = []          # view names the hooks show into
         """The view names that the hooks show into."""
@@ -96,6 +98,9 @@ class WatchHandle:
         for a in self._actions:
             a.remove()
         self._actions.clear()
+        if self._eval is not None:
+            self._eval.detach()
+            self._eval = None
         if self._run is not None:
             self._run.close()
             self._run = None
@@ -233,6 +238,8 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             view = f"{label}.act"
 
             def fwd(m, inp, out, view=view, label=label, wsrc=wsrc, i=len(labels), count=[0]):
+                if is_internal_forward():
+                    return
                 if rec is not None and rec.armed:
                     rec.record(i, out)
                 count[0] += 1
@@ -253,6 +260,8 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
         elif rec is not None:                         # the scene's colors only
 
             def colors(m, inp, out, i=len(labels)):
+                if is_internal_forward():
+                    return
                 if rec.armed:
                     rec.record(i, out)
             h._handles.append(mod.register_forward_hook(colors))
@@ -290,6 +299,12 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             mods.append(mod)
     if run is not None:
         run.modules(labels, mods)
-    if managed is not None:
-        managed.attach(h, model, optimizer)           # the two actions, then the link file
+    try:
+        from ._watch_eval import WatchEvalService
+        h._eval = WatchEvalService(pkg, model, picked).attach()
+        if managed is not None:
+            managed.attach(h, model, optimizer)       # the two actions, then the link file
+    except BaseException:
+        h.remove()
+        raise
     return h

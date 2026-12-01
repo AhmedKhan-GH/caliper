@@ -1,6 +1,9 @@
 """Bounded structured metadata for interpretation CONTROL requests."""
+import base64
+import binascii
 import json
 import math
+import struct
 
 CAPABILITY = "interpretation"
 OP = "interpret"
@@ -11,7 +14,14 @@ MAX_LIST = 512
 MAX_FIELDS = 64
 MAX_DEPTH = 8
 MAX_VALUES = 16384
-READ_METHODS = frozenset(("feature.dictionary", "feature.show", "feature.examples", "trace.status", "trace.read"))
+EVAL_METHOD = "run.eval"
+EVAL_INPUT_ELEMENTS_MAX = 16384
+EVAL_INPUT_RANK_MAX = 8
+EVAL_B64_CHUNKS_MAX = 22
+READ_METHODS = frozenset((
+    "feature.dictionary", "feature.show", "feature.examples",
+    "trace.status", "trace.read", EVAL_METHOD,
+))
 METHODS = READ_METHODS | {"trace.run", "patch.sweep", "trace.validate"}
 
 
@@ -55,6 +65,45 @@ def bounded(value):
             and len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")) <= MAX_BYTES)
 
 
+def decode_eval_payload(params):
+    """Validate and decode a run.eval params object into ``(shape, raw_bytes)``, or ``None``."""
+    if type(params) is not dict or set(params) != {"shape", "data_b64"}:
+        return None
+    shape = params["shape"]
+    if type(shape) is not list or not 1 <= len(shape) <= EVAL_INPUT_RANK_MAX:
+        return None
+    numel = 1
+    for dim in shape:
+        if not integer(dim, 1, EVAL_INPUT_ELEMENTS_MAX):
+            return None
+        numel *= dim
+        if numel > EVAL_INPUT_ELEMENTS_MAX:
+            return None
+    chunks = params["data_b64"]
+    if type(chunks) is not list or not 1 <= len(chunks) <= EVAL_B64_CHUNKS_MAX:
+        return None
+    parts = []
+    total = 0
+    expected = numel * 4
+    for chunk in chunks:
+        if not text(chunk, limit=MAX_STRING, empty=False):
+            return None
+        try:
+            decoded = base64.b64decode(chunk, validate=True)
+        except (binascii.Error, ValueError):
+            return None
+        total += len(decoded)
+        if total > expected:
+            return None
+        parts.append(decoded)
+    if total != expected:
+        return None
+    raw = b"".join(parts)
+    if not all(math.isfinite(x) for x in struct.unpack(f"<{numel}f", raw)):
+        return None
+    return list(shape), raw
+
+
 def request(value):
     if not bounded(value) or set(value) != {"version", "method", "params"}:
         return False
@@ -72,9 +121,12 @@ def request(value):
                       "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold",
                       "batch_size", "update_interval"},
         "trace.read": {"node_offset", "node_limit", "edge_offset", "edge_limit"},
+        EVAL_METHOD: {"shape", "data_b64"},
     }[method]
     if set(p) - allowed:
         return False
+    if method == EVAL_METHOD:
+        return decode_eval_payload(p) is not None
     bounds = {"layer": (0, 4095), "feature": (0, 2**31 - 1), "node": (0, 8191),
               "limit": (0, 16), "max_targets": (0, 5000),
               "max_nodes": (1, 8192), "max_edges": (0, 262144),
