@@ -21,13 +21,13 @@
 //                        the cache a token takes, after the person raised the context
 //                        length to 262,144 tokens: the cache note
 //   demos-overview       Python Features (with Installed + Remove and Install) and
-//                        Demos (MNIST Built in, Circuit Trace Not installed)
+//                        Demos (MNIST Built in, Circuit Trace and Stable Diffusion Not installed)
 //   demos-license-prompt as demos-overview, with Circuit Trace inline license prompt open
 //   demos-states         custom catalog showing Built in, Update available, Installed,
 //                        and Installing... with live progress line
 //   demos-error          custom catalog showing a wrapped Demos error note above rows
 // Options:
-//   --size WxH         the canvas (1440x900; 1440x1180 for demos-* when omitted)
+//   --size WxH         the canvas (1440x900; 1440x1260 for demos-* when omitted)
 //   --python PATH      the interpreter with caliper-agent's dependencies
 //                      (local, no-tools and gpu-note)
 //   --agent-dir DIR    src/builder/agent, where caliper-agent and the fake
@@ -278,19 +278,19 @@ bool setup_demos_scenario(const std::string& scenario, const fs::path& data_dir,
                  {"models_downloaded", true}}
                 .dump(2) + "\n");
 
-        // 2. Pre-populate Probe Lens with a matching cloned repo, venv python, and receipt -> Installed.
-        const fs::path pl_dir = rt / "demos" / "probe-lens";
-        fs::create_directories(pl_dir, ec);
-        if (!run_git({"clone", fixture_repo.string(), (pl_dir / "repo").string()}, nullptr, why)) {
+        // 2. Pre-populate Stable Diffusion with a matching cloned repo, venv python, and receipt -> Installed.
+        const fs::path sd_dir = rt / "demos" / "stable-diffusion";
+        fs::create_directories(sd_dir, ec);
+        if (!run_git({"clone", fixture_repo.string(), (sd_dir / "repo").string()}, nullptr, why)) {
             return false;
         }
-        write_executable(pl_dir / "venv" / "bin" / "python", "#!/bin/sh\nexit 0\n");
+        write_executable(sd_dir / "venv" / "bin" / "python", "#!/bin/sh\nexit 0\n");
         write_text_file(
-            pl_dir / "demo.json",
-            json{{"id", "probe-lens"},
+            sd_dir / "demo.json",
+            json{{"id", "stable-diffusion"},
                  {"installed_commit", head},
                  {"pinned_commit", head},
-                 {"accepted_licenses", {"MIT"}},
+                 {"accepted_licenses", {"Apache-2.0", "CreativeML OpenRAIL-M"}},
                  {"models_downloaded", true}}
                 .dump(2) + "\n");
 
@@ -339,21 +339,23 @@ bool setup_demos_scenario(const std::string& scenario, const fs::path& data_dir,
                                  {"estimate", true},
                                  {"license", "CC-BY-4.0"},
                                  {"gated", false}}})}},
-                 {{"id", "probe-lens"},
-                  {"title", "Probe Lens"},
+                 {{"id", "stable-diffusion"},
+                  {"title", "Stable Diffusion"},
                   {"kind", "external"},
                   {"repository", fixture_repo.string()},
                   {"commit", head},
                   {"python_version", "3.12"},
-                  {"license", "MIT"},
+                  {"license", "Apache-2.0"},
+                  {"python_features", {"torch"}},
                   {"downloads",
-                   json::array({{{"id", "probe-weights"},
-                                 {"title", "Linear Probe Checkpoint"},
-                                 {"kind", "file"},
-                                 {"source_repo", "weights/probe.bin"},
-                                 {"approximate_bytes", 240000000ULL},
+                   json::array({{{"id", "sd-v1-5-fp16"},
+                                 {"title", "Stable Diffusion 1.5 (fp16)"},
+                                 {"kind", "diffusers"},
+                                 {"source_repo", "stable-diffusion-v1-5/stable-diffusion-v1-5"},
+                                 {"approximate_bytes", 2743164928ULL},
                                  {"estimate", false},
-                                 {"license", "MIT"}}})}},
+                                 {"license", "CreativeML OpenRAIL-M"},
+                                 {"gated", false}}})}},
                  {{"id", "activation-atlas"},
                   {"title", "Activation Atlas"},
                   {"kind", "external"},
@@ -407,7 +409,7 @@ int main(int argc, char** argv) {
     if (scenario != "claude" && scenario != "key-set" && !local && !demos) return usage("unknown --scenario");
     if (out.empty() || data_dir.empty()) return usage("--out and --data-dir are required");
     if (local && (python.empty() || agent_dir.empty())) return usage("this scenario needs --python and --agent-dir");
-    if (demos && !custom_size) height = 1180;
+    if (demos && !custom_size) height = 1260;
     if (width < 64 || height < 64 || width > 8192 || height > 8192) return usage("--size must be from 64x64 to 8192x8192");
     if (frames < 1 || frames > 120) return usage("--frames must be from 1 to 120");
     std::error_code ec;

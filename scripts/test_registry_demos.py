@@ -323,6 +323,7 @@ class DemosRegistryTest(unittest.TestCase):
         data = registry.load_registry(REPO_ROOT, "demos")
         self.assertIn("mnist", data["entries"])
         self.assertIn("circuit_trace", data["entries"])
+        self.assertIn("stable_diffusion", data["entries"])
 
         code, _, stderr = self._run_main(["--root", str(REPO_ROOT), "--check", "demos"])
         self.assertEqual(code, 0, stderr)
@@ -335,6 +336,17 @@ class DemosRegistryTest(unittest.TestCase):
         self.assertEqual(by_id["mnist"]["downloads"][0]["approximate_bytes"], 66568192)
         self.assertEqual(by_id["circuit-trace"]["kind"], "external")
         self.assertEqual(len(by_id["circuit-trace"]["downloads"]), 2)
+        self.assertEqual(by_id["stable-diffusion"]["kind"], "external")
+        self.assertEqual(
+            by_id["stable-diffusion"]["repository"],
+            "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
+        )
+        self.assertEqual(len(by_id["stable-diffusion"]["downloads"]), 1)
+        self.assertEqual(by_id["stable-diffusion"]["downloads"][0]["kind"], "diffusers")
+        self.assertEqual(
+            by_id["stable-diffusion"]["downloads"][0]["license"],
+            "CreativeML OpenRAIL-M",
+        )
 
         py_ns: dict[str, Any] = {}
         py_src = (REPO_ROOT / registry_demos.DEMOS_PYTHON_REL).read_text(encoding="utf-8")
@@ -343,6 +355,36 @@ class DemosRegistryTest(unittest.TestCase):
 
         self.assertIn(registry_demos.DEMOS_HEADER_REL, registry.ENV_SKIP_REL_FILES)
         self.assertIn(registry_demos.DEMOS_PYTHON_REL, registry.ENV_SKIP_REL_FILES)
+
+    def test_diffusers_download_kind_validation_and_rendering(self):
+        ext = _sample_external("stable-diffusion", example_id=None)
+        ext["title"] = "Stable Diffusion"
+        ext["repository"] = "https://github.com/AhmedKhan-GH/caliper-stable-diffusion"
+        ext["caliper_min"] = "0.6.0"
+        ext["python_features"] = ["torch"]
+        ext["downloads"] = [
+            {
+                "id": "sd-v1-5-fp16",
+                "title": "Stable Diffusion 1.5 (fp16)",
+                "kind": "diffusers",
+                "source_repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+                "approximate_bytes": 2743164928,
+                "estimate": False,
+                "size_source": "Measured fp16 safetensors cache size.",
+                "license": "CreativeML OpenRAIL-M",
+                "gated": False,
+            }
+        ]
+        doc = {"schema_version": 1, "entries": {"stable_diffusion": ext}}
+        registry_demos.validate_demos(doc)
+        payload = json.loads(registry_demos.render_demos_json(doc))
+        self.assertEqual(payload["demos"][0]["downloads"][0]["kind"], "diffusers")
+        hdr = registry_demos.render_demos_header(doc)
+        self.assertIn('"diffusers",', hdr)
+        self.assertIn("2743164928ULL,", hdr)
+        py_ns: dict[str, Any] = {}
+        exec(compile(registry_demos.render_demos_python(doc), "demos.py", "exec"), py_ns)
+        self.assertEqual(py_ns["DEMOS"][0]["downloads"][0]["kind"], "diffusers")
 
     def test_empty_arrays_and_zero_active_entries_avoid_zero_length_cpp_arrays(self):
         minimal = _sample_builtin()
@@ -624,6 +666,7 @@ class DemosRegistryTest(unittest.TestCase):
         by_id = {d["id"]: d for d in payload["demos"]}
         self.assertEqual(by_id["mnist"]["kind"], "built in")
         self.assertEqual(by_id["circuit-trace"]["kind"], "external")
+        self.assertEqual(by_id["stable-diffusion"]["kind"], "external")
         self.assertFalse((staged_app / "Contents" / "Resources" / "examples").exists())
 
 

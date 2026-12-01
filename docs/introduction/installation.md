@@ -51,7 +51,7 @@ sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only
 
 Run the install script again to upgrade in place with the same result. An upgrade keeps your workspace, databases, and settings in the [app-data folder](../reference/folders-and-environment.md#app-data-folder). Pass `--features <list>` (such as `--features torch,interp`) to add optional Python stacks after base setup. Pass `--no-modify-path` to leave `~/.zprofile` unchanged.
 
-Pass `--demos <list>` (such as `--demos mnist,circuit-trace`) to install demos after base setup. When you pass `mnist`, the script installs the `examples` Python feature, while external demo IDs run `caliper demo install`. Add `--accept-license` to confirm external demo licenses without a prompt in scripts or CI. Add `--no-models` to skip model downloads for external demos.
+Pass `--demos <list>` (such as `--demos mnist,circuit-trace,stable-diffusion`) to install demos after base setup. When you pass `mnist`, the script installs the `examples` Python feature, while external demo IDs run `caliper demo install`. Add `--accept-license` to confirm external demo licenses without a prompt in scripts or CI. Add `--no-models` to skip model downloads for external demos.
 
 ```sh
 sh install.sh --demos mnist,circuit-trace --accept-license
@@ -99,13 +99,14 @@ Removal uninstalls the packages of each named feature and keeps any package that
 
 ## Demo Setup
 
-Caliper separates built-in demos from optional external demos, and thus the base install stays small. Built-in MNIST (`mnist`) ships inside Caliper App and needs only the `examples` Python feature (`caliper setup examples`). Optional external demos such as `circuit-trace` live in separate repositories and install on demand through `caliper demo`.
+Caliper separates built-in demos from optional external demos, and thus the base install stays small. Built-in MNIST (`mnist`) ships inside Caliper App and needs only the `examples` Python feature (`caliper setup examples`). Optional external demos such as `circuit-trace` and `stable-diffusion` live in separate repositories and install on demand through `caliper demo`.
 
 List, install, update, and remove demos from Caliper CLI:
 
 ```sh
 caliper demo list
 caliper demo install circuit-trace
+caliper demo install stable-diffusion --accept-license
 caliper demo install circuit-trace --accept-license --no-models
 caliper demo update circuit-trace
 caliper demo update

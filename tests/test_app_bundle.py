@@ -208,6 +208,8 @@ class AppBundleTest(unittest.TestCase):
         self.assertEqual(by_id["mnist"].get("kind"), "built in")
         self.assertIn("circuit-trace", by_id)
         self.assertEqual(by_id["circuit-trace"].get("kind"), "external")
+        self.assertIn("stable-diffusion", by_id)
+        self.assertEqual(by_id["stable-diffusion"].get("kind"), "external")
 
     def test_codesign_verify(self) -> None:
         cmd = ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(self.bundle_path)]
