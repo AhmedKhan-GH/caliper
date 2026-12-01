@@ -200,7 +200,7 @@ private:
         if (r.method == "GET" && p == "/v0/info") return answer(200, sample_of("app.info"));
         if (r.method == "GET" && p == "/v0/instruments") return answer(200, sample_of("app.instruments"));
         if (r.method == "POST" && p.rfind("/v0/instruments/", 0) == 0) {
-            if (!r.body.empty()) return answer(413, {{"error", "Caliper HTTP API v0 takes no request body"}});
+            if (!r.body.empty()) return answer(413, {{"error", "Caliper API v0 takes no request body"}});
             if (p == "/v0/instruments/com.example.missing/launch") return answer(404, {{"error", "no instrument with that id"}});
             return answer(200, sample_of("app.launch"));
         }
@@ -210,11 +210,11 @@ private:
             return;
         }
         if (r.method == "GET" && p == "/v0/commands") {
-            if (!command_layer) return answer(404, {{"error", "no such endpoint in Caliper HTTP API v0"}});
+            if (!command_layer) return answer(404, {{"error", "no such endpoint in Caliper API v0"}});
             return answer(200, t);
         }
         if (r.method == "POST" && p.rfind("/v0/commands/", 0) == 0) {
-            if (!command_layer) return answer(404, {{"error", "no such endpoint in Caliper HTTP API v0"}});
+            if (!command_layer) return answer(404, {{"error", "no such endpoint in Caliper API v0"}});
             if (r.header("content-type") != "application/json") return answer(415, {{"error", "JSON only"}});
             if (r.header("x-caliper-origin") != expected_origin)
                 return answer(400, {{"error", "the test expects another origin"}});
@@ -242,7 +242,7 @@ private:
             }
             return answer(200, {{"id", "c-1"}, {"ok", true}, {"result", sample_of(name)}});
         }
-        answer(404, {{"error", "no such endpoint in Caliper HTTP API v0"}});
+        answer(404, {{"error", "no such endpoint in Caliper API v0"}});
     }
 
     mutable std::mutex mu_;

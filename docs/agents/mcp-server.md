@@ -1,10 +1,10 @@
 # Caliper MCP
 
-Caliper MCP (`caliper-mcp`) is the Model Context Protocol server that lets an outside agent drive Caliper App. The agent can be Claude Code, Codex, or a program of your own. The agent starts `caliper-mcp` as a stdio server. The server exposes one tool per command of the command layer plus read-only resources. It executes each tool call through [Caliper HTTP API](http-api.md) on the loopback address. The [Side Chat](side-chat.md) hands the same executable to its chat agent.
+Caliper MCP (`caliper-mcp`) is the Model Context Protocol server that lets an outside agent drive Caliper App. The agent can be Claude Code, Codex, or a program of your own. The agent starts `caliper-mcp` as a stdio server. The server exposes one tool per command of the command layer plus read-only resources. It executes each tool call through [Caliper API](http-api.md) on the loopback address. The [Side Chat](side-chat.md) hands the same executable to its chat agent.
 
 ## Requirements
 
-1. Caliper App with Caliper HTTP API enabled: `caliper --api`, or the app with a chat agent started in the side chat, which starts the HTTP interface itself ([App Startup](http-api.md#app-startup)).
+1. Caliper App with Caliper API enabled: `caliper --api`, or the app with a chat agent started in the side chat, which starts the HTTP interface itself ([App Startup](http-api.md#app-startup)).
 2. `caliper-mcp`, which ships beside the `caliper` executable.
 
 While the HTTP interface runs, the app writes the **connection file** (`api.json`) in the app-data folder ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)) with mode 0600. An example path is `~/Library/Application Support/Caliper/api.json` on macOS. The app removes the file when it exits.
@@ -25,7 +25,7 @@ caliper-mcp --version | --help
 |---|---|
 | `--api-file <path>` | Connection file to read in place of `api.json` in the app-data folder |
 | `--docs <dir>` | Folder of documentation pages served as `caliper://docs/...` resources, such as the repository `docs` folder |
-| `--sdk <dir>` | Folder of Caliper Instrument SDK headers served as `caliper://sdk/...` resources |
+| `--sdk <dir>` | Folder of Caliper SDK headers served as `caliper://sdk/...` resources |
 | `--origin mcp` or `agent` | Origin stated by calls. The app derives origin from the token, thus this flag only repeats it. The side chat passes `agent` |
 | `--command-timeout <seconds>` | Maximum call duration, from 1 to 3600 seconds. The default is 130 because a call may wait up to 120 seconds for approval |
 
@@ -86,7 +86,7 @@ Piece tools cover programmable graphics: `piece_check`, `piece_list`, `piece_sho
 Every failure returns as a tool error (`isError: true`) with one text block holding `{"error": {"code", "message", "where"}}`. Codes fall into two groups:
 
 - Command layer codes, such as `command.denied` when you deny a card and `command.approval_timeout` when a card expires after 120 seconds.
-- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper HTTP API and `mcp.app_unreachable` when nothing answers on the port in `api.json`.
+- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper API and `mcp.app_unreachable` when nothing answers on the port in `api.json`.
 
 Approval behavior depends on the mode set for Caliper MCP clients in app settings (⌘,, under Permissions):
 

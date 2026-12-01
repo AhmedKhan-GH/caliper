@@ -1,12 +1,12 @@
 # Code Conventions
 
-Caliper enforces shared naming, boundary, error, theme, code-generation, and documentation conventions across C++, Objective-C++, TypeScript, Python, and Rust. These rules keep Caliper App, the headless builder, Caliper Web, and Caliper Instrument SDK decoupled and consistent.
+Caliper enforces shared naming, boundary, error, theme, code-generation, and documentation conventions across C++, Objective-C++, TypeScript, Python, and Rust. These rules keep Caliper App, the headless builder, Caliper Web, and Caliper SDK decoupled and consistent.
 
 ## Naming
 
-Every product surface uses one canonical name in documentation: `Caliper <Surface>`, plus **Instrument ABI** as part of **Caliper Instrument SDK**. Use the canonical name on first mention per page, in headings, navigation titles, the glossary, and `README.md`. After the first mention on a page, an unambiguous short form such as `the app` or `the package` is valid in prose.
+Every product surface uses one canonical name in documentation: `Caliper <Surface>`, plus **Instrument ABI** as part of **Caliper SDK**. Use the canonical name on first mention per page, in headings, navigation titles, the glossary, and `README.md`. After the first mention on a page, an unambiguous short form such as `the app` or `the package` is valid in prose.
 
-Acronyms appear only inside their canonical surface names. The acronyms `SDK`, `ABI`, `MCP`, and `CLI` appear only in **Caliper Instrument SDK**, **Instrument ABI**, **Caliper MCP**, and **Caliper CLI**. The acronym `API` appears only in **Caliper HTTP API**, and `LIB` never appears in prose, headings, titles, or diagrams. Code identifiers keep the convention of each language rather than the prose name.
+Acronyms appear only inside their canonical surface names. The acronyms `SDK`, `ABI`, `MCP`, and `CLI` appear only in **Caliper SDK**, **Instrument ABI**, **Caliper MCP**, and **Caliper CLI**. The acronym `API` appears only in **Caliper API**, and `LIB` never appears in prose, headings, titles, or diagrams. Code identifiers keep the convention of each language rather than the prose name.
 
 The repository defines canonical names once in `registry/names.toml`. [Naming](../reference/naming.md) is the generated reference for product surface names, code names, identifier separator rules, shared constants, and retired terms. `scripts/registry.py` validates every entry, checks listed copies, and generates constant files and documentation tables from that registry.
 
@@ -54,7 +54,7 @@ Keep `caliper_host::FeedStore` and `caliper_draw::DrawFeed` distinct despite the
 
 ## Error Handling and Refusal Codes
 
-Public functions in `src/builder/` and `src/host/draw/` never throw C++ exceptions. Functions return plain value structs whose empty `code` field denotes success, thus callers handle failures uniformly across C++, Caliper MCP, Caliper HTTP API, and WebAssembly.
+Public functions in `src/builder/` and `src/host/draw/` never throw C++ exceptions. Functions return plain value structs whose empty `code` field denotes success, thus callers handle failures uniformly across C++, Caliper MCP, Caliper API, and WebAssembly.
 
 General builder interfaces return `caliper_builder::Error` (`src/builder/include/caliper_builder/error.h`) with three fields. `code` is a stable lowercase dotted identifier, `message` is one plain English sentence, and `where` locates the fault (`panel[2].bind.y`, `line:column`, or filename). Piece validation, WGSL compilation, and draw-runtime calls return `caliper_builder::programs::Verdict` (`src/builder/include/caliper_builder/programs/reflection.h`), which adds 1-based `line` and `column` fields (0 when absent). Across Instrument ABI, `sdk/include/caliper/caliper.hpp` catches every C++ exception at the boundary and reports it through `caliper.log.v1`.
 
@@ -62,7 +62,7 @@ Every refusal code uses the lowercase `domain.reason` form with ASCII letters, d
 
 ## Instrument ABI Epochs and UI Tokens
 
-Caliper versions Instrument ABI, service revisions, Caliper Instrument SDK, instruments, and stored data separately, as [Compatibility and Epochs](compatibility-and-epochs.md) specifies. Instrument ABI epoch 4 freezes `sdk/include/caliper/abi.h`, `CaliperHost`, and the UI-stack pin (ImGui, ImPlot, ImPlot3D, ImGuiFileDialog, and `imconfig.h`). Published service tables are immutable, and additive revisions append entries under a new suffixed service ID (`v1_1`, `v1_2`). A feature promotes into core only after a second instrument needs it. Only plain C types with `struct_size` first cross the contract boundary, never `torch::Tensor`, `duckdb::*`, `std::string`, `std::vector`, exceptions, or raw GPU handles.
+Caliper versions Instrument ABI, service revisions, Caliper SDK, instruments, and stored data separately, as [Compatibility and Epochs](compatibility-and-epochs.md) specifies. Instrument ABI epoch 4 freezes `sdk/include/caliper/abi.h`, `CaliperHost`, and the UI-stack pin (ImGui, ImPlot, ImPlot3D, ImGuiFileDialog, and `imconfig.h`). Published service tables are immutable, and additive revisions append entries under a new suffixed service ID (`v1_1`, `v1_2`). A feature promotes into core only after a second instrument needs it. Only plain C types with `struct_size` first cross the contract boundary, never `torch::Tensor`, `duckdb::*`, `std::string`, `std::vector`, exceptions, or raw GPU handles.
 
 All host chrome and instrument layouts follow [UI Principles](ui-principles.md). The workstation design uses monochrome parchment on a warm night ground, bronze as the sole accent, square corners, 1 px rules, and zero UI taglines. Every host theme color reads from `sternbild_tokens.h` (pinned to `design-v2.0.0` in `cmake/SternbildTokens.cmake`). `src/host/ui/sternbild_theme_colors.inc` maps tokens into `sternbild::col`, and `web/src/render/palette.gen.ts` mirrors them for TypeScript.
 

@@ -8,7 +8,7 @@ This page defines how Caliper App opens a widget session with Caliper Agent, wha
 
 ## Widget Session Startup
 
-Before opening the session, the app begins a stacked preview of the open blueprint with `preview.begin`. The call comes from the `ui` origin with the target as its scope, as [Caliper HTTP API](http-api.md) describes for `X-Caliper-Preview`. The app then sends `session/new` with the preview id in `_meta.caliper.widget`:
+Before opening the session, the app begins a stacked preview of the open blueprint with `preview.begin`. The call comes from the `ui` origin with the target as its scope, as [Caliper API](http-api.md) describes for `X-Caliper-Preview`. The app then sends `session/new` with the preview id in `_meta.caliper.widget`:
 
 ```json
 {"cwd": "/path/to/workspace", "mcpServers": [],
