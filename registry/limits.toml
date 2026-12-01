@@ -3315,6 +3315,26 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_scene_views_max]
+summary = "Maximum GPU scene viewports that scene.begin opens during one UI piece panel frame."
+source = "Estimate of 8 scene viewports per frame in src/host/ui_piece/ui_limits.h to bound offscreen render targets."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSceneViewsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_scene_points_max]
+summary = "Maximum vertices that one scene.points or scene.lines call submits during a UI piece panel frame."
+source = "Estimate of 65,536 vertices per call in src/host/ui_piece/ui_limits.h, equal to kPlotPointsMax."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kScenePointsMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."
