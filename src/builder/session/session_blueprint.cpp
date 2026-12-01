@@ -575,6 +575,20 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     } else if (panel->primitive == blueprint::Primitive::ui) {
         is_ui = true;
         ui_piece = viewer_ui_piece(s, id, in, &digest);
+        bool has_draw_program = false;
+        for (const blueprint::Program& p : s.programs) {
+            if (!p.piece || p.panel.value_or("") != id) continue;
+            const FoundPiece probe =
+                find_piece(*in.library, in.workspace, s, p.piece->from, p.piece->name, p.piece->version);
+            if (!probe.error && probe.piece.draw) {
+                has_draw_program = true;
+                break;
+            }
+        }
+        std::string programs_digest;
+        if (has_draw_program) {
+            programs = viewer_programs(s, id, in, &programs_digest);
+        }
         ui_states = json::object();
         for (const blueprint::StateVar& sv : s.states) {
             blueprint::Reference ref;
@@ -591,8 +605,10 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
                 ui_step = cur.live ? cur.latest : cur.step;
         }
         cursor_info = viewer_cursor_info(in.history);
-        generation ^= std::hash<std::string>{}(digest + "\n" + ui_states.dump() + "\n" + ui_step.dump() + "\n" +
-                                               cursor_info.dump());
+        std::string ui_hash_input =
+            digest + "\n" + ui_states.dump() + "\n" + ui_step.dump() + "\n" + cursor_info.dump();
+        if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;
+        generation ^= std::hash<std::string>{}(ui_hash_input);
     } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
         is_bound_text = true;
         text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
@@ -601,18 +617,19 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     const std::string version = panel_data_version(s, id, revision, generation);
     if (str_arg(args, "known") == version) return CommandOutput::ok(panel_data_unchanged(s, id, version));
     json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision);
-    if (!programs.is_null()) {
-        r["version"] = version;
-        if (r["data"].is_object()) {
-            r["data"]["programs"] = std::move(programs);
-            r["data"]["cursor_info"] = std::move(cursor_info);
-        }
-    } else if (is_ui) {
+    if (is_ui) {
         r["version"] = version;
         if (r["data"].is_object()) {
             r["data"]["ui_piece"] = std::move(ui_piece);
+            if (!programs.is_null()) r["data"]["programs"] = std::move(programs);
             r["data"]["states"] = std::move(ui_states);
             r["data"]["step"] = std::move(ui_step);
+            r["data"]["cursor_info"] = std::move(cursor_info);
+        }
+    } else if (!programs.is_null()) {
+        r["version"] = version;
+        if (r["data"].is_object()) {
+            r["data"]["programs"] = std::move(programs);
             r["data"]["cursor_info"] = std::move(cursor_info);
         }
     } else if (is_bound_text) {

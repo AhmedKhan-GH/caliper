@@ -3390,6 +3390,26 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCmdArrayValuesMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_scene_views_max]
+summary = "Maximum GPU scene viewports that scene.begin opens during one UI panel frame."
+source = "Estimate of 8 scene viewports per frame in src/host/ui_piece/ui_limits.h to bound offscreen render targets."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSceneViewsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_scene_points_max]
+summary = "Maximum total vertices submitted across scene.points and scene.lines calls during one UI panel frame."
+source = "Estimate of 65,536 vertices per frame in src/host/ui_piece/ui_limits.h, equal to kPlotPointsMax."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kScenePointsMax = (?P<value>\d+);' },
+]
+
 [limit.piece_ui_vector_primitives_max]
 summary = "Maximum 2-D vector surface draw primitives emitted during one UI piece frame."
 source = "Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches."
