@@ -33,8 +33,9 @@ bool is_valid_demo_id(const std::string& id);
 std::vector<BuiltInDemo> discover_builtin_demos(const std::string& examples_root);
 
 // Materializes `demo` into <demos_root>/<demo.id>/workspace by copying bundled
-// regular files (demo.toml, demo.run_script, sibling .py files, instruments/,
-// pieces/, train.ipynb) while skipping symlinks and build/cache artifacts.
+// regular files (demo.toml, demo.run_script, sibling .py and .ipynb files,
+// instruments/, pieces/) while skipping source symlinks, refusing symlinked
+// destinations or traversal, and ignoring build/cache artifacts.
 // Overwrites bundled files so updates propagate cleanly while preserving any
 // extra user-created files in the workspace.
 bool materialize_demo_workspace(const BuiltInDemo& demo,

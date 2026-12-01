@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <system_error>
@@ -45,16 +46,127 @@ bool is_safe_segment(const std::string& seg) {
 
 bool is_safe_relative_path(const std::string& rel) {
     if (rel.empty()) return false;
+    for (char c : rel) {
+        if (c == '\\' || static_cast<unsigned char>(c) < 32) return false;
+    }
     const fs::path p(rel);
     if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) return false;
     bool has_part = false;
     for (const fs::path& part : p) {
         const std::string s = part.string();
         if (s.empty() || s == ".") continue;
-        if (s == "..") return false;
+        if (s == ".." || !is_safe_segment(s)) return false;
         has_part = true;
     }
     return has_part;
+}
+
+std::string path_to_utf8(const fs::path& p) {
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+bool parse_toml_file(const fs::path& path, toml::table* out) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return false;
+    try {
+        *out = toml::parse(ifs, path_to_utf8(path));
+        return true;
+    } catch (const toml::parse_error&) {
+        return false;
+    }
+}
+
+bool ensure_dir_no_symlinks(const fs::path& base, const fs::path& rel_dir, std::string* err) {
+    fs::path cur = base;
+    for (const fs::path& part : rel_dir) {
+        const std::string s = part.string();
+        if (s.empty() || s == ".") continue;
+        if (s == "..") {
+            if (err) *err = "refusing unsafe relative path component: " + rel_dir.string();
+            return false;
+        }
+        cur /= part;
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(cur, ec);
+        if (st.type() == fs::file_type::not_found) {
+            ec.clear();
+            fs::create_directory(cur, ec);
+            if (ec) {
+                if (err) *err = "cannot create folder " + cur.string() + ": " + ec.message();
+                return false;
+            }
+        } else if (ec) {
+            if (err) *err = "cannot inspect folder " + cur.string() + ": " + ec.message();
+            return false;
+        } else if (fs::is_symlink(st)) {
+            if (err) *err = "refusing to traverse symbolic link: " + cur.string();
+            return false;
+        } else if (!fs::is_directory(st)) {
+            if (err) *err = "expected folder but found non-directory: " + cur.string();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool verify_source_file_no_symlinks(const fs::path& src_root,
+                                    const fs::path& rel_file,
+                                    std::uintmax_t max_bytes,
+                                    std::string* err) {
+    fs::path cur = src_root;
+    if (rel_file.has_parent_path()) {
+        for (const fs::path& part : rel_file.parent_path()) {
+            const std::string s = part.string();
+            if (s.empty() || s == ".") continue;
+            if (s == "..") {
+                if (err) *err = "refusing unsafe source relative path: " + rel_file.string();
+                return false;
+            }
+            cur /= part;
+            std::error_code ec;
+            const fs::file_status st = fs::symlink_status(cur, ec);
+            if (st.type() == fs::file_type::not_found) {
+                if (err) *err = "source folder does not exist: " + cur.string();
+                return false;
+            }
+            if (ec) {
+                if (err) *err = "cannot inspect source folder " + cur.string() + ": " + ec.message();
+                return false;
+            }
+            if (fs::is_symlink(st)) {
+                if (err) *err = "refusing to traverse symbolic link: " + cur.string();
+                return false;
+            }
+            if (!fs::is_directory(st)) {
+                if (err) *err = "expected source folder but found non-directory: " + cur.string();
+                return false;
+            }
+        }
+    }
+    const fs::path leaf = src_root / rel_file;
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(leaf, ec);
+    if (ec || st.type() == fs::file_type::not_found) {
+        if (err) *err = "source file is missing: " + leaf.string();
+        return false;
+    }
+    if (fs::is_symlink(st)) {
+        if (err) *err = "refusing symbolic link source file: " + leaf.string();
+        return false;
+    }
+    if (!fs::is_regular_file(st)) {
+        if (err) *err = "source path is not a regular file: " + leaf.string();
+        return false;
+    }
+    if (max_bytes > 0) {
+        const std::uintmax_t sz = fs::file_size(leaf, ec);
+        if (ec || sz > max_bytes) {
+            if (err) *err = "source file exceeds size limit: " + leaf.string();
+            return false;
+        }
+    }
+    return true;
 }
 
 bool should_skip_name(const std::string& name) {
@@ -120,16 +232,13 @@ std::vector<std::string> discover_part_names(const fs::path& demo_dir,
 
         std::string display_name;
         for (const fs::path& mp : manifests) {
-            try {
-                const toml::table tbl = toml::parse_file(mp.string());
-                if (const auto* inst = tbl["instrument"].as_table()) {
-                    if (const auto n = (*inst)["name"].value<std::string>(); n && !n->empty()) {
-                        display_name = *n;
-                        break;
-                    }
+            toml::table tbl;
+            if (!parse_toml_file(mp, &tbl)) continue;
+            if (const auto* inst = tbl["instrument"].as_table()) {
+                if (const auto n = (*inst)["name"].value<std::string>(); n && !n->empty()) {
+                    display_name = *n;
+                    break;
                 }
-            } catch (const toml::parse_error&) {
-                continue;
             }
         }
         if (display_name.empty()) display_name = folder_name;
@@ -154,7 +263,10 @@ std::vector<std::string> discover_part_names(const fs::path& demo_dir,
     return out;
 }
 
-bool copy_regular_file(const fs::path& src, const fs::path& dst, std::string* err) {
+bool copy_regular_file(const fs::path& src,
+                       const fs::path& dst_root,
+                       const fs::path& rel_dst,
+                       std::string* err) {
     std::error_code ec;
     const fs::file_status src_st = fs::symlink_status(src, ec);
     if (ec) {
@@ -164,42 +276,59 @@ bool copy_regular_file(const fs::path& src, const fs::path& dst, std::string* er
     if (fs::is_symlink(src_st)) return true;  // never follow or copy symlinks
     if (!fs::is_regular_file(src_st)) return true;
 
-    const fs::file_status dst_st = fs::symlink_status(dst, ec);
-    if (!ec && fs::is_symlink(dst_st)) {
-        if (err) *err = "refusing to overwrite symbolic link: " + dst.string();
-        return false;
+    if (rel_dst.has_parent_path()) {
+        if (!ensure_dir_no_symlinks(dst_root, rel_dst.parent_path(), err)) return false;
     }
-    ec.clear();
 
-    if (dst.has_parent_path()) {
-        fs::create_directories(dst.parent_path(), ec);
+    const fs::path dst = dst_root / rel_dst;
+    const fs::file_status dst_st = fs::symlink_status(dst, ec);
+    if (dst_st.type() != fs::file_type::not_found) {
         if (ec) {
-            if (err) *err = "cannot create folder " + dst.parent_path().string() + ": " + ec.message();
+            if (err) *err = "cannot inspect " + dst.string() + ": " + ec.message();
+            return false;
+        }
+        if (fs::is_symlink(dst_st)) {
+            if (err) *err = "refusing to overwrite symbolic link: " + dst.string();
+            return false;
+        }
+        if (!fs::is_regular_file(dst_st)) {
+            if (err) *err = "refusing to overwrite non-regular file: " + dst.string();
+            return false;
+        }
+        // Make existing regular destination writable and remove it so read-only
+        // (0444) bundle copies never fail on second materialization.
+        std::error_code perm_ec;
+        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, perm_ec);
+        std::error_code rm_ec;
+        fs::remove(dst, rm_ec);
+        if (rm_ec) {
+            if (err) *err = "cannot replace " + dst.string() + ": " + rm_ec.message();
             return false;
         }
     }
+    ec.clear();
 
     fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
     if (ec) {
         if (err) *err = "cannot copy " + src.filename().string() + ": " + ec.message();
         return false;
     }
+    std::error_code perm_ec;
+    fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, perm_ec);
     return true;
 }
 
 bool copy_tree_regular(const fs::path& src_root,
-                       const fs::path& dst_root,
+                       const fs::path& dst_base,
+                       const fs::path& rel_tree,
                        std::size_t* copied_count,
                        std::string* err) {
     std::error_code ec;
     const fs::file_status root_st = fs::symlink_status(src_root, ec);
     if (ec || fs::is_symlink(root_st) || !fs::is_directory(root_st)) return true;
 
-    fs::create_directories(dst_root, ec);
-    if (ec) {
-        if (err) *err = "cannot create folder " + dst_root.string() + ": " + ec.message();
-        return false;
-    }
+    if (!ensure_dir_no_symlinks(dst_base, rel_tree, err)) return false;
+    const fs::path dst_root = dst_base / rel_tree;
 
     std::vector<fs::path> stack{src_root};
     while (!stack.empty()) {
@@ -217,7 +346,6 @@ bool copy_tree_regular(const fs::path& src_root,
         }
         std::sort(entries.begin(), entries.end());
         for (const fs::path& p : entries) {
-            if (*copied_count >= kMaxWalkEntries) break;
             const std::string fname = p.filename().string();
             if (should_skip_name(fname)) continue;
             std::error_code st_ec;
@@ -225,23 +353,19 @@ bool copy_tree_regular(const fs::path& src_root,
             if (st_ec || fs::is_symlink(st)) continue;
             const fs::path rel = p.lexically_relative(src_root);
             if (rel.empty() || !is_safe_relative_path(rel.generic_string())) continue;
-            const fs::path target = dst_root / rel;
             if (fs::is_directory(st)) {
-                const fs::file_status target_st = fs::symlink_status(target, st_ec);
-                if (!st_ec && fs::is_symlink(target_st)) {
-                    if (err) *err = "refusing to traverse symbolic link: " + target.string();
-                    return false;
-                }
-                st_ec.clear();
-                fs::create_directories(target, st_ec);
-                if (st_ec) {
-                    if (err) *err = "cannot create folder " + target.string() + ": " + st_ec.message();
-                    return false;
-                }
+                if (!ensure_dir_no_symlinks(dst_root, rel, err)) return false;
                 stack.push_back(p);
             } else if (fs::is_regular_file(st)) {
+                if (*copied_count >= kMaxWalkEntries) {
+                    if (err) {
+                        *err = "demo workspace exceeds maximum file count (" +
+                               std::to_string(kMaxWalkEntries) + ")";
+                    }
+                    return false;
+                }
                 ++(*copied_count);
-                if (!copy_regular_file(p, target, err)) return false;
+                if (!copy_regular_file(p, dst_root, rel, err)) return false;
             }
         }
     }
@@ -289,11 +413,7 @@ std::vector<BuiltInDemo> discover_builtin_demos(const std::string& examples_root
         if (!is_regular_non_symlink(manifest, kMaxManifestBytes)) continue;
 
         toml::table tbl;
-        try {
-            tbl = toml::parse_file(manifest.string());
-        } catch (const toml::parse_error&) {
-            continue;
-        }
+        if (!parse_toml_file(manifest, &tbl)) continue;
 
         const auto version = tbl["caliper_demo"].value<std::int64_t>();
         if (!version || *version != 1) continue;
@@ -370,40 +490,69 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     }
 
     const fs::path src_dir(demo.source_dir);
-    std::error_code ec;
-    if (!fs::is_directory(src_dir, ec) || ec) {
-        if (err) *err = "demo source directory does not exist: " + demo.source_dir;
-        return false;
+    {
+        std::error_code ec;
+        const fs::file_status src_st = fs::symlink_status(src_dir, ec);
+        if (src_st.type() == fs::file_type::not_found) {
+            if (err) *err = "demo source directory does not exist: " + demo.source_dir;
+            return false;
+        }
+        if (ec) {
+            if (err) *err = "cannot inspect demo source directory " + demo.source_dir + ": " + ec.message();
+            return false;
+        }
+        if (fs::is_symlink(src_st)) {
+            if (err) *err = "refusing symbolic link demo source directory: " + demo.source_dir;
+            return false;
+        }
+        if (!fs::is_directory(src_st)) {
+            if (err) *err = "demo source directory is not a folder: " + demo.source_dir;
+            return false;
+        }
     }
 
-    const fs::path target = (fs::path(demos_root) / demo.id / "workspace").lexically_normal();
-    fs::create_directories(target, ec);
-    if (ec) {
-        if (err) *err = "cannot create demo workspace " + target.string() + ": " + ec.message();
-        return false;
+    const fs::path demos_root_path(demos_root);
+    {
+        std::error_code ec;
+        const fs::file_status root_st = fs::symlink_status(demos_root_path, ec);
+        if (root_st.type() == fs::file_type::not_found) {
+            ec.clear();
+            fs::create_directories(demos_root_path, ec);
+            if (ec) {
+                if (err) *err = "cannot create demos root " + demos_root_path.string() + ": " + ec.message();
+                return false;
+            }
+        } else if (ec) {
+            if (err) *err = "cannot inspect demos root " + demos_root_path.string() + ": " + ec.message();
+            return false;
+        } else if (fs::is_symlink(root_st)) {
+            if (err) *err = "refusing symbolic link demos root: " + demos_root_path.string();
+            return false;
+        } else if (!fs::is_directory(root_st)) {
+            if (err) *err = "demos root is not a folder: " + demos_root_path.string();
+            return false;
+        }
     }
 
-    const fs::path src_manifest = src_dir / "demo.toml";
-    if (!is_regular_non_symlink(src_manifest, kMaxManifestBytes)) {
-        if (err) *err = "demo manifest is missing or not a regular file: " + src_manifest.string();
+    if (!ensure_dir_no_symlinks(demos_root_path, fs::path(demo.id) / "workspace", err)) return false;
+    const fs::path target = (demos_root_path / demo.id / "workspace").lexically_normal();
+
+    if (!verify_source_file_no_symlinks(src_dir, fs::path("demo.toml"), kMaxManifestBytes, err)) {
         return false;
     }
-    if (!copy_regular_file(src_manifest, target / "demo.toml", err)) return false;
+    if (!copy_regular_file(src_dir / "demo.toml", target, fs::path("demo.toml"), err)) return false;
 
     if (!demo.run_script.empty()) {
         if (!is_safe_relative_path(demo.run_script)) {
             if (err) *err = "demo run script is not a safe relative path: " + demo.run_script;
             return false;
         }
-        const fs::path src_script = src_dir / fs::path(demo.run_script);
-        if (!is_regular_non_symlink(src_script)) {
-            if (err) *err = "demo run script is missing or not a regular file: " + src_script.string();
-            return false;
-        }
-        if (!copy_regular_file(src_script, target / fs::path(demo.run_script), err)) return false;
+        const fs::path rel_script(demo.run_script);
+        if (!verify_source_file_no_symlinks(src_dir, rel_script, 0, err)) return false;
+        if (!copy_regular_file(src_dir / rel_script, target, rel_script, err)) return false;
     }
 
-    // Copy any sibling top-level .py helpers and train.ipynb if present as regular non-symlink files.
+    // Copy any sibling top-level .py helpers and .ipynb notebooks if present as regular non-symlink files.
     {
         std::error_code dit_ec;
         fs::directory_iterator it(src_dir, dit_ec);
@@ -415,17 +564,17 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
         for (const fs::path& p : top_files) {
             const std::string fname = p.filename().string();
             if (should_skip_name(fname)) continue;
-            if (fname == "train.ipynb" || ends_with(fname, ".py")) {
+            if (ends_with(fname, ".ipynb") || ends_with(fname, ".py")) {
                 if (is_regular_non_symlink(p)) {
-                    if (!copy_regular_file(p, target / fname, err)) return false;
+                    if (!copy_regular_file(p, target, fs::path(fname), err)) return false;
                 }
             }
         }
     }
 
     std::size_t copied = 0;
-    if (!copy_tree_regular(src_dir / "instruments", target / "instruments", &copied, err)) return false;
-    if (!copy_tree_regular(src_dir / "pieces", target / "pieces", &copied, err)) return false;
+    if (!copy_tree_regular(src_dir / "instruments", target, fs::path("instruments"), &copied, err)) return false;
+    if (!copy_tree_regular(src_dir / "pieces", target, fs::path("pieces"), &copied, err)) return false;
 
     if (workspace_out) *workspace_out = target.string();
     return true;

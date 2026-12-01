@@ -235,6 +235,18 @@ class McpClient:
             raise Fail(f"{tool}: {r}")
         return r["result"]
 
+    def close(self) -> None:
+        if self.p.stdin is not None:
+            try:
+                self.p.stdin.close()
+            except Exception:
+                pass
+        if self.p.stdout is not None:
+            try:
+                self.p.stdout.close()
+            except Exception:
+                pass
+
 
 class AgentSession:
     def __init__(self, mcp: McpClient, approvals: Path, transcript):
@@ -377,6 +389,7 @@ def drive(args) -> dict:
     })
 
     procs: list[subprocess.Popen] = []
+    mcp: McpClient | None = None
     pids: set[int] = set()
     transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
     alog_fh = open(app_log, "w", encoding="utf-8")
@@ -410,10 +423,11 @@ def drive(args) -> dict:
         if opened.get("id") != "grand_tour":
             raise Fail(f"unexpected opened instrument: {opened}")
 
-        # 2. Launch workspace mnist.py (caliper.examples.mnist.main) with gradual lr=0.1 and probe_every=2 (120 steps).
+        # 2. Launch workspace mnist.py (caliper.examples.mnist.main) with --mode app (matching demo.toml) and 120 steps.
         started = s.call("run_start", {
             "script": "mnist.py",
             "args": [
+                "--mode", "app",
                 "--lr", "0.1",
                 "--probe-every", "2",
                 "--steps", "120",
@@ -599,11 +613,18 @@ def drive(args) -> dict:
         except Exception:
             pass
         transcript.close()
+        if mcp is not None and mcp.p.stdin is not None:
+            try:
+                mcp.p.stdin.close()
+            except Exception:
+                pass
         for p in reversed(procs):
             try:
                 stop_proc(p)
             except Exception:
                 pass
+        if mcp is not None:
+            mcp.close()
         alog_fh.close()
         try:
             pids.update(pids_of(ws / "mnist.py"))

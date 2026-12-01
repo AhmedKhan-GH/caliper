@@ -116,23 +116,59 @@ endif()
 
 set(_bundle_mnist_files)
 if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/mnist")
-    file(GLOB_RECURSE _bundle_mnist_raw CONFIGURE_DEPENDS
-        "${CMAKE_SOURCE_DIR}/examples/mnist/*"
+    set(_bundle_mnist_src "${CMAKE_SOURCE_DIR}/examples/mnist")
+    set(_bundle_mnist_dst "${_bundle_contents}/Resources/examples/mnist")
+    set(_bundle_mnist_top_files
+        demo.toml
+        mnist.py
+        mnist.caliper.toml
+        mnist.cpp
+        CMakeLists.txt
+        train.ipynb
     )
-    foreach(_mnist_file IN LISTS _bundle_mnist_raw)
-        if(NOT _mnist_file MATCHES "(\\.DS_Store|__pycache__|/build/|/cmake-build|\\.pyc$)")
-            list(APPEND _bundle_mnist_files "${_mnist_file}")
+    set(_bundle_mnist_subdirs
+        instruments
+        pieces
+        recording
+    )
+    list(APPEND _bundle_commands
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_mnist_dst}"
+    )
+    foreach(_mnist_item IN LISTS _bundle_mnist_top_files)
+        if(EXISTS "${_bundle_mnist_src}/${_mnist_item}")
+            list(APPEND _bundle_mnist_files "${_bundle_mnist_src}/${_mnist_item}")
+            list(APPEND _bundle_commands
+                COMMAND "${CMAKE_COMMAND}" -E copy
+                    "${_bundle_mnist_src}/${_mnist_item}" "${_bundle_mnist_dst}/${_mnist_item}"
+            )
         endif()
     endforeach()
-    unset(_bundle_mnist_raw)
+    foreach(_mnist_dir IN LISTS _bundle_mnist_subdirs)
+        if(IS_DIRECTORY "${_bundle_mnist_src}/${_mnist_dir}")
+            file(GLOB_RECURSE _bundle_mnist_sub_raw CONFIGURE_DEPENDS
+                "${_bundle_mnist_src}/${_mnist_dir}/*"
+            )
+            foreach(_mnist_file IN LISTS _bundle_mnist_sub_raw)
+                if(NOT _mnist_file MATCHES "(\\.DS_Store|__pycache__|\\.pyc$)")
+                    list(APPEND _bundle_mnist_files "${_mnist_file}")
+                endif()
+            endforeach()
+            unset(_bundle_mnist_sub_raw)
+            list(APPEND _bundle_commands
+                COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                    "${_bundle_mnist_src}/${_mnist_dir}" "${_bundle_mnist_dst}/${_mnist_dir}"
+            )
+        endif()
+    endforeach()
     list(APPEND _bundle_commands
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_contents}/Resources/examples"
-        COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${CMAKE_SOURCE_DIR}/examples/mnist" "${_bundle_contents}/Resources/examples/mnist"
-        COMMAND /usr/bin/find "${_bundle_contents}/Resources/examples/mnist"
-            "(" -name ".DS_Store" -o -name "__pycache__" -o -name "build" -o -name "cmake-build-*" -o -name "*.pyc" ")"
+        COMMAND /usr/bin/find "${_bundle_mnist_dst}"
+            "(" -name ".DS_Store" -o -name "__pycache__" -o -name "*.pyc" ")"
             -prune -exec /bin/rm -rf "{}" "+"
     )
+    unset(_bundle_mnist_src)
+    unset(_bundle_mnist_dst)
+    unset(_bundle_mnist_top_files)
+    unset(_bundle_mnist_subdirs)
 endif()
 
 set(_bundle_agent_locks)

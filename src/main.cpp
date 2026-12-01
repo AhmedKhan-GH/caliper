@@ -154,26 +154,71 @@ bool paths_refer_same(const std::string& a, const std::string& b) {
 }
 
 // Lightweight non-blocking probe of optional Python features (e.g. "examples")
-// against the active runner Python interpreter when it is not the managed
-// environment already probed by AgentSettings.
+// against an active runner Python interpreter when it is not the managed
+// environment already probed by AgentSettings. All worker threads are joinable
+// and joined on completion or shutdown so no thread or child process outlives
+// the application.
 struct DemoFeatureProbe {
     struct Shared {
         std::mutex m;
         std::atomic<bool> cancel{false};
-        bool done = false;
+        std::atomic<bool> done{false};
         std::map<std::string, bool> installed;
     };
 
-    std::shared_ptr<Shared> inflight;
+    struct Worker {
+        std::shared_ptr<Shared> shared;
+        std::thread thread;
+    };
+
+    Worker active;
+    std::vector<Worker> retired;
     bool probed = false;
     std::string probed_python;
     std::map<std::string, bool> installed;
 
-    void cancel_inflight() {
-        if (inflight) {
-            inflight->cancel.store(true);
-            inflight.reset();
+    DemoFeatureProbe() = default;
+    DemoFeatureProbe(const DemoFeatureProbe&) = delete;
+    DemoFeatureProbe& operator=(const DemoFeatureProbe&) = delete;
+    ~DemoFeatureProbe() { shutdown(); }
+
+    void reap_retired() {
+        for (auto it = retired.begin(); it != retired.end();) {
+            if (!it->thread.joinable()) {
+                it = retired.erase(it);
+            } else if (!it->shared || it->shared->done.load(std::memory_order_acquire)) {
+                it->thread.join();
+                it = retired.erase(it);
+            } else {
+                ++it;
+            }
         }
+    }
+
+    void cancel_inflight() {
+        if (active.shared) {
+            active.shared->cancel.store(true, std::memory_order_release);
+            if (active.thread.joinable()) {
+                if (active.shared->done.load(std::memory_order_acquire)) {
+                    active.thread.join();
+                } else {
+                    retired.push_back(std::move(active));
+                }
+            }
+            active = Worker{};
+        }
+        reap_retired();
+    }
+
+    void shutdown() {
+        if (active.shared) active.shared->cancel.store(true, std::memory_order_release);
+        if (active.thread.joinable()) active.thread.join();
+        active = Worker{};
+        for (Worker& w : retired) {
+            if (w.shared) w.shared->cancel.store(true, std::memory_order_release);
+            if (w.thread.joinable()) w.thread.join();
+        }
+        retired.clear();
     }
 
     void start(const std::string& python_exe) {
@@ -186,17 +231,18 @@ struct DemoFeatureProbe {
             return;
         }
         auto shared = std::make_shared<Shared>();
-        inflight = shared;
 
+        const std::vector<caliper_host::SetupFeatureSpec> features = caliper_host::setup_features();
         std::vector<std::string> modules;
         std::set<std::string> seen;
-        for (const caliper_host::SetupFeatureSpec& f : caliper_host::setup_features()) {
+        for (const caliper_host::SetupFeatureSpec& f : features) {
             for (const std::string& m : f.probe_modules) {
                 if (seen.insert(m).second) modules.push_back(m);
             }
         }
 
-        std::thread([shared, python_exe, modules = std::move(modules)] {
+        active.shared = shared;
+        active.thread = std::thread([shared, python_exe, features, modules = std::move(modules)] {
             static const char kProbeCode[] =
                 "import importlib.util, json, sys\n"
                 "def _has(m):\n"
@@ -206,69 +252,71 @@ struct DemoFeatureProbe {
                 "        return False\n"
                 "print(json.dumps({m: _has(m) for m in sys.argv[1:]}))\n";
 
-            caliper_builder::acp::SpawnOptions spawn;
-            spawn.argv.reserve(3 + modules.size());
-            spawn.argv.push_back(python_exe);
-            spawn.argv.push_back("-c");
-            spawn.argv.push_back(kProbeCode);
-            for (const std::string& m : modules) spawn.argv.push_back(m);
-            spawn.inherit_environment = true;
-            spawn.new_process_group = true;
-
-            caliper_builder::Error err;
-            auto proc = caliper_builder::acp::Process::spawn(spawn, &err);
             std::string out;
-            if (proc) {
-                proc->close_stdin();
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-                bool cancelled = false;
-                bool timed_out = false;
-                char buf[4096];
-                while (true) {
-                    if (shared->cancel.load()) {
-                        cancelled = true;
-                        break;
-                    }
-                    if (std::chrono::steady_clock::now() >= deadline) {
-                        timed_out = true;
-                        break;
-                    }
-                    std::size_t got = 0;
-                    const auto io = proc->read_stdout(buf, sizeof(buf), &got, 50);
-                    if (io == caliper_builder::acp::IoStatus::ok && got > 0) {
-                        if (out.size() + got <= 256u * 1024u) out.append(buf, got);
-                    } else if (io == caliper_builder::acp::IoStatus::eof ||
-                               io == caliper_builder::acp::IoStatus::error) {
-                        break;
-                    }
-                }
-                caliper_builder::acp::ExitStatus st;
-                if (cancelled) {
-                    proc->terminate(0);
-                } else if (timed_out) {
-                    proc->terminate(1000);
-                } else {
-                    const auto wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-                    while (!proc->wait_for(25, &st)) {
-                        if (shared->cancel.load()) {
-                            proc->terminate(0);
+            if (!shared->cancel.load(std::memory_order_acquire)) {
+                caliper_builder::acp::SpawnOptions spawn;
+                spawn.argv.reserve(3 + modules.size());
+                spawn.argv.push_back(python_exe);
+                spawn.argv.push_back("-c");
+                spawn.argv.push_back(kProbeCode);
+                for (const std::string& m : modules) spawn.argv.push_back(m);
+                spawn.inherit_environment = true;
+                spawn.new_process_group = true;
+
+                caliper_builder::Error err;
+                auto proc = caliper_builder::acp::Process::spawn(spawn, &err);
+                if (proc) {
+                    proc->close_stdin();
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+                    bool cancelled = false;
+                    bool timed_out = false;
+                    char buf[4096];
+                    while (true) {
+                        if (shared->cancel.load(std::memory_order_acquire)) {
+                            cancelled = true;
                             break;
                         }
-                        if (std::chrono::steady_clock::now() >= wait_end) {
-                            proc->terminate(1000);
+                        if (std::chrono::steady_clock::now() >= deadline) {
+                            timed_out = true;
                             break;
+                        }
+                        std::size_t got = 0;
+                        const auto io = proc->read_stdout(buf, sizeof(buf), &got, 50);
+                        if (io == caliper_builder::acp::IoStatus::ok && got > 0) {
+                            if (out.size() + got <= 256u * 1024u) out.append(buf, got);
+                        } else if (io == caliper_builder::acp::IoStatus::eof ||
+                                   io == caliper_builder::acp::IoStatus::error) {
+                            break;
+                        }
+                    }
+                    caliper_builder::acp::ExitStatus st;
+                    if (cancelled) {
+                        proc->terminate(0);
+                    } else if (timed_out) {
+                        proc->terminate(1000);
+                    } else {
+                        const auto wait_end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                        while (!proc->wait_for(25, &st)) {
+                            if (shared->cancel.load(std::memory_order_acquire)) {
+                                proc->terminate(0);
+                                break;
+                            }
+                            if (std::chrono::steady_clock::now() >= wait_end) {
+                                proc->terminate(1000);
+                                break;
+                            }
                         }
                     }
                 }
             }
 
             std::map<std::string, bool> result;
-            if (!shared->cancel.load() && !out.empty()) {
+            if (!shared->cancel.load(std::memory_order_acquire) && !out.empty()) {
                 const auto pos = out.rfind('{');
                 const std::string slice = pos == std::string::npos ? out : out.substr(pos);
                 const nlohmann::json parsed = nlohmann::json::parse(slice, nullptr, false);
                 if (parsed.is_object()) {
-                    for (const caliper_host::SetupFeatureSpec& f : caliper_host::setup_features()) {
+                    for (const caliper_host::SetupFeatureSpec& f : features) {
                         bool ok = !f.probe_modules.empty();
                         for (const std::string& m : f.probe_modules) {
                             const auto it = parsed.find(m);
@@ -281,34 +329,30 @@ struct DemoFeatureProbe {
                     }
                 }
             }
-            std::lock_guard<std::mutex> lock(shared->m);
-            if (!shared->cancel.load()) shared->installed = std::move(result);
-            shared->done = true;
-        }).detach();
+            {
+                std::lock_guard<std::mutex> lock(shared->m);
+                if (!shared->cancel.load(std::memory_order_acquire)) shared->installed = std::move(result);
+            }
+            shared->done.store(true, std::memory_order_release);
+        });
     }
 
     bool busy() const {
-        if (!inflight) return false;
-        std::lock_guard<std::mutex> lock(inflight->m);
-        return !inflight->done;
+        return active.shared != nullptr;
     }
 
     void frame() {
-        if (!inflight) return;
-        bool ready = false;
+        reap_retired();
+        if (!active.shared || !active.shared->done.load(std::memory_order_acquire)) return;
         std::map<std::string, bool> found;
         {
-            std::lock_guard<std::mutex> lock(inflight->m);
-            if (inflight->done) {
-                ready = true;
-                found = std::move(inflight->installed);
-            }
+            std::lock_guard<std::mutex> lock(active.shared->m);
+            found = std::move(active.shared->installed);
         }
-        if (ready) {
-            inflight.reset();
-            installed = std::move(found);
-            probed = true;
-        }
+        if (active.thread.joinable()) active.thread.join();
+        active = Worker{};
+        installed = std::move(found);
+        probed = true;
     }
 };
 
@@ -555,7 +599,7 @@ public:
             if (api_.running()) serve_api();
             session_->frame();
 #if CALIPER_WITH_BUILDER
-            demo_feature_probe_.frame();
+            for (auto& [_, probe] : demo_feature_probes_) probe.frame();
             if (!builtin_demos_.empty() && agent_settings_.revision() != demo_agent_revision_) {
                 refresh_demo_python_state();
             }
@@ -1236,7 +1280,7 @@ public:
         // here, before the host's own stores.
         chat_->shutdown();
 #if CALIPER_WITH_BUILDER
-        demo_feature_probe_.cancel_inflight();
+        for (auto& [_, probe] : demo_feature_probes_) probe.shutdown();
         agent_settings_.shutdown();
 #endif
         api_.stop();
@@ -1303,6 +1347,7 @@ private:
         if (page_ == AppPage::Blueprint) leave_blueprint_page();
 
         pending_blueprint_open_.clear();
+        demo_open_inflight_ = false;
         new_requested_ = false;
         new_pending_ = false;
         pending_drops_.clear();
@@ -1315,6 +1360,12 @@ private:
         agent_blueprint_note_.clear();
 
         chat_->shutdown();
+        // Detach the previous command gateway under Server::Impl::mu and drain
+        // any queued layer requests (answering 404) while keeping the listening
+        // socket bound so ephemeral --api-port 0 ports and api.json stay valid.
+        // session_->close() then nulls GatewayCore::im under its mutex so any
+        // already-held PendingCommand answers command.shutdown without touching
+        // the closed session.
         api_.set_command_gateway(nullptr);
         session_->set_panel_renderer(nullptr);
         providers_.close(*session_);
@@ -1332,6 +1383,11 @@ private:
 #endif
         session_->close();
 
+        // Join all host jobs before closing instruments so no worker thread can
+        // touch freed instrument state (matching cleanup()).
+        note_failed_jobs(caliper_host::host_job_system().views());
+        caliper_host::host_job_system().cancel_all_and_join();
+
         workspace_dir_ = new_workspace;
         loader_->close_all();
         loader_ = std::make_unique<caliper_host::InstrumentLoader>(
@@ -1343,7 +1399,7 @@ private:
         approvals_ = std::make_unique<caliper_host::ApprovalTray>();
         chat_ = std::make_unique<caliper_host::ChatPane>();
 
-        caliper_host::AppSession::Options so = caliper_host::app_session_options(cl_, false, nullptr);
+        caliper_host::AppSession::Options so = caliper_host::app_session_options(cl_, hidden_, nullptr);
         so.workspace = workspace_dir_;
         so.chosen = true;
         so.from = from;
@@ -1361,31 +1417,46 @@ private:
         return nullptr;
     }
 
-    bool active_python_uses_managed() const {
+    bool python_uses_managed(const std::string& python_exe) const {
         const auto& st = agent_settings_.setup_state();
         return agent_settings_.has_python_features() && !st.python_exe.empty() &&
-               paths_refer_same(demo_active_python_, st.python_exe);
+               paths_refer_same(python_exe, st.python_exe);
     }
 
     void refresh_demo_python_state() {
         demo_agent_revision_ = agent_settings_.revision();
-        caliper_runner::ModelRunner::Options ro;
-        if (!builtin_demos_.empty()) {
-            ro.workspace = (std::filesystem::path(caliper::demo_workspaces_root()) /
-                            builtin_demos_.front().id / "workspace")
-                               .lexically_normal()
-                               .string();
-        } else {
-            ro.workspace = workspace_dir_;
+        demo_active_pythons_.clear();
+
+        const std::filesystem::path demos_root(caliper::demo_workspaces_root());
+        const auto& st = agent_settings_.setup_state();
+        std::set<std::string> needed_external;
+
+        for (const caliper_host::BuiltInDemo& d : builtin_demos_) {
+            caliper_runner::ModelRunner::Options ro;
+            ro.workspace = (demos_root / d.id / "workspace").lexically_normal().string();
+            std::string py_err;
+            std::string py = caliper_runner::runner_python(ro, &py_err);
+            if (py.empty() && st.has_python) {
+                py = st.python_exe;
+            }
+            demo_active_pythons_[d.id] = py;
+            if (!python_uses_managed(py) && !py.empty()) {
+                needed_external.insert(py);
+            }
         }
-        std::string py_err;
-        demo_active_python_ = caliper_runner::runner_python(ro, &py_err);
-        if (demo_active_python_.empty() && agent_settings_.setup_state().has_python) {
-            demo_active_python_ = agent_settings_.setup_state().python_exe;
+
+        // Cancel any in-flight probes for interpreters that are no longer active
+        // (for example, after switching a demo onto the managed Python runtime).
+        for (auto& [py, probe] : demo_feature_probes_) {
+            if (needed_external.find(py) == needed_external.end()) {
+                probe.cancel_inflight();
+            }
         }
-        if (!active_python_uses_managed()) {
-            if (!demo_feature_probe_.probed || demo_feature_probe_.probed_python != demo_active_python_) {
-                demo_feature_probe_.start(demo_active_python_);
+
+        for (const std::string& py : needed_external) {
+            DemoFeatureProbe& probe = demo_feature_probes_[py];
+            if ((!probe.probed && !probe.busy()) || probe.probed_python != py) {
+                probe.start(py);
             }
         }
     }
@@ -1393,7 +1464,6 @@ private:
     std::vector<LandingScreen::DemoEntry> build_landing_demos() const {
         std::vector<LandingScreen::DemoEntry> out;
         out.reserve(builtin_demos_.size());
-        const bool uses_managed = active_python_uses_managed();
         const char* run_py_env = std::getenv(caliper_env::kRunPython);
         const bool env_override = run_py_env && *run_py_env;
         const std::string& installing = agent_settings_.installing_feature();
@@ -1402,6 +1472,14 @@ private:
         for (const caliper_host::BuiltInDemo& d : builtin_demos_) {
             LandingScreen::DemoEntry item;
             item.demo = d;
+            const auto py_it = demo_active_pythons_.find(d.id);
+            const std::string active_py = py_it != demo_active_pythons_.end() ? py_it->second : std::string();
+            const bool uses_managed = python_uses_managed(active_py);
+            const auto probe_it = (!uses_managed && !active_py.empty())
+                                      ? demo_feature_probes_.find(active_py)
+                                      : demo_feature_probes_.end();
+            const DemoFeatureProbe* probe = probe_it != demo_feature_probes_.end() ? &probe_it->second : nullptr;
+
             if (!d.python_features.empty()) {
                 for (const std::string& feat : d.python_features) {
                     if (!installing.empty() && installing == feat) {
@@ -1412,7 +1490,7 @@ private:
                 const bool managed_probing =
                     (uses_managed || (!env_override && !st.has_python)) &&
                     agent_settings_.features_busy() && installing.empty();
-                const bool external_probing = !uses_managed && demo_feature_probe_.busy();
+                const bool external_probing = !uses_managed && probe != nullptr && probe->busy();
                 if (item.installing_feature.empty() && (managed_probing || external_probing)) {
                     item.checking = true;
                 } else if (item.installing_feature.empty()) {
@@ -1425,9 +1503,9 @@ private:
                                     break;
                                 }
                             }
-                        } else {
-                            const auto it = demo_feature_probe_.installed.find(feat);
-                            installed = it != demo_feature_probe_.installed.end() && it->second;
+                        } else if (probe != nullptr) {
+                            const auto it = probe->installed.find(feat);
+                            installed = it != probe->installed.end() && it->second;
                         }
                         if (!installed) item.missing_features.push_back(feat);
                     }
@@ -1547,6 +1625,7 @@ private:
         if (!demo->default_instrument.empty()) {
             pending_blueprint_open_ = demo->default_instrument;
             pending_blueprint_origin_ = "ui";
+            demo_open_inflight_ = true;
         }
         start_demo_run_if_idle(*demo);
     }
@@ -1610,6 +1689,7 @@ private:
     // keep their data. Opening another blueprint-based instrument while the page
     // shows only changes what it shows.
     void open_blueprint_page() {
+        demo_open_inflight_ = false;
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         blueprint_page_->enter(*session_);   // reads the open blueprint
         if (page_ != AppPage::Blueprint) landing_.log("open", blueprint_page_->title(), "blueprint");
@@ -1751,11 +1831,14 @@ private:
     void note_blueprint_instruments() {
         if (!pending_blueprint_open_.empty()) {
             if (session_->session()) {
-                blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_origin_);
+                if (!blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_origin_)) {
+                    demo_open_inflight_ = false;
+                }
                 pending_blueprint_open_.clear();
             } else if (!session_->open_error().empty()) {
                 landing_.log("launch failed", pending_blueprint_open_, session_->open_error());
                 pending_blueprint_open_.clear();
+                demo_open_inflight_ = false;
             } else {
                 // A launch before the session started (CALIPER_AUTOLAUNCH)
                 // opens the default workspace here.
@@ -1765,6 +1848,7 @@ private:
         std::string error;
         bool was_new = false;
         while (blueprint_page_->request_answered(&error, &was_new)) {
+            if (!was_new) demo_open_inflight_ = false;
             if (error.empty()) continue;
             landing_.log(was_new ? "new failed" : "launch failed", was_new ? "blueprint.new" : "instrument.open", error);
             if (was_new) {
@@ -1773,6 +1857,7 @@ private:
             }
         }
         if (blueprint_page_->take_open(*session_)) {
+            demo_open_inflight_ = false;
             // An agent never ends the person's running instrument: on a
             // library instrument's page its blueprint opens in the session, and the
             // page stays.
@@ -2210,14 +2295,17 @@ private:
         // the current page instead of flashing the live page before the
         // blueprint opens. From another page the app shows the run's live page.
         const bool on_blueprint = page_ == AppPage::Blueprint;
-        const bool opening_blueprint = !pending_blueprint_open_.empty();
+        const bool opening_blueprint = !pending_blueprint_open_.empty() || demo_open_inflight_;
         const AppPage prev_page = page_;
         attach_stream(next);
         if ((on_blueprint || opening_blueprint) && page_ == AppPage::Live) {
             page_ = on_blueprint ? AppPage::Blueprint : prev_page;
-            glfwSetWindowTitle(window_,
-                               on_blueprint ? app_window_title(blueprint_page_->title()).c_str()
-                                            : app_window_title().c_str());
+            std::string title;
+            if (page_ == AppPage::Blueprint) title = app_window_title(blueprint_page_->title());
+            else if (page_ == AppPage::Instrument && active_instrument_ >= 0 && active_instrument_ < loader_->count())
+                title = app_window_title(loader_->at(active_instrument_).manifest.name);
+            else title = app_window_title();
+            glfwSetWindowTitle(window_, title.c_str());
         }
     }
 
@@ -2770,11 +2858,12 @@ private:
     caliper_live::AppProgramHost program_host_;    // the open blueprint's programs in the attached script
     caliper_live::AttachmentProgramLink program_link_{live_};
     std::vector<caliper_host::BuiltInDemo> builtin_demos_;  // discovered from shipped_examples_dir()
-    DemoFeatureProbe demo_feature_probe_;                   // non-blocking probe of active runner Python
-    std::string demo_active_python_;                        // last resolved runner Python path
+    std::map<std::string, DemoFeatureProbe> demo_feature_probes_;  // keyed by external runner Python path
+    std::map<std::string, std::string> demo_active_pythons_;       // keyed by demo.id
     int demo_agent_revision_ = -1;                          // agent_settings_.revision() when last checked
 #endif
     std::string pending_demo_launch_id_;                    // built-in demo id to launch after save prompt
+    bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()
     caliper_host::CommandLine cl_;          // for starting Caliper API later, for the chat
     bool api_started_here_ = false;         // the app started the API without --api (api_for())
     bool api_for_chat_ = false;             // ... and the side chat's agent uses it

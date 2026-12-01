@@ -39,7 +39,7 @@ Grand Tour is the first part of the built-in MNIST demo (`examples/mnist/instrum
 
 The projection method comes from Mingwei Li, Zhenge Zhao, and Carlos Scheidegger, ["Visualizing Neural Networks with the Grand Tour"](https://distill.pub/2020/grand-tour/), Distill, 2020. A 10-by-10 orthonormal matrix `GT` projects each 10-D softmax vector `p` onto 2-D coordinates `sum_c p_c (GT_{c,1}, GT_{c,2})`. The view starts from a symmetric Fourier basis with all 10 class axes on the circle `r = sqrt(0.2)`.
 
-Direct manipulation lets you inspect any pair of classes in real time. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
+You can inspect any pair of classes in real time with direct manipulation. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
 
 ### Data Pipeline and Step History
 
@@ -52,7 +52,7 @@ The instrument attaches to `python/caliper/examples/mnist.py` without code edits
 
 Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. That transform yields at most `5,120` floats for the selected digit across all probe steps. The `selected_img_top` and `selected_img_bot` sources slice axis `0` by `selected_digit`. As a result, the inspector stitches one `28x28` digit image on demand.
 
-The `StepHistory` buffer holds all probe steps for `cursor.*` step scrub controls with zero second GPU history. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
+The `StepHistory` buffer holds all probe steps for `cursor.*` step controls without a second GPU history. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
 
 ### Interactive Views
 
@@ -71,14 +71,14 @@ In `digit_inspector`, the top section shows the stitched `28x28` image, true lab
 
 ### Separation Milestones
 
-With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe frames across 400 optimizer steps. That slower learning rate spreads class separation across dozens of scrub steps. As a result, you can inspect each transition cleanly.
+With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe frames across 400 optimizer steps. That slower learning rate spreads class separation across many scrub steps. As a result, you can inspect each transition cleanly.
 
 | Step Range | Simplex State | Observed Milestones (`lr=0.1`, `probe_every=2`, `seed=1`) |
 |---|---|---|
-| `1..14` | Uncommitted center | `95.7%` to `100.0%` of digits stay below `max p < 0.5`, and mean centroid distance rises from `0.015` to `0.307`. Class `1` sustains `>= 80%` recall from step `10`. |
-| `16..50` | Early breakouts | Digits `0` and `7` join class `1` outside the center, and both sustain `>= 80%` recall by step `50`. |
-| `52..194` | Confusable separation | Centroid distance `d >= 0.80` holds for `4-9` at step `86`, `5-8` at step `90`, and `3-5` at step `100`. All 10 classes sustain `>= 80%` recall by step `194`. |
-| `200..400` | Convergence and outliers | Probe accuracy climbs from `92.4%` to `95.7%` (`88.1%` committed `> 0.85`), while `22` digits stay misclassified at step `400`. |
+| `1..14` | Uncommitted center | `95.7%` to `100.0%` of digits stay below `max p < 0.5`, and mean centroid distance rises from `0.015` to `0.307`. Class `1` keeps `>= 80%` recall from step `10`. |
+| `16..50` | Early breakouts | Digits `0` and `7` join class `1` outside the center, and both keep `>= 80%` recall by step `50`. |
+| `52..194` | Confusable separation | Centroid distance `d >= 0.80` holds for `4-9` at step `86`, `5-8` at step `90`, and `3-5` at step `100`. All 10 classes keep `>= 80%` recall by step `194`. |
+| `200..400` | Convergence and outliers | Probe accuracy rises from `92.4%` to `95.7%` (`88.1%` committed `> 0.85`), while `22` digits stay misclassified at step `400`. |
 
 At step `400`, three confident misclassifications sit deep inside wrong class corners:
 
@@ -92,7 +92,7 @@ Other hard test digits stay on the decision boundary between two classes. Digit 
 
 Install `caliper[examples]` on [Installation](../introduction/installation.md), or run `caliper setup examples` in a packaged install.
 
-1. Open **MNIST** from the Caliper App start screen, or pass `--workspace examples/mnist` and open `Grand Tour`:
+1. Open **MNIST** from the start screen of Caliper App, or pass `--workspace examples/mnist` and open `Grand Tour`:
 
     ```sh
     caliper --workspace examples/mnist

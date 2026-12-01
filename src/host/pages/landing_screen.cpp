@@ -881,13 +881,13 @@ void LandingScreen::draw_command_bar() {
     if (updown_drawn) {
         const float x = ImGui::GetItemRectMax().x;
         const bool any = !rows_.empty() || !demo_row_ids_.empty();
-        const char* none = "no instruments to select";
+        const char* none = "no demos or instruments to select";
         ImGui::SameLine(0.0f, metric::pad);
         if (sternbild::key_button(key(kKeyUp), nullptr, any, none)) select_step_ -= 1;
-        if (any) ImGui::SetItemTooltip("Previous instrument");
+        if (any) ImGui::SetItemTooltip("Previous item");
         ImGui::SameLine(0.0f, metric::pad * 0.5f);
         if (sternbild::key_button(key(kKeyDown), nullptr, any, none)) select_step_ += 1;
-        if (any) ImGui::SetItemTooltip("Next instrument");
+        if (any) ImGui::SetItemTooltip("Next item");
         updown_w_ = ImGui::GetItemRectMax().x - x;   // gap included
         if (select_step_ != 0) focus_instruments_ = std::max(focus_instruments_, 1);
     }
@@ -1225,9 +1225,9 @@ void LandingScreen::draw_demos(const Context& ctx, float height) {
                                 ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
         return;
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Demo", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 150.0f);
-    ImGui::TableSetupColumn("Parts", ImGuiTableColumnFlags_WidthFixed, 160.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn("Demo", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 96.0f);
+    ImGui::TableSetupColumn("Parts", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.25f);
     sternbild::table_header_row();
     for (const size_t idx : demo_rows_) {
         const DemoEntry& entry = ctx.demos[idx];
