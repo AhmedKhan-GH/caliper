@@ -360,7 +360,7 @@ The MIT License permits static use inside native Caliper App binaries and `calip
 
 ## Panel and Control Library Mapping
 
-Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) intact. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++. In Phase 3, library UI pieces re-express all eight panel primitives and nine control kinds using `ui.luau` with optional `derive.wgsl` and `draw.wgsl` files. After each library UI piece reaches parity in Caliper App and Caliper Web, Caliper deletes its hard-coded C++ version.
+Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)) intact. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++. In M14 (Component Kit), Luau library components with design tokens re-express all eight panel primitives and nine control kinds. Each component uses `ui.luau` with optional `derive.wgsl` and `draw.wgsl` files when GPU passes apply. After each library component reaches parity, Caliper deletes its hard-coded C++ version.
 
 ### Panel Primitives
 
@@ -389,14 +389,18 @@ Saved blueprints keep their declarative `[[panel]]` primitives ([Panel Primitive
 | `readout` | `ui.text_muted(label)` and `ui.text_mono(formatted_value)` | Reads `state.get(id)`, `params.get(name)`, or `sources.*` with zero writes |
 | `transport` | `ui.row` with `ui.small_button` step controls and `ui.slider_int` cursor scrubber | Reads `ctx.step` and queues cursor step commands through `cmd.run(...)` |
 
-## Phase Plan
+## Delivery and Roadmap
 
-M9 advances through four sequential phases while keeping builds green, preserving browser parity, and keeping saved blueprints and C++ instruments intact:
+M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones extend UI pieces while builds stay green and saved blueprints and C++ instruments stay intact ([Milestones](../roadmap/milestones.md#later-milestones)):
 
-1. **Phase 1 (Runtime Foundation):** Done. Pin Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Ship the strict type checker, sandbox caps, `UiCheckpoint` stack recovery, Sternbild error card, initial v1 widget and plot subset, pixel parity harness, and example blueprint.
-2. **Phase 2 (Full Interface and Builder Integration):** Complete the remaining v1 layout, widget, ImPlot, clipped 2-D `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. Widen `panel.create` and `panel.patch` `bind` schemas for `primitive = "ui"`, expose foreign-piece review cards (`SPC-53`), and let agents author UI pieces over Caliper MCP alone.
-3. **Phase 3 (Library UI Pieces and Built-In Removal):** Re-express all eight panel primitives and nine control kinds as library UI pieces in `src/builder/programs/library/`. After each piece reaches parity in Caliper App and Caliper Web, delete its hard-coded C++ version, as M6 removed the built-in draw route. Native app chrome (landing screen, docking, and panes) and C++ instruments stay native.
-4. **Phase 4 (Packages and Node Editor):** Add saved and editable blueprint-based instruments, workspace pieces, and installable instrument packages, then build the node editor last.
+1. **M9 Phase 1 (Runtime Foundation):** Done in [#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), and [#113](https://github.com/AhmedKhan-GH/caliper/pull/113). Caliper pinned Luau `0.748` in `cmake/Dependencies.cmake` for native targets and `caliper-views.wasm` with `-fwasm-exceptions`. Phase 1 shipped the strict type checker, sandbox caps, `UiCheckpoint` stack recovery, Sternbild error card, initial widget subset, and parity harness.
+2. **M9 Phase 2 (Full Interface and Builder Integration):** Done in [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), and [#128](https://github.com/AhmedKhan-GH/caliper/pull/128). Phase 2 completed the v1 `ui`, `plot`, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. It added `plot.heatmap`, interactive plot handles, canvas input, small-tensor images, Builder `bind` schemas, foreign-piece review cards (`SPC-53`), Caliper MCP tools, and the MNIST example.
+3. **M11 (Live Linked Views):** In progress. M11 fixes the `clicked` boolean and adds a same-frame continuous channel from UI pieces to GPU views and the step cursor. It embeds GPU views inside a UI piece panel and verifies a fresh agent on Grand Tour of MNIST.
+4. **M14 (Component Kit):** Planned. M14 re-expresses all eight panel primitives and nine control kinds as polished library components in `src/builder/programs/library/` with design tokens. After each component reaches parity, Caliper deletes its hard-coded C++ version, and M15 verifies browser parity per component. Native app chrome and C++ instruments stay native.
+5. **M16 (Saved Instruments):** Planned. M16 adds saved and editable blueprint-based instruments and workspace pieces.
+6. **Packages and Node Editor:** Deferred. Installable instrument packages and the node editor stay deferred outside the numbered milestone sequence.
+
+Between M11 and M16, M12 adds a GPU 2-D vector surface and a command for custom model input. M13 adds on-the-spot generation checks, and M15 brings M11 through M14 to Caliper Web with parity per component.
 
 ## Alternatives
 
