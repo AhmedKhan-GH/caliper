@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace caliper_ui {
@@ -53,6 +54,12 @@ struct UiVm::Impl {
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;
+    bool canvas_explicit_scope = false;
+    std::string active_canvas_id;
+    std::string active_canvas_cached_hit;
+    std::size_t canvas_transform_depth = 0;
+    std::unordered_map<std::string, std::string> last_canvas_hits;
+    std::unordered_map<std::string, std::string> staged_canvas_hits;
     int table_depth = 0;
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
@@ -72,6 +79,8 @@ struct UiVm::Impl {
     }
 
     void require_frame(lua_State* state);
+    void require_outside_explicit_canvas(lua_State* state);
+    void before_ui_or_plot_call(lua_State* state);
     void consume_widget(lua_State* state);
     void consume_plot_points(lua_State* state, std::size_t count);
     void consume_canvas_primitives(lua_State* state, std::size_t count = 1);
@@ -98,6 +107,7 @@ void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0);
 bool validate_ui_numeric_format(std::string_view fmt);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
 void push_scene_input_table(lua_State* state, const UiSceneInput& inp);
+void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointer& lp);
 DecodedUiImage parse_and_rasterize_ui_image(
     lua_State* state,
     UiVm::Impl* self,

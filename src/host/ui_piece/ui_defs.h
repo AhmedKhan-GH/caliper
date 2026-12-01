@@ -143,6 +143,48 @@ export type ModKeys = {
     super: boolean,
 }
 
+export type FillOpts = {
+    rule: string?,
+    id: string?,
+    hit_padding: number?,
+}
+
+export type StrokeOpts = {
+    join: string?,
+    cap: string?,
+    miter_limit: number?,
+    screen_space: boolean?,
+    id: string?,
+    hit_padding: number?,
+}
+
+export type CanvasTextOpts = {
+    mono: boolean?,
+    size: number?,
+    align_x: number?,
+    align_y: number?,
+    id: string?,
+}
+
+export type CanvasLocalPointer = {
+    hovered: boolean,
+    active: boolean,
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    origin_x: number,
+    origin_y: number,
+    drag_x: number,
+    drag_y: number,
+    down: boolean,
+    pressed: boolean,
+    dragging: boolean,
+    released: boolean,
+    clicked: boolean,
+    double_clicked: boolean,
+}
+
 export type CanvasInput = {
     hovered: boolean,
     active: boolean,
@@ -150,19 +192,25 @@ export type CanvasInput = {
     y: number,
     dx: number,
     dy: number,
+    origin_x: number,
+    origin_y: number,
     drag_x: number,
     drag_y: number,
     wheel: number,
     wheel_x: number,
     down: boolean,
+    pressed: boolean,
+    dragging: boolean,
     clicked: boolean,
     double_clicked: boolean,
     released: boolean,
     buttons_down: MouseButtons,
+    buttons_pressed: MouseButtons,
     buttons_clicked: MouseButtons,
     buttons_double_clicked: MouseButtons,
     buttons_released: MouseButtons,
     mods: ModKeys,
+    hit: string?,
 }
 
 export type ImageInput = {
@@ -387,15 +435,47 @@ declare plot: {
 }
 
 declare canvas: {
+    begin: (id: string, w: number, h: number) -> CanvasInput,
+    finish: () -> string?,
+    hit: () -> string?,
     reserve: (id: string, w: number, h: number) -> (CanvasRect, CanvasInput),
     input: () -> CanvasInput,
-    line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?) -> (),
-    rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?) -> (),
-    rect_filled: (x: number, y: number, w: number, h: number, color: number) -> (),
-    circle: (cx: number, cy: number, r: number, color: number, thickness: number?) -> (),
-    circle_filled: (cx: number, cy: number, r: number, color: number) -> (),
-    polyline: (points: { { number } } | { number }, color: number, closed: boolean?, thickness: number?) -> (),
-    text: (x: number, y: number, text: string, color: number, mono: boolean?) -> (),
+    local_pointer: () -> CanvasLocalPointer,
+
+    push_transform: () -> (),
+    pop_transform: () -> (),
+    reset_transform: () -> (),
+    translate: (dx: number, dy: number) -> (),
+    rotate: (radians: number) -> (),
+    scale: (sx: number, sy: number?) -> (),
+    to_local: (sx: number, sy: number) -> (number, number),
+    to_screen: (lx: number, ly: number) -> (number, number),
+
+    begin_path: () -> (),
+    move_to: (x: number, y: number) -> (),
+    line_to: (x: number, y: number) -> (),
+    quad_to: (cx: number, cy: number, x: number, y: number) -> (),
+    cubic_to: (c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) -> (),
+    arc: (cx: number, cy: number, r: number, a0: number, a1: number, ccw: boolean?) -> (),
+    close_path: () -> (),
+    fill: (color: number, opts: FillOpts?) -> (),
+    stroke: (color: number, thickness: number?, opts: StrokeOpts?) -> (),
+
+    polygon: (points: { { number } } | { number }, color: number, opts: FillOpts?) -> (),
+    polyline: (points: { { number } } | { number }, color: number, closed: boolean?, thickness: number?, opts: StrokeOpts?) -> (),
+    line: (x1: number, y1: number, x2: number, y2: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    bezier_cubic: (x0: number, y0: number, c1x: number, c1y: number, c2x: number, c2y: number, x3: number, y3: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    bezier_quad: (x0: number, y0: number, cx: number, cy: number, x2: number, y2: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    rect: (x: number, y: number, w: number, h: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    rect_filled: (x: number, y: number, w: number, h: number, color: number, opts: FillOpts?) -> (),
+    rounded_rect: (x: number, y: number, w: number, h: number, r: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    rounded_rect_filled: (x: number, y: number, w: number, h: number, r: number, color: number, opts: FillOpts?) -> (),
+    circle: (cx: number, cy: number, r: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    circle_filled: (cx: number, cy: number, r: number, color: number, opts: FillOpts?) -> (),
+    ellipse: (cx: number, cy: number, rx: number, ry: number, color: number, thickness: number?, opts: StrokeOpts?) -> (),
+    ellipse_filled: (cx: number, cy: number, rx: number, ry: number, color: number, opts: FillOpts?) -> (),
+    text: (x: number, y: number, text: string, color: number, mono_or_opts: (boolean | CanvasTextOpts)?) -> (),
+    text_size: (text: string, mono_or_opts: (boolean | CanvasTextOpts)?) -> (number, number),
     image: ((x: number, y: number, w: number, h: number, tensor: TensorData, opts: ImageOpts?) -> ())
         & ((x: number, y: number, w: number, h: number, values: { number }, img_w: number, img_h: number, opts: ImageOpts?) -> ()),
 }

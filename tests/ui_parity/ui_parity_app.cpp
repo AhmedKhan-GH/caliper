@@ -23,6 +23,13 @@
 //      replays Shift-click + wheel on pad, texel (14, 10) click on digit_img,
 //      and cell (row=1, col=2) click on Confusion, settles, and captures
 //      interaction_after.{rgba,png}.
+//   4. vector: exercises canvas.begin/canvas.finish 2-D vector surface with
+//      concave holed paths (evenodd), rounded rects, ellipses, polygons,
+//      cubic/quadratic Bezier strokes, round/bevel/miter joins and caps,
+//      nested transforms, aligned text, shape id hit-testing, and transformed
+//      local_pointer drag. Captures vector_before.{rgba,png}, clicks "oval_b",
+//      drags "drag_handle" (+60, +30 px = +30, +15 local units under scale 2),
+//      settles, and captures vector_after.{rgba,png}.
 //
 // Writes <out>/app/report.json with the exact serialized blueprints and
 // panel.data payloads (produced via panel_data_result + viewer_ui_piece),
@@ -440,6 +447,156 @@ return {
 }
 )luau";
 
+const char* const kVectorScript = R"luau(--!strict
+
+local dragging_handle: boolean = false
+
+local function draw(ctx: UiContext): ()
+    local raw_hx: any = state.get("handle_x")
+    local handle_x: number = if type(raw_hx) == "number" then raw_hx else 120
+    local raw_hy: any = state.get("handle_y")
+    local handle_y: number = if type(raw_hy) == "number" then raw_hy else 60
+    local raw_sel: any = state.get("selected_id")
+    local selected_id: string = if type(raw_sel) == "string" then raw_sel else "none"
+    local raw_drags: any = state.get("drag_count")
+    local drag_count: number = if type(raw_drags) == "number" then raw_drags else 0
+    local raw_ddx: any = state.get("last_drag_dx")
+    local last_drag_dx: number = if type(raw_ddx) == "number" then raw_ddx else 0
+    local raw_ddy: any = state.get("last_drag_dy")
+    local last_drag_dy: number = if type(raw_ddy) == "number" then raw_ddy else 0
+
+    ui.text("Vector Surface")
+    ui.text_muted(string.format("%.0f x %.0f px", ctx.width, ctx.height))
+
+    local inp = canvas.begin("vec_stage", 560, 320)
+    canvas.rect_filled(0, 0, 560, 320, theme.deep)
+
+    -- 1. Concave star with evenodd inner diamond hole + mitered stroke
+    canvas.begin_path()
+    for i = 0, 9 do
+        local angle = -math.pi * 0.5 + i * (math.pi / 5.0)
+        local rad = if (i % 2) == 0 then 58.0 else 28.0
+        local px = 92.0 + math.cos(angle) * rad
+        local py = 96.0 + math.sin(angle) * rad
+        if i == 0 then
+            canvas.move_to(px, py)
+        else
+            canvas.line_to(px, py)
+        end
+    end
+    canvas.close_path()
+    canvas.move_to(92.0, 74.0)
+    canvas.line_to(114.0, 96.0)
+    canvas.line_to(92.0, 118.0)
+    canvas.line_to(70.0, 96.0)
+    canvas.close_path()
+    local star_col = if selected_id == "star_hole" then theme.warning else theme.accent
+    canvas.fill(star_col, { rule = "evenodd", id = "star_hole" })
+    canvas.stroke(theme.line, 2.0, { join = "miter", miter_limit = 4.0 })
+
+    -- 2. Rounded rect + ellipse + concave polygon
+    local card_col = if selected_id == "card_a" then theme.plate_hover else theme.plate
+    canvas.rounded_rect_filled(180, 22, 140, 74, 14, card_col, { id = "card_a" })
+    canvas.rounded_rect(180, 22, 140, 74, 14, theme.rule, 2.0, { join = "round" })
+    local tw, th = canvas.text_size("Vector 2-D", { mono = false, size = 15 })
+    if tw > 0 and th > 0 then
+        canvas.text(250, 59, "Vector 2-D", theme.text, { mono = false, size = 15, align_x = 0.5, align_y = 0.5 })
+    end
+
+    local oval_col = if selected_id == "oval_b" then theme.warning else theme.with_alpha(theme.status_run, 220)
+    canvas.ellipse_filled(430, 62, 64, 34, oval_col, { id = "oval_b" })
+    canvas.ellipse(430, 62, 64, 34, theme.line, 2.0)
+    canvas.text(430, 62, "OVAL", theme.deep, { mono = true, size = 13, align_x = 0.5, align_y = 0.5 })
+
+    canvas.polygon(
+        { { 355, 132 }, { 408, 116 }, { 452, 160 }, { 404, 192 }, { 386, 158 } },
+        theme.with_alpha(theme.accent, 190),
+        { rule = "nonzero", id = "poly_c" }
+    )
+
+    -- 3. Cubic and quadratic Bezier strokes + polylines with round/bevel/miter joins and round/square/butt caps
+    canvas.bezier_cubic(26, 224, 96, 152, 168, 294, 244, 224, theme.accent, 6.0, { cap = "round", id = "curve_cubic" })
+    canvas.bezier_quad(274, 232, 346, 166, 424, 240, theme.warning, 5.0, { cap = "square", id = "curve_quad" })
+    canvas.polyline(
+        { { 30, 286 }, { 74, 256 }, { 118, 286 }, { 162, 256 }, { 206, 286 } },
+        theme.line,
+        false,
+        5.0,
+        { join = "bevel", cap = "butt", id = "zig_bevel" }
+    )
+    canvas.polyline(
+        { { 240, 286 }, { 284, 256 }, { 328, 286 }, { 372, 256 } },
+        theme.status_run,
+        false,
+        5.0,
+        { join = "round", cap = "round", id = "zig_round" }
+    )
+
+    -- 4. Nested rotated transform badge
+    canvas.push_transform()
+    canvas.translate(496, 228)
+    canvas.rotate(0.35)
+    canvas.scale(1.1, 0.9)
+    canvas.rounded_rect_filled(-34, -20, 68, 40, 6, theme.plate_hover, { id = "rot_badge" })
+    canvas.rounded_rect(-34, -20, 68, 40, 6, theme.rule, 1.5, { join = "miter" })
+    canvas.text(0, 0, "ROT", theme.text, { mono = true, size = 13, align_x = 0.5, align_y = 0.5 })
+    canvas.pop_transform()
+
+    -- 5. Translated + scaled local-pointer draggable handle
+    canvas.push_transform()
+    canvas.translate(40, 40)
+    canvas.scale(2.0, 2.0)
+    local lp = canvas.local_pointer()
+    if lp.pressed and inp.hit == "drag_handle" then
+        dragging_handle = true
+    end
+    if dragging_handle and lp.dragging then
+        local nx = math.clamp(math.floor(lp.x + 0.5), 10, 240)
+        local ny = math.clamp(math.floor(lp.y + 0.5), 10, 130)
+        if nx ~= handle_x or ny ~= handle_y then
+            handle_x = nx
+            handle_y = ny
+            state.set("handle_x", handle_x)
+            state.set("handle_y", handle_y)
+        end
+    elseif dragging_handle and lp.released then
+        dragging_handle = false
+        handle_x = math.clamp(math.floor(lp.x + 0.5), 10, 240)
+        handle_y = math.clamp(math.floor(lp.y + 0.5), 10, 130)
+        drag_count = drag_count + 1
+        last_drag_dx = math.floor(lp.drag_x + 0.5)
+        last_drag_dy = math.floor(lp.drag_y + 0.5)
+        state.set("handle_x", handle_x)
+        state.set("handle_y", handle_y)
+        state.set("drag_count", drag_count)
+        state.set("last_drag_dx", last_drag_dx)
+        state.set("last_drag_dy", last_drag_dy)
+    end
+    canvas.line(120, 60, handle_x, handle_y, theme.secondary, 1.5, { screen_space = true })
+    local handle_col = if dragging_handle then theme.warning else theme.accent
+    canvas.circle_filled(handle_x, handle_y, 10, handle_col, { id = "drag_handle", hit_padding = 4 })
+    canvas.circle(handle_x, handle_y, 10, theme.line, 1.5, { screen_space = true })
+    canvas.pop_transform()
+
+    canvas.rect(0, 0, 560, 320, theme.rule, 1.0)
+    local frame_hit = canvas.finish()
+
+    if inp.clicked and frame_hit ~= nil then
+        selected_id = frame_hit
+        state.set("selected_id", selected_id)
+    end
+
+    ui.text_mono(string.format(
+        "sel=%s handle=(%.0f,%.0f) drags=%d delta=(%.0f,%.0f)",
+        selected_id, handle_x, handle_y, drag_count, last_drag_dx, last_drag_dy
+    ))
+end
+
+return {
+    draw = draw,
+}
+)luau";
+
 blueprint::Blueprint make_healthy_blueprint() {
     blueprint::Blueprint bp;
     bp.version = blueprint::kFormatVersion;
@@ -640,6 +797,79 @@ blueprint::Blueprint make_interaction_blueprint() {
     bp.programs.push_back(std::move(prog));
 
     bp.layout = blueprint::LayoutNode::of_panel("interact");
+    return bp;
+}
+
+blueprint::Blueprint make_vector_blueprint() {
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "UI Parity Vector Surface";
+    bp.instrument.description =
+        "2-D vector surface UI piece fixture for native Metal versus browser WebGPU parity.";
+
+    auto add_num_state = [&](const char* id, const char* title, double def, double lo, double hi) {
+        blueprint::StateVar sv;
+        sv.id = id;
+        sv.title = title;
+        sv.type = blueprint::StateType::number;
+        sv.default_value = def;
+        sv.min = lo;
+        sv.max = hi;
+        bp.states.push_back(std::move(sv));
+    };
+    auto add_int_state = [&](const char* id, const char* title, int def, double lo, double hi) {
+        blueprint::StateVar sv;
+        sv.id = id;
+        sv.title = title;
+        sv.type = blueprint::StateType::integer;
+        sv.default_value = def;
+        sv.min = lo;
+        sv.max = hi;
+        bp.states.push_back(std::move(sv));
+    };
+
+    add_num_state("handle_x", "Handle X", 120.0, 10.0, 240.0);
+    add_num_state("handle_y", "Handle Y", 60.0, 10.0, 130.0);
+
+    blueprint::StateVar s_sel;
+    s_sel.id = "selected_id";
+    s_sel.title = "Selected Shape";
+    s_sel.type = blueprint::StateType::text;
+    s_sel.default_value = "none";
+    bp.states.push_back(std::move(s_sel));
+
+    add_int_state("drag_count", "Drag Count", 0, 0.0, 10000.0);
+    add_num_state("last_drag_dx", "Last Drag DX", 0.0, -500.0, 500.0);
+    add_num_state("last_drag_dy", "Last Drag DY", 0.0, -500.0, 500.0);
+
+    blueprint::Panel panel;
+    panel.id = "vector";
+    panel.primitive = blueprint::Primitive::ui;
+    panel.title = "Vector Surface";
+    bp.panels.push_back(std::move(panel));
+
+    blueprint::Piece piece;
+    piece.name = "parity_vector";
+    piece.version = 1;
+    piece.description = "2-D vector surface UI parity piece";
+    piece.ui = blueprint::Ui{16.0};
+    piece.files["ui.luau"] = kVectorScript;
+    const std::string hash = caliper_builder::programs::piece_hash(piece);
+    bp.pieces.push_back(std::move(piece));
+
+    blueprint::Program prog;
+    prog.id = "vector_ui";
+    prog.title = "Vector Surface";
+    blueprint::PieceRef ref;
+    ref.name = "parity_vector";
+    ref.version = 1;
+    ref.from = blueprint::PieceFrom::inline_piece;
+    ref.hash = hash;
+    prog.piece = std::move(ref);
+    prog.panel = "vector";
+    bp.programs.push_back(std::move(prog));
+
+    bp.layout = blueprint::LayoutNode::of_panel("vector");
     return bp;
 }
 
@@ -1106,6 +1336,148 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // ---- 4. Vector surface UI piece: canvas.begin/finish, paths, Bezier curves, transforms, hit-test & local drag ----
+    const blueprint::Blueprint bp_vector = make_vector_blueprint();
+    PanelData pd_vector;
+    pd_vector.panel = "vector";
+    pd_vector.primitive = blueprint::Primitive::ui;
+    caliper_builder::StepHistory history_vector;
+    history_vector.configure(bp_vector);
+    caliper_builder::ValueStore values_vector;
+    values_vector.reset(bp_vector);
+
+    const json blueprint_vector_json = blueprint::to_json(bp_vector);
+    const json panel_data_vector_json =
+        build_panel_data_payload(bp_vector, "vector", pd_vector, values_vector, history_vector);
+
+    caliper_host::BlueprintRuntime rt_vector(c->textures());
+    rt_vector.set_instrument_state(&values_vector, &history_vector);
+    rt_vector.set_blueprint(bp_vector);
+
+    c->with_context([] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    });
+
+    std::vector<std::uint8_t> px_vector_before;
+    if (!c->render(3, [&](const ImRect& area) { rt_vector.draw(area, c->look()); }, &px_vector_before, &why)) {
+        std::fprintf(stderr, "render vector_before: %s\n", why.c_str());
+        return 1;
+    }
+    rt_vector.flush_ui_state_writes();
+
+    const std::optional<caliper_ui::UiPanelDrawOutput> out_vector_before = rt_vector.ui_panel_output("vector");
+    if (!out_vector_before || out_vector_before->error_card || !out_vector_before->error.ok()) {
+        std::fprintf(stderr, "vector piece failed before input: %s %s\n",
+                     out_vector_before ? out_vector_before->error.code.c_str() : "(none)",
+                     out_vector_before ? out_vector_before->error.message.c_str() : "");
+        return 1;
+    }
+    if (out_vector_before->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "vector piece drew zero canvas primitives before input\n");
+        return 1;
+    }
+
+    const json vector_states_before = snapshot_states(bp_vector, values_vector);
+    const json panels_vector = panels_json(rt_vector.layout(), c->look());
+    const json widgets_vector_before = widgets_json(out_vector_before->widgets);
+
+    std::optional<caliper_ui::UiWidgetRect> vec_w;
+    for (const auto& w : out_vector_before->widgets) {
+        if (w.kind == "canvas" && w.label == "vec_stage") {
+            vec_w = w;
+            break;
+        }
+    }
+    if (!vec_w || vec_w->rect[2] <= 0.0f || vec_w->rect[3] <= 0.0f) {
+        std::fprintf(stderr, "could not locate vec_stage canvas widget rect\n");
+        return 1;
+    }
+
+    const float oval_click_x = std::round(vec_w->rect[0] + 430.0f);
+    const float oval_click_y = std::round(vec_w->rect[1] + 62.0f);
+    const float handle_start_x = std::round(vec_w->rect[0] + 280.0f);
+    const float handle_start_y = std::round(vec_w->rect[1] + 160.0f);
+    const float handle_end_x = std::round(vec_w->rect[0] + 340.0f);
+    const float handle_end_y = std::round(vec_w->rect[1] + 190.0f);
+
+    if (!save_capture(out / "app", "vector_before", W, H, px_vector_before)) {
+        std::fprintf(stderr, "could not write vector_before capture\n");
+        return 1;
+    }
+
+    auto step_vector = [&](const char* label, int frames = 1, std::vector<std::uint8_t>* px_out = nullptr) -> bool {
+        if (!c->render(frames, [&](const ImRect& area) { rt_vector.draw(area, c->look()); }, px_out, &why)) {
+            std::fprintf(stderr, "render %s: %s\n", label, why.c_str());
+            return false;
+        }
+        rt_vector.flush_ui_state_writes();
+        return true;
+    };
+
+    // Action 1: Click oval_b at (430, 62) in vec_stage local coords.
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(oval_click_x, oval_click_y); });
+    if (!step_vector("vector oval hover")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(oval_click_x, oval_click_y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    if (!step_vector("vector oval down")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(oval_click_x, oval_click_y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    if (!step_vector("vector oval up")) return 1;
+
+    // Action 2: Hover drag_handle so inp.hit caches "drag_handle", press, drag (+60, +30 px = +30, +15 local), release.
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(handle_start_x, handle_start_y); });
+    if (!step_vector("vector handle hover", 2)) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(handle_start_x, handle_start_y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    if (!step_vector("vector handle down")) return 1;
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(handle_end_x, handle_end_y); });
+    if (!step_vector("vector handle drag")) return 1;
+    c->with_context([&] {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(handle_end_x, handle_end_y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    if (!step_vector("vector handle up")) return 1;
+
+    // Park mouse away and capture vector_after.
+    std::vector<std::uint8_t> px_vector_after;
+    c->with_context([] { ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); });
+    if (!step_vector("vector_after", 2, &px_vector_after)) return 1;
+
+    const json vector_states_after = snapshot_states(bp_vector, values_vector);
+    const bool vector_ok =
+        vector_states_after.value("selected_id", std::string()) == "oval_b" &&
+        std::fabs(vector_states_after.value("handle_x", -1.0) - 150.0) <= 1e-6 &&
+        std::fabs(vector_states_after.value("handle_y", -1.0) - 75.0) <= 1e-6 &&
+        vector_states_after.value("drag_count", 0) == 1 &&
+        std::fabs(vector_states_after.value("last_drag_dx", -1.0) - 30.0) <= 1e-6 &&
+        std::fabs(vector_states_after.value("last_drag_dy", -1.0) - 15.0) <= 1e-6;
+    if (!vector_ok) {
+        std::fprintf(stderr, "unexpected vector after_states: %s\n", vector_states_after.dump().c_str());
+        return 1;
+    }
+
+    const std::optional<caliper_ui::UiPanelDrawOutput> out_vector_after = rt_vector.ui_panel_output("vector");
+    if (!out_vector_after || out_vector_after->error_card || out_vector_after->canvas_primitives_drawn == 0) {
+        std::fprintf(stderr, "vector piece faulted or drew zero canvas primitives after input\n");
+        return 1;
+    }
+    if (!save_capture(out / "app", "vector_after", W, H, px_vector_after)) {
+        std::fprintf(stderr, "could not write vector_after capture\n");
+        return 1;
+    }
+
     const json report = {
         {"width", W},
         {"height", H},
@@ -1150,6 +1522,29 @@ int main(int argc, char** argv) {
                   {"thresh_line", {{"x", thresh_start_x}, {"y", thresh_y}, {"plot_x", 1.5}}},
               }},
          }},
+        {"vector",
+         {
+             {"panel_id", "vector"},
+             {"blueprint", blueprint_vector_json},
+             {"panel_data", panel_data_vector_json},
+             {"layout", panels_vector},
+             {"widgets_before", widgets_vector_before},
+             {"widgets_after", widgets_json(out_vector_after->widgets)},
+             {"before_states", vector_states_before},
+             {"after_states", vector_states_after},
+             {"actions",
+              {
+                  {"canvas_rect", {vec_w->rect[0], vec_w->rect[1], vec_w->rect[2], vec_w->rect[3]}},
+                  {"oval_click", {{"x", oval_click_x}, {"y", oval_click_y}, {"id", "oval_b"}}},
+                  {"handle_drag",
+                   {
+                       {"start_x", handle_start_x},
+                       {"start_y", handle_start_y},
+                       {"end_x", handle_end_x},
+                       {"end_y", handle_end_y},
+                   }},
+              }},
+         }},
     };
     const std::string report_text = report.dump(1);
     if (!write_file(out / "app" / "report.json", report_text.data(), report_text.size())) {
@@ -1157,12 +1552,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf(
-        "ui parity drawn: %dx%d, click=(%.0f,%.0f), gain %.2f->%.2f, error=%s, interact tex=%d cell=%d wheel=%.1f\n",
+        "ui parity drawn: %dx%d, click=(%.0f,%.0f), gain %.2f->%.2f, error=%s, interact tex=%d cell=%d wheel=%.1f, vector sel=%s handle=(%.0f,%.0f)\n",
         W, H, click_x, click_y,
         states_before.value("gain", 0.0), gain_after,
         out_error->error.code.c_str(),
         interact_states_after.value("selected_tex", -1),
         interact_states_after.value("picked_cell", -1),
-        interact_states_after.value("pad_wheel", 0.0));
+        interact_states_after.value("pad_wheel", 0.0),
+        vector_states_after.value("selected_id", std::string()).c_str(),
+        vector_states_after.value("handle_x", 0.0),
+        vector_states_after.value("handle_y", 0.0));
     return 0;
 }

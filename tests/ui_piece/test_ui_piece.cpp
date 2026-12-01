@@ -3,7 +3,9 @@
 #include "caliper_codes.gen.h"
 #include "ui/ui_recovery.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_vector.h"
 #include "ui_piece/ui_vm.h"
 
 #include <imgui.h>
@@ -1201,6 +1203,7 @@ return {
             "    end,\n"
             "}\n";
         caliper_ui::UiFrameLimits lim;
+        lim.max_steps = 500000;
         lim.max_frame_ms = 5000.0;
         host.set_piece("prog_canvas_cap", "sha256:canvas_cap", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
@@ -2007,15 +2010,44 @@ TEST_CASE("ui_piece: every canvas.* function is refused inside plot.begin/plot.f
     };
 
     const CanvasCallCase cases[] = {
+        {"begin", "local _i = canvas.begin(\"nested\", 40, 40)"},
+        {"finish", "local _h = canvas.finish()"},
+        {"hit", "local _h = canvas.hit()"},
         {"reserve", "local _r, _i = canvas.reserve(\"nested\", 40, 40)"},
         {"input", "local _i = canvas.input()"},
+        {"local_pointer", "local _lp = canvas.local_pointer()"},
+        {"push_transform", "canvas.push_transform()"},
+        {"pop_transform", "canvas.pop_transform()"},
+        {"reset_transform", "canvas.reset_transform()"},
+        {"translate", "canvas.translate(1, 2)"},
+        {"rotate", "canvas.rotate(0.5)"},
+        {"scale", "canvas.scale(2.0)"},
+        {"to_local", "local _x, _y = canvas.to_local(1, 2)"},
+        {"to_screen", "local _x, _y = canvas.to_screen(1, 2)"},
+        {"begin_path", "canvas.begin_path()"},
+        {"move_to", "canvas.move_to(0, 0)"},
+        {"line_to", "canvas.line_to(10, 10)"},
+        {"quad_to", "canvas.quad_to(5, 0, 10, 10)"},
+        {"cubic_to", "canvas.cubic_to(3, 0, 7, 10, 10, 10)"},
+        {"arc", "canvas.arc(5, 5, 4, 0, 3.14)"},
+        {"close_path", "canvas.close_path()"},
+        {"fill", "canvas.fill(theme.accent)"},
+        {"stroke", "canvas.stroke(theme.accent, 1.5)"},
+        {"polygon", "canvas.polygon({ 0, 0, 10, 0, 5, 10 }, theme.accent)"},
+        {"polyline", "canvas.polyline({ 0, 0, 10, 10 }, theme.accent)"},
         {"line", "canvas.line(0, 0, 10, 10, theme.accent)"},
+        {"bezier_cubic", "canvas.bezier_cubic(0, 0, 3, 2, 7, 2, 10, 0, theme.accent)"},
+        {"bezier_quad", "canvas.bezier_quad(0, 0, 5, 4, 10, 0, theme.accent)"},
         {"rect", "canvas.rect(0, 0, 10, 10, theme.accent)"},
         {"rect_filled", "canvas.rect_filled(0, 0, 10, 10, theme.accent)"},
+        {"rounded_rect", "canvas.rounded_rect(0, 0, 10, 10, 2, theme.accent)"},
+        {"rounded_rect_filled", "canvas.rounded_rect_filled(0, 0, 10, 10, 2, theme.accent)"},
         {"circle", "canvas.circle(5, 5, 4, theme.accent)"},
         {"circle_filled", "canvas.circle_filled(5, 5, 4, theme.accent)"},
-        {"polyline", "canvas.polyline({ 0, 0, 10, 10 }, theme.accent)"},
+        {"ellipse", "canvas.ellipse(5, 5, 4, 3, theme.accent)"},
+        {"ellipse_filled", "canvas.ellipse_filled(5, 5, 4, 3, theme.accent)"},
         {"text", "canvas.text(0, 0, \"hi\", theme.text)"},
+        {"text_size", "local _w, _h = canvas.text_size(\"hi\")"},
         {"image", "canvas.image(0, 0, 10, 10, { 0, 1, 1, 0 }, 2, 2)"},
     };
 
@@ -3530,7 +3562,9 @@ return {
             "if scene.begin(\"a\", 100, 100) then scene.begin(\"b\", 100, 100) end",
             "if plot.begin(\"p\") then scene.begin(\"a\", 100, 100) end",
             "if scene.begin(\"a\", 100, 100) then plot.begin(\"p\") end",
+            "if scene.begin(\"a\", 100, 100) then canvas.begin(\"c\", 50, 50) end",
             "if scene.begin(\"a\", 100, 100) then canvas.reserve(\"c\", 50, 50) end",
+            "local _i = canvas.begin(\"c\", 50, 50); scene.begin(\"a\", 100, 100)",
             "if scene.begin(\"a\", 100, 100) then ui.begin_table(\"t\", 2) end",
         };
         for (const char* stmt : nesting_cases) {
@@ -3544,6 +3578,28 @@ return {
             const auto res = vm.frame(caliper_ui::UiFrameInput{}, backend);
             CHECK_FALSE(res.ok());
             CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+
+        // Legacy canvas.reserve followed by scene.begin cleanly closes the reserved canvas first.
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _r, _i = canvas.reserve("c", 50, 50)
+        canvas.rect_filled(0, 0, 10, 10, theme.accent)
+        if scene.begin("s", 100, 100) then
+            scene.draw_line(0, 0, 10, 10, theme.accent)
+            scene.finish()
+        end
+    end,
+}
+)luau";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            RecordingBackend backend;
+            const auto res = vm.frame(caliper_ui::UiFrameInput{}, backend);
+            CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
         }
     }
 
@@ -3970,5 +4026,1372 @@ return {
             CHECK_FALSE(caliper_host::UiCheckpoint::in_scene());
             CHECK_MESSAGE(errors.count == 0, errors.first_message);
         }
+    }
+}
+
+namespace {
+
+// Headless UiBackend backed by caliper_ui::VectorSurface with ImDrawList* == nullptr
+// so pure UiVm tests exercise analytical hit-testing, affine transforms, local_pointer,
+// and path/transform limits without creating a Dear ImGui context or window.
+class HeadlessVectorBackend final : public RecordingBackend {
+public:
+    caliper_ui::UiCanvasInput next_input{};
+    ImVec2 canvas_origin{100.0f, 50.0f};
+    std::size_t last_triangles = 0;
+    std::size_t last_primitives = 0;
+
+    static caliper_ui::FillOptions to_fill(const caliper_ui::UiCanvasFillOptions& o) {
+        caliper_ui::FillOptions out;
+        out.rule = (o.rule == caliper_ui::UiCanvasFillRule::EvenOdd)
+            ? caliper_ui::FillRule::EvenOdd
+            : caliper_ui::FillRule::NonZero;
+        out.id = o.id;
+        out.hit_padding = o.hit_padding;
+        return out;
+    }
+
+    static caliper_ui::StrokeOptions to_stroke(const caliper_ui::UiCanvasStrokeOptions& o) {
+        caliper_ui::StrokeOptions out;
+        switch (o.join) {
+            case caliper_ui::UiCanvasLineJoin::Round: out.join = caliper_ui::LineJoin::Round; break;
+            case caliper_ui::UiCanvasLineJoin::Bevel: out.join = caliper_ui::LineJoin::Bevel; break;
+            case caliper_ui::UiCanvasLineJoin::Miter:
+            default: out.join = caliper_ui::LineJoin::Miter; break;
+        }
+        switch (o.cap) {
+            case caliper_ui::UiCanvasLineCap::Round: out.cap = caliper_ui::LineCap::Round; break;
+            case caliper_ui::UiCanvasLineCap::Square: out.cap = caliper_ui::LineCap::Square; break;
+            case caliper_ui::UiCanvasLineCap::Butt:
+            default: out.cap = caliper_ui::LineCap::Butt; break;
+        }
+        out.miter_limit = o.miter_limit;
+        out.screen_space_width = o.screen_space;
+        out.id = o.id;
+        out.hit_padding = o.hit_padding;
+        return out;
+    }
+
+    static caliper_ui::TextOptions to_text(const caliper_ui::UiCanvasTextOptions& o) {
+        caliper_ui::TextOptions out;
+        out.font = nullptr;
+        out.font_size = o.size > 0.0f ? o.size : (o.mono ? 13.0f : 15.0f);
+        out.align_x = o.align_x;
+        out.align_y = o.align_y;
+        out.id = o.id;
+        return out;
+    }
+
+    bool consume_err(std::string* err_out) {
+        if (!surface_.has_error())
+            return true;
+        if (err_out)
+            *err_out = surface_.last_error();
+        surface_.clear_error();
+        return false;
+    }
+
+    caliper_ui::VectorPointerScreen make_ptr() const {
+        caliper_ui::VectorPointerScreen p;
+        p.hovered = next_input.hovered;
+        p.active = next_input.active;
+        p.screen_pos = ImVec2(canvas_origin.x + next_input.x, canvas_origin.y + next_input.y);
+        p.screen_delta = ImVec2(next_input.dx, next_input.dy);
+        p.screen_press_origin = ImVec2(canvas_origin.x + next_input.origin_x, canvas_origin.y + next_input.origin_y);
+        p.down = next_input.down.left;
+        p.pressed = next_input.pressed.left;
+        p.released = next_input.released.left;
+        p.clicked = next_input.clicked.left;
+        p.double_clicked = next_input.double_clicked.left;
+        p.hit_enabled = next_input.hovered || next_input.active;
+        return p;
+    }
+
+    caliper_ui::UiCanvasInput canvas_begin(std::string_view /*id*/, float w, float h) override {
+        const ImVec2 clip_min = canvas_origin;
+        const ImVec2 clip_max(canvas_origin.x + std::max(1.0f, w), canvas_origin.y + std::max(1.0f, h));
+        surface_.begin(nullptr, clip_min, clip_max, canvas_origin, make_ptr());
+        return next_input;
+    }
+
+    caliper_ui::UiCanvasRect canvas_reserve(std::string_view /*id*/, float w, float h) override {
+        const float ew = std::max(1.0f, w);
+        const float eh = std::max(1.0f, h);
+        const ImVec2 clip_min = canvas_origin;
+        const ImVec2 clip_max(canvas_origin.x + ew, canvas_origin.y + eh);
+        surface_.begin(nullptr, clip_min, clip_max, ImVec2(0.0f, 0.0f), make_ptr());
+        return caliper_ui::UiCanvasRect{canvas_origin.x, canvas_origin.y, ew, eh};
+    }
+
+    std::string canvas_finish() override {
+        last_triangles = surface_.triangles_emitted();
+        last_primitives = surface_.primitives_emitted();
+        return surface_.finish();
+    }
+
+    void canvas_unwind() override { surface_.unwind(); }
+    std::string canvas_hit() const override { return surface_.live_hit_id(); }
+    caliper_ui::UiCanvasInput canvas_input() const override { return next_input; }
+
+    caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+        const caliper_ui::VectorLocalPointer v = surface_.local_pointer();
+        caliper_ui::UiCanvasLocalPointer o;
+        o.hovered = v.hovered;
+        o.active = v.active;
+        o.x = v.x;
+        o.y = v.y;
+        o.dx = v.dx;
+        o.dy = v.dy;
+        o.origin_x = v.origin_x;
+        o.origin_y = v.origin_y;
+        o.drag_x = v.drag_x;
+        o.drag_y = v.drag_y;
+        o.down = v.down;
+        o.pressed = v.pressed;
+        o.dragging = v.dragging;
+        o.released = v.released;
+        o.clicked = v.clicked;
+        o.double_clicked = v.double_clicked;
+        return o;
+    }
+
+    bool canvas_push_transform(std::string* err) override {
+        surface_.clear_error();
+        return surface_.push_transform() ? true : consume_err(err);
+    }
+    bool canvas_pop_transform(std::string* err) override {
+        surface_.clear_error();
+        return surface_.pop_transform() ? true : consume_err(err);
+    }
+    void canvas_reset_transform() override { surface_.reset_transform(); }
+    bool canvas_translate(float dx, float dy, std::string* err) override {
+        surface_.clear_error();
+        surface_.translate(dx, dy);
+        return consume_err(err);
+    }
+    bool canvas_rotate(float r, std::string* err) override {
+        surface_.clear_error();
+        surface_.rotate(r);
+        return consume_err(err);
+    }
+    bool canvas_scale(float sx, float sy, std::string* err) override {
+        surface_.clear_error();
+        surface_.scale(sx, sy);
+        return consume_err(err);
+    }
+    std::pair<float, float> canvas_to_local(float sx, float sy) const override {
+        const ImVec2 p = surface_.to_local(sx, sy);
+        return {p.x, p.y};
+    }
+    std::pair<float, float> canvas_to_screen(float lx, float ly) const override {
+        const ImVec2 p = surface_.to_screen(lx, ly);
+        return {p.x, p.y};
+    }
+
+    void canvas_begin_path() override { surface_.begin_path(); }
+    bool canvas_move_to(float x, float y, std::string* err) override {
+        surface_.clear_error();
+        return surface_.move_to(x, y) ? true : consume_err(err);
+    }
+    bool canvas_line_to(float x, float y, std::string* err) override {
+        surface_.clear_error();
+        return surface_.line_to(x, y) ? true : consume_err(err);
+    }
+    bool canvas_quad_to(float cx, float cy, float x, float y, std::string* err) override {
+        surface_.clear_error();
+        return surface_.quad_to(cx, cy, x, y) ? true : consume_err(err);
+    }
+    bool canvas_cubic_to(
+        float c1x, float c1y, float c2x, float c2y, float x, float y, std::string* err) override {
+        surface_.clear_error();
+        return surface_.cubic_to(c1x, c1y, c2x, c2y, x, y) ? true : consume_err(err);
+    }
+    bool canvas_arc(
+        float cx, float cy, float r, float a0, float a1, bool ccw, std::string* err) override {
+        surface_.clear_error();
+        return surface_.arc_to(cx, cy, r, a0, a1, ccw) ? true : consume_err(err);
+    }
+    void canvas_close_path() override { (void)surface_.close_path(); }
+    bool canvas_fill(
+        std::uint32_t col, const caliper_ui::UiCanvasFillOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.fill(col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_stroke(
+        std::uint32_t col, float w, const caliper_ui::UiCanvasStrokeOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.stroke(col, w, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_polygon(
+        const std::pair<float, float>* pts,
+        std::size_t count,
+        std::uint32_t col,
+        const caliper_ui::UiCanvasFillOptions& opts,
+        std::string* err) override {
+        std::vector<ImVec2> v;
+        v.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+            v.emplace_back(pts[i].first, pts[i].second);
+        surface_.clear_error();
+        (void)surface_.polygon_filled(v, col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_polyline_ex(
+        const std::pair<float, float>* pts,
+        std::size_t count,
+        std::uint32_t col,
+        bool closed,
+        float w,
+        const caliper_ui::UiCanvasStrokeOptions& opts,
+        bool /*has_opts*/,
+        std::string* err) override {
+        std::vector<ImVec2> v;
+        v.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+            v.emplace_back(pts[i].first, pts[i].second);
+        surface_.clear_error();
+        (void)surface_.polyline_stroked(v, closed, col, w, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_line_ex(
+        float x1, float y1, float x2, float y2,
+        std::uint32_t col, float w, const caliper_ui::UiCanvasStrokeOptions& opts,
+        bool /*has_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.line(x1, y1, x2, y2, col, w, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_bezier_cubic(
+        float x0, float y0, float c1x, float c1y, float c2x, float c2y, float x3, float y3,
+        std::uint32_t col, float w, const caliper_ui::UiCanvasStrokeOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.bezier_cubic(x0, y0, c1x, c1y, c2x, c2y, x3, y3, col, w, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_bezier_quad(
+        float x0, float y0, float cx, float cy, float x2, float y2,
+        std::uint32_t col, float w, const caliper_ui::UiCanvasStrokeOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.bezier_quad(x0, y0, cx, cy, x2, y2, col, w, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_rect_ex(
+        float x, float y, float w, float h,
+        std::uint32_t col, float thickness, const caliper_ui::UiCanvasStrokeOptions& opts,
+        bool /*has_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.rect_stroked(x, y, w, h, col, thickness, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_rect_filled_ex(
+        float x, float y, float w, float h,
+        std::uint32_t col, const caliper_ui::UiCanvasFillOptions& opts,
+        bool /*has_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.rect_filled(x, y, w, h, col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_rounded_rect(
+        float x, float y, float w, float h, float r,
+        std::uint32_t col, float thickness, const caliper_ui::UiCanvasStrokeOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.rounded_rect_stroked(x, y, w, h, r, col, thickness, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_rounded_rect_filled(
+        float x, float y, float w, float h, float r,
+        std::uint32_t col, const caliper_ui::UiCanvasFillOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.rounded_rect_filled(x, y, w, h, r, col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_circle_ex(
+        float cx, float cy, float r,
+        std::uint32_t col, float thickness, const caliper_ui::UiCanvasStrokeOptions& opts,
+        bool /*has_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.circle_stroked(cx, cy, r, col, thickness, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_circle_filled_ex(
+        float cx, float cy, float r,
+        std::uint32_t col, const caliper_ui::UiCanvasFillOptions& opts,
+        bool /*has_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.circle_filled(cx, cy, r, col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_ellipse(
+        float cx, float cy, float rx, float ry,
+        std::uint32_t col, float thickness, const caliper_ui::UiCanvasStrokeOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.ellipse_stroked(cx, cy, rx, ry, col, thickness, to_stroke(opts));
+        return consume_err(err);
+    }
+    bool canvas_ellipse_filled(
+        float cx, float cy, float rx, float ry,
+        std::uint32_t col, const caliper_ui::UiCanvasFillOptions& opts, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.ellipse_filled(cx, cy, rx, ry, col, to_fill(opts));
+        return consume_err(err);
+    }
+    bool canvas_text_ex(
+        float x, float y, std::string_view text,
+        std::uint32_t col, const caliper_ui::UiCanvasTextOptions& opts,
+        bool /*has_table_opts*/, std::string* err) override {
+        surface_.clear_error();
+        (void)surface_.draw_text(x, y, text, col, to_text(opts));
+        return consume_err(err);
+    }
+    std::pair<float, float> canvas_text_size(
+        std::string_view text, const caliper_ui::UiCanvasTextOptions& opts) const override {
+        const ImVec2 sz = surface_.measure_text(text, to_text(opts));
+        return {sz.x, sz.y};
+    }
+
+private:
+    caliper_ui::VectorSurface surface_;
+};
+
+}  // namespace
+
+TEST_CASE("ui_piece: 2-D vector canvas strict Luau type declarations and option checks") {
+    SUBCASE("all new canvas.* functions, option tables, CanvasInput extensions, and CanvasLocalPointer pass --!strict") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local w0, h0 = canvas.text_size("pre-measure")
+        local w1, h1 = canvas.text_size("mono", true)
+        local text_opts: CanvasTextOpts = { mono = true, size = 16, align_x = 0.5, align_y = 0.5, id = "lbl" }
+        local w2, h2 = canvas.text_size("opts", text_opts)
+        local _sum: number = w0 + h0 + w1 + h1 + w2 + h2
+
+        local inp: CanvasInput = canvas.begin("vec_strict", 320, 200)
+        local _ox: number = inp.origin_x
+        local _oy: number = inp.origin_y
+        local _pr: boolean = inp.pressed
+        local _dr: boolean = inp.dragging
+        local _bp: boolean = inp.buttons_pressed.left or inp.buttons_pressed.right or inp.buttons_pressed.middle
+        local _ht: string? = inp.hit
+        local _ = _ox + _oy + (if _pr or _dr or _bp or _ht ~= nil then 1 else 0)
+
+        local lp: CanvasLocalPointer = canvas.local_pointer()
+        local _lp_ok: boolean = lp.hovered or lp.active or lp.down or lp.pressed or lp.dragging or lp.released or lp.clicked or lp.double_clicked
+        local _lp_n: number = lp.x + lp.y + lp.dx + lp.dy + lp.origin_x + lp.origin_y + lp.drag_x + lp.drag_y
+        local _2 = _lp_n + (if _lp_ok then 1 else 0)
+
+        canvas.push_transform()
+        canvas.translate(10, 20)
+        canvas.rotate(0.25)
+        canvas.scale(1.5)
+        canvas.scale(1.2, 0.8)
+        local sx, sy = canvas.to_screen(5, 6)
+        local lx, ly = canvas.to_local(sx, sy)
+        local _3 = lx + ly
+        canvas.reset_transform()
+        canvas.pop_transform()
+
+        local fopts: FillOpts = { rule = "evenodd", id = "path_fill", hit_padding = 2.0 }
+        local sopts: StrokeOpts = {
+            join = "round",
+            cap = "square",
+            miter_limit = 6.0,
+            screen_space = true,
+            id = "path_stroke",
+            hit_padding = 1.5,
+        }
+
+        canvas.begin_path()
+        canvas.move_to(10, 10)
+        canvas.line_to(90, 10)
+        canvas.quad_to(110, 40, 90, 80)
+        canvas.cubic_to(60, 100, 30, 60, 10, 80)
+        canvas.arc(50, 50, 12, 0, 3.14159)
+        canvas.arc(50, 50, 12, 0, 3.14159, true)
+        canvas.close_path()
+        canvas.fill(theme.accent, fopts)
+        canvas.stroke(theme.line, 2.5, sopts)
+
+        canvas.polygon({ { 0, 0 }, { 40, 0 }, { 20, 30 } }, theme.plate, { rule = "nonzero", id = "poly" })
+        canvas.polygon({ 0, 0, 40, 0, 20, 30 }, theme.plate)
+        canvas.polyline({ { 0, 0 }, { 20, 20 } }, theme.line, false, 2.0, { join = "bevel", cap = "butt" })
+        canvas.polyline({ 0, 0, 20, 20 }, theme.line, true, 1.5, sopts)
+        canvas.line(0, 0, 50, 50, theme.accent, 2.0, sopts)
+        canvas.bezier_cubic(0, 0, 10, 20, 30, 20, 40, 0, theme.warning, 2.0, sopts)
+        canvas.bezier_quad(0, 0, 20, 30, 40, 0, theme.status_run, 2.0, sopts)
+        canvas.rect(4, 4, 40, 20, theme.rule, 1.0, sopts)
+        canvas.rect_filled(4, 4, 40, 20, theme.deep, fopts)
+        canvas.rounded_rect(10, 10, 60, 30, 6, theme.rule, 1.5, sopts)
+        canvas.rounded_rect_filled(10, 10, 60, 30, 6, theme.plate, fopts)
+        canvas.circle(50, 50, 15, theme.accent, 2.0, sopts)
+        canvas.circle_filled(50, 50, 15, theme.accent, fopts)
+        canvas.ellipse(80, 60, 24, 12, theme.line, 1.5, sopts)
+        canvas.ellipse_filled(80, 60, 24, 12, theme.plate, fopts)
+        canvas.text(10, 10, "legacy bool", theme.text, true)
+        canvas.text(20, 30, "styled", theme.text, text_opts)
+        canvas.image(0, 0, 16, 16, { 0, 1, 1, 0 }, 2, 2, { colormap = "viridis" })
+
+        local mid_hit: string? = canvas.hit()
+        local end_hit: string? = canvas.finish()
+        local _4 = if mid_hit ~= nil or end_hit ~= nil then 1 else 0
+    end,
+}
+)luau";
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+        CHECK_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+    }
+
+    SUBCASE("mismatched field types in FillOpts, StrokeOpts, and CanvasTextOpts fail strict type check") {
+        const char* bad_sources[] = {
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 100, 100)\n"
+            "    canvas.rect_filled(0, 0, 10, 10, theme.accent, { rule = 123 })\n"
+            "    canvas.finish()\nend }\n",
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 100, 100)\n"
+            "    canvas.line(0, 0, 10, 10, theme.accent, 2.0, { join = 42 })\n"
+            "    canvas.finish()\nend }\n",
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 100, 100)\n"
+            "    canvas.text(0, 0, \"hi\", theme.text, { size = \"large\" })\n"
+            "    canvas.finish()\nend }\n",
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 100, 100)\n"
+            "    canvas.scale(\"two\")\n"
+            "    canvas.finish()\nend }\n",
+        };
+        for (const char* src : bad_sources) {
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+            CHECK_FALSE(res.ok());
+            CHECK(res.diagnostic.code == caliper_codes::kPieceUiTypeError);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: headless VectorSurface hit-testing, evenodd holes, transforms, error isolation, and limits") {
+    SUBCASE("painter-order hit-testing, evenodd hole exclusion, transforms, and failed-frame cache isolation") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local mode_raw = state.get("mode")
+        local mode: number = if type(mode_raw) == "number" then mode_raw else 0
+
+        local inp = canvas.begin("vec", 300, 200)
+        state.set("cached_hit", inp.hit or "none")
+
+        -- Background filled rect
+        canvas.rect_filled(10, 10, 180, 140, theme.plate, { id = "bg" })
+        local h_after_bg = canvas.hit()
+        state.set("after_bg", h_after_bg or "none")
+
+        -- Holed path with evenodd vs nonzero: outer [30..130, 30..130], inner hole [60..100, 60..100]
+        canvas.begin_path()
+        canvas.move_to(30, 30)
+        canvas.line_to(130, 30)
+        canvas.line_to(130, 130)
+        canvas.line_to(30, 130)
+        canvas.close_path()
+        canvas.move_to(60, 60)
+        canvas.line_to(100, 60)
+        canvas.line_to(100, 100)
+        canvas.line_to(60, 100)
+        canvas.close_path()
+        local rule = if mode == 1 then "nonzero" else "evenodd"
+        canvas.fill(theme.accent, { rule = rule, id = "donut" })
+
+        -- Overlapping front shape inside nested transform: translate(150, 80) + scale(2) -> local (0, 0) = canvas (150, 80), r=10 -> r=20
+        canvas.push_transform()
+        canvas.translate(150, 80)
+        canvas.scale(2.0)
+        local lp = canvas.local_pointer()
+        state.set("lp_xy", { lp.x, lp.y, lp.origin_x, lp.origin_y, lp.drag_x, lp.drag_y })
+        local sx, sy = canvas.to_screen(5, -3)
+        local lx, ly = canvas.to_local(sx, sy)
+        state.set("roundtrip", { sx, sy, lx, ly })
+        canvas.circle_filled(0, 0, 10, theme.warning, { id = "front" })
+        canvas.pop_transform()
+
+        -- Curves and stroke joins/caps
+        canvas.bezier_cubic(10, 160, 60, 130, 120, 190, 180, 160, theme.line, 4.0, { cap = "round", join = "round", id = "cubic" })
+        canvas.bezier_quad(190, 160, 230, 120, 280, 160, theme.status_run, 3.0, { cap = "square", join = "bevel", id = "quad" })
+        canvas.rounded_rect_filled(200, 20, 70, 40, 8, theme.deep, { id = "rrect" })
+        canvas.rounded_rect(200, 20, 70, 40, 8, theme.rule, 1.5, { join = "miter", miter_limit = 4.0 })
+        canvas.ellipse_filled(240, 100, 30, 18, theme.plate_hover, { id = "oval" })
+        canvas.ellipse(240, 100, 30, 18, theme.line, 1.0)
+        canvas.text(240, 100, "OVAL", theme.text, { mono = true, size = 14, align_x = 0.5, align_y = 0.5, id = "oval_txt" })
+
+        local final_hit = canvas.finish()
+        state.set("final_hit", final_hit or "none")
+
+        if mode == 99 then
+            error("simulated post-finish fault")
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        HeadlessVectorBackend backend;
+        backend.canvas_origin = ImVec2(100.0f, 50.0f);
+
+        auto find_state = [](const caliper_ui::UiFrameResult& r, const char* id) -> nlohmann::json {
+            for (const auto& w : r.state_writes) {
+                if (w.id == id)
+                    return w.value;
+            }
+            return nullptr;
+        };
+
+        // Frame 1: Pointer at canvas (80, 80) = inside inner hole of "donut" -> evenodd misses "donut", hits "bg"!
+        backend.next_input = caliper_ui::UiCanvasInput{};
+        backend.next_input.hovered = true;
+        backend.next_input.x = 80.0f;
+        backend.next_input.y = 80.0f;
+        backend.next_input.origin_x = 70.0f;
+        backend.next_input.origin_y = 60.0f;
+
+        caliper_ui::UiFrameInput in1;
+        in1.frame = 1;
+        const auto r1 = vm.frame(in1, backend);
+        REQUIRE_MESSAGE(r1.ok(), r1.error.code << ": " << r1.error.message);
+        CHECK(backend.last_triangles > 0);
+        CHECK(find_state(r1, "cached_hit") == "none");
+        CHECK(find_state(r1, "after_bg") == "bg");
+        CHECK(find_state(r1, "final_hit") == "bg");
+        CHECK(vm.last_canvas_hit("vec") == "bg");
+
+        // Verify local_pointer under translate(150, 80) + scale(2.0):
+        // canvas (80, 80) -> local ((80 - 150)/2, (80 - 80)/2) = (-35, 0)
+        // origin (70, 60) -> local ((70 - 150)/2, (60 - 80)/2) = (-40, -10) -> drag = (+5, +10)
+        const auto lp1 = find_state(r1, "lp_xy");
+        REQUIRE(lp1.is_array());
+        CHECK(lp1[0].get<double>() == doctest::Approx(-35.0));
+        CHECK(lp1[1].get<double>() == doctest::Approx(0.0));
+        CHECK(lp1[2].get<double>() == doctest::Approx(-40.0));
+        CHECK(lp1[3].get<double>() == doctest::Approx(-10.0));
+        CHECK(lp1[4].get<double>() == doctest::Approx(5.0));
+        CHECK(lp1[5].get<double>() == doctest::Approx(10.0));
+
+        // Verify to_screen / to_local roundtrip: local (5, -3) -> screen (100+150+10, 50+80-6) = (260, 124)
+        const auto rt1 = find_state(r1, "roundtrip");
+        REQUIRE(rt1.is_array());
+        CHECK(rt1[0].get<double>() == doctest::Approx(260.0));
+        CHECK(rt1[1].get<double>() == doctest::Approx(124.0));
+        CHECK(rt1[2].get<double>() == doctest::Approx(5.0));
+        CHECK(rt1[3].get<double>() == doctest::Approx(-3.0));
+
+        // Frame 2: Same point (80, 80) with mode=1 ("nonzero") -> both CW loops give winding 2 != 0 -> hits "donut"!
+        // Also sees Frame 1's cached_hit == "bg".
+        caliper_ui::UiFrameInput in2;
+        in2.frame = 2;
+        in2.states["mode"] = 1;
+        const auto r2 = vm.frame(in2, backend);
+        REQUIRE_MESSAGE(r2.ok(), r2.error.code << ": " << r2.error.message);
+        CHECK(find_state(r2, "cached_hit") == "bg");
+        CHECK(find_state(r2, "final_hit") == "donut");
+        CHECK(vm.last_canvas_hit("vec") == "donut");
+
+        // Frame 3: Pointer at (155, 80) where "bg" and transformed "front" overlap -> painter's order hits "front"!
+        backend.next_input.x = 155.0f;
+        backend.next_input.y = 80.0f;
+        caliper_ui::UiFrameInput in3;
+        in3.frame = 3;
+        const auto r3 = vm.frame(in3, backend);
+        REQUIRE_MESSAGE(r3.ok(), r3.error.code << ": " << r3.error.message);
+        CHECK(find_state(r3, "cached_hit") == "donut");
+        CHECK(find_state(r3, "after_bg") == "bg");
+        CHECK(find_state(r3, "final_hit") == "front");
+        CHECK(vm.last_canvas_hit("vec") == "front");
+
+        // Frame 4: Move to "rrect" at (220, 35) and throw after canvas.finish() -> failed frame MUST NOT corrupt last_canvas_hit!
+        backend.next_input.x = 220.0f;
+        backend.next_input.y = 35.0f;
+        caliper_ui::UiFrameInput in4;
+        in4.frame = 4;
+        in4.states["mode"] = 99;
+        const auto r4 = vm.frame(in4, backend);
+        CHECK_FALSE(r4.ok());
+        CHECK(r4.error.code == caliper_codes::kProgramUiError);
+        CHECK(vm.last_canvas_hit("vec") == "front");
+    }
+
+    SUBCASE("invalid option strings, transform depth/underflow, subpath/point limits, and unstarted canvas errors") {
+        struct ErrorCase {
+            const char* name;
+            const char* body;
+            const char* expected_substr;
+        };
+
+        const ErrorCase cases[] = {
+            {"bad_fill_rule",
+             "canvas.begin(\"c\", 100, 100); canvas.rect_filled(0, 0, 10, 10, theme.accent, { rule = \"winding\" })",
+             "FillOpts.rule"},
+            {"unknown_fill_key",
+             "canvas.begin(\"c\", 100, 100); canvas.rect_filled(0, 0, 10, 10, theme.accent, { fill_rule = \"evenodd\" })",
+             "unknown canvas FillOpts key"},
+            {"bad_stroke_join",
+             "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2.0, { join = \"sharp\" })",
+             "StrokeOpts.join"},
+            {"unknown_stroke_key",
+             "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2.0, { line_cap = \"round\" })",
+             "unknown canvas StrokeOpts key"},
+            {"bad_stroke_cap",
+             "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2.0, { cap = \"flat\" })",
+             "StrokeOpts.cap"},
+            {"unknown_text_key",
+             "canvas.begin(\"c\", 100, 100); canvas.text(0, 0, \"hi\", theme.text, { weight = 700 })",
+             "unknown canvas CanvasTextOpts key"},
+            {"negative_hit_padding",
+             "canvas.begin(\"c\", 100, 100); canvas.rect_filled(0, 0, 10, 10, theme.accent, { hit_padding = -2 })",
+             "hit_padding"},
+            {"negative_arc_radius",
+             "canvas.begin(\"c\", 100, 100); canvas.arc(10, 10, -5, 0, 3.14)",
+             "non-negative"},
+            {"pop_transform_underflow",
+             "canvas.begin(\"c\", 100, 100); canvas.pop_transform()",
+             "underflow"},
+            {"push_transform_overflow",
+             "canvas.begin(\"c\", 100, 100); for _i = 1, 65 do canvas.push_transform() end",
+             "64"},
+            {"subpath_overflow",
+             "canvas.begin(\"c\", 100, 100); canvas.begin_path(); for i = 1, 257 do canvas.move_to(i, 0) end",
+             "256"},
+            {"path_points_overflow",
+             "canvas.begin(\"c\", 100, 100); canvas.begin_path(); canvas.move_to(0, 0); for i = 1, 16385 do canvas.line_to(i % 100, i % 50) end",
+             "16384"},
+            {"before_begin_hit",
+             "local _h = canvas.hit()",
+             "canvas.begin or canvas.reserve"},
+            {"before_begin_local_pointer",
+             "local _lp = canvas.local_pointer()",
+             "canvas.begin or canvas.reserve"},
+            {"after_finish_draw",
+             "canvas.begin(\"c\", 100, 100); canvas.finish(); canvas.rect_filled(0, 0, 10, 10, theme.accent)",
+             "canvas.begin or canvas.reserve"},
+        };
+
+        for (const ErrorCase& tc : cases) {
+            CAPTURE(tc.name);
+            const std::string src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        " +
+                std::string(tc.body) + "\n    end,\n}\n";
+            caliper_ui::UiVm vm;
+            caliper_ui::UiFrameLimits lim;
+            lim.max_steps = 200000;
+            lim.max_frame_ms = 5000.0;
+            REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            HeadlessVectorBackend backend;
+            caliper_ui::UiFrameInput in;
+            const auto res = vm.frame(in, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+            CHECK_MESSAGE(
+                res.error.message.find(tc.expected_substr) != std::string::npos,
+                "actual message: " << res.error.message);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: ImGuiUiBackend canvas.begin local_pointer drag, text metrics, unwind, and 20k/65k limits") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("canvas.begin local coordinates, transformed local_pointer drag/release delta, and hit caching") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local tw_ui, th_ui = canvas.text_size("Hello", false)
+        local tw_big, th_big = canvas.text_size("Hello", { mono = true, size = 24 })
+        if tw_ui <= 0 or th_ui <= 0 or th_big <= th_ui then
+            error("unexpected canvas.text_size metrics")
+        end
+
+        local inp = canvas.begin("vec_drag", 260, 160)
+        canvas.rect_filled(0, 0, 260, 160, theme.deep)
+
+        canvas.push_transform()
+        canvas.translate(40, 20)
+        canvas.scale(2.0, 2.0)
+        local lp = canvas.local_pointer()
+        canvas.circle_filled(25, 25, 12, theme.accent, { id = "knob" })
+        canvas.text(25, 25, "K", theme.text, { mono = true, size = 12, align_x = 0.5, align_y = 0.5 })
+        canvas.pop_transform()
+
+        -- Also exercise canvas.image under canvas.begin and under rotation
+        canvas.image(180, 10, 24, 24, { 0, 1, 1, 0 }, 2, 2, { colormap = "viridis", border = true })
+        canvas.push_transform()
+        canvas.translate(210, 100)
+        canvas.rotate(0.4)
+        canvas.image(-10, -10, 20, 20, { 1, 0, 0, 1 }, 2, 2, { colormap = "magma", border = true })
+        canvas.pop_transform()
+
+        local end_hit = canvas.finish()
+        state.set("hit_prev", inp.hit or "none")
+        state.set("hit_end", end_hit or "none")
+        state.set("ptr", {
+            inp.pressed and 1 or 0,
+            inp.dragging and 1 or 0,
+            inp.released and 1 or 0,
+            inp.origin_x,
+            inp.origin_y,
+            inp.drag_x,
+            inp.drag_y,
+            lp.pressed and 1 or 0,
+            lp.dragging and 1 or 0,
+            lp.released and 1 or 0,
+            lp.x,
+            lp.y,
+            lp.origin_x,
+            lp.origin_y,
+            lp.drag_x,
+            lp.drag_y,
+            inp.buttons_pressed.left and 1 or 0,
+        })
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_vec_drag", "sha256:vec_drag", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        std::uint64_t frame_num = 0;
+        auto run_frame = [&]() -> caliper_ui::UiPanelDrawOutput {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+            ImGui::Begin("Vector Drag Host");
+            caliper_ui::UiFrameInput input;
+            input.frame = ++frame_num;
+            const caliper_ui::UiPanelDrawOutput out =
+                host.draw(ImVec2(20.0f, 30.0f), ImVec2(600.0f, 440.0f), input, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+            return out;
+        };
+
+        auto get_state = [](const caliper_ui::UiPanelDrawOutput& out, const char* id) -> nlohmann::json {
+            for (const auto& w : out.state_writes) {
+                if (w.id == id)
+                    return w.value;
+            }
+            return nullptr;
+        };
+
+        ImGuiIO& io = ImGui::GetIO();
+        // Frame 1: park mouse away to obtain canvas origin.
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        const auto f1 = run_frame();
+        REQUIRE(f1.widgets.size() == 1);
+        const float rx = f1.widgets[0].rect[0];
+        const float ry = f1.widgets[0].rect[1];
+        CHECK(get_state(f1, "hit_end") == "none");
+
+        // Knob center in local coords (25, 25) -> under translate(40, 20) + scale(2) -> canvas (90, 70).
+        const float kx = rx + 90.0f;
+        const float ky = ry + 70.0f;
+
+        // Frame 2: hover over knob -> hit_end == "knob", hit_prev == "none".
+        io.AddMousePosEvent(kx, ky);
+        const auto f2 = run_frame();
+        CHECK(get_state(f2, "hit_prev") == "none");
+        CHECK(get_state(f2, "hit_end") == "knob");
+
+        // Frame 3: press left on knob -> hit_prev == "knob", pressed == 1, dragging == 1, origin == (90, 70) / local (25, 25).
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        const auto f3 = run_frame();
+        CHECK(get_state(f3, "hit_prev") == "knob");
+        const auto p3 = get_state(f3, "ptr");
+        CHECK(p3[0].get<double>() == 1.0);   // inp.pressed
+        CHECK(p3[1].get<double>() == 1.0);   // inp.dragging
+        CHECK(p3[2].get<double>() == 0.0);   // inp.released
+        CHECK(p3[3].get<double>() == doctest::Approx(90.0));  // inp.origin_x
+        CHECK(p3[4].get<double>() == doctest::Approx(70.0));  // inp.origin_y
+        CHECK(p3[7].get<double>() == 1.0);   // lp.pressed
+        CHECK(p3[8].get<double>() == 1.0);   // lp.dragging
+        CHECK(p3[10].get<double>() == doctest::Approx(25.0)); // lp.x
+        CHECK(p3[11].get<double>() == doctest::Approx(25.0)); // lp.y
+        CHECK(p3[16].get<double>() == 1.0);  // buttons_pressed.left
+
+        // Frame 4: drag +40, +20 screen px -> +20, +10 local units!
+        io.AddMousePosEvent(kx + 40.0f, ky + 20.0f);
+        const auto f4 = run_frame();
+        const auto p4 = get_state(f4, "ptr");
+        CHECK(p4[0].get<double>() == 0.0);   // inp.pressed false after press frame
+        CHECK(p4[1].get<double>() == 1.0);   // inp.dragging
+        CHECK(p4[5].get<double>() == doctest::Approx(40.0));  // inp.drag_x
+        CHECK(p4[6].get<double>() == doctest::Approx(20.0));  // inp.drag_y
+        CHECK(p4[10].get<double>() == doctest::Approx(45.0)); // lp.x
+        CHECK(p4[11].get<double>() == doctest::Approx(35.0)); // lp.y
+        CHECK(p4[14].get<double>() == doctest::Approx(20.0)); // lp.drag_x
+        CHECK(p4[15].get<double>() == doctest::Approx(10.0)); // lp.drag_y
+
+        // Frame 5: release -> inp.released == 1, dragging == 0, AND origin/drag deltas are PRESERVED!
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto f5 = run_frame();
+        const auto p5 = get_state(f5, "ptr");
+        CHECK(p5[1].get<double>() == 0.0);   // inp.dragging false
+        CHECK(p5[2].get<double>() == 1.0);   // inp.released true
+        CHECK(p5[3].get<double>() == doctest::Approx(90.0));  // inp.origin_x preserved
+        CHECK(p5[4].get<double>() == doctest::Approx(70.0));  // inp.origin_y preserved
+        CHECK(p5[5].get<double>() == doctest::Approx(40.0));  // inp.drag_x preserved
+        CHECK(p5[6].get<double>() == doctest::Approx(20.0));  // inp.drag_y preserved
+        CHECK(p5[9].get<double>() == 1.0);   // lp.released true
+        CHECK(p5[12].get<double>() == doctest::Approx(25.0)); // lp.origin_x preserved
+        CHECK(p5[13].get<double>() == doctest::Approx(25.0)); // lp.origin_y preserved
+        CHECK(p5[14].get<double>() == doctest::Approx(20.0)); // lp.drag_x preserved
+        CHECK(p5[15].get<double>() == doctest::Approx(10.0)); // lp.drag_y preserved
+
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("fault mid-canvas.begin unwinds ImDrawList clip stack cleanly with zero ImGui errors") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("fault_vec", 200, 120)
+        canvas.push_transform()
+        canvas.translate(20, 20)
+        canvas.rect_filled(0, 0, 50, 50, theme.accent, { id = "box" })
+        error("mid-vector fault")
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_vec_fault", "sha256:vec_fault", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 480.0f));
+        ImGui::Begin("Vector Fault Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(580.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("20,000 vector primitives succeed in one frame and 65,537 trips program.ui_over_limits") {
+        const std::string ok_20k_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("stress_20k", 300, 200)
+        for i = 0, 19999 do
+            local x = (i % 100) * 3
+            local y = math.floor(i / 100)
+            canvas.rect_filled(x, y, 2, 1, theme.accent)
+        end
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiFrameLimits lim_20k;
+        lim_20k.max_frame_ms = 5000.0;
+        caliper_ui::UiPanelHost host_20k;
+        host_20k.set_piece("prog_vec_20k", "sha256:vec_20k", ok_20k_src, lim_20k);
+        REQUIRE_MESSAGE(host_20k.diagnostic().ok(), host_20k.diagnostic().code << ": " << host_20k.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Vector 20k Host");
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiPanelDrawOutput out_20k =
+            host_20k.draw(ImVec2(10.0f, 30.0f), ImVec2(600.0f, 460.0f), input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        CHECK_FALSE(out_20k.error_card);
+        CHECK_MESSAGE(out_20k.error.ok(), out_20k.error.code << ": " << out_20k.error.message);
+        CHECK(out_20k.canvas_primitives_drawn == 20000);
+        CHECK(ImGui::GetDrawData() != nullptr);
+        CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+        // 65,537 vector primitives trips program.ui_over_limits cleanly.
+        const std::string over_65k_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("stress_65k", 300, 200)
+        for i = 1, 65537 do
+            canvas.rect_filled(i % 200, 0, 2, 2, theme.accent)
+        end
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiFrameLimits lim_65k;
+        lim_65k.max_steps = 500000;
+        lim_65k.max_frame_ms = 5000.0;
+        caliper_ui::UiPanelHost host_65k;
+        host_65k.set_piece("prog_vec_65k", "sha256:vec_65k", over_65k_src, lim_65k);
+        REQUIRE_MESSAGE(host_65k.diagnostic().ok(), host_65k.diagnostic().code << ": " << host_65k.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Vector 65k Host");
+        const caliper_ui::UiPanelDrawOutput out_65k =
+            host_65k.draw(ImVec2(10.0f, 30.0f), ImVec2(600.0f, 460.0f), input, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out_65k.error_card);
+        CHECK(out_65k.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_piece: PR 3 review regressions (painter order, scope guards, float bounds, winding, release delta, points)") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    auto inspect_draw_order = [](ImDrawData* dd, ImU32 bg_col, ImU32 fg_col) {
+        struct OrderStats {
+            int bg_tris = 0;
+            int fg_tris = 0;
+            std::size_t max_bg_seq = 0;
+            std::size_t min_fg_seq = std::numeric_limits<std::size_t>::max();
+            bool found_same_list = false;
+        } stats;
+        REQUIRE(dd != nullptr);
+        for (int n = 0; n < dd->CmdListsCount; ++n) {
+            const ImDrawList* dl = dd->CmdLists[n];
+            int bg = 0;
+            int fg = 0;
+            std::size_t max_bg = 0;
+            std::size_t min_fg = std::numeric_limits<std::size_t>::max();
+            std::size_t seq = 0;
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                for (unsigned int e = 0; e + 2 < cmd.ElemCount; e += 3) {
+                    const ImDrawVert& v0 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 0]];
+                    const ImDrawVert& v1 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 1]];
+                    const ImDrawVert& v2 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 2]];
+                    if (v0.col == bg_col || v1.col == bg_col || v2.col == bg_col) {
+                        ++bg;
+                        max_bg = seq;
+                    }
+                    if (v0.col == fg_col || v1.col == fg_col || v2.col == fg_col) {
+                        ++fg;
+                        if (seq < min_fg)
+                            min_fg = seq;
+                    }
+                    ++seq;
+                }
+            }
+            if (bg > 0 && fg > 0) {
+                stats.bg_tris = bg;
+                stats.fg_tris = fg;
+                stats.max_bg_seq = max_bg;
+                stats.min_fg_seq = min_fg;
+                stats.found_same_list = true;
+                break;
+            }
+        }
+        return stats;
+    };
+
+    SUBCASE("F1: VectorSurface::flush keeps surface active and preserves painter order before canvas.image and legacy calls") {
+        // 1a. canvas.begin -> canvas.rect_filled -> canvas.image -> canvas.finish (no intervening canvas.text)
+        std::uint32_t img_col = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap("viridis", 1.0, &img_col));
+        const ImU32 bg_col = IM_COL32(17, 34, 51, 255);
+
+        const std::string src_img = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("order_img", 160, 120)
+        canvas.rect_filled(0, 0, 160, 120, theme.rgba(17, 34, 51, 255))
+        canvas.image(20, 20, 60, 60, { 1, 1, 1, 1 }, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = false })
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host_img;
+        host_img.set_piece("prog_order_img", "sha256:order_img", src_img);
+        REQUIRE_MESSAGE(host_img.diagnostic().ok(), host_img.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Order Image Host");
+        caliper_ui::UiFrameInput in_img;
+        const auto out_img = host_img.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in_img, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out_img.error.ok(), out_img.error.message);
+        const auto st_img = inspect_draw_order(ImGui::GetDrawData(), bg_col, static_cast<ImU32>(img_col));
+        CHECK(st_img.found_same_list);
+        CHECK(st_img.bg_tris > 0);
+        CHECK(st_img.fg_tris > 0);
+        CHECK(st_img.max_bg_seq < st_img.min_fg_seq);
+
+        // 1b. canvas.reserve -> canvas.rounded_rect_filled (VectorSurface) -> canvas.line (legacy ImDrawList)
+        const ImU32 fg_line_col = IM_COL32(220, 80, 40, 255);
+        const std::string src_legacy = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local r = canvas.reserve("order_legacy", 160, 120)
+        canvas.rounded_rect_filled(r.x, r.y, r.w, r.h, 8, theme.rgba(17, 34, 51, 255))
+        canvas.line(r.x + 10, r.y + 10, r.x + 120, r.y + 90, theme.rgba(220, 80, 40, 255), 3.0)
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host_legacy;
+        host_legacy.set_piece("prog_order_legacy", "sha256:order_legacy", src_legacy);
+        REQUIRE_MESSAGE(host_legacy.diagnostic().ok(), host_legacy.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Order Legacy Host");
+        caliper_ui::UiFrameInput in_leg;
+        const auto out_leg = host_legacy.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in_leg, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out_leg.error.ok(), out_leg.error.message);
+        const auto st_leg = inspect_draw_order(ImGui::GetDrawData(), bg_col, fg_line_col);
+        CHECK(st_leg.found_same_list);
+        CHECK(st_leg.bg_tris > 0);
+        CHECK(st_leg.fg_tris > 0);
+        CHECK(st_leg.max_bg_seq < st_leg.min_fg_seq);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F2: canvas.begin rejects non-tooltip ui.* and plot.begin, allows ui.tooltip, and canvas.reserve syncs closure") {
+        auto run_both_backends = [&](const std::string& src, bool expect_ok, const char* expected_substr) {
+            // HeadlessVectorBackend
+            {
+                caliper_ui::UiVm vm;
+                REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+                HeadlessVectorBackend backend;
+                caliper_ui::UiFrameInput in;
+                const auto res = vm.frame(in, backend);
+                if (expect_ok) {
+                    CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+                } else {
+                    CHECK_FALSE(res.ok());
+                    CHECK(res.error.code == caliper_codes::kProgramUiError);
+                    CHECK_MESSAGE(
+                        res.error.message.find(expected_substr) != std::string::npos,
+                        "headless actual: " << res.error.message);
+                }
+            }
+            // ImGuiUiBackend via UiPanelHost
+            {
+                caliper_ui::UiPanelHost host;
+                host.set_piece("prog_f2", "sha256:f2", src);
+                REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+                ui.new_frame();
+                ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+                ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+                ImGui::Begin("F2 Host");
+                caliper_ui::UiFrameInput in;
+                const auto out = host.draw(ImVec2(10.0f, 30.0f), ImVec2(460.0f, 340.0f), in, look);
+                ImGui::End();
+                ui.end_frame();
+
+                if (expect_ok) {
+                    CHECK_FALSE(out.error_card);
+                    CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+                } else {
+                    CHECK(out.error_card);
+                    CHECK(out.error.code == caliper_codes::kProgramUiError);
+                    CHECK_MESSAGE(
+                        out.error.message.find(expected_substr) != std::string::npos,
+                        "imgui actual: " << out.error.message);
+                }
+            }
+        };
+
+        // canvas.begin -> ui.text refused
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    ui.text(\"interleaved\")\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.begin -> plot.begin refused
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    if plot.begin(\"p\") then plot.finish() end\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.begin -> ui.tooltip -> canvas.rect_filled -> canvas.finish succeeds
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    canvas.begin(\"c\", 120, 80)\n"
+            "    ui.tooltip(\"inside canvas\")\n"
+            "    canvas.rect_filled(0, 0, 50, 50, theme.accent)\n"
+            "    canvas.finish()\nend }\n",
+            /*expect_ok=*/true,
+            "");
+
+        // canvas.reserve -> canvas.rect_filled -> ui.text -> canvas.rect_filled refused on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    local r = canvas.reserve(\"c\", 120, 80)\n"
+            "    canvas.rect_filled(r.x, r.y, 40, 40, theme.accent)\n"
+            "    ui.text(\"closes legacy canvas\")\n"
+            "    canvas.rect_filled(r.x, r.y, 20, 20, theme.line)\nend }\n",
+            /*expect_ok=*/false,
+            "canvas.begin or canvas.reserve must be called before drawing");
+
+        // canvas.begin left open across ui.scroll exit refused on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    ui.scroll(\"s\", 200, 100, function(): ()\n"
+            "        canvas.begin(\"c\", 120, 80)\n"
+            "        canvas.rect_filled(0, 0, 40, 40, theme.accent)\n"
+            "    end)\nend }\n",
+            /*expect_ok=*/false,
+            "call canvas.finish() before calling ui.* or plot.*");
+
+        // canvas.reserve inside ui.scroll closes on scroll exit, so later draw fails cleanly on both backends
+        run_both_backends(
+            "--!strict\nreturn { draw = function(_ctx: UiContext): ()\n"
+            "    ui.scroll(\"s\", 200, 100, function(): ()\n"
+            "        local r = canvas.reserve(\"c\", 120, 80)\n"
+            "        canvas.rect_filled(r.x, r.y, 40, 40, theme.accent)\n"
+            "    end)\n"
+            "    canvas.rect_filled(0, 0, 20, 20, theme.line)\nend }\n",
+            /*expect_ok=*/false,
+            "canvas.begin or canvas.reserve must be called before drawing");
+
+        // Direct ImGuiUiBackend check: closed vector surface returns false with error instead of silently dropping
+        {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+            ImGui::Begin("F2 Direct Backend");
+            std::vector<caliper_ui::UiWidgetRect> widgets;
+            caliper_ui::ImGuiUiBackend backend(look, ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), widgets);
+            (void)backend.canvas_begin("direct", 120.0f, 80.0f);
+            backend.finish_open_canvas_for_imgui();
+            std::string err;
+            const bool ok = backend.canvas_rect_filled_ex(
+                0.0f, 0.0f, 20.0f, 20.0f, 0xffffffffu, caliper_ui::UiCanvasFillOptions{}, true, &err);
+            CHECK_FALSE(ok);
+            CHECK_FALSE(err.empty());
+            ImGui::End();
+            ui.end_frame();
+        }
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F3 & F7: float overflow, NaN/Inf, oversized dimensions, odd flat arrays, and record point tables fail cleanly") {
+        struct BadCase {
+            const char* name;
+            const char* body;
+        };
+        const BadCase cases[] = {
+            {"begin_1e300", "canvas.begin(\"c\", 1e300, 100)"},
+            {"begin_neg1e300", "canvas.begin(\"c\", -1e300, 100)"},
+            {"begin_nan", "canvas.begin(\"c\", 0/0, 100)"},
+            {"begin_inf", "canvas.begin(\"c\", 1/0, 100)"},
+            {"begin_oversized_w", "canvas.begin(\"c\", 1e6, 100)"},
+            {"begin_zero_w", "canvas.begin(\"c\", 0, 100)"},
+            {"reserve_oversized_h", "local _r = canvas.reserve(\"c\", 100, 20000)"},
+            {"reserve_1e300", "local _r = canvas.reserve(\"c\", 100, 1e300)"},
+            {"translate_1e300", "canvas.begin(\"c\", 100, 100); canvas.translate(1e300, 0)"},
+            {"translate_neg1e300", "canvas.begin(\"c\", 100, 100); canvas.translate(0, -1e300)"},
+            {"translate_nan", "canvas.begin(\"c\", 100, 100); canvas.translate(0/0, 0)"},
+            {"translate_inf", "canvas.begin(\"c\", 100, 100); canvas.translate(1/0, 0)"},
+            {"rect_filled_1e300", "canvas.begin(\"c\", 100, 100); canvas.rect_filled(1e300, 0, 10, 10, theme.accent)"},
+            {"fill_opts_hit_padding_1e300", "canvas.begin(\"c\", 100, 100); canvas.rect_filled(0, 0, 10, 10, theme.accent, { hit_padding = 1e300 })"},
+            {"stroke_opts_miter_1e300", "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2, { miter_limit = 1e300 })"},
+            {"stroke_opts_pad_1e300", "canvas.begin(\"c\", 100, 100); canvas.line(0, 0, 10, 10, theme.accent, 2, { hit_padding = 1e300 })"},
+            {"text_opts_size_1e300", "canvas.begin(\"c\", 100, 100); canvas.text(0, 0, \"hi\", theme.text, { size = 1e300 })"},
+            {"text_opts_align_1e300", "canvas.begin(\"c\", 100, 100); canvas.text(0, 0, \"hi\", theme.text, { align_x = 1e300 })"},
+            {"points_pair_1e300", "canvas.begin(\"c\", 100, 100); canvas.polygon({ { 0, 0 }, { 1e300, 10 }, { 10, 20 } }, theme.accent)"},
+            {"points_flat_1e300", "canvas.begin(\"c\", 100, 100); canvas.polygon({ 0, 0, 1e300, 10, 10, 20 }, theme.accent)"},
+            {"points_flat_odd", "canvas.begin(\"c\", 100, 100); canvas.polygon({ 10, 20, 30 }, theme.accent)"},
+            {"points_flat_odd_nan", "canvas.begin(\"c\", 100, 100); canvas.polyline({ 10, 20, 0/0 }, theme.accent)"},
+            {"points_record_table", "canvas.begin(\"c\", 100, 100); local bad: any = { x = 10, y = 20 }; canvas.polygon(bad, theme.accent)"},
+        };
+
+        for (const BadCase& tc : cases) {
+            CAPTURE(tc.name);
+            const std::string src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        " +
+                std::string(tc.body) + "\n    end,\n}\n";
+            caliper_ui::UiVm vm;
+            REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            HeadlessVectorBackend backend;
+            caliper_ui::UiFrameInput in;
+            const auto res = vm.frame(in, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiError);
+        }
+    }
+
+    SUBCASE("F5: reflected canvas.image emits clockwise screen-space quads") {
+        std::uint32_t img_col = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap("viridis", 1.0, &img_col));
+        const ImU32 expected_col = static_cast<ImU32>(img_col);
+
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("reflect_img", 200, 120)
+        canvas.push_transform()
+        canvas.translate(100, 20)
+        canvas.scale(-1.0, 1.0)
+        canvas.image(0, 0, 40, 40, { 1, 1, 1, 1 }, 2, 2, { colormap = "viridis", min = 0.0, max = 1.0, border = false })
+        canvas.pop_transform()
+        canvas.finish()
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_reflect", "sha256:reflect", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f));
+        ImGui::Begin("Reflect Host");
+        caliper_ui::UiFrameInput in;
+        const auto out = host.draw(ImVec2(10.0f, 30.0f), ImVec2(380.0f, 280.0f), in, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        ImDrawData* dd = ImGui::GetDrawData();
+        REQUIRE(dd != nullptr);
+        int solid_img_tris = 0;
+        for (int n = 0; n < dd->CmdListsCount; ++n) {
+            const ImDrawList* dl = dd->CmdLists[n];
+            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                for (unsigned int e = 0; e + 2 < cmd.ElemCount; e += 3) {
+                    const ImDrawVert& v0 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 0]];
+                    const ImDrawVert& v1 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 1]];
+                    const ImDrawVert& v2 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + e + 2]];
+                    if (v0.col == expected_col && v1.col == expected_col && v2.col == expected_col) {
+                        const float area2 =
+                            (v1.pos.x - v0.pos.x) * (v2.pos.y - v0.pos.y) -
+                            (v1.pos.y - v0.pos.y) * (v2.pos.x - v0.pos.x);
+                        CHECK(area2 > 0.0f);
+                        ++solid_img_tris;
+                    }
+                }
+            }
+        }
+        CHECK(solid_img_tris > 0);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("F6: outside-canvas release frame preserves inp.dx/dy and local_pointer dx/dy") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("outside_rel", 120, 80)
+        canvas.push_transform()
+        canvas.scale(2.0, 2.0)
+        local lp = canvas.local_pointer()
+        canvas.rect_filled(0, 0, 60, 40, theme.deep)
+        canvas.pop_transform()
+        canvas.finish()
+        state.set("delta", {
+            inp.hovered and 1 or 0,
+            inp.active and 1 or 0,
+            inp.released and 1 or 0,
+            inp.dx,
+            inp.dy,
+            lp.dx,
+            lp.dy,
+        })
+    end,
+}
+)luau";
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_out_rel", "sha256:out_rel", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        std::uint64_t frame_num = 0;
+        auto run_frame = [&]() {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+            ImGui::Begin("Outside Release Host");
+            caliper_ui::UiFrameInput input;
+            input.frame = ++frame_num;
+            const auto out = host.draw(ImVec2(20.0f, 30.0f), ImVec2(600.0f, 440.0f), input, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        auto get_state = [](const caliper_ui::UiPanelDrawOutput& out, const char* id) -> nlohmann::json {
+            for (const auto& w : out.state_writes) {
+                if (w.id == id)
+                    return w.value;
+            }
+            return nullptr;
+        };
+
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        const auto f1 = run_frame();
+        REQUIRE(f1.widgets.size() == 1);
+        const float rx = f1.widgets[0].rect[0];
+        const float ry = f1.widgets[0].rect[1];
+
+        // Hover and press inside canvas
+        io.AddMousePosEvent(rx + 40.0f, ry + 30.0f);
+        (void)run_frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        (void)run_frame();
+
+        // Drag outside canvas bounds (canvas is 120x80)
+        io.AddMousePosEvent(rx + 200.0f, ry + 150.0f);
+        (void)run_frame();
+
+        // Move +16, +8 and release on the same frame while outside canvas
+        io.AddMousePosEvent(rx + 216.0f, ry + 158.0f);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto f_rel = run_frame();
+        const auto d = get_state(f_rel, "delta");
+        REQUIRE(d.is_array());
+        CHECK(d[0].get<double>() == 0.0);  // hovered == false
+        CHECK(d[1].get<double>() == 0.0);  // active == false
+        CHECK(d[2].get<double>() == 1.0);  // released == true
+        CHECK(d[3].get<double>() == doctest::Approx(16.0));
+        CHECK(d[4].get<double>() == doctest::Approx(8.0));
+        CHECK(d[5].get<double>() == doctest::Approx(8.0));  // scaled by 1/2
+        CHECK(d[6].get<double>() == doctest::Approx(4.0));  // scaled by 1/2
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }

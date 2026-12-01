@@ -148,13 +148,17 @@ Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a
 | `ui` (Widgets) | `ui.tooltip(text)` | Shows a hover tooltip attached to the previous item |
 | `ui` (Widgets) | `ui.image(id, data, opts?) -> ImageInput` | Draws a colormapped 2-D tensor or array image and returns read-only pointer and texel input |
 
-### ImPlot Charts and 2-D Draw List
+### ImPlot Charts and 2-D Vector Surface
 
 The `plot` module wraps ImPlot directly and applies the Sternbild chart palette and `ImPlotSpec` defaults automatically. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points. `plot.heatmap` draws a 2-D `TensorData` matrix or flat array with row `0` at the top (`y_max`) and the last row at `y_min`. Over `[0, cols]` by `[0, rows]`, plot coordinate `(px, py)` maps to `col = floor(px)` and `row = rows - 1 - floor(py)`.
 
 Interactive plot queries and tools let scripts inspect and edit coordinates inside an open plot. `plot.clicked(button?)` and `plot.double_clicked(button?)` return click status with plot coordinates, and `plot.limits()` returns the visible axis bounds. `plot.drag_line_x`, `plot.drag_line_y`, `plot.drag_point`, and `plot.drag_rect` expose ImPlot drag handles that return updated coordinates and a `changed` boolean. Scripts convert between data and screen space with `plot.plot_to_pixels` and `plot.pixels_to_plot`, then paint clipped marks through `plot.draw_*`. Calls to `canvas.*` inside `plot.begin` raise `program.ui_error` because ImPlot owns plot pan and zoom input.
 
-The `canvas` module provides clipped 2-D primitives and small images through Dear ImGui `ImDrawList` inside a reserved box. A script calls `canvas.reserve(id, w, h)` to claim layout space and receive `(CanvasRect, CanvasInput)`, or reads the latest snapshot through `canvas.input()`. Each `CanvasInput` table is frozen and read-only, thus scripts update application state only through `state.set`, `picks.select`, or `cmd.run`. Every `canvas.*` primitive clips to the intersection of the reserved box and the panel content rectangle (`PushClipRect`). While hovered, the box claims wheel keys through `SetItemKeyOwner`, thus wheel input targets the canvas instead of an outer `ui.scroll` region. In Caliper Web, `web_input.cpp` pairs `setPointerCapture` with `window` fallback listeners, and drags that cross the `<canvas>` boundary still end cleanly.
+The `canvas` module provides a 2-D vector surface on the GPU over Dear ImGui `ImDrawList` (`caliper_ui::VectorSurface`). A script calls `canvas.begin(id, w, h)` to reserve a clipped box with local `(0, 0)` to `(w, h)` coordinates. Inside that scope, scripts draw paths, Bezier curves, filled shapes, styled strokes, nested affine transforms, aligned text, and images. Shapes with an `id` option enter analytical hit tests in painter order through `canvas.hit()`, `canvas.finish()`, and next-frame `CanvasInput.hit`. `canvas.local_pointer()` maps press, drag, and release coordinates into the active transform space. Scripts that need legacy screen-origin coordinates call `canvas.reserve(id, w, h)` to receive `(CanvasRect, CanvasInput)`, and both modes share `canvas.input()`.
+
+Each `CanvasInput` and `CanvasLocalPointer` table stays frozen and read-only, thus scripts update application state only through `state.set`, `picks.select`, `cursor.*`, or `cmd.run`. Every `canvas.*` call clips to the intersection of the canvas box and the panel content rectangle. While hovered, the canvas claims wheel keys through `SetItemKeyOwner`, thus wheel input targets the canvas instead of an outer `ui.scroll` region. In Caliper Web, `web_input.cpp` pairs `setPointerCapture` with `window` fallback listeners, and drags that cross the `<canvas>` boundary end cleanly.
+
+Draw, transform, path, and query calls on `canvas` require an open `canvas.begin` or `canvas.reserve` scope with finite dimensions in `(0, 16384]`. `canvas.text_size` works before `canvas.begin`, and `canvas.finish` returns `nil` when no canvas is open. A `canvas.*` call inside `plot.begin`, or a non-tooltip `ui.*` or `plot.begin` call inside `canvas.begin`, raises `program.ui_error`. An unknown option key, an invalid `rule`, `join`, or `cap` string, or an out-of-range float argument also raises `program.ui_error`.
 
 | Module | Function Signature | Behavior |
 |---|---|---|
@@ -184,16 +188,89 @@ The `canvas` module provides clipped 2-D primitives and small images through Dea
 | `plot` | `plot.draw_circle_filled(cx, cy, r, color)` | Draws a filled circle on the clipped plot draw list |
 | `plot` | `plot.draw_text(x, y, text, color, mono?)` | Draws UI or monospace text on the clipped plot draw list |
 | `plot` | `plot.finish()` | Closes the active ImPlot frame |
-| `canvas` | `canvas.reserve(id, w, h) -> (CanvasRect, CanvasInput)` | Reserves a clipped 2-D box and returns its bounds and read-only pointer input |
-| `canvas` | `canvas.input() -> CanvasInput` | Returns the read-only `CanvasInput` snapshot of the active reserved box |
-| `canvas` | `canvas.line(x1, y1, x2, y2, color, thickness?)` | Draws an anti-aliased line segment inside the clipped box |
-| `canvas` | `canvas.rect(x, y, w, h, color, thickness?)` | Draws a square-cornered rectangle outline |
-| `canvas` | `canvas.rect_filled(x, y, w, h, color)` | Draws a filled square-cornered rectangle |
-| `canvas` | `canvas.circle(cx, cy, r, color, thickness?)` | Draws a circle outline |
-| `canvas` | `canvas.circle_filled(cx, cy, r, color)` | Draws a filled circle |
-| `canvas` | `canvas.polyline(points, color, closed?, thickness?)` | Draws a connected line strip or closed polygon |
-| `canvas` | `canvas.text(x, y, text, color, mono?)` | Draws clipped text in the UI or monospace font |
-| `canvas` | `canvas.image(x, y, w, h, data, opts?)` | Draws a colormapped 2-D tensor or array image inside the clipped box |
+| `canvas` | `canvas.begin(id, w, h) -> CanvasInput` | Reserves a clipped 2-D vector surface with local `(0, 0)` origin and returns read-only pointer input |
+| `canvas` | `canvas.finish() -> string?` | Flushes the active vector surface, caches the final hit `id`, and returns the topmost hit `id` |
+| `canvas` | `canvas.hit() -> string?` | Returns the live topmost hit `id` among shapes drawn so far on the active canvas |
+| `canvas` | `canvas.reserve(id, w, h) -> (CanvasRect, CanvasInput)` | Reserves a legacy screen-origin clipped 2-D box and returns its bounds and read-only pointer input |
+| `canvas` | `canvas.input() -> CanvasInput` | Returns the read-only `CanvasInput` snapshot of the active canvas |
+| `canvas` | `canvas.local_pointer() -> CanvasLocalPointer` | Returns pointer press, drag, and release coordinates in the current transform space |
+| `canvas` | `canvas.push_transform()` | Saves the current 2-D affine transform onto the transform stack (at most 64 deep) |
+| `canvas` | `canvas.pop_transform()` | Restores the previous 2-D affine transform from the transform stack |
+| `canvas` | `canvas.reset_transform()` | Resets the current transform to the root canvas origin and keeps stack depth unchanged |
+| `canvas` | `canvas.translate(dx, dy)` | Post-multiplies the active transform by a local translation |
+| `canvas` | `canvas.rotate(radians)` | Post-multiplies the active transform by a rotation in radians |
+| `canvas` | `canvas.scale(sx, sy?)` | Post-multiplies the active transform by non-uniform or uniform scale factors (`sy = sx` when omitted) |
+| `canvas` | `canvas.to_local(sx, sy) -> (number, number)` | Maps screen pixel coordinates through the inverse of the current transform |
+| `canvas` | `canvas.to_screen(lx, ly) -> (number, number)` | Maps local coordinates through the current transform into screen pixel coordinates |
+| `canvas` | `canvas.begin_path()` | Clears the active vector path builder |
+| `canvas` | `canvas.move_to(x, y)` | Starts a new subpath at local `(x, y)` (at most 256 subpaths) |
+| `canvas` | `canvas.line_to(x, y)` | Appends a straight segment to local `(x, y)` |
+| `canvas` | `canvas.quad_to(cx, cy, x, y)` | Appends an adaptively flattened quadratic Bezier curve |
+| `canvas` | `canvas.cubic_to(c1x, c1y, c2x, c2y, x, y)` | Appends an adaptively flattened cubic Bezier curve |
+| `canvas` | `canvas.arc(cx, cy, r, a0, a1, ccw?)` | Appends a circular arc from angle `a0` to `a1` in radians |
+| `canvas` | `canvas.close_path()` | Marks the current subpath closed for fill and closed-stroke joins |
+| `canvas` | `canvas.fill(color, opts?)` | Triangulates and fills the current path with `nonzero` or `evenodd` winding and optional hit `id` |
+| `canvas` | `canvas.stroke(color, thickness?, opts?)` | Strokes the current path with configurable `join`, `cap`, `miter_limit`, `screen_space`, and `id` |
+| `canvas` | `canvas.polygon(points, color, opts?)` | Fills a simple or concave polygon from `{ { x, y } }` pairs or flat numbers |
+| `canvas` | `canvas.polyline(points, color, closed?, thickness?, opts?)` | Strokes an open or closed polyline with optional `StrokeOpts` |
+| `canvas` | `canvas.line(x1, y1, x2, y2, color, thickness?, opts?)` | Draws an anti-aliased line segment with optional `StrokeOpts` |
+| `canvas` | `canvas.bezier_cubic(x0, y0, c1x, c1y, c2x, c2y, x3, y3, color, thickness?, opts?)` | Strokes a cubic Bezier curve with optional `StrokeOpts` |
+| `canvas` | `canvas.bezier_quad(x0, y0, cx, cy, x2, y2, color, thickness?, opts?)` | Strokes a quadratic Bezier curve with optional `StrokeOpts` |
+| `canvas` | `canvas.rect(x, y, w, h, color, thickness?, opts?)` | Draws a square-cornered rectangle outline with optional `StrokeOpts` |
+| `canvas` | `canvas.rect_filled(x, y, w, h, color, opts?)` | Draws a filled square-cornered rectangle with optional `FillOpts` |
+| `canvas` | `canvas.rounded_rect(x, y, w, h, r, color, thickness?, opts?)` | Draws a rounded rectangle outline with corner radius `r` |
+| `canvas` | `canvas.rounded_rect_filled(x, y, w, h, r, color, opts?)` | Draws a filled rounded rectangle with corner radius `r` |
+| `canvas` | `canvas.circle(cx, cy, r, color, thickness?, opts?)` | Draws a circle outline with optional `StrokeOpts` |
+| `canvas` | `canvas.circle_filled(cx, cy, r, color, opts?)` | Draws a filled circle with optional `FillOpts` |
+| `canvas` | `canvas.ellipse(cx, cy, rx, ry, color, thickness?, opts?)` | Draws an ellipse outline with semi-axes `rx` and `ry` |
+| `canvas` | `canvas.ellipse_filled(cx, cy, rx, ry, color, opts?)` | Draws a filled ellipse with semi-axes `rx` and `ry` |
+| `canvas` | `canvas.text(x, y, text, color, mono_or_opts?)` | Draws transformed, aligned text in the Sternbild UI or monospace font |
+| `canvas` | `canvas.text_size(text, mono_or_opts?) -> (number, number)` | Measures local text width and height for the selected font and size |
+| `canvas` | `canvas.image(x, y, w, h, data, opts?)` | Draws a colormapped 2-D tensor or array image inside the clipped box under the active transform |
+
+#### Vector Canvas Pattern
+
+This `--!strict` script combines `canvas.begin`, nested transforms, hit-tested Bezier curves, `canvas.local_pointer()` drag updates, and `cmd.run("run.eval", ...)`.
+
+```luau
+--!strict
+local handle_x = 120.0
+local handle_y = 60.0
+local dragging = false
+
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("curve_probe", 320, 180)
+        canvas.rect_filled(0, 0, 320, 180, theme.deep)
+
+        canvas.push_transform()
+        canvas.translate(20, 20)
+        canvas.scale(1.5, 1.5)
+
+        local lp = canvas.local_pointer()
+        if lp.pressed and inp.hit == "ctrl" then
+            dragging = true
+        end
+        if dragging and lp.dragging then
+            handle_x = math.clamp(lp.x, 10, 180)
+            handle_y = math.clamp(lp.y, 10, 90)
+        elseif dragging and lp.released then
+            dragging = false
+            cmd.run("run.eval", { shape = { 1, 2 }, values = { handle_x / 180.0, handle_y / 90.0 } })
+        end
+
+        canvas.begin_path()
+        canvas.move_to(10, 80)
+        canvas.cubic_to(handle_x, handle_y, 140, 20, 180, 80)
+        canvas.stroke(theme.accent, 3.0, { cap = "round", join = "round", id = "curve" })
+        canvas.circle_filled(handle_x, handle_y, 7.0, theme.warning, { id = "ctrl", hit_padding = 4 })
+        canvas.pop_transform()
+
+        local hit_id = canvas.finish()
+        ui.text_mono(string.format("hit=%s handle=(%.0f, %.0f)", hit_id or "none", handle_x, handle_y))
+    end,
+}
+```
 
 ### GPU Scene Views
 
@@ -290,6 +367,8 @@ Caliper Web mirrors this continuous channel inside the browser page with zero HT
 
 The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput`, `ImageInput`, and `SceneInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields contain read-only `MouseButtons` tables for the `left`, `right`, and `middle` buttons.
 
+`CanvasInput` also provides `pressed`, `dragging`, `buttons_pressed`, `origin_x`, `origin_y`, and `hit`, and `ImageInput` omits those six fields. On the left mouse button, `pressed` is `true` on the button-down frame, while `clicked` is `true` only on release without drag. `origin_x` and `origin_y` record the press position inside the canvas box, and `dragging` is `true` during an active left-button drag. `hit` holds the topmost hit ID from the previous frame of that canvas, or `nil` when no shape matched.
+
 | Type Name | Fields |
 |---|---|
 | `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean` |
@@ -302,6 +381,10 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
 | `PlotLimits` | `x_min: number`, `x_max: number`, `y_min: number`, `y_max: number` |
 | `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?` |
+| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?` |
+| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?` |
+| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?` |
+| `CanvasLocalPointer` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `released: boolean`, `clicked: boolean`, `double_clicked: boolean` |
 | `SceneOpts` | `camera: string?`, `interactive: boolean?`, `y_down: boolean?`, `center_x: number?`, `center_y: number?`, `half_height: number?`, `lock_view: boolean?`, `target: { number }?`, `distance: number?`, `azimuth: number?`, `elevation: number?`, `up: string?`, `axes: boolean?`, `labels: boolean?`, `scale_bar: boolean?`, `program: string?`, `panel: string?`, `live_scene: string?` |
 | `ScenePointsOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?` |
 | `SceneLinesOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `width: number?`, `strip: boolean?` |
@@ -316,9 +399,13 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `CanvasRect` | `x: number`, `y: number`, `w: number`, `h: number` |
 | `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
 | `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
-| `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys` |
+| `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_pressed: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `hit: string?` |
 | `ImageInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `tex_x: number?`, `tex_y: number?` |
 | `SceneInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `pick: PickData?`, `hover_pick: PickData?` |
+
+In `FillOpts`, `rule` accepts `"nonzero"` (default) or `"evenodd"`. `id` sets an optional hit ID, and `hit_padding` adds a non-negative screen-pixel expansion for hit tests (default `0.0`). In `StrokeOpts`, `join` accepts `"miter"` (default), `"round"`, or `"bevel"`, and `cap` accepts `"butt"` (default), `"round"`, or `"square"`. `miter_limit` takes a positive ratio (default `4.0`), and `screen_space` keeps stroke thickness in screen pixels across scale transforms when `true` (default `false`). As in `FillOpts`, `id` sets an optional hit ID, and `hit_padding` adds a non-negative screen-pixel expansion for hit tests (default `0.0`).
+
+In `CanvasTextOpts`, `mono` selects the monospace font when `true` (default `false`). `size` sets the local pixel size, and `0` or omitted uses `theme.ui_size` or `theme.mono_size`. `align_x` and `align_y` set anchor fractions where `0.0` is left or top (default), `0.5` is center, and `1.0` is right or bottom. `id` sets an optional hit ID for the text bounds.
 
 ### Live Model Evaluation
 
@@ -373,7 +460,7 @@ Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`,
 
 A Luau error inside a widget or layout callback can stop `draw(ctx)` while Dear ImGui or ImPlot scopes remain open. Unclosed windows, child regions, groups, tables, IDs, styles, or plots would corrupt later frames or trip Dear ImGui assertions.
 
-Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` unwinds all open scopes back to their saved depths.
+Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` and `VectorSurface::unwind` restore all open scopes and clip rectangles.
 
 After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
@@ -408,7 +495,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Input text byte cap | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` calls | `limits::kInputTextBytesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_input_text_bytes_max` in `registry/limits.toml`) |
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
-| Canvas primitive cap per frame | `4,096` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | Estimate (`limits::kCanvasPrimitivesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`) |
+| Canvas primitive cap per frame | `65,536` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | `limits::kCanvasPrimitivesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`, backed by measured `35,840` mixed-primitive 60 fps capacity and `16,384`-triangle `VtxOffset` chunks) |
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
@@ -436,7 +523,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `CanvasRect`, `CanvasInput`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -447,7 +534,7 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
   program.ui_over_memory  VM allocation exceeded the 8 MiB heap cap (LUA_ERRMEM)
   program.ui_over_steps   Frame exceeded the 100,000-step safepoint budget
   program.ui_over_time    Frame exceeded the panel watchdog limit (frame_ms)
-  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (4,096), scene-viewport (8), scene-batch (65,536), or command (8) cap
+  program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (65,536), scene-viewport (8), scene-batch (65,536), or command (8) cap
 ```
 
 ## Native and WebAssembly Builds

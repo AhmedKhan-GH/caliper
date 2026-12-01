@@ -1726,12 +1726,18 @@ entries:
   - SPC-15
   - SPC-53
 - page: docs/roadmap/milestones.md#later-milestones
-  item: Reordered M11 through M21 sequence for Live Linked Views, M13 Caliper C++, M15 Component Kit, M17 Saved
-    Instruments, and deferred packages, Time Axis, and WebAssembly modules.
+  item: Reordered M11 through M21 sequence for Live Linked Views, M13 Caliper C++, M15 Component Kit, M16 Demo
+    Manager (started early), M18 Saved Instruments, and deferred packages, Time Axis, and WebAssembly modules.
   ids:
   - SPC-21
   - SPC-54
   - STR-58
+  - PLT-22
+- page: docs/roadmap/milestones.md#built-in-demos
+  item: Canonical demos table and feature-to-demo status for M16 Demo Manager (started early) and external demo
+    installation.
+  ids:
+  - PLT-22
 - page: docs/development/ui-pieces.md
   item: UI pieces architecture for ui.luau format, ImGui and ImPlot interface, sandbox limits, Luau type checks,
     WebAssembly builds, and M15 library mapping.

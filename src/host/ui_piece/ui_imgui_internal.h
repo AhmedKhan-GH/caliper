@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_vector.h"
 
 #include <imgui.h>
 #include <implot.h>
@@ -206,8 +207,54 @@ public:
         bool mono) override;
     void plot_finish() override;
 
+    UiCanvasInput canvas_begin(std::string_view id, float w, float h) override;
+    std::string canvas_finish() override;
+    void canvas_unwind() override;
+    std::string canvas_hit() const override;
     UiCanvasRect canvas_reserve(std::string_view id, float w, float h) override;
     UiCanvasInput canvas_input() const override;
+    UiCanvasLocalPointer canvas_local_pointer() const override;
+
+    bool canvas_push_transform(std::string* error_out) override;
+    bool canvas_pop_transform(std::string* error_out) override;
+    void canvas_reset_transform() override;
+    bool canvas_translate(float dx, float dy, std::string* error_out) override;
+    bool canvas_rotate(float radians, std::string* error_out) override;
+    bool canvas_scale(float sx, float sy, std::string* error_out) override;
+    std::pair<float, float> canvas_to_local(float sx, float sy) const override;
+    std::pair<float, float> canvas_to_screen(float lx, float ly) const override;
+
+    void canvas_begin_path() override;
+    bool canvas_move_to(float x, float y, std::string* error_out) override;
+    bool canvas_line_to(float x, float y, std::string* error_out) override;
+    bool canvas_quad_to(float cx, float cy, float x, float y, std::string* error_out) override;
+    bool canvas_cubic_to(
+        float c1x,
+        float c1y,
+        float c2x,
+        float c2y,
+        float x,
+        float y,
+        std::string* error_out) override;
+    bool canvas_arc(
+        float cx,
+        float cy,
+        float r,
+        float a0,
+        float a1,
+        bool ccw,
+        std::string* error_out) override;
+    void canvas_close_path() override;
+    bool canvas_fill(
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        std::string* error_out) override;
+    bool canvas_stroke(
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        std::string* error_out) override;
+
     void canvas_line(float x1, float y1, float x2, float y2, std::uint32_t color, float thickness) override;
     void canvas_rect(float x, float y, float w, float h, std::uint32_t color, float thickness) override;
     void canvas_rect_filled(float x, float y, float w, float h, std::uint32_t color) override;
@@ -215,6 +262,139 @@ public:
     void canvas_circle_filled(float cx, float cy, float r, std::uint32_t color) override;
     void canvas_polyline(const std::pair<float, float>* pts, std::size_t count, std::uint32_t color, bool closed, float thickness) override;
     void canvas_text(float x, float y, std::string_view text, std::uint32_t color, bool mono) override;
+
+    bool canvas_polygon(
+        const std::pair<float, float>* pts,
+        std::size_t count,
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        std::string* error_out) override;
+    bool canvas_polyline_ex(
+        const std::pair<float, float>* pts,
+        std::size_t count,
+        std::uint32_t color,
+        bool closed,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_line_ex(
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_bezier_cubic(
+        float x0,
+        float y0,
+        float c1x,
+        float c1y,
+        float c2x,
+        float c2y,
+        float x3,
+        float y3,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        std::string* error_out) override;
+    bool canvas_bezier_quad(
+        float x0,
+        float y0,
+        float cx,
+        float cy,
+        float x2,
+        float y2,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        std::string* error_out) override;
+    bool canvas_rect_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_rect_filled_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_rounded_rect(
+        float x,
+        float y,
+        float w,
+        float h,
+        float r,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        std::string* error_out) override;
+    bool canvas_rounded_rect_filled(
+        float x,
+        float y,
+        float w,
+        float h,
+        float r,
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        std::string* error_out) override;
+    bool canvas_circle_ex(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_circle_filled_ex(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        bool has_opts,
+        std::string* error_out) override;
+    bool canvas_ellipse(
+        float cx,
+        float cy,
+        float rx,
+        float ry,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& opts,
+        std::string* error_out) override;
+    bool canvas_ellipse_filled(
+        float cx,
+        float cy,
+        float rx,
+        float ry,
+        std::uint32_t color,
+        const UiCanvasFillOptions& opts,
+        std::string* error_out) override;
+    bool canvas_text_ex(
+        float x,
+        float y,
+        std::string_view text,
+        std::uint32_t color,
+        const UiCanvasTextOptions& opts,
+        bool has_table_opts,
+        std::string* error_out) override;
+    std::pair<float, float> canvas_text_size(
+        std::string_view text,
+        const UiCanvasTextOptions& opts) const override;
     void canvas_image(
         float x,
         float y,
@@ -285,7 +465,14 @@ public:
     UiThemeTokens theme_tokens() const override;
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
-    // Shared helpers implemented in ui_imgui.cpp
+    // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
+    void finish_open_canvas_for_imgui();
+    bool require_active_vector_surface(std::string* error_out) const;
+    bool use_legacy_canvas_path(bool has_opts) const;
+    TextOptions resolve_vector_text_options(const UiCanvasTextOptions& opts) const;
+    VectorPointerScreen make_vector_pointer(ImVec2 rmin, const UiCanvasInput& inp) const;
+    bool consume_vector_error(std::string* error_out);
+
     void before_item();
     void record_last_item(const char* kind, const std::string& label);
     void record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax);
@@ -322,9 +509,14 @@ public:
     bool plot_tool_active_ = false;
 
     bool has_canvas_ = false;
+    bool canvas_legacy_mode_ = false;
+    bool canvas_vector_finished_ = false;
+    std::string canvas_saved_hit_;
+    ImVec2 canvas_rect_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
+    VectorSurface vector_surface_;
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;

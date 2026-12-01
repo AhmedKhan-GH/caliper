@@ -205,6 +205,65 @@ struct UiModKeys {
     bool super = false;
 };
 
+enum class UiCanvasFillRule {
+    NonZero,
+    EvenOdd,
+};
+
+enum class UiCanvasLineJoin {
+    Miter,
+    Round,
+    Bevel,
+};
+
+enum class UiCanvasLineCap {
+    Butt,
+    Round,
+    Square,
+};
+
+struct UiCanvasFillOptions {
+    UiCanvasFillRule rule = UiCanvasFillRule::NonZero;
+    std::string id;
+    float hit_padding = 0.0f;
+};
+
+struct UiCanvasStrokeOptions {
+    UiCanvasLineJoin join = UiCanvasLineJoin::Miter;
+    UiCanvasLineCap cap = UiCanvasLineCap::Butt;
+    float miter_limit = 4.0f;
+    bool screen_space = false;
+    std::string id;
+    float hit_padding = 0.0f;
+};
+
+struct UiCanvasTextOptions {
+    bool mono = false;
+    float size = 0.0f;
+    float align_x = 0.0f;
+    float align_y = 0.0f;
+    std::string id;
+};
+
+struct UiCanvasLocalPointer {
+    bool hovered = false;
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float dx = 0.0f;
+    float dy = 0.0f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;
+    float drag_x = 0.0f;
+    float drag_y = 0.0f;
+    bool down = false;
+    bool pressed = false;
+    bool dragging = false;
+    bool released = false;
+    bool clicked = false;
+    bool double_clicked = false;
+};
+
 struct UiCanvasInput {
     bool hovered = false;
     bool active = false;
@@ -212,15 +271,20 @@ struct UiCanvasInput {
     float y = 0.0f;
     float dx = 0.0f;
     float dy = 0.0f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;
     float drag_x = 0.0f;
     float drag_y = 0.0f;
     float wheel = 0.0f;
     float wheel_x = 0.0f;
+    bool dragging = false;
     UiMouseButtons down;
+    UiMouseButtons pressed;
     UiMouseButtons clicked;
     UiMouseButtons double_clicked;
     UiMouseButtons released;
     UiModKeys mods;
+    std::string hit;
     std::optional<int> tex_x;
     std::optional<int> tex_y;
 };
@@ -578,11 +642,90 @@ public:
         std::uint32_t /*color*/,
         bool /*mono*/) {}
 
-    // Phase 2 clipped 2-D canvas.
+    // Phase 2 clipped 2-D canvas & 2-D vector surface.
+    virtual UiCanvasInput canvas_begin(std::string_view id, float w, float h) {
+        (void)canvas_reserve(id, w, h);
+        return canvas_input();
+    }
+    virtual std::string canvas_finish() { return {}; }
+    virtual void canvas_unwind() {}
+    virtual std::string canvas_hit() const { return {}; }
     virtual UiCanvasRect canvas_reserve(std::string_view /*id*/, float w, float h) {
         return UiCanvasRect{0.0f, 0.0f, std::max(1.0f, w), std::max(1.0f, h)};
     }
     virtual UiCanvasInput canvas_input() const { return UiCanvasInput{}; }
+    virtual UiCanvasLocalPointer canvas_local_pointer() const {
+        const UiCanvasInput inp = canvas_input();
+        UiCanvasLocalPointer lp;
+        lp.hovered = inp.hovered;
+        lp.active = inp.active;
+        lp.x = inp.x;
+        lp.y = inp.y;
+        lp.dx = inp.dx;
+        lp.dy = inp.dy;
+        lp.origin_x = inp.origin_x;
+        lp.origin_y = inp.origin_y;
+        lp.drag_x = inp.drag_x;
+        lp.drag_y = inp.drag_y;
+        lp.down = inp.down.left;
+        lp.pressed = inp.pressed.left;
+        lp.dragging = inp.dragging;
+        lp.released = inp.released.left;
+        lp.clicked = inp.clicked.left;
+        lp.double_clicked = inp.double_clicked.left;
+        return lp;
+    }
+
+    virtual bool canvas_push_transform(std::string* /*error_out*/) { return true; }
+    virtual bool canvas_pop_transform(std::string* /*error_out*/) { return true; }
+    virtual void canvas_reset_transform() {}
+    virtual bool canvas_translate(float /*dx*/, float /*dy*/, std::string* /*error_out*/) { return true; }
+    virtual bool canvas_rotate(float /*radians*/, std::string* /*error_out*/) { return true; }
+    virtual bool canvas_scale(float /*sx*/, float /*sy*/, std::string* /*error_out*/) { return true; }
+    virtual std::pair<float, float> canvas_to_local(float sx, float sy) const { return {sx, sy}; }
+    virtual std::pair<float, float> canvas_to_screen(float lx, float ly) const { return {lx, ly}; }
+
+    virtual void canvas_begin_path() {}
+    virtual bool canvas_move_to(float /*x*/, float /*y*/, std::string* /*error_out*/) { return true; }
+    virtual bool canvas_line_to(float /*x*/, float /*y*/, std::string* /*error_out*/) { return true; }
+    virtual bool canvas_quad_to(float /*cx*/, float /*cy*/, float /*x*/, float /*y*/, std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_cubic_to(
+        float /*c1x*/,
+        float /*c1y*/,
+        float /*c2x*/,
+        float /*c2y*/,
+        float /*x*/,
+        float /*y*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_arc(
+        float /*cx*/,
+        float /*cy*/,
+        float /*r*/,
+        float /*a0*/,
+        float /*a1*/,
+        bool /*ccw*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual void canvas_close_path() {}
+    virtual bool canvas_fill(
+        std::uint32_t /*color*/,
+        const UiCanvasFillOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_stroke(
+        std::uint32_t /*color*/,
+        float /*thickness*/,
+        const UiCanvasStrokeOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+
     virtual void canvas_line(float /*x1*/, float /*y1*/, float /*x2*/, float /*y2*/, std::uint32_t /*color*/, float /*thickness*/) {}
     virtual void canvas_rect(float /*x*/, float /*y*/, float /*w*/, float /*h*/, std::uint32_t /*color*/, float /*thickness*/) {}
     virtual void canvas_rect_filled(float /*x*/, float /*y*/, float /*w*/, float /*h*/, std::uint32_t /*color*/) {}
@@ -590,6 +733,192 @@ public:
     virtual void canvas_circle_filled(float /*cx*/, float /*cy*/, float /*r*/, std::uint32_t /*color*/) {}
     virtual void canvas_polyline(const std::pair<float, float>* /*pts*/, std::size_t /*count*/, std::uint32_t /*color*/, bool /*closed*/, float /*thickness*/) {}
     virtual void canvas_text(float /*x*/, float /*y*/, std::string_view /*text*/, std::uint32_t /*color*/, bool /*mono*/) {}
+
+    virtual bool canvas_polygon(
+        const std::pair<float, float>* /*pts*/,
+        std::size_t /*count*/,
+        std::uint32_t /*color*/,
+        const UiCanvasFillOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_polyline_ex(
+        const std::pair<float, float>* pts,
+        std::size_t count,
+        std::uint32_t color,
+        bool closed,
+        float thickness,
+        const UiCanvasStrokeOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_polyline(pts, count, color, closed, thickness);
+        return true;
+    }
+    virtual bool canvas_line_ex(
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_line(x1, y1, x2, y2, color, thickness);
+        return true;
+    }
+    virtual bool canvas_bezier_cubic(
+        float /*x0*/,
+        float /*y0*/,
+        float /*c1x*/,
+        float /*c1y*/,
+        float /*c2x*/,
+        float /*c2y*/,
+        float /*x3*/,
+        float /*y3*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/,
+        const UiCanvasStrokeOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_bezier_quad(
+        float /*x0*/,
+        float /*y0*/,
+        float /*cx*/,
+        float /*cy*/,
+        float /*x2*/,
+        float /*y2*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/,
+        const UiCanvasStrokeOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_rect_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_rect(x, y, w, h, color, thickness);
+        return true;
+    }
+    virtual bool canvas_rect_filled_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        std::uint32_t color,
+        const UiCanvasFillOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_rect_filled(x, y, w, h, color);
+        return true;
+    }
+    virtual bool canvas_rounded_rect(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        float /*r*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/,
+        const UiCanvasStrokeOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_rounded_rect_filled(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        float /*r*/,
+        std::uint32_t /*color*/,
+        const UiCanvasFillOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_circle_ex(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        float thickness,
+        const UiCanvasStrokeOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_circle(cx, cy, r, color, thickness);
+        return true;
+    }
+    virtual bool canvas_circle_filled_ex(
+        float cx,
+        float cy,
+        float r,
+        std::uint32_t color,
+        const UiCanvasFillOptions& /*opts*/,
+        bool /*has_opts*/,
+        std::string* /*error_out*/) {
+        canvas_circle_filled(cx, cy, r, color);
+        return true;
+    }
+    virtual bool canvas_ellipse(
+        float /*cx*/,
+        float /*cy*/,
+        float /*rx*/,
+        float /*ry*/,
+        std::uint32_t /*color*/,
+        float /*thickness*/,
+        const UiCanvasStrokeOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_ellipse_filled(
+        float /*cx*/,
+        float /*cy*/,
+        float /*rx*/,
+        float /*ry*/,
+        std::uint32_t /*color*/,
+        const UiCanvasFillOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return true;
+    }
+    virtual bool canvas_text_ex(
+        float x,
+        float y,
+        std::string_view text,
+        std::uint32_t color,
+        const UiCanvasTextOptions& opts,
+        bool /*has_table_opts*/,
+        std::string* /*error_out*/) {
+        canvas_text(x, y, text, color, opts.mono);
+        return true;
+    }
+    virtual std::pair<float, float> canvas_text_size(
+        std::string_view text,
+        const UiCanvasTextOptions& opts) const {
+        if (text.empty())
+            return {0.0f, 0.0f};
+        const float sz = opts.size > 0.0f ? opts.size : (opts.mono ? 13.0f : 15.0f);
+        std::size_t lines = 1;
+        std::size_t cur = 0;
+        std::size_t best = 0;
+        for (char ch : text) {
+            if (ch == '\n') {
+                best = std::max(best, cur);
+                cur = 0;
+                ++lines;
+            } else if (ch != '\r') {
+                ++cur;
+            }
+        }
+        best = std::max(best, cur);
+        return {static_cast<float>(best) * sz * 0.6f, static_cast<float>(lines) * sz};
+    }
     virtual void canvas_image(
         float /*x*/,
         float /*y*/,
@@ -707,6 +1036,7 @@ public:
     bool ready() const;
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
+    std::string last_canvas_hit(std::string_view canvas_id) const;
 
     struct Impl;
 
