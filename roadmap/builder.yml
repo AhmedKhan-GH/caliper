@@ -188,7 +188,7 @@ features:
     title: WebAssembly and Third-Party Instruments
     status: decision
     scope: core
-    summary: Agent-written UI is settled as sandboxed Luau UI pieces (SPC-15) in M9 for Caliper App and Caliper Web rather than compiled WebAssembly views. Compiled WebAssembly modules stay deferred for heavy logic, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
+    summary: M9 (UI Piece Runtime) settles agent-written UI as Luau UI pieces (SPC-15) for Caliper App and Caliper Web. Compiled WebAssembly Modules stays deferred for heavy computation, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
     depends_on: []
     issue: null
 
@@ -467,7 +467,7 @@ features:
     title: Library UI Pieces and Built-In Panel Removal
     status: planned
     scope: core
-    summary: Library UI pieces re-express all eight panel primitives and nine control kinds, and Caliper deletes each hard-coded C++ version after parity in Caliper App and Caliper Web while native app chrome and C++ instruments stay intact.
+    summary: In M14 (Component Kit), polished Luau library components with design tokens re-express all eight panel primitives and nine control kinds, and Caliper deletes each C++ version after parity in Caliper App and Caliper Web while native app chrome and C++ instruments stay intact.
     depends_on: [SPC-15]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null

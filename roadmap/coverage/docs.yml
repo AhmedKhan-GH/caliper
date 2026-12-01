@@ -1719,17 +1719,23 @@ entries:
     over Caliper MCP.
   ids:
   - INT-42
-- page: docs/roadmap/milestones.md#later-milestones
-  item: M9 four-phase plan covering Luau UI pieces, library UI piece parity with built-in C++ panel and
-    control removal, saved packages, the node editor last, and M17 deferral of compiled WebAssembly.
+- page: docs/roadmap/milestones.md#ui-piece-runtime
+  item: M9 UI Piece Runtime delivery across Phases 1 and 2 for sandboxed Luau UI pieces, Builder schemas,
+    Caliper MCP authoring, and foreign-piece review cards in Caliper App and Caliper Web.
   ids:
   - SPC-15
+  - SPC-53
+- page: docs/roadmap/milestones.md#later-milestones
+  item: Reordered M11 through M20 milestones covering M11 Live Linked Views, M14 Component Kit library UI
+    components and C++ removal, M16 Saved Instruments, and deferred Packages and Node Editor, Time Axis,
+    and Compiled WebAssembly Modules.
+  ids:
   - SPC-21
   - SPC-54
 - page: docs/development/ui-pieces.md
   item: UI pieces architecture covering ui.luau piece format, immediate-mode ImGui and ImPlot interface,
-    sandbox and resource limits, Luau strict type-check step, native and WebAssembly builds, library
-    mapping, and four-phase M9 plan.
+    sandbox and resource limits, Luau strict type-check step, native and WebAssembly builds, M14 library
+    mapping, and M9 delivery and roadmap through M11, M14, M16, and deferred Packages and Node Editor.
   ids:
   - SPC-15
   - SPC-54
