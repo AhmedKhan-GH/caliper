@@ -1,6 +1,6 @@
 # C++ Sugar
 
-`caliper.hpp` is the optional, header-only C++ layer in Caliper Instrument SDK over Instrument ABI. A C instrument can implement `abi.h` by hand. The C++ layer lets an author write a class and a macro instead of five `extern "C"` bridge functions and a hand-built descriptor. It requires **C++20**, because the `CALIPER_INSTRUMENT` macro uses designated initializers.
+`caliper.hpp` is the optional, header-only C++ layer in Caliper SDK over Instrument ABI. A C instrument can implement `abi.h` by hand. The C++ layer lets an author write a class and a macro instead of five `extern "C"` bridge functions and a hand-built descriptor. It requires **C++20**, because the `CALIPER_INSTRUMENT` macro uses designated initializers.
 
 ## `CALIPER_INSTRUMENT` Macro
 

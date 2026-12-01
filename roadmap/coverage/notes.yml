@@ -809,7 +809,7 @@ entries:
   ids:
   - AGT-05
 - file: sprint3-integration/PR.md
-  item: 'In the app: command endpoints of Caliper HTTP API, blueprint runtime and blueprint-based instrument kind, catalog providers,
+  item: 'In the app: command endpoints of Caliper API, blueprint runtime and blueprint-based instrument kind, catalog providers,
     builder pane, drag and drop, approval cards and stacked previews; in the browser GET /v0/blueprint, panel.data
     and a viewer token.'
   ids:
@@ -981,7 +981,7 @@ entries:
   - AGT-30
 - file: sprint3-integration/PR31.md
   item: 'Known gaps: Caliper Python tests were not run, the browser tests and the sidecar''s default
-    Caliper HTTP API file are not guarded, custom agents share one rule key, and the close cross covers the end of
+    Caliper API file are not guarded, custom agents share one rule key, and the close cross covers the end of
     a strip''s stats.'
   reason: maintenance
 - file: sprint3-integration/PR31.md
@@ -1052,7 +1052,7 @@ entries:
   ids:
   - STR-06
 - file: sprint2/PR.md
-  item: Caliper HTTP API and the caliper serve and caliper build subcommands.
+  item: Caliper API and the caliper serve and caliper build subcommands.
   ids:
   - AGT-01
   - COR-11
@@ -1087,7 +1087,7 @@ entries:
   - STR-17
 - file: sprint2/PR.md
   item: 'Windows is untested at run time: caliper serve, caliper build, --api and --url refuse there and
-    the socket, hub and Caliper HTTP API tests are not built; follow-up is to compile and run the network layer on
+    the socket, hub and Caliper API tests are not built; follow-up is to compile and run the network layer on
     Windows.'
   ids:
   - PLT-08
@@ -1157,7 +1157,7 @@ entries:
   - HYG-03
 - file: codebase-hygiene/BRIEF.md
   item: Codebase hygiene brief, Release Tags and Changelog row, which deletes the leftover rebase backup
-    tags and adds version tags for Caliper App, Caliper Instrument SDK, Caliper Python and Caliper Embed, and a CHANGELOG.
+    tags and adds version tags for Caliper App, Caliper SDK, Caliper Python and Caliper Embed, and a CHANGELOG.
   ids:
   - HYG-04
 - file: codebase-hygiene/BRIEF.md

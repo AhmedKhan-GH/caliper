@@ -158,7 +158,7 @@ def render_markdown(commands: list[dict]) -> str:
         "The tool input schema matches the command `args` schema, and the structured output schema matches `result`.",
         "Commands that return `png_base64` (`capture_frame` and `panel_render`) return MCP `image/png` content alongside the JSON metadata.",
         "The server marks a tool with `readOnlyHint: true` only when `mutates` is false, `effect` is not `run`, and the command is not `app.launch`.",
-        "See [Caliper MCP](../agents/mcp-server.md) and [Caliper HTTP API](../agents/http-api.md) for transport, token, and approval rules.",
+        "See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.md) for transport, token, and approval rules.",
         "",
         "## Group Summary",
         "",

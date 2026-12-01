@@ -16,7 +16,7 @@ There are three ways to the pane:
 
 The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before F3 New dashboard, before you open another dashboard from the landing screen, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
 
-While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper HTTP API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
+While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
 ## Layout Regions
 
@@ -97,11 +97,11 @@ With nothing focused, Properties shows the blueprint's title, description, Lock 
 
 ## Browser Preview
 
-⌘O Open in browser opens the saved dashboard that the page shows in your default browser. Caliper Web loads the page through [Caliper HTTP API](../agents/http-api.md#get-v0blueprint) and draws the dashboard as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+⌘O Open in browser opens the saved dashboard that the page shows in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the dashboard as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
 The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
-If you started the app without `--api`, the button starts Caliper HTTP API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper HTTP API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
+If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
 
 ## Keys
 
