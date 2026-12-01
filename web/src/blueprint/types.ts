@@ -72,6 +72,15 @@ export interface BlueprintPanel {
   options?: BlueprintOptions;
 }
 
+export interface BlueprintProgram {
+  id: string;
+  panel?: string;
+  title?: string;
+  piece?: { name: string; version: number; from: string; hash?: string };
+  bind?: Record<string, string>;
+  params?: Record<string, number | BlueprintReference>;
+}
+
 export interface Blueprint {
   caliper_blueprint: number;
   instrument?: { title?: string; description?: string; layout_locked?: boolean };
@@ -79,6 +88,7 @@ export interface Blueprint {
   panel?: BlueprintPanel[];
   control?: BlueprintControl[];
   state?: BlueprintStateVar[];
+  program?: BlueprintProgram[];
   layout?: LayoutNode;
 }
 
@@ -107,8 +117,24 @@ export interface TableData {
 }
 export type TextValue = Cell | { shape: number[] };
 export interface TextData { value: TextValue; fields?: Record<string, unknown> }
+/** Cursor metadata and kept step range from StepHistory (panel.data for scene and ui panels). */
+export interface CursorInfo {
+  step: number;
+  first: number;
+  latest: number;
+  live: boolean;
+  playing: boolean;
+  speed: number;
+  has_history: boolean;
+  steps: number[];
+}
+
 /** A scene panel: its live scene's name, and the instances of pieces it draws (programs.ts, ViewerProgram). */
-export interface SceneData { scene: string | null; programs?: import('./programs.js').ViewerProgram[] }
+export interface SceneData {
+  scene: string | null;
+  programs?: import('./programs.js').ViewerProgram[];
+  cursor_info?: CursorInfo;
+}
 
 export interface UiPieceRef {
   name: string;
@@ -192,6 +218,7 @@ export interface UiPiecePayload {
   tensors?: Record<string, UiPieceTensorSlot>;
   tables?: Record<string, UiPieceTableSlot>;
   step?: number | null;
+  cursor_info?: CursorInfo;
 }
 
 export interface ProgressPanelState {
@@ -224,6 +251,7 @@ export interface PanelDataResult {
   state: { kind: 'empty' | 'mismatch'; detail: string } | null;
   bounds: string[];
   data: SeriesData | HeatmapData | ImageData | PointsData | HistogramData | TableData | TextData | SceneData | UiPiecePayload | null;
+  cursor_info?: CursorInfo;
 }
 
 /** Decodes a wire array into a Float32Array or Float64Array. */

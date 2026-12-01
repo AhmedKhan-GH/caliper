@@ -15,7 +15,7 @@
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PanelProgress } from './draw.js';
 import type { Rect } from './layout.js';
-import type { Blueprint, BlueprintPanel, UiPieceDescriptor, UiPiecePayload, UiPiecePick } from './types.js';
+import type { Blueprint, BlueprintPanel, CursorInfo, UiPieceDescriptor, UiPiecePayload, UiPiecePick } from './types.js';
 
 export interface ModuleUiWidget {
   kind: string;
@@ -39,6 +39,7 @@ export interface ModuleUiStats {
   commandsQueued?: number;
   errorCard: boolean;
   stateValues: Record<string, unknown>;
+  cursorState?: CursorInfo;
   pickValue?: UiPiecePick | null;
   selections?: Record<string, UiPiecePick>;
   widgets: ModuleUiWidget[];
@@ -62,8 +63,10 @@ interface UiHandle {
     resources: Record<string, unknown>;
     selections: Record<string, unknown>;
     step: number | null;
+    cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
+  feedUiCursor?(cursor: CursorInfo): boolean;
   destroy(): void;
 }
 
@@ -101,11 +104,26 @@ class UiMount {
   }
 }
 
+/** Snaps `target` to the nearest kept step in a sorted list (older step on a tie, matching StepHistory). */
+function nearestKeptStep(steps: number[], target: number): number {
+  let best = steps[0];
+  let bestDist = Math.abs(steps[0] - target);
+  for (let i = 1; i < steps.length; i++) {
+    const d = Math.abs(steps[i] - target);
+    if (d < bestDist || (d === bestDist && steps[i] < best)) {
+      best = steps[i];
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
 export class UiPieceViews {
   private readonly mounts = new Map<string, UiMount>();
   private loader: Promise<Loader> | null = null;
   private gpuAvailable: Promise<boolean> | null = null;
   private blueprint: Blueprint | null = null;
+  private localCursor: { step: number; live: boolean; playing: boolean; speed: number } | null = null;
   /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
   readonly localPicks: Record<string, UiPiecePick | null> = {};
 
@@ -117,7 +135,12 @@ export class UiPieceViews {
     private readonly onLocalStateChange: () => void,
     private readonly onChange: () => void,
     private readonly programPicks: Record<string, unknown> = {},
+    private readonly onLocalCursorChange?: (cursor: CursorInfo) => void,
   ) {}
+
+  clearCursor(): void {
+    this.localCursor = null;
+  }
 
   setBlueprint(blueprint: Blueprint | null): void {
     this.blueprint = blueprint;
@@ -229,6 +252,7 @@ export class UiPieceViews {
         assetQuery,
         onUiState: (id: string, value: unknown) => this.onUiState(panel.id, id, value),
         onUiPick: (pick: UiPiecePick | null) => this.onUiPick(panel.id, pick),
+        onUiCursor: (cursor: CursorInfo) => this.onUiCursor(panel.id, cursor),
       });
       void m.handle.ready.then(() => {
         m.ready = true;
@@ -252,8 +276,7 @@ export class UiPieceViews {
   /** Numeric params bound to blueprint state or selection keys, overridden by page-local values. */
   private localParams(programId: string): Record<string, number> {
     const out: Record<string, number> = {};
-    const prog = (this.blueprint as { program?: { id: string; params?: Record<string, unknown> }[] } | null)?.program
-      ?.find((p) => p.id === programId);
+    const prog = this.blueprint?.program?.find((p) => p.id === programId);
     for (const [name, place] of Object.entries(prog?.params ?? {})) {
       if (!place || typeof place !== 'object') continue;
       const r = place as ParamRef;
@@ -271,8 +294,36 @@ export class UiPieceViews {
         }
       }
       if (typeof v === 'number' && Number.isFinite(v)) out[name] = v;
+      else if (typeof v === 'boolean') out[name] = v ? 1 : 0;
     }
     return out;
+  }
+
+  /** Merges server-reported cursor_info with any page-local cursor scrub override. */
+  private mergeCursor(base: CursorInfo | undefined, fallbackStep: number | null): CursorInfo | undefined {
+    if (!base && !this.localCursor) return undefined;
+    const steps = Array.isArray(base?.steps) ? base.steps.filter((s) => typeof s === 'number' && Number.isFinite(s)) : [];
+    const hasHistory = Boolean(base?.has_history || steps.length > 0);
+    const first = typeof base?.first === 'number' && Number.isFinite(base.first) ? base.first : (steps.length ? steps[0] : 0);
+    const latest = typeof base?.latest === 'number' && Number.isFinite(base.latest) ? base.latest : (steps.length ? steps[steps.length - 1] : (fallbackStep ?? 0));
+    let step = typeof base?.step === 'number' && Number.isFinite(base.step) ? base.step : (fallbackStep ?? latest);
+    let live = typeof base?.live === 'boolean' ? base.live : true;
+    let playing = typeof base?.playing === 'boolean' ? base.playing : false;
+    let speed = typeof base?.speed === 'number' && Number.isFinite(base.speed) && base.speed > 0 ? base.speed : 10;
+
+    if (this.localCursor) {
+      live = this.localCursor.live;
+      playing = this.localCursor.playing;
+      speed = this.localCursor.speed;
+      if (live && hasHistory) {
+        step = latest;
+      } else if (steps.length > 0) {
+        step = nearestKeptStep(steps, this.localCursor.step);
+      } else {
+        step = this.localCursor.step;
+      }
+    }
+    return { step, first, latest, live, playing, speed, has_history: hasHistory, steps };
   }
 
   /** Pushes changed state, data, and piece payloads into a mounted WASM instance. */
@@ -298,13 +349,19 @@ export class UiPieceViews {
       else mergedSelections[pid] = p;
     }
 
-    const dataObj = {
+    const effectiveCursor = this.mergeCursor(payload.cursor_info, payload.step ?? null);
+    const effectiveStep = effectiveCursor
+      ? (effectiveCursor.live && effectiveCursor.has_history ? effectiveCursor.latest : effectiveCursor.step)
+      : (payload.step ?? null);
+
+    const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
       series: payload.series ?? {},
       tensors: payload.tensors ?? {},
       tables: payload.tables ?? {},
       resources: piece.resources ?? {},
       selections: mergedSelections,
-      step: payload.step ?? null,
+      step: effectiveStep,
+      ...(effectiveCursor ? { cursor: effectiveCursor } : {}),
     };
     const dataJson = JSON.stringify(dataObj);
     if (m.lastDataJson !== dataJson && h.feedUiData(dataObj)) {
@@ -332,6 +389,19 @@ export class UiPieceViews {
     this.localState[stateId] = value;
     this.syncStates();
     this.onLocalStateChange();
+    this.onChange();
+  }
+
+  private onUiCursor(_panelId: string, cursor: CursorInfo): void {
+    const speed = typeof cursor.speed === 'number' && Number.isFinite(cursor.speed) && cursor.speed > 0 ? cursor.speed : 10;
+    this.localCursor = {
+      step: typeof cursor.step === 'number' && Number.isFinite(cursor.step) ? Math.trunc(cursor.step) : 0,
+      live: Boolean(cursor.live),
+      playing: Boolean(cursor.playing),
+      speed,
+    };
+    this.syncStates();
+    this.onLocalCursorChange?.(cursor);
     this.onChange();
   }
 

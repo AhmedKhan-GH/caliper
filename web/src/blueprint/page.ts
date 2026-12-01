@@ -38,7 +38,7 @@ import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
 import { preparePanel, type BoundTextLive, type PreparedPanel } from './prepare.js';
-import type { LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, UiPiecePayload } from './types.js';
+import type { CursorInfo, LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, SceneData, UiPiecePayload } from './types.js';
 
 export interface CommandEnvelope { ok: boolean; result?: any; error?: { code: string; message: string; where: string } }
 export interface CloseResult { ok: boolean; error?: { code: string; message: string; where: string } }
@@ -122,8 +122,9 @@ export interface BlueprintPageState {
   programs: ReturnType<ProgramViews['debug']>;
   /** The UI panels' pieces (ui_pieces.ts, UiPieceViews.debug). */
   uiPieces: ReturnType<UiPieceViews['debug']>;
-  /** The page's own state and the picks it saw, which never reach the app. */
+  /** The page's own state, cursor, and picks, which never reach the app. */
   localState: Record<string, unknown>;
+  localCursor: CursorInfo | null;
   picks: { panel: string; detail: ProgramPick }[];
   tabs: { path: string; labels: string[]; active: number }[];
   requests: number;
@@ -149,6 +150,7 @@ export class BlueprintPage {
   private animId = 0;
   private notOpen = false;
   private runProgress: RunProgress | null = null;
+  private localCursor: CursorInfo | null = null;
   private readonly lastPanelProgress = new Map<string, PanelProgress>();
   private readonly startedAtMs = performance.now();
   readonly programs: ProgramViews;
@@ -171,6 +173,11 @@ export class BlueprintPage {
       },
       () => this.redraw(),
       this.programs.localPicks,
+      (cursor) => {
+        this.localCursor = { ...cursor, steps: Array.isArray(cursor.steps) ? [...cursor.steps] : [] };
+        this.programs.setCursor(cursor.step, cursor.live);
+        this.redraw();
+      },
     );
     new ResizeObserver(() => this.redraw()).observe(parts.area);
     parts.canvas.addEventListener('click', (e) => this.onClick(e));
@@ -356,6 +363,9 @@ export class BlueprintPage {
       this.hoverClose = '';
       this.syncLockButton();
       this.key = new ColorKey(this.blueprint);
+      this.localCursor = null;
+      this.programs.clearCursor();
+      this.uiPieces.clearCursor();
       this.programs.setBlueprint(this.blueprint);
       this.uiPieces.setBlueprint(this.blueprint);
       for (const id of [...this.panels.keys()]) if (!findPanel(this.blueprint, id) && !findControl(this.blueprint, id)) this.panels.delete(id);
@@ -416,13 +426,20 @@ export class BlueprintPage {
           // An offline source of an instrument that the app does not have open: say that, not "Source offline".
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
           e.version = r.version;
-          if (e.prepared.programs) this.programs.update(panel!, e.prepared.programs);
+          if (e.prepared.programs) {
+            const rawScene = r.data as SceneData | null;
+            if (!this.localCursor && rawScene?.cursor_info) {
+              this.programs.setCursor(rawScene.cursor_info.step, rawScene.cursor_info.live);
+            }
+            this.programs.update(panel!, e.prepared.programs);
+          }
           if (e.prepared.uiPiece) {
             const rawUi = r.data as UiPiecePayload | null;
             const uiPayload: UiPiecePayload = {
               ...e.prepared.uiPiece,
               tensors: rawUi?.tensors && typeof rawUi.tensors === 'object' ? rawUi.tensors : {},
               tables: rawUi?.tables && typeof rawUi.tables === 'object' ? rawUi.tables : {},
+              ...(rawUi?.cursor_info ? { cursor_info: rawUi.cursor_info } : {}),
             };
             e.prepared.uiPiece = uiPayload;
             this.uiPieces.update(panel!, uiPayload);
@@ -778,6 +795,7 @@ export class BlueprintPage {
       programs: this.programs.debug(),
       uiPieces: this.uiPieces.debug(),
       localState: { ...this.programs.localState },
+      localCursor: this.localCursor ? { ...this.localCursor, steps: [...this.localCursor.steps] } : null,
       picks: [...this.programs.picks],
       requests: this.requests,
     };
