@@ -41,15 +41,13 @@ install(TARGETS caliper_cpp
 # who builds only `--target caliper_cpp` can still run `cmake --install --component cpp`.
 if(APPLE AND TARGET caliper_producer_shared)
     install(TARGETS caliper_producer_shared
-        LIBRARY DESTINATION lib COMPONENT cpp
-        OPTIONAL
+        LIBRARY DESTINATION lib COMPONENT cpp OPTIONAL
     )
 endif()
 
 install(FILES
     "${CMAKE_SOURCE_DIR}/cpp/include/caliper/caliper.hpp"
     "${CMAKE_SOURCE_DIR}/cpp/include/caliper/torch.hpp"
-    "${CMAKE_SOURCE_DIR}/include/caliper/live.h"
     "${CMAKE_SOURCE_DIR}/include/caliper/live_net.h"
     DESTINATION include/caliper-cpp/caliper
     COMPONENT cpp
@@ -61,15 +59,15 @@ install(FILES
 # RPATHs cleanly on macOS.
 if((APPLE OR WIN32) AND TARGET caliper_embed)
     install(TARGETS caliper_embed
-        LIBRARY DESTINATION lib COMPONENT cpp
-        ARCHIVE DESTINATION lib COMPONENT cpp
-        RUNTIME DESTINATION bin COMPONENT cpp
-        OPTIONAL
+        LIBRARY DESTINATION lib COMPONENT cpp OPTIONAL
+        ARCHIVE DESTINATION lib COMPONENT cpp OPTIONAL
+        RUNTIME DESTINATION bin COMPONENT cpp OPTIONAL
     )
 
     install(FILES
         "${CMAKE_SOURCE_DIR}/cpp/include/caliper/embed.hpp"
         "${CMAKE_SOURCE_DIR}/include/caliper/embed.h"
+        "${CMAKE_SOURCE_DIR}/include/caliper/live.h"
         "${CMAKE_SOURCE_DIR}/include/caliper/live_views.h"
         "${CMAKE_SOURCE_DIR}/sdk/include/caliper/tensor.h"
         "${CMAKE_SOURCE_DIR}/sdk/include/caliper/arrow_c.h"

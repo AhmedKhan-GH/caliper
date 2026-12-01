@@ -7,6 +7,12 @@ produced by scripts/package_macos.py without touching /Applications,
 
   1. Isolated clean environment with minimal system PATH and seeded ~/.zprofile
      exposing an ACP v1 stub agent.
+  1b. Caliper C++ package verification (Caliper-cpp-macos-arm64.tar.gz): extract
+     the caliper-cpp/ prefix, check CMake configs, C++17 and C headers, LICENSE
+     and NOTICE, Mach-O code signatures, minimum macOS 14.0 (minos), LC_RPATH
+     and otool -L relocatability, and build and run standalone out-of-tree CMake
+     consumers (sending_only and with_embed, mirroring the CTest
+     caliper_cpp_install / CALIPER_CPP_PROBE_DIR proof).
   2. Idempotent installation via install.sh --from <dist> --prefix <work>/prefix
      executed twice.
   3. Offline Demo Manager fixture verification: create a local git fixture demo
@@ -50,7 +56,32 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CHECK_MACOS_MIN_SCRIPT = REPO_ROOT / "scripts" / "check_macos_min.py"
 CLEAN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+CPP_FORBIDDEN_LINKS = (
+    "libcaliper_embed",
+    "libcaliper_producer",
+    "Metal",
+    "Cocoa",
+    "AppKit",
+    "QuartzCore",
+    "Foundation",
+    "CoreGraphics",
+    "CoreVideo",
+    "IOKit",
+    "libtorch",
+    "libc10",
+)
+CMAKE_LEAK_MARKERS = (
+    "/Users/",
+    "/var/",
+    "/private/",
+    "/opt/",
+    "/tmp/",
+    "cmake-build-",
+    "cmake-package",
+)
 PROFILE_BEGIN = "# >>> caliper initialize >>>"
 PROFILE_END = "# <<< caliper initialize <<<"
 LOGIN_MARKER_VALUE = "login_shell_ok"
@@ -195,13 +226,54 @@ def _validate_dist_dir(dist_dir: Path) -> Path:
     return resolved
 
 
+def _find_cmake_tool(name: str, fallbacks: tuple[str, ...] = ()) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for candidate in fallbacks:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _parse_otool_l_rpaths(stdout: str) -> list[str]:
+    """Extract only LC_RPATH path entries from `otool -l` output."""
+    rpaths: list[str] = []
+    in_rpath = False
+    for raw_line in stdout.splitlines():
+        stripped = raw_line.strip()
+        if stripped == "cmd LC_RPATH":
+            in_rpath = True
+        elif stripped.startswith("cmd ") or stripped.startswith("Load command "):
+            in_rpath = False
+        elif in_rpath and stripped.startswith("path "):
+            rpaths.append(stripped[5:].split(" (offset ", 1)[0].strip())
+    return rpaths
+
+
+def _parse_otool_deps(stdout: str) -> list[str]:
+    """Return dependency paths (install name first for dylibs) from `otool -L` output."""
+    deps: list[str] = []
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    for line in lines[1:]:
+        dep_path = line.split(" (compatibility version", 1)[0].strip()
+        if dep_path:
+            deps.append(dep_path)
+    return deps
+
+
 def _step_cpp_package_check(dist_dir: Path, work_dir: Path) -> None:
-    _log("Step 1b: Verifying Caliper-cpp-macos-arm64.tar.gz layout and code signatures")
+    _log(
+        "Step 1b: Verifying Caliper-cpp-macos-arm64.tar.gz layout, signatures, "
+        "minos 14.0, relocatability, and standalone CMake consumers"
+    )
     cpp_archive = dist_dir / "Caliper-cpp-macos-arm64.tar.gz"
     cpp_pkg_dir = work_dir / "cpp-pkg"
     if cpp_pkg_dir.exists():
         shutil.rmtree(cpp_pkg_dir)
     cpp_pkg_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = work_dir / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
 
     clean_env = {"PATH": CLEAN_PATH}
     _run(
@@ -218,9 +290,18 @@ def _step_cpp_package_check(dist_dir: Path, work_dir: Path) -> None:
         cpp_root / "include" / "caliper-cpp" / "caliper" / "caliper.hpp",
         cpp_root / "include" / "caliper-cpp" / "caliper" / "torch.hpp",
         cpp_root / "include" / "caliper-cpp" / "caliper" / "embed.hpp",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "embed.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "live.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "live_views.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "live_net.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "tensor.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "arrow_c.h",
+        cpp_root / "include" / "caliper-cpp" / "caliper" / "services" / "metrics_v1.h",
         cpp_root / "lib" / "libcaliper_cpp.dylib",
         cpp_root / "lib" / "libcaliper_producer.dylib",
         cpp_root / "lib" / "libcaliper_embed.dylib",
+        cpp_root / "share" / "caliper-cpp" / "LICENSE",
+        cpp_root / "share" / "caliper-cpp" / "NOTICE",
     )
     for expected in expected_files:
         _assert(expected.is_file(), f"extracted C++ package missing {expected}")
@@ -229,31 +310,262 @@ def _step_cpp_package_check(dist_dir: Path, work_dir: Path) -> None:
         f"extracted C++ package unexpectedly created {cpp_root / 'include' / 'caliper'}",
     )
 
-    for lib_name in (
+    cmake_dir = cpp_root / "lib" / "cmake" / "Caliper"
+    cmake_files = sorted(cmake_dir.glob("*.cmake"))
+    _assert(
+        any(p.name.startswith("CaliperTargets-") for p in cmake_files),
+        f"extracted C++ package missing CaliperTargets-*.cmake under {cmake_dir}",
+    )
+    leak_roots = (
+        str(REPO_ROOT),
+        str(REPO_ROOT.resolve()),
+        str(dist_dir),
+        str(work_dir),
+        *CMAKE_LEAK_MARKERS,
+    )
+    for cmake_file in cmake_files:
+        text = cmake_file.read_text(encoding="utf-8")
+        for marker in leak_roots:
+            _assert(
+                marker not in text,
+                f"{cmake_file.name} leaks build or source path marker {marker!r}",
+            )
+
+    dylib_names = (
         "libcaliper_cpp.dylib",
         "libcaliper_producer.dylib",
         "libcaliper_embed.dylib",
-    ):
-        dylib = cpp_root / "lib" / lib_name
+    )
+    dylib_paths = [cpp_root / "lib" / name for name in dylib_names]
+
+    _assert(
+        CHECK_MACOS_MIN_SCRIPT.is_file(),
+        f"missing check_macos_min.py helper: {CHECK_MACOS_MIN_SCRIPT}",
+    )
+    _run(
+        [sys.executable, str(CHECK_MACOS_MIN_SCRIPT), "14.0", *(str(p) for p in dylib_paths)],
+        env=clean_env,
+        label="check_macos_min.py 14.0 (Caliper C++ dylibs)",
+    )
+
+    for lib_name, dylib in zip(dylib_names, dylib_paths):
         _run(
             ["/usr/bin/codesign", "--verify", "--strict", str(dylib)],
             env=clean_env,
             label=f"codesign --verify --strict {lib_name}",
         )
-        otool_res = _run(
+        otool_l_res = _run(
             ["/usr/bin/otool", "-l", str(dylib)],
             env=clean_env,
             label=f"otool -l {lib_name}",
         )
-        for line in otool_res.stdout.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("path ") and " (" in stripped:
-                rpath_val = stripped[5:].split(" (", 1)[0]
+        rpaths = _parse_otool_l_rpaths(otool_l_res.stdout)
+        for rpath_val in rpaths:
+            _assert(
+                not rpath_val.startswith("/"),
+                f"{lib_name} leaked absolute LC_RPATH: {rpath_val!r}",
+            )
+            _assert(
+                rpath_val.startswith(("@loader_path", "@rpath")),
+                f"{lib_name} has non-relocatable LC_RPATH: {rpath_val!r}",
+            )
+        if lib_name in ("libcaliper_cpp.dylib", "libcaliper_producer.dylib"):
+            _assert(
+                "@loader_path" in rpaths,
+                f"{lib_name} missing expected '@loader_path' LC_RPATH (got {rpaths!r})",
+            )
+
+        otool_deps_res = _run(
+            ["/usr/bin/otool", "-L", str(dylib)],
+            env=clean_env,
+            label=f"otool -L {lib_name}",
+        )
+        deps = _parse_otool_deps(otool_deps_res.stdout)
+        _assert(bool(deps), f"{lib_name}: otool -L returned no install name or dependencies")
+        _assert(
+            deps[0] == f"@rpath/{lib_name}",
+            f"{lib_name}: unexpected LC_ID_DYLIB {deps[0]!r} (expected '@rpath/{lib_name}')",
+        )
+        for dep in deps[1:]:
+            _assert(
+                dep.startswith(("@rpath/", "@loader_path/", "/usr/lib/", "/System/Library/")),
+                f"{lib_name}: otool -L links non-system path {dep!r}",
+            )
+            for torch_tok in ("libtorch", "libc10"):
                 _assert(
-                    not rpath_val.startswith("/"),
-                    f"{lib_name} leaked absolute LC_RPATH: {rpath_val!r}",
+                    torch_tok not in dep,
+                    f"{lib_name}: unexpectedly links {torch_tok} ({dep!r})",
                 )
-    _log("Caliper C++ archive layout and signatures verified")
+            if lib_name == "libcaliper_cpp.dylib":
+                for forbidden in CPP_FORBIDDEN_LINKS:
+                    _assert(
+                        forbidden not in dep,
+                        f"{lib_name}: unexpectedly links {forbidden} ({dep!r})",
+                    )
+
+    # Configure, build, and run standalone CMake consumers out of tree against
+    # ONLY the extracted caliper-cpp prefix (with MACOSX_DEPLOYMENT_TARGET unset).
+    cmake_bin = _find_cmake_tool(
+        "cmake",
+        fallbacks=("/opt/homebrew/bin/cmake", "/usr/local/bin/cmake"),
+    )
+    _assert(cmake_bin is not None, "cmake not found on PATH for C++ package consumer verification")
+    assert cmake_bin is not None
+    ninja_bin = _find_cmake_tool(
+        "ninja",
+        fallbacks=("/opt/homebrew/bin/ninja", "/usr/local/bin/ninja"),
+    )
+
+    path_parts = [str(Path(cmake_bin).parent)]
+    if ninja_bin is not None and str(Path(ninja_bin).parent) not in path_parts:
+        path_parts.append(str(Path(ninja_bin).parent))
+    path_parts.append(CLEAN_PATH)
+
+    consumers_root = work_dir / "cpp-pkg-consumers"
+    if consumers_root.exists():
+        shutil.rmtree(consumers_root)
+    consumers_root.mkdir(parents=True, exist_ok=True)
+    consumer_home = consumers_root / "home"
+    consumer_home.mkdir(parents=True, exist_ok=True)
+
+    cmake_env = {
+        "HOME": str(consumer_home),
+        "PATH": ":".join(path_parts),
+        "TMPDIR": str(tmp_dir),
+    }
+    base_configure_args = [
+        f"-DCMAKE_PREFIX_PATH={cpp_root}",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if ninja_bin is not None:
+        base_configure_args.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
+
+    # Consumer 1: sending_only (Caliper::Caliper)
+    sending_src = consumers_root / "sending_only"
+    sending_build = consumers_root / "sending_only-build"
+    shutil.copytree(REPO_ROOT / "tests" / "cpp_install" / "sending_only", sending_src)
+    _run(
+        [cmake_bin, "-S", str(sending_src), "-B", str(sending_build), *base_configure_args],
+        env=cmake_env,
+        label="cmake configure sending_only against extracted caliper-cpp",
+    )
+    _run(
+        [cmake_bin, "--build", str(sending_build), "--config", "Release"],
+        env=cmake_env,
+        label="cmake build sending_only",
+    )
+    sending_cache = (sending_build / "CMakeCache.txt").read_text(encoding="utf-8")
+    _assert(
+        f"Caliper_DIR:PATH={cmake_dir}" in sending_cache,
+        f"sending_only did not resolve Caliper from {cmake_dir}",
+    )
+    sending_exe = sending_build / "sending_only"
+    _assert(sending_exe.is_file(), f"missing built sending_only executable: {sending_exe}")
+    sending_otool = _run(
+        ["/usr/bin/otool", "-L", str(sending_exe)],
+        env=clean_env,
+        label="otool -L sending_only",
+    )
+    for dep in _parse_otool_deps(sending_otool.stdout):
+        for forbidden in CPP_FORBIDDEN_LINKS:
+            _assert(
+                forbidden not in dep,
+                f"sending_only unexpectedly links {forbidden} ({dep!r})",
+            )
+    _run(
+        [sys.executable, str(CHECK_MACOS_MIN_SCRIPT), "14.0", str(sending_exe)],
+        env=clean_env,
+        label="check_macos_min.py 14.0 (sending_only)",
+    )
+    sending_run = _run(
+        [str(sending_exe)],
+        env={
+            "HOME": str(consumers_root / "sending-home"),
+            "CALIPER_DATA_DIR": str(consumers_root / "sending-data"),
+            "TMPDIR": str(tmp_dir),
+            "PATH": CLEAN_PATH,
+        },
+        timeout=60.0,
+        label="run sending_only",
+    )
+    _assert(
+        "sending_only ok:" in sending_run.stdout,
+        f"sending_only output lacked confirmation line:\n{sending_run.stdout}\n{sending_run.stderr}",
+    )
+
+    # Consumer 2: with_embed (Caliper::Embed)
+    embed_src = consumers_root / "with_embed"
+    embed_build = consumers_root / "with_embed-build"
+    shutil.copytree(REPO_ROOT / "tests" / "cpp_install" / "with_embed", embed_src)
+    _run(
+        [cmake_bin, "-S", str(embed_src), "-B", str(embed_build), *base_configure_args],
+        env=cmake_env,
+        label="cmake configure with_embed against extracted caliper-cpp",
+    )
+    _run(
+        [cmake_bin, "--build", str(embed_build), "--config", "Release"],
+        env=cmake_env,
+        label="cmake build with_embed",
+    )
+    embed_cache = (embed_build / "CMakeCache.txt").read_text(encoding="utf-8")
+    _assert(
+        f"Caliper_DIR:PATH={cmake_dir}" in embed_cache,
+        f"with_embed did not resolve Caliper from {cmake_dir}",
+    )
+    embed_exe = embed_build / "with_embed"
+    _assert(embed_exe.is_file(), f"missing built with_embed executable: {embed_exe}")
+    _run(
+        [sys.executable, str(CHECK_MACOS_MIN_SCRIPT), "14.0", str(embed_exe)],
+        env=clean_env,
+        label="check_macos_min.py 14.0 (with_embed)",
+    )
+    embed_png = consumers_root / "with_embed_out.png"
+    embed_data = consumers_root / "embed-data"
+    _log("+ run with_embed")
+    try:
+        embed_proc = subprocess.run(
+            [str(embed_exe), str(embed_png), str(embed_data)],
+            env={
+                "HOME": str(consumers_root / "embed-home"),
+                "CALIPER_DATA_DIR": str(embed_data),
+                "TMPDIR": str(tmp_dir),
+                "PATH": CLEAN_PATH,
+            },
+            text=True,
+            capture_output=True,
+            timeout=120.0,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AcceptanceError(
+            f"with_embed timed out after 120s\n"
+            f"stdout:\n{exc.stdout or ''}\nstderr:\n{exc.stderr or ''}"
+        ) from exc
+    except OSError as exc:
+        raise AcceptanceError(f"failed to run with_embed: {exc}") from exc
+    embed_output = (embed_proc.stdout or "") + (embed_proc.stderr or "")
+    require_gpu = os.environ.get("CALIPER_REQUIRE_GPU") == "1"
+    if embed_proc.returncode == 0:
+        _assert(embed_png.is_file(), f"with_embed did not create {embed_png}")
+        png_bytes = embed_png.read_bytes()
+        _assert(
+            len(png_bytes) > 100,
+            f"with_embed PNG {embed_png} is too small ({len(png_bytes)} bytes)",
+        )
+        _assert(
+            png_bytes[:8] == b"\x89PNG\r\n\x1a\n",
+            f"with_embed output {embed_png} lacks PNG signature",
+        )
+        _log(f"with_embed PNG verified ({len(png_bytes)} bytes)")
+    elif not require_gpu and (embed_proc.returncode == 77 or "attach_canvas failed" in embed_output):
+        _log(f"with_embed headless render skipped (no GPU, exit {embed_proc.returncode})")
+    else:
+        raise AcceptanceError(
+            f"with_embed failed with exit code {embed_proc.returncode}\n"
+            f"stdout:\n{embed_proc.stdout}\nstderr:\n{embed_proc.stderr}"
+        )
+
+    _log("Caliper C++ archive layout, signatures, minos 14.0, relocatability, and consumers verified")
 
 
 def _write_acp_stub(stub_path: Path, report_path: Path) -> None:

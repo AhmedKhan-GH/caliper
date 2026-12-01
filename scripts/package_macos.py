@@ -190,7 +190,6 @@ def _build_cmake_targets(work_dir: Path, targets: list[str]) -> Path:
         str(build_dir),
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DCMAKE_OSX_DEPLOYMENT_TARGET={MACOS_MIN_VERSION}",
-        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         "-DCALIPER_PACKAGE_BUILD=ON",
         "-DCALIPER_WITH_TORCH=OFF",
         "-DBUILD_TESTS=OFF",

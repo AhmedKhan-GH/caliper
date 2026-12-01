@@ -1065,9 +1065,6 @@ if(APPLE)
         list(APPEND _cpp_probe_extra "-DMACOS_MIN=14.0")
     endif()
 endif()
-if(WIN32 AND CALIPER_WITH_TORCH AND DEFINED LIBTORCH_DIR)
-    list(APPEND _cpp_probe_extra "-DTORCH_DLL_DIR=${LIBTORCH_DIR}/lib")
-endif()
 add_test(NAME caliper_cpp_install COMMAND "${CMAKE_COMMAND}"
     "-DCALIPER_BUILD_DIR=${CMAKE_BINARY_DIR}"
     "-DCALIPER_SOURCE_DIR=${CMAKE_SOURCE_DIR}"

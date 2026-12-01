@@ -284,6 +284,16 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
             ),
         )
         self._write(gen_pkgs.EMSCRIPTEN_VERSION_REL, "6.0.13\n")
+        self._write(
+            gen_pkgs.VERSIONS_REL,
+            """\
+schema_version = 1
+
+[entries.cpp_package]
+title = "Caliper C++"
+value = "0.1.0"
+""",
+        )
         self._init_git_with_uninitialized_submodules()
 
     def tearDown(self):
@@ -329,7 +339,10 @@ set(PYTORCH_URL "https://download.pytorch.org/libtorch/${{PYTORCH_VARIANT}}/libt
         self.assertIn("`caliper[docs]` | **Contributors only**", rendered)
         self.assertIn("| Caliper App | `caliper`, `caliper-mcp`", rendered)
         self.assertIn("| Caliper JS |", rendered)
-        self.assertIn("| Caliper C++ | `Caliper` (`--component cpp`), `caliper-embed`", rendered)
+        self.assertIn(
+            "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`) | `0.1.0` (`Caliper`), ABI v2 (`caliper-embed`) |",
+            rendered,
+        )
         self.assertIn("`Caliper::Caliper`, `Caliper::Embed`, `caliper::embed` (`include/caliper/embed.h`)", rendered)
         self.assertIn("| Caliper SDK | `caliper-sdk`", rendered)
         self.assertIn("[Caliper Python Reference](../python/caliper-lib-api.md)", rendered)
@@ -407,6 +420,7 @@ FetchContent_Declare(mystery
                 gen_pkgs.CMAKE_DEPS_REL,
                 gen_pkgs.WEB_PACKAGE_REL,
                 gen_pkgs.EMSCRIPTEN_VERSION_REL,
+                gen_pkgs.VERSIONS_REL,
             ):
                 dst = plain / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -430,6 +444,26 @@ FetchContent_Declare(mystery
         self._write(gen_pkgs.EMSCRIPTEN_VERSION_REL, "not-a-version\n")
         problems, _ = gen_pkgs.generate(self.root)
         self.assertTrue(any("invalid Emscripten version" in p for p in problems), problems)
+
+    def test_dynamic_cpp_package_version_from_versions_toml(self):
+        self._write(
+            gen_pkgs.VERSIONS_REL,
+            """\
+schema_version = 1
+
+[entries.cpp_package]
+title = "Caliper C++"
+value = "0.2.3"
+""",
+        )
+        problems, rendered = gen_pkgs.generate(self.root)
+        self.assertEqual(problems, [])
+        self.assertIn("`Caliper` CMake package (`0.2.3`, `--component cpp`)", rendered)
+        self.assertIn("`0.2.3` (`Caliper`), ABI v2 (`caliper-embed`)", rendered)
+
+        self._write(gen_pkgs.VERSIONS_REL, "schema_version = 1\n[entries]\n")
+        problems, _ = gen_pkgs.generate(self.root)
+        self.assertTrue(any("entries.cpp_package.value" in p for p in problems), problems)
 
     def test_dynamic_version_from_scikit_build_regex(self):
         self._write(

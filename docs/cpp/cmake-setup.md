@@ -22,7 +22,7 @@ cmake --build cmake-build-notorch --target caliper_cpp
 cmake --install cmake-build-notorch --prefix <prefix> --component cpp
 ```
 
-Both `caliper_producer_shared` and `caliper_embed` install optionally when built, so a headless build of `caliper_cpp` alone also installs cleanly. On Apple Silicon macOS, release archives also distribute the prebuilt prefix as `Caliper-cpp-macos-arm64.tar.gz`. The `cpp` component places these files under `<prefix>`:
+Both `caliper_producer_shared` and `caliper_embed` install optionally when built, so a headless build of `caliper_cpp` alone also installs cleanly. On Apple Silicon macOS, release archives also distribute the prebuilt prefix as `Caliper-cpp-macos-arm64.tar.gz`. Extracting that archive into `<dir>` creates a top-level `caliper-cpp/` prefix folder, so pass `-DCMAKE_PREFIX_PATH=<dir>/caliper-cpp` to CMake. The `cpp` component places these files under `<prefix>`:
 
 | Installed Path | Contents |
 |---|---|
@@ -120,5 +120,18 @@ macOS, Linux, and Windows locate shared libraries through different mechanisms:
 - **macOS deployment target:** Caliper requires macOS 14.0 (Sonoma) or later. Both `CaliperConfig.cmake` and `caliper-embed-config.cmake` set `CALIPER_MACOS_MIN` to `14.0` and apply it to `CMAKE_OSX_DEPLOYMENT_TARGET` when unset.
 - **macOS and Linux rpath:** CMake adds build-tree rpaths automatically, and `caliper_cpp` sets `@loader_path` on macOS and `$ORIGIN` on Linux. Set `-DCMAKE_INSTALL_RPATH=<prefix>/lib` on installed binaries to locate `libcaliper_cpp` and `libcaliper_embed`, and keep `libcaliper_producer.dylib` beside `libcaliper_cpp.dylib` on macOS.
 - **Windows DLL placement:** Copy `caliper_cpp.dll` (and `caliper_embed.dll` for `Caliper::Embed` or `caliper::embed`) beside your executable or add `<prefix>/bin` to `PATH`.
+
+When `Caliper::Embed` is available, `CaliperConfig.cmake` sets `CALIPER_EMBED_SHARED_LIB` to the installed `caliper_embed` shared library path (`caliper_embed.dll` on Windows). On Windows with CMake 3.18–3.20, use that variable to stage both DLLs without `$<TARGET_RUNTIME_DLLS:...>`:
+
+```cmake
+if(WIN32)
+    add_custom_command(TARGET my_viewer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:Caliper::Caliper> $<TARGET_FILE_DIR:my_viewer>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CALIPER_EMBED_SHARED_LIB}" $<TARGET_FILE_DIR:my_viewer>
+    )
+endif()
+```
 
 For pure C programs and FFI hosts in Swift or Rust, see [Package Linking](linking.md) and [Program Embedding](program-embedding.md).

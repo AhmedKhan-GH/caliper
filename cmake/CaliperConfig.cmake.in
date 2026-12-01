@@ -7,7 +7,10 @@
 #   Caliper::Embed    Optional component (macOS and Windows) providing the
 #                     header-only C++17 RAII wrapper (caliper/embed.hpp) over
 #                     the Caliper C++ view runtime (libcaliper_embed) and
-#                     Caliper::Caliper.
+#                     Caliper::Caliper. When available, CALIPER_EMBED_SHARED_LIB
+#                     points to the installed libcaliper_embed shared library
+#                     (libcaliper_embed.dylib on macOS, caliper_embed.dll on
+#                     Windows) for CMake 3.18+ runtime staging.
 #
 # The package's minimum macOS, 14.0 by default, is CALIPER_MACOS_MIN. On macOS
 # it becomes CMAKE_OSX_DEPLOYMENT_TARGET unless the project,
@@ -68,8 +71,14 @@ if(_caliper_embed_found)
             INTERFACE_COMPILE_FEATURES "cxx_std_17"
         )
     endif()
+    if(APPLE)
+        set(CALIPER_EMBED_SHARED_LIB "${_caliper_embed_lib}")
+    elseif(WIN32)
+        set(CALIPER_EMBED_SHARED_LIB "${_caliper_embed_dll}")
+    endif()
     set(Caliper_Embed_FOUND TRUE)
 else()
+    unset(CALIPER_EMBED_SHARED_LIB)
     set(Caliper_Embed_FOUND FALSE)
 endif()
 
