@@ -58,6 +58,7 @@ T read_elem(const wire::Section& s, size_t k) {
     return v;
 }
 
+#if !defined(_WIN32)
 void check_emitted_against_golden(const std::shared_ptr<const caliper_net::Bytes>& raw,
                                   const fs::path& golden_json_rel,
                                   const std::vector<std::string>& required_meta_keys,
@@ -120,6 +121,7 @@ void check_emitted_against_golden(const std::shared_ptr<const caliper_net::Bytes
     REQUIRE_MESSAGE(wire::encode(msg, &reenc, &err, f.minor), err);
     CHECK(reenc == *raw);
 }
+#endif
 
 }  // namespace
 

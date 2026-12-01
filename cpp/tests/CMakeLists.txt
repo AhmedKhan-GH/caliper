@@ -21,6 +21,10 @@ endif()
 add_test(NAME caliper_cpp_wire_tests COMMAND caliper_cpp_wire_tests)
 set_tests_properties(caliper_cpp_wire_tests PROPERTIES LABELS "cpp;wire" TIMEOUT 120)
 if(WIN32)
+    add_custom_command(TARGET caliper_cpp_wire_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:caliper_cpp> $<TARGET_FILE_DIR:caliper_cpp_wire_tests>
+        COMMENT "Copying caliper_cpp.dll next to caliper_cpp_wire_tests")
     set_tests_properties(caliper_cpp_wire_tests PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
@@ -47,6 +51,10 @@ endif()
 add_test(NAME caliper_cpp_sending_tests COMMAND caliper_cpp_sending_tests)
 set_tests_properties(caliper_cpp_sending_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
 if(WIN32)
+    add_custom_command(TARGET caliper_cpp_sending_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:caliper_cpp> $<TARGET_FILE_DIR:caliper_cpp_sending_tests>
+        COMMENT "Copying caliper_cpp.dll next to caliper_cpp_sending_tests")
     set_tests_properties(caliper_cpp_sending_tests PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
@@ -125,8 +133,20 @@ if(CALIPER_WITH_TORCH)
         RESOURCE_LOCK "gpu"
     )
     if(WIN32)
+        add_custom_command(TARGET caliper_cpp_torch_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:caliper_cpp> $<TARGET_FILE_DIR:caliper_cpp_torch_tests>
+            COMMENT "Copying caliper_cpp.dll next to caliper_cpp_torch_tests")
         set_tests_properties(caliper_cpp_torch_tests PROPERTIES
             ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>;PATH=path_list_prepend:${LIBTORCH_DIR}/lib")
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
+    endif()
+    if(MSVC)
+        add_custom_command(TARGET caliper_cpp_torch_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSRC_DIR=${LIBTORCH_DIR}/lib"
+                "-DDST_DIR=$<TARGET_FILE_DIR:caliper_cpp_torch_tests>"
+                -P "${CMAKE_SOURCE_DIR}/cmake/copy_torch_dlls.cmake"
+            COMMENT "Copying PyTorch DLLs to caliper_cpp_torch_tests directory")
     endif()
 endif()
