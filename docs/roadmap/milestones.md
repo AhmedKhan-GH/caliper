@@ -22,15 +22,16 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M13, Caliper C++ | Headless C++ streaming (`Caliper::Caliper`) over local shared memory and wire protocol v3, run control, GPU programs, LibTorch `caliper::watch`, and embedded or offscreen live views (`Caliper::Embed`) in one CMake package | In progress | |
 | M14, On-the-Spot Generation | Instrument-design page, non-dashboard examples, question-only agent briefs, offscreen self-check before first display, UI lint, and fresh agents that build non-dashboard instruments from new questions | Planned | |
 | M15, Component Kit | All eight panel primitives and nine control kinds as polished library components in Luau with design tokens, then deletion of the C++ versions | Planned | |
-| M16, Browser Parity | Everything above in Caliper Web, with parity per component | Planned | |
-| M17, Saved Instruments | Saved and editable instruments and workspace pieces | Planned | |
-| M18, Training Debugger | First acceptance demo | Planned | |
-| M19, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
-| M20, World-Model Playground | Second acceptance demo | Planned | |
+| M16, Stable Diffusion Demo | The site hero's demo in Caliper App on a real Stable Diffusion 1.5 run: the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork, as an optional download | Planned | |
+| M17, Browser Parity | Everything above in Caliper Web, with parity per component | Planned | |
+| M18, Saved Instruments | Saved and editable instruments and workspace pieces | Planned | |
+| M19, Training Debugger | Training debugging as parts of the MNIST demo | Planned | |
+| M20, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M21, Library Completion | Other shapes as library pieces | Planned | |
 | Packages and Node Editor | Installable instrument packages and the node editor | Deferred | |
 | Time Axis | Recordings and timelines | Deferred | |
 | Compiled WebAssembly Modules | Compiled WebAssembly modules for heavy computation | Deferred | |
+| World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action | Deferred | |
 
 ## Order
 
@@ -94,6 +95,28 @@ M11 (Live Linked Views) is in progress and connects UI pieces to GPU views and t
 
 M13 (Caliper C++) is in progress and delivers one CMake package (`Caliper`) with two components: `Caliper::Caliper` and `Caliper::Embed`. `Caliper::Caliper` supplies headless streaming of tensors, series, and scenes over local shared memory and wire protocol v3. It also supplies run control, GPU programs through the producer runtime, and `caliper::watch` for LibTorch modules. `Caliper::Caliper` needs no window or GPU when GPU programs do not run. `Caliper::Embed` shows live views inside a host window or offscreen through Caliper Embed.
 
-M14 (On-the-Spot Generation) adds an instrument-design page, non-dashboard examples, question-only agent briefs, an offscreen self-check before first display, and UI lint. Fresh agents then build non-dashboard instruments from new questions to verify M14. M15 (Component Kit) re-expresses all eight panel primitives and nine control kinds as polished library components with design tokens. After each library component reaches parity, Caliper deletes its C++ version, while native app chrome, C++ instruments, and saved blueprints stay intact. M16 (Browser Parity) brings M11 through M15 to Caliper Web with parity per component. M17 (Saved Instruments) adds saved and editable instruments and workspace pieces.
+M14 (On-the-Spot Generation) adds an instrument-design page, non-dashboard examples, question-only agent briefs, an offscreen self-check before first display, and UI lint. Fresh agents then build non-dashboard instruments from new questions to verify M14. M15 (Component Kit) re-expresses all eight panel primitives and nine control kinds as polished library components with design tokens. After each library component reaches parity, Caliper deletes its C++ version, while native app chrome, C++ instruments, and saved blueprints stay intact. M16 (Stable Diffusion Demo) makes the demo of the site hero run in Caliper App on a real Stable Diffusion 1.5 run. It shows the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork, and it ships as an optional download. M17 (Browser Parity) brings M11 through M16 to Caliper Web with parity per component. M18 (Saved Instruments) adds saved and editable instruments and workspace pieces.
 
-M18 (Training Debugger) delivers the first acceptance demo, and M19 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview. M20 (World-Model Playground) delivers the second acceptance demo, and M21 (Library Completion) adds the other shapes as library pieces. Three items remain deferred outside the numbered sequence. Packages and Node Editor defers installable instrument packages and the node editor, and Time Axis defers recordings and timelines. Compiled WebAssembly Modules stays deferred for heavy computation because M9 settled agent-written UI with Luau UI pieces.
+M19 (Training Debugger) adds training debugging as parts of the MNIST demo, and M20 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview. M21 (Library Completion) adds the other shapes as library pieces. Four items remain deferred outside the numbered sequence. Packages and Node Editor defers installable instrument packages and the node editor, and Time Axis defers recordings and timelines. Compiled WebAssembly Modules stays deferred for heavy computation because M9 settled agent-written UI with Luau UI pieces. World-Model Playground stays deferred until Caliper has the infrastructure for world models.
+
+## Built-In Demos
+
+Caliper ships two built-in demos. Each user-facing feature appears once, in the demo whose model can show it. A milestone is done only when its feature appears in a demo. A demo for language models comes later.
+
+| Demo | Model | Role |
+|---|---|---|
+| MNIST | The published PyTorch MNIST network, in `examples/mnist/` | The demo of the docs, shipped with Caliper App |
+| Stable Diffusion | Stable Diffusion 1.5 | The demo of the site hero, as an optional download |
+
+The table maps each feature to its place in a demo. A row with the status Gap marks a shipped feature that no demo shows yet.
+
+| Feature | Demo | Part | Milestone | Status |
+|---|---|---|---|---|
+| Live linked views | MNIST | Grand Tour | M11 | Planned |
+| Free-form drawing and model input | MNIST | Draw and Morph | M12 | Planned |
+| Caliper C++ | MNIST | The same run from C++ | M13 | Planned |
+| The U-Net in 3D | Stable Diffusion | U-Net | M16 | Planned |
+| Cross-attention word attribution | Stable Diffusion | Word Attribution | M16 | Planned |
+| LoRA fine-tune and fork | Stable Diffusion | Fine-Tune | M16 | Planned |
+| Training debugging | MNIST | Training Debugger | M19 | Planned |
+| Run control, hosted runs and forks, GPU programs, library scene pieces, and UI pieces | MNIST | Not placed yet | M1 to M10 | Gap |
