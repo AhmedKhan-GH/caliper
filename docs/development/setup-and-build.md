@@ -40,7 +40,7 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 
 | Tool or Runtime | Minimum or Pin | Scope |
 |---|---|---|
-| CMake | 3.25 or later (3.20 without presets) | Caliper App, Caliper SDK, headless builder, and Caliper Python extensions |
+| CMake | 3.25 or later (3.20 without presets) | Caliper App, Caliper Instrument SDK, headless builder, and Caliper Python extensions |
 | Ninja | Current release | Preset build generator and WebAssembly build |
 | Xcode and Metal | macOS 14.0 or later on Apple Silicon | Native macOS app, Metal renderer, and MPS |
 | Visual Studio 2022 | MSVC v143, x64 developer prompt | Native Windows app and Vulkan backend |
@@ -86,7 +86,7 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-The core build compiles no instruments by default. External C++ instruments build against an installed Caliper SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [Hello World](../instruments/hello-world.md) and [Caliper SDK Package](../instruments/sdk-package.md) describe. Set `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and (with LibTorch) `examples/mnist` inside the core build.
+The core build compiles no instruments by default. External C++ instruments build against an installed Caliper Instrument SDK (`cmake --install cmake-build-release --prefix <prefix> --component sdk`), as [Hello World](../instruments/hello-world.md) and [Caliper Instrument SDK Package](../instruments/sdk-package.md) describe. Set `CALIPER_BUILD_INSTRUMENTS=ON` to compile `examples/hello_world` and (with LibTorch) `examples/mnist` inside the core build.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -96,7 +96,7 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Python extensions under `python/` |
 | `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
-| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
+| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper Instrument SDK metadata, and torch tests |
 | `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` (or env var) | Sets the shared LibTorch cache folder across checkouts and worktrees |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper-viewer`) on macOS |

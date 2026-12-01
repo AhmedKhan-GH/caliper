@@ -9,7 +9,7 @@ This section introduces Caliper to a reader for the first time. Caliper has two 
 1. **Caliper App** is the native desktop application, paired with **Caliper Web** through `caliper serve`, that displays live model runs and opens instruments.
 2. **Caliper Python** (`caliper`) is the package that user scripts import to send GPU and CPU tensors to the app without a training stall.
 
-An **Instrument** is the unified concept for anything Caliper App opens. An instrument builds in C++ against Caliper SDK (`caliper-sdk`), or it is a TOML blueprint with `caliper_blueprint = 4`. Either form connects to a live run or inspects saved files. [Overview](../index.md) summarizes the product, backends, and entry points.
+An **Instrument** is the unified concept for anything Caliper App opens. An instrument builds in C++ against Caliper Instrument SDK (`caliper-sdk`), or it is a TOML blueprint with `caliper_blueprint = 4`. Either form connects to a live run or inspects saved files. [Overview](../index.md) summarizes the product, backends, and entry points.
 
 ## First Steps
 
@@ -19,11 +19,11 @@ To run Caliper locally, follow [Installation](installation.md) for Caliper App a
 
 ## Layer Structure
 
-[Architecture](architecture.md) explains how Caliper separates instruments from the runtime in Caliper App. Instruments sit at the top layer. An instrument written in C++ depends on Caliper SDK and a pinned UI stack of ImGui and ImPlot. Caliper App implements Caliper SDK, and Caliper SDK depends on nothing else in Caliper. Dependencies point down only.
+[Architecture](architecture.md) explains how Caliper separates instruments from the runtime in Caliper App. Instruments sit at the top layer. An instrument written in C++ depends on Caliper Instrument SDK and a pinned UI stack of ImGui and ImPlot. Caliper App implements Caliper Instrument SDK, and Caliper Instrument SDK depends on nothing else in Caliper. Dependencies point down only.
 
 ```mermaid
 flowchart TB
-    instruments["Instruments"] -->|Instrument ABI calls| sdk["Caliper SDK"]
+    instruments["Instruments"] -->|Instrument ABI calls| sdk["Caliper Instrument SDK"]
     instruments -->|ImGui calls| ui["UI Stack"]
     sdk -->|implemented by| host["Caliper App Host"]
     ui -->|contexts owned by| host

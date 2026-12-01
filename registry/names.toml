@@ -45,10 +45,10 @@ copies = [
 ]
 
 [products.sdk]
-title = "Caliper SDK"
+title = "Caliper Instrument SDK"
 code_names = ["caliper-sdk"]
 summary = "C++ package (`caliper-sdk`) that provides Instrument ABI headers, C++ sugar, UI-stack sources, and CMake helpers."
-glossary = "C++ package (`caliper-sdk`) for library instruments. It holds Instrument ABI headers, service tables, interchange types, C++ sugar, adapters, pinned UI-stack sources, the fixture host, and `caliper_add_instrument()`. See [Caliper SDK Package](../instruments/sdk-package.md) and [Instrument ABI](../instruments/instrument-contract.md)."
+glossary = "C++ package (`caliper-sdk`) for library instruments. It holds Instrument ABI headers, service tables, interchange types, C++ sugar, adapters, pinned UI-stack sources, the fixture host, and `caliper_add_instrument()`. See [Caliper Instrument SDK Package](../instruments/sdk-package.md) and [Instrument ABI](../instruments/instrument-contract.md)."
 source = "CMakeLists.txt and `sdk/cmake/caliper-sdk-config.cmake` install and export the `caliper-sdk` CMake package."
 status = "active"
 copies = [
@@ -59,8 +59,8 @@ copies = [
 [products.instrument_abi]
 title = "Instrument ABI"
 code_names = []
-summary = "Frozen C contract inside Caliper SDK that connects library instruments to Caliper App across compiler boundaries."
-glossary = "Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK that connects library instruments to Caliper App across compiler boundaries. See [Instrument ABI](../instruments/instrument-contract.md)."
+summary = "Frozen C contract inside Caliper Instrument SDK that connects library instruments to Caliper App across compiler boundaries."
+glossary = "Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper Instrument SDK that connects library instruments to Caliper App across compiler boundaries. See [Instrument ABI](../instruments/instrument-contract.md)."
 source = "sdk/include/caliper/abi.h defines the frozen C contract and `caliper_instrument_descriptor` export symbol."
 status = "active"
 copies = [

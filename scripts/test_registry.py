@@ -874,7 +874,7 @@ CANONICAL_VERSIONS_DATA = {
             "copies": [],
         },
         "sdk_version": {
-            "title": "Caliper SDK",
+            "title": "Caliper Instrument SDK",
             "value": "0.3.0",
             "summary": "SDK version.",
             "source": "CMakeLists.txt",

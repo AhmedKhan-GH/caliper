@@ -6,7 +6,7 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 
 | Method and Path | Function |
 |---|---|
-| `GET /v0/info` | Host version, Instrument ABI epoch, services, and Caliper SDK version |
+| `GET /v0/info` | Host version, Instrument ABI epoch, services, and Caliper Instrument SDK version |
 | `GET /v0/instruments` | Instruments that the app lists, matching `caliper list` |
 | `POST /v0/instruments/{id}/launch` | Opens that instrument page |
 | `GET /v0/capture.png` | Frame that the app draws, as a PNG |

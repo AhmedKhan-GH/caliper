@@ -1,6 +1,6 @@
 # Adapters
 
-The adapter headers in Caliper SDK are instrument-side helpers. They are header-only, and Caliper App never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader, and the orbit camera.
+The adapter headers in Caliper Instrument SDK are instrument-side helpers. They are header-only, and Caliper App never includes them. They cover the torch adapter, the allocation registry, the exportable pool, the OBJ loader, and the orbit camera.
 
 ## `torch.hpp`
 

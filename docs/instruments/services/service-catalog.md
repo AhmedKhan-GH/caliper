@@ -28,4 +28,4 @@ Every `v1_N` row keeps the threading rule of the service it extends.
 
 ## Companion Types
 
-The services pass data in two interchange types instead of framework types. These are [`CaliperTensor`](../tensor-and-arrow-headers.md#tensor-header) for tensors and the [Arrow C data interface](../tensor-and-arrow-headers.md#arrow-header) for tables. Neither type depends on a framework, thus Caliper SDK headers contain no torch or DuckDB type.
+The services pass data in two interchange types instead of framework types. These are [`CaliperTensor`](../tensor-and-arrow-headers.md#tensor-header) for tensors and the [Arrow C data interface](../tensor-and-arrow-headers.md#arrow-header) for tables. Neither type depends on a framework, thus Caliper Instrument SDK headers contain no torch or DuckDB type.

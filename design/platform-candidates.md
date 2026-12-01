@@ -1,8 +1,8 @@
 # Platform Candidates
 
-A domain instrument developed in a copy of this repository had to build several pieces that Caliper App does not provide. Each piece is a candidate for Caliper App or Caliper SDK. This page lists them, where each belongs, and the order to move them.
+A domain instrument developed in a copy of this repository had to build several pieces that Caliper App does not provide. Each piece is a candidate for Caliper App or Caliper Instrument SDK. This page lists them, where each belongs, and the order to move them.
 
-A piece moves only when a second instrument needs it. Each move is tested by moving the original instrument and one existing scope onto the new Caliper App or Caliper SDK version.
+A piece moves only when a second instrument needs it. Each move is tested by moving the original instrument and one existing scope onto the new Caliper App or Caliper Instrument SDK version.
 
 Phase 2 starts by settling one more rule, which every promoted piece follows: each instrument splits into a computation that runs natively and an interface that compiles to WebAssembly, and interface code may use only services that have a wire form (`roadmap/embedding.yml`). A piece that draws belongs to the interface, and a piece that computes stays native. Instruments built before the rule stay native-only until they are ported.
 

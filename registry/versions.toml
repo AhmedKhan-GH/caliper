@@ -21,7 +21,7 @@ copies = [
 ]
 
 [entries.sdk_version]
-title = "Caliper SDK"
+title = "Caliper Instrument SDK"
 value = "0.3.0"
 summary = "Semantic version that tracks the caliper-sdk CMake package."
 source = "cmake/caliper_versions.gen.cmake sets CALIPER_SDK_VERSION for the caliper-sdk package. Version 0.3.0 aligns the SDK with ABI epoch 4 under SameMajorVersion compatibility."

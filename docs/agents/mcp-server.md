@@ -25,7 +25,7 @@ caliper-mcp --version | --help
 |---|---|
 | `--api-file <path>` | Connection file to read in place of `api.json` in the app-data folder |
 | `--docs <dir>` | Folder of documentation pages served as `caliper://docs/...` resources, such as the repository `docs` folder |
-| `--sdk <dir>` | Folder of Caliper SDK headers served as `caliper://sdk/...` resources |
+| `--sdk <dir>` | Folder of Caliper Instrument SDK headers served as `caliper://sdk/...` resources |
 | `--origin mcp` or `agent` | Origin stated by calls. The app derives origin from the token, thus this flag only repeats it. The side chat passes `agent` |
 | `--command-timeout <seconds>` | Maximum call duration, from 1 to 3600 seconds. The default is 130 because a call may wait up to 120 seconds for approval |
 
