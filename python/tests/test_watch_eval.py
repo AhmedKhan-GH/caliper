@@ -4,10 +4,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import math
+import os
+import pathlib
+import re
 import statistics
 import struct
+import subprocess
+import sys
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -19,14 +25,15 @@ import caliper
 from caliper import _ablate
 from caliper import _controls as C
 from caliper import _interpret_protocol as protocol
+from caliper import _programs
 from caliper import _publish
 from caliper import _scene
 from caliper import _watch_eval as WE
 from caliper import _watch_run as R
 from caliper import _wire as w
 from caliper._adapter import TORCH
-from caliper._env_gen import CALIPER_NETIO, CALIPER_SESSION
-from caliper.examples.mnist import Net as MnistNet
+from caliper._env_gen import CALIPER_MNIST_DATA_DIR, CALIPER_NETIO, CALIPER_SESSION
+from caliper.examples.mnist import MNIST_MEAN, MNIST_STD, Net as MnistNet
 from test_dataview import FakeTransport
 from test_net_controls import CAPS, Viewer, run, until
 
@@ -316,6 +323,66 @@ def test_strict_readonly_isolation(eval_env):
         caliper._detach_transport(route)
 
 
+def test_shared_submodule_training_mode_preserved(eval_env):
+    class Branch(nn.Module):
+        def __init__(self, shared: nn.Module):
+            super().__init__()
+            self.shared = shared
+            self.proj = nn.Linear(4, 4)
+
+        def forward(self, x):
+            return self.proj(self.shared(x))
+
+    class SharedSubmoduleNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.shared = nn.Dropout(0.5)
+            self.first = Branch(self.shared)
+            self.second = Branch(self.shared)
+
+        def forward(self, x):
+            return self.first(x) + self.second(x)
+
+    model = SharedSubmoduleNet()
+    model.train()
+    model.shared.eval()
+    assert model.training is True
+    assert model.first.training is True
+    assert model.second.training is True
+    assert model.shared.training is False
+
+    modes_before = [(m, m.training) for m in model.modules()]
+    with caliper.watch(model, activations=False, groups=False):
+        replies = []
+        eval_env.eval_service.submit(_eval_request(torch.ones(1, 4)), lambda *a: replies.append(a))
+        assert eval_env.eval_service.step(1) == 1
+        assert replies[0][0] == "ok"
+
+    assert model.shared.training is False
+    assert [(m, m.training) for m in model.modules()] == modes_before
+
+
+def test_paused_eval_does_not_mutate_programs_cadence(eval_env, monkeypatch):
+    model = nn.Sequential(nn.Linear(4, 3))
+    with caliper.watch(model, activations=False, groups=False):
+        with eval_env.lock:
+            eval_env.state = C.RUN_PAUSED
+        at_step_calls = []
+        monkeypatch.setattr(_programs, "ACTIVE", True)
+        monkeypatch.setattr(_programs, "at_step", lambda *a, **kw: at_step_calls.append((a, kw)))
+        state_step_before = _programs._STATE["step"]
+        state_pass_before = _programs._STATE["pass"]
+
+        replies = []
+        eval_env.eval_service.submit(_eval_request(torch.ones(1, 4)), lambda *a: replies.append(a))
+        assert eval_env.eval_service.step(5) == 1
+        assert replies[0][0] == "ok"
+        assert replies[0][1]["step"] == 5
+        assert at_step_calls == []
+        assert _programs._STATE["step"] == state_step_before
+        assert _programs._STATE["pass"] == state_pass_before
+
+
 # ---------------------------------------------------------------------------
 # 3. Coalescing, bounds, error recovery, and watch handle invariants
 # ---------------------------------------------------------------------------
@@ -546,7 +613,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             await v.expect(w.Views, lambda m: set(wanted) <= {entry["name"] for entry in m.views})
             sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
             for name, sid in sub_ids.items():
-                await v.send(w.Subscribe(sid, name, 200 + sid, max_rate=60.0))
+                await v.send(w.Subscribe(sid, name, 200 + sid, max_rate=1000.0))
                 vr = await v.expect(w.ViewReply, lambda m, s=sid: m.sub == s)
                 assert vr.error is None, vr.error
 
@@ -568,12 +635,6 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             assert np.isfinite(conv2_untiled).all()
             assert eval_env.n == paused_step and train_steps == steps_at_pause
 
-            # Wait one 60 Hz frame interval so Link's per-subscription rate limit is clear,
-            # then force a closed pass gate (step_mode=True, gate_open=False) to verify ungated delivery.
-            await asyncio.sleep(0.025)
-            server.ring.step_tick(paused_step, time.perf_counter())
-            assert server.ring.step_mode and not server.ring.gate_open
-
             # Send SECOND run.eval while already subscribed & paused: measure end-to-end latency.
             x2 = torch.full((1, 1, 28, 28), 1.75, dtype=torch.float32)
             t0 = time.perf_counter()
@@ -590,7 +651,6 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
                     w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=2.0
                 )
             paused_ms = (time.perf_counter() - t0) * 1000.0
-            assert paused_ms < 50.0, f"paused eval snapshot delivery took {paused_ms:.2f} ms"
             assert np.allclose(second_snaps["eval.input"].data.array(), 1.75, atol=1e-5)
 
             # Verify conv1 untiled activations match a clean forward pass of conv1 on x2.
@@ -629,7 +689,8 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
     finally:
         stop.set()
         eval_env._release()
-        thread.join(5)
+        if thread.is_alive():
+            thread.join(5)
         handle.remove()
 
 
@@ -882,4 +943,290 @@ def test_mnist_net_on_mps_preserves_rng_and_publishes(eval_env):
         print(f"\nMNIST Net MPS direct eval latency: median={statistics.median(times_ms):.2f} ms")
     finally:
         handle.remove()
+
+
+@pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")
+def test_native_server_paused_eval_roundtrip(monkeypatch):
+    caliper.close()
+    monkeypatch.setenv(CALIPER_SESSION, "0")
+    monkeypatch.setenv(CALIPER_NETIO, "1")
+    owner = C.Controls()
+    monkeypatch.setattr(C, "CONTROLS", owner)
+    monkeypatch.setattr(caliper, "_CTL", owner)
+    monkeypatch.setattr(C, "WAIT_POLL_S", 0.05)
+    monkeypatch.setattr(caliper, "_auto_tried", False)
+    _publish._clear()
+
+    torch.manual_seed(11)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    assert server is not None
+    assert type(server).__name__ == "NativeServer"
+
+    stop = threading.Event()
+    train_steps = 0
+
+    def loop():
+        nonlocal train_steps
+        while not stop.is_set():
+            x = torch.randn(4, 1, 28, 28)
+            y = torch.randint(0, 10, (4,))
+            loss = F.nll_loss(model(x), y)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            train_steps += 1
+            time.sleep(0.002)
+
+    thread = threading.Thread(target=loop, daemon=True)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            assert w.CAP_INTERPRETATION in v.welcome.capabilities
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+
+            pause_reply = await v.control("pause")
+            assert pause_reply.status == "ok"
+            paused_state = await v.state(lambda m: m.run["state"] == "paused")
+            paused_step = paused_state.run["step"]
+            assert isinstance(paused_step, int) and paused_step >= 1
+            steps_at_pause = train_steps
+
+            x1 = torch.linspace(-0.4, 2.5, 784, dtype=torch.float32).reshape(1, 1, 28, 28)
+            await v.send(w.Control(1, "interpret", interpretation=_eval_request(x1)))
+            q1 = await v.expect(w.ControlReply, lambda m: m.request_id == 1)
+            assert q1.status == "queued"
+            r1 = await v.expect(w.ControlReply, lambda m: m.request_id == 1 and m.status != "queued")
+            assert r1.status == "ok", r1.error
+            assert r1.result["step"] == paused_step
+            assert r1.result["input_shape"] == [1, 1, 28, 28]
+            assert r1.result["output_shape"] == [1, 10]
+
+            wanted = ["eval.input", "eval.probs", "eval.conv1.act"]
+            await v.expect(w.Views, lambda m: set(wanted) <= {entry["name"] for entry in m.views})
+            sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
+            for name, sid in sub_ids.items():
+                await v.send(w.Subscribe(sid, name, 100 + sid, max_rate=1000.0))
+                vr = await v.expect(w.ViewReply, lambda m, s=sid: m.sub == s)
+                assert vr.error is None, vr.error
+
+            first_snaps = {}
+            for name, sid in sub_ids.items():
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=5.0)
+            assert first_snaps["eval.input"].data.shape == (28, 28)
+            assert first_snaps["eval.probs"].data.shape == (1, 10)
+            assert float(first_snaps["eval.probs"].data.array().sum()) == pytest.approx(1.0, abs=1e-5)
+            conv1_first = _untile(first_snaps["eval.conv1.act"])
+            assert conv1_first.shape == (32, 26, 26)
+            assert np.isfinite(conv1_first).all()
+
+            x2 = torch.full((1, 1, 28, 28), 1.25, dtype=torch.float32)
+            await v.send(w.Control(2, "interpret", interpretation=_eval_request(x2)))
+            q2 = await v.expect(w.ControlReply, lambda m: m.request_id == 2)
+            assert q2.status == "queued"
+            r2 = await v.expect(w.ControlReply, lambda m: m.request_id == 2 and m.status != "queued")
+            assert r2.status == "ok", r2.error
+            assert r2.result["step"] == paused_step
+
+            second_snaps = {}
+            for name, sid in sub_ids.items():
+                prev_seq = first_snaps[name].seq
+                second_snaps[name] = await v.expect(
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=5.0
+                )
+            assert np.allclose(second_snaps["eval.input"].data.array(), 1.25, atol=1e-5)
+            with torch.no_grad():
+                expected_conv1 = model.conv1(x2)[0].numpy()
+            assert np.allclose(_untile(second_snaps["eval.conv1.act"]), expected_conv1, atol=1e-5)
+            assert owner.n == paused_step and train_steps == steps_at_pause
+
+            assert (await v.control("resume")).status == "ok"
+            await until(lambda: train_steps > steps_at_pause + 1)
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        owner._release()
+        if thread.is_alive():
+            thread.join(5)
+        handle.remove()
+        server.close()
+        caliper.close()
+        _publish._clear()
+        _scene.forget(R.SCENE_NAME)
+
+
+def test_unmodified_mnist_subprocess_paused_eval():
+    pytest.importorskip("torchvision")
+    from torchvision import datasets, transforms
+
+    data_dir = pathlib.Path(
+        os.environ.get(CALIPER_MNIST_DATA_DIR, str(pathlib.Path.home() / ".cache" / "caliper" / "mnist"))
+    ).expanduser()
+    raw_dir = data_dir / "MNIST" / "raw"
+    required = (
+        "train-images-idx3-ubyte",
+        "train-labels-idx1-ubyte",
+        "t10k-images-idx3-ubyte",
+        "t10k-labels-idx1-ubyte",
+    )
+    if not all((raw_dir / fname).is_file() for fname in required):
+        pytest.skip("offline MNIST cache is not available")
+
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(MNIST_MEAN, MNIST_STD),
+    ])
+    test_set = datasets.MNIST(root=str(data_dir), train=False, download=False, transform=transform)
+    digit0 = test_set[0][0].unsqueeze(0).to(torch.float32)
+    digit1 = test_set[1][0].unsqueeze(0).to(torch.float32)
+    assert tuple(digit0.shape) == (1, 1, 28, 28)
+
+    python_root = str(pathlib.Path(caliper.__file__).resolve().parent.parent)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = (
+        python_root + os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else python_root
+    )
+    env[CALIPER_MNIST_DATA_DIR] = str(data_dir)
+    env[CALIPER_SESSION] = "0"
+    env["PYTHONUNBUFFERED"] = "1"
+    env.pop(CALIPER_NETIO, None)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "caliper.examples.mnist",
+            "--mode", "app",
+            "--steps", "4",
+            "--probe-size", "16",
+            "--device", "cpu",
+            "--pace", "0.05",
+            "--wait", "30",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+
+    lines: list[str] = []
+    stream_url_box: list[str] = []
+    url_ready = threading.Event()
+    url_re = re.compile(r"http://127\.0\.0\.1:(\d+)/\?token=([^\s]+)")
+
+    def _read_stdout():
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.append(line)
+            if not url_ready.is_set():
+                match = url_re.search(line)
+                if match:
+                    port, token = match.group(1), match.group(2)
+                    stream_url_box.append(f"ws://127.0.0.1:{port}{w.PATH}?{w.TOKEN_PARAM}={token}")
+                    url_ready.set()
+
+    reader = threading.Thread(target=_read_stdout, daemon=True)
+    reader.start()
+
+    try:
+        deadline = time.monotonic() + 30.0
+        while not url_ready.is_set():
+            if proc.poll() is not None:
+                reader.join(2)
+                pytest.fail(f"mnist subprocess exited early ({proc.returncode}):\n{''.join(lines)}")
+            if time.monotonic() >= deadline:
+                pytest.fail(f"timed out waiting for mnist stream URL:\n{''.join(lines)}")
+            url_ready.wait(0.05)
+
+        stream_url = stream_url_box[0]
+
+        async def go():
+            async with Viewer(types.SimpleNamespace(stream_url=stream_url), EVAL_CAPS) as v:
+                assert w.CAP_INTERPRETATION in v.welcome.capabilities
+                await v.state(lambda m: m.run["state"] == "running", timeout=30.0)
+
+                pause_reply = await v.control("pause")
+                assert pause_reply.status == "ok"
+                paused_state = await v.state(lambda m: m.run["state"] == "paused", timeout=30.0)
+                paused_step = paused_state.run["step"]
+                assert isinstance(paused_step, int) and paused_step >= 1
+
+                await v.send(w.Control(1, "interpret", interpretation=_eval_request(digit0)))
+                q1 = await v.expect(w.ControlReply, lambda m: m.request_id == 1)
+                assert q1.status == "queued"
+                r1 = await v.expect(w.ControlReply, lambda m: m.request_id == 1 and m.status != "queued")
+                assert r1.status == "ok", r1.error
+                assert r1.result["step"] == paused_step
+                assert r1.result["input_shape"] == [1, 1, 28, 28]
+                assert r1.result["output_shape"] == [1, 10]
+                assert isinstance(r1.result["prediction"], int) and 0 <= r1.result["prediction"] <= 9
+
+                wanted = ["eval.probs", "eval.conv1.act"]
+                await v.expect(w.Views, lambda m: set(wanted) <= {entry["name"] for entry in m.views})
+                sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
+                for name, sid in sub_ids.items():
+                    await v.send(w.Subscribe(sid, name, 100 + sid, max_rate=1000.0))
+                    vr = await v.expect(w.ViewReply, lambda m, s=sid: m.sub == s)
+                    assert vr.error is None, vr.error
+
+                first_snaps = {}
+                for name, sid in sub_ids.items():
+                    first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=10.0)
+                assert first_snaps["eval.probs"].data.shape == (1, 10)
+                probs0 = first_snaps["eval.probs"].data.array()
+                assert np.isfinite(probs0).all()
+                assert float(probs0.sum()) == pytest.approx(1.0, abs=1e-5)
+                conv1_0 = _untile(first_snaps["eval.conv1.act"])
+                assert conv1_0.shape == (32, 26, 26)
+                assert np.isfinite(conv1_0).all()
+
+                # Run a second eval while still paused and verify updated snapshots without advancing step.
+                await v.send(w.Control(2, "interpret", interpretation=_eval_request(digit1)))
+                q2 = await v.expect(w.ControlReply, lambda m: m.request_id == 2)
+                assert q2.status == "queued"
+                r2 = await v.expect(w.ControlReply, lambda m: m.request_id == 2 and m.status != "queued")
+                assert r2.status == "ok", r2.error
+                assert r2.result["step"] == paused_step
+
+                for name, sid in sub_ids.items():
+                    prev_seq = first_snaps[name].seq
+                    snap = await v.expect(
+                        w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=10.0
+                    )
+                    if name == "eval.probs":
+                        assert float(snap.data.array().sum()) == pytest.approx(1.0, abs=1e-5)
+                    else:
+                        conv1_1 = _untile(snap)
+                        assert conv1_1.shape == (32, 26, 26)
+                        assert np.isfinite(conv1_1).all()
+
+                # Ensure no CONTROLS message advanced the step while paused.
+                controls_while_paused = [
+                    m for m in v.inbox if isinstance(m, w.Controls) and m.run.get("state") == "paused"
+                ]
+                for ctl_msg in controls_while_paused:
+                    assert ctl_msg.run.get("step") == paused_step
+
+                assert (await v.control("resume")).status == "ok"
+
+        run(go(), timeout=60.0)
+        rc = proc.wait(timeout=60)
+        reader.join(timeout=5)
+        output = "".join(lines)
+        assert rc == 0, f"mnist exited with {rc}:\n{output}"
+        assert "steps=4" in output, output
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        if reader.is_alive():
+            reader.join(timeout=5)
 

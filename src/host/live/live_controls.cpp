@@ -224,6 +224,18 @@ void draw_action(RunControls& rc, const ControlsLook& look, const ControlAction&
     ImGui::PopID();
 }
 
+template <typename Map>
+typename Map::iterator find_evictable_interpretation(Map& interpretations) {
+    auto is_done = [](const auto& item) {
+        return item.second.second.status != CALIPER_NET_STATUS_QUEUED;
+    };
+    const auto alias_start = interpretations.lower_bound(0x80000000u);
+    auto it = std::find_if(alias_start, interpretations.end(), is_done);
+    if (it != interpretations.end()) return it;
+    it = std::find_if(interpretations.begin(), alias_start, is_done);
+    return it == alias_start ? interpretations.end() : it;
+}
+
 }  // namespace
 
 // The run object's `step` is the step at which the state last changed (wire
@@ -277,10 +289,9 @@ void RunControls::fail_pending_eval(const std::string& code, const std::string& 
     const uint32_t id = pending_eval_->alias_id;
     pending_eval_.reset();
     if (interpretations_.size() >= 64) {
-        auto evict = std::find_if(interpretations_.begin(), interpretations_.end(), [](const auto& item) {
-            return item.second.second.status != CALIPER_NET_STATUS_QUEUED;
-        });
-        if (evict != interpretations_.end()) interpretations_.erase(evict);
+        const auto evict = find_evictable_interpretation(interpretations_);
+        if (evict == interpretations_.end()) return;
+        interpretations_.erase(evict);
     }
     ControlReply failed;
     failed.request_id = id;
@@ -308,9 +319,7 @@ void RunControls::dispatch_pending_eval() {
     interpretation.set("method", "run.eval");
     interpretation.set("params", next.params);
     if (interpretations_.size() >= 64) {
-        auto evict = std::find_if(interpretations_.begin(), interpretations_.end(), [](const auto& item) {
-            return item.second.second.status != CALIPER_NET_STATUS_QUEUED;
-        });
+        const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) {
             pending_eval_ = std::move(next);
             fail_pending_eval(caliper_codes::kInterpretBusy, "Too many requests await completion.");
@@ -624,9 +633,7 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
             return out;
         }
         if (interpretations_.size() >= 64) {
-            auto it = std::find_if(interpretations_.begin(), interpretations_.end(), [](const auto& item) {
-                return item.second.second.status != "queued";
-            });
+            const auto it = find_evictable_interpretation(interpretations_);
             if (it == interpretations_.end())
                 return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             interpretations_.erase(it);

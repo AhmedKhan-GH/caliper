@@ -16,12 +16,12 @@ from ._codes_gen import (
     INTERPRET_CLOSED,
     INTERPRET_RESULT_LIMIT,
 )
+from ._controls_spec import NAME_MAX, TEXT_MAX
 
 __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"]
 
 EVAL_MODULES_MAX = 60
 EVAL_WAITERS_MAX = 256
-_NAME_MAX = 63
 
 
 class Refused(ValueError):
@@ -142,7 +142,7 @@ def _filter_modules(picked_modules) -> list[tuple[str, Any, str]]:
         if not isinstance(label, str) or not label or label in seen:
             continue
         act_name = f"eval.{label}.act"
-        if "##" in act_name or len(act_name.encode("utf-8")) > _NAME_MAX:
+        if "##" in act_name or len(act_name.encode("utf-8")) > NAME_MAX:
             continue
         if _publish._NAME.fullmatch(act_name) is None:
             continue
@@ -342,12 +342,12 @@ class WatchEvalService:
             if not isinstance(exc, Exception):
                 raise
             code = getattr(exc, "code", INTERPRET_BAD_REQUEST)
-            if not protocol.text(code, _NAME_MAX, False):
+            if not protocol.text(code, NAME_MAX, False):
                 code = INTERPRET_BAD_REQUEST
             message = (
                 str(exc)
                 .replace("\0", "")
-                .encode("utf-8", errors="replace")[:1024]
+                .encode("utf-8", errors="replace")[:TEXT_MAX]
                 .decode("utf-8", errors="ignore")
             )
             status, payload, err = "error", None, {"code": code, "message": message}
@@ -377,9 +377,11 @@ class WatchEvalService:
         training_modes = [(m, m.training) for m in model.modules()]
         cpu_rng = torch.random.get_rng_state()
         cuda_rng = None
-        if device.type == "cuda" and torch.cuda.is_available():
-            cuda_idx = device.index if device.index is not None else torch.cuda.current_device()
-            cuda_rng = (cuda_idx, torch.cuda.get_rng_state(cuda_idx))
+        if (
+            torch.cuda.is_available()
+            and any(t.device.type == "cuda" for t in itertools.chain(model.parameters(), model.buffers()))
+        ):
+            cuda_rng = torch.cuda.get_rng_state_all()
         mps_rng = None
         if device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
             try:
@@ -417,10 +419,10 @@ class WatchEvalService:
                 _ablate._shapes.pop(model, None)
             for mod, was_train in training_modes:
                 if mod.training != was_train:
-                    mod.train(was_train)
+                    mod.training = was_train
             torch.random.set_rng_state(cpu_rng)
             if cuda_rng is not None:
-                torch.cuda.set_rng_state(cuda_rng[1], cuda_rng[0])
+                torch.cuda.set_rng_state_all(cuda_rng)
             if mps_rng is not None:
                 try:
                     torch.mps.set_rng_state(mps_rng)
@@ -489,16 +491,6 @@ class WatchEvalService:
                 self._seen_subs = current_subs
 
         self._show_views(show_items)
-
-        if (_programs.ACTIVE and self.controls is not None
-                and self.controls.state == _controls.RUN_PAUSED
-                and _programs.inference_pending()):
-            step_int = (
-                int(step_num)
-                if isinstance(step_num, int) and not isinstance(step_num, bool) and step_num >= 0
-                else 0
-            )
-            _programs.at_step(step_int, control_work=True)
 
         step_val = (
             int(step_num)

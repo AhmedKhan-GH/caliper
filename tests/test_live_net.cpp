@@ -3958,6 +3958,61 @@ TEST_CASE("live/controls: run.eval coalesces rapid calls latest-wins without int
     CHECK(source.sent.size() == 3);
 }
 
+TEST_CASE("live/controls: eval eviction prefers failed alias keys over completed wire entries") {
+    auto eval_params = [](float value) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, 4);
+        const uint8_t raw[4] = {uint8_t(bits & 0xffu), uint8_t((bits >> 8) & 0xffu),
+                                uint8_t((bits >> 16) & 0xffu), uint8_t((bits >> 24) & 0xffu)};
+        Json params = Json::object();
+        Json shape = Json::array();
+        shape.push(1);
+        Json chunks = Json::array();
+        chunks.push(caliper_net::base64_encode(raw, 4));
+        params.set("shape", shape);
+        params.set("data_b64", chunks);
+        return params;
+    };
+
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+
+    // Trigger a failed pending eval so a >= 0x80000000u alias entry is stored alongside wire_id_1.
+    const auto first = controls.interpret("run.eval", eval_params(1.0f), 0);
+    const auto wire_id_1 = static_cast<uint32_t>(first.find("request_id")->as_double());
+    const auto aliased = controls.interpret("run.eval", eval_params(2.0f), 0);
+    const auto alias_id = static_cast<uint32_t>(aliased.find("request_id")->as_double());
+    REQUIRE(alias_id >= 0x80000000u);
+
+    source.send_failure = "temporary send failure";
+    source.reply(wire_id_1, CALIPER_NET_STATUS_OK);
+    source.replies.back().result = Json::object();
+    source.replies.back().result.set("frame", 1);
+    controls.update(&source, 1);
+    REQUIRE(controls.interpret("run.eval", Json::object(), alias_id).find("error") != nullptr);
+
+    // Fill the remaining 62 slots with completed wire entries (64 total: wire 1..63 + alias_id).
+    source.send_failure.clear();
+    for (int i = 0; i < 62; ++i) {
+        const auto res = controls.interpret("feature.dictionary", Json::object(), 0);
+        REQUIRE_FALSE(res.find("error"));
+        const auto wid = static_cast<uint32_t>(res.find("request_id")->as_double());
+        source.reply(wid, CALIPER_NET_STATUS_OK);
+        source.replies.back().result = Json::object();
+        controls.update(&source, static_cast<uint64_t>(2 + i));
+    }
+
+    // The 65th request must evict the failed alias entry (>= 0x80000000u) before wire_id_1.
+    const auto extra = controls.interpret("run.eval", eval_params(3.0f), 0);
+    REQUIRE_FALSE(extra.find("error"));
+    CHECK(controls.interpret("run.eval", Json::object(), alias_id)
+              .find("error")->find("code")->as_string() == "interpret.unknown_request");
+    const auto kept = controls.interpret("run.eval", Json::object(), wire_id_1);
+    REQUIRE_FALSE(kept.find("error"));
+    CHECK(kept.find("result")->find("frame")->as_double() == 1.0);
+}
+
 TEST_CASE("live/net: read-only connection without WELCOME control still sends run.eval") {
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);

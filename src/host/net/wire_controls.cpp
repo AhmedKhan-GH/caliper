@@ -1,7 +1,6 @@
 // wire_controls.cpp: protocol 3.1 controls and linked selection, plus 3.2
 // interventions and interpretation messages (wire_internal.h).
 #include "net/wire_internal.h"
-#include "net/sha1.h"
 
 #include <cmath>
 #include <cstring>
@@ -106,6 +105,46 @@ bool run_obj(const Json& r) {
 constexpr size_t kEvalInputElementsMax = 16384;
 constexpr size_t kEvalInputRankMax = 8;
 constexpr size_t kEvalInputChunksMax = 22;
+
+int eval_b64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+bool eval_base64_decode(const std::string& in, std::string* out) {
+    out->clear();
+    if (in.empty() || in.size() % 4 != 0) return false;
+    out->reserve((in.size() / 4) * 3);
+    for (size_t i = 0; i < in.size(); i += 4) {
+        const bool last = (i + 4 == in.size());
+        int v[4] = {0, 0, 0, 0};
+        int pad = 0;
+        for (int j = 0; j < 4; ++j) {
+            const char c = in[i + j];
+            if (c == '=') {
+                if (!last || j < 2) return false;
+                v[j] = 0;
+                ++pad;
+                continue;
+            }
+            if (pad != 0) return false;
+            v[j] = eval_b64_value(c);
+            if (v[j] < 0) return false;
+        }
+        if (pad == 2 && (v[1] & 0x0f) != 0) return false;
+        if (pad == 1 && (v[2] & 0x03) != 0) return false;
+        const uint32_t word = (uint32_t(v[0]) << 18) | (uint32_t(v[1]) << 12) |
+                              (uint32_t(v[2]) << 6) | uint32_t(v[3]);
+        out->push_back(static_cast<char>((word >> 16) & 0xffu));
+        if (pad < 2) out->push_back(static_cast<char>((word >> 8) & 0xffu));
+        if (pad < 1) out->push_back(static_cast<char>(word & 0xffu));
+    }
+    return true;
+}
 
 bool opt_step(const Json* v) { return !present(v) || is_safe_uint(*v); }
 bool point_ok(const Json* v) { return bounded_text(v, CALIPER_NET_POINT_MAX); }
@@ -355,7 +394,7 @@ bool interpretation_request(const Json& v) {
         std::string decoded;
         for (const auto& item : chunks->items()) {
             if (!interpretation_text(item, CALIPER_NET_INTERPRET_STRING_MAX, false)) return false;
-            if (!base64_decode(item.as_string(), &decoded)) return false;
+            if (!eval_base64_decode(item.as_string(), &decoded)) return false;
             if (decoded.empty() || raw.size() + decoded.size() > expected_bytes) return false;
             raw.append(decoded);
         }

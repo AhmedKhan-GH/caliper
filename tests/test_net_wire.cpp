@@ -987,6 +987,27 @@ TEST_CASE("net/wire: run.eval validates shape, chunked base64 length, and finite
     CHECK_FALSE(accepts(make_eval({1}, one_str("not!b64="))));
     CHECK_FALSE(accepts(make_eval({1}, one_str("AAA"))));
     CHECK_FALSE(accepts(make_eval({1}, one_str("AA=A"))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("===="))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AAAA\n"))));
+    CHECK_FALSE(accepts(make_eval({1}, one_str("AA==AAAA"))));
+    {
+        Json valid_pad2 = Json::array();
+        valid_pad2.push("AA==");
+        valid_pad2.push("AAAA");
+        CHECK(accepts(make_eval({1}, valid_pad2)));
+        Json bad_pad2 = Json::array();
+        bad_pad2.push("AB==");
+        bad_pad2.push("AAAA");
+        CHECK_FALSE(accepts(make_eval({1}, bad_pad2)));
+        Json valid_pad1 = Json::array();
+        valid_pad1.push("AAA=");
+        valid_pad1.push("AAA=");
+        CHECK(accepts(make_eval({1}, valid_pad1)));
+        Json bad_pad1 = Json::array();
+        bad_pad1.push("AAB=");
+        bad_pad1.push("AAA=");
+        CHECK_FALSE(accepts(make_eval({1}, bad_pad1)));
+    }
     CHECK_FALSE(accepts(make_eval({2}, encode_f32_chunks({1.f}))));
     CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({1.f, 2.f}))));
 

@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -392,6 +393,10 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             if (!std::isfinite(d)) {
                 return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
                                                 "values entries must be finite numbers.", "args.values"));
+            }
+            if (std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
+                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                                "values entries must fit finite float32.", "args.values"));
             }
             const float f = static_cast<float>(d);
             if (!std::isfinite(f)) {
