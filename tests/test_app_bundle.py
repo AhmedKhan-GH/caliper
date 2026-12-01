@@ -28,6 +28,7 @@ GPU_UNAVAILABLE_MARKERS = (
 )
 FONT_ERROR_MARKERS = (
     "using ImGui's built-in font",
+    "Caliper Display not found",
     "Sternbild Display not found",
     "IBMPlexSansCondensed-Regular.ttf not found",
     "SourceCodePro-Regular.ttf not found",
@@ -132,7 +133,8 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "demos.json",
             contents / "Resources" / "fonts" / "IBMPlexSansCondensed-Regular.ttf",
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
-            contents / "Resources" / "fonts" / "SternbildDisplay-Regular.otf",
+            contents / "Resources" / "fonts" / "CaliperDisplay-Regular.otf",
+            contents / "Resources" / "fonts" / "COPYRIGHT-caliperdisplay.txt",
             contents / "Resources" / "examples" / "mnist" / "demo.toml",
             contents / "Resources" / "examples" / "mnist" / "mnist.py",
             contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.caliper.toml",

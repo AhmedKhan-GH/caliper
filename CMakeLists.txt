@@ -747,10 +747,10 @@ add_executable(caliper
 # ODR duplicate of that target's object.
 target_include_directories(caliper PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 
-# The house fonts (IBM Plex Sans Condensed and Source Code Pro under the SIL OFL,
-# and Sternbild Display) come from the design token package and ship beside the
-# executable like instruments do: <exe dir>/assets/fonts. A development build also
-# reads them where the package keeps them (CALIPER_TOKEN_FONTS_DIR).
+# The house fonts and application wordmark faces come from the design token
+# package (sternbild::tokens). They ship beside the executable like instruments
+# do: <exe dir>/assets/fonts. A development build also reads the token fonts
+# where the package keeps them (CALIPER_TOKEN_FONTS_DIR).
 sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/assets/fonts")
 
 # The host links the platform core (libcaliper, which PUBLIC-propagates

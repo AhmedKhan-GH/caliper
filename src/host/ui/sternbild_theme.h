@@ -203,9 +203,10 @@ void control_bar_end();
 void status_item(const char* text, ImU32 c = col::secondary);
 
 // Masthead block drawn inside the command bar: the Caliper mark (18 px) and the
-// CALIPER wordmark (Sternbild Display 16 px, 0.10 em tracking, parchment; falls
-// back to the UI face uppercase when the Display font is absent). Advances the
-// cursor past the block with a trailing metric::gap.
+// CALIPER wordmark (Caliper Display 16 px, 0 tracking with GPOS kerning,
+// parchment; falls back to the UI face uppercase with display tracking when the
+// Display font is absent). Advances the cursor past the block with a trailing
+// metric::gap.
 void masthead();
 
 }  // namespace sternbild

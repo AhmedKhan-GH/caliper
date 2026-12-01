@@ -22,13 +22,14 @@
 #
 # After include(), the INTERFACE target sternbild::tokens carries the header,
 # and its properties hold the font paths (STERNBILD_FONTS_DIR, STERNBILD_FONT_UI,
-# STERNBILD_FONT_MONO, STERNBILD_FONT_DISPLAY_OTF).
+# STERNBILD_FONT_MONO, STERNBILD_FONT_DISPLAY_OTF, STERNBILD_FONT_CALIPER_OTF,
+# STERNBILD_FONT_CALIPER_COPYRIGHT, and STERNBILD_FONT_FILES).
 
 include_guard(GLOBAL)
 
 set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
-set(STERNBILD_TOKENS_TAG design-v2.0.0)
-set(STERNBILD_TOKENS_COMMIT f88dc88a2223cdeb029625639d23be1ab5755f95)
+set(STERNBILD_TOKENS_TAG design-v2.1.0)
+set(STERNBILD_TOKENS_COMMIT 2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99)
 
 if(NOT COMMAND caliper_fetch_sternbild_tokens)
     set(_caliper_saved_decl_only "${CALIPER_DEPENDENCIES_DECLARATIONS_ONLY}")
