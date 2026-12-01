@@ -127,8 +127,49 @@ def alive(pid: int) -> bool:
         return True
 
 
+def _unfilter_png_scanlines(raw: bytes, w: int, h: int, bpp: int) -> bytes:
+    """Reconstruct raw RGB/RGBA pixel bytes by unfiltering PNG scanlines (types 0..4)."""
+    stride = w * bpp
+    out = bytearray(h * stride)
+    prev = bytearray(stride)
+    pos = 0
+    for y in range(h):
+        ftype = raw[pos]
+        pos += 1
+        row_in = raw[pos:pos + stride]
+        pos += stride
+        row = bytearray(stride)
+        if ftype == 0:
+            row[:] = row_in
+        elif ftype == 1:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row_in[i] + a) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row_in[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row_in[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row_in[i] + pr) & 0xFF
+        else:
+            raise Fail(f"unsupported PNG filter type: {ftype}")
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
+    return bytes(out)
+
+
 def inspect_png_rgba(png_bytes: bytes) -> tuple[int, int, int, int]:
-    """Validate PNG bytes and return (width, height, color_type, distinct_byte_values)."""
+    """Validate PNG bytes and return (width, height, color_type, distinct_rgb_pixels)."""
     if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
         raise Fail("capture_frame did not return valid PNG bytes")
     pos, idat, hdr = 8, [], None
@@ -149,9 +190,21 @@ def inspect_png_rgba(png_bytes: bytes) -> tuple[int, int, int, int]:
     raw = zlib.decompress(b"".join(idat))
     if len(raw) != h * (stride + 1):
         raise Fail(f"unexpected decompressed PNG size: {len(raw)} vs {h * (stride + 1)}")
-    sample = raw[:: max(1, len(raw) // 65536)]
-    distinct = len(set(sample))
-    return w, h, ctype, distinct
+    pixels: bytes
+    try:
+        import io
+        from PIL import Image  # type: ignore[import-not-found]
+        with Image.open(io.BytesIO(png_bytes)) as im:
+            pixels = im.convert("RGB").tobytes()
+            bpp = 3
+    except Exception:
+        pixels = _unfilter_png_scanlines(raw, w, h, bpp)
+    total_px = w * h
+    step_px = max(1, total_px // 16384)
+    distinct_colors = {
+        pixels[i:i + 3] for i in range(0, total_px * bpp, step_px * bpp)
+    }
+    return w, h, ctype, len(distinct_colors)
 
 
 class McpClient:
@@ -270,12 +323,13 @@ def drive(args) -> dict:
     if pre.returncode != 0:
         raise Skip(f"Python runtime module missing: {pre.stderr.strip()[:300]}")
 
-    gpu = subprocess.run(
-        [args.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-        env=env, capture_output=True, text=True,
-    )
-    if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device")
+    if sys.platform == "darwin":
+        gpu = subprocess.run(
+            [args.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+            env=env, capture_output=True, text=True,
+        )
+        if gpu.returncode != 0:
+            raise Skip("this machine has no Metal device")
 
     data_dir = Path(args.data_dir).expanduser().resolve()
     if not (data_dir / "MNIST" / "raw").exists():
@@ -291,7 +345,8 @@ def drive(args) -> dict:
     capture_dir = Path(args.capture_dir).resolve()
     capture_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy examples/grand_tour/ blueprint + workspace pieces and canonical mnist.py unchanged.
+    # Copy examples/grand_tour/ manifest, blueprint + workspace pieces, and canonical mnist.py unchanged.
+    shutil.copy2(EXAMPLE_DIR / "grand_tour.caliper.toml", ws / "grand_tour.caliper.toml")
     shutil.copy2(EXAMPLE_DIR / "grand_tour.blueprint.toml", ws / "grand_tour.blueprint.toml")
     shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
     (ws / "mnist.py").write_bytes(TRAIN_SCRIPT.read_bytes())
@@ -360,6 +415,7 @@ def drive(args) -> dict:
             ],
         })
         run_id = started["run"]["id"]
+        pids.update(pids_of(ws / "mnist.py"))
         s.until(
             "MNIST run attached",
             lambda: (lambda r: r and r["state"] in ("running", "exited") and (r.get("attached") or r["state"] == "exited"))(
@@ -459,10 +515,29 @@ def drive(args) -> dict:
         for pid in ("class_projection", "digit_inspector"):
             check_ui_panel_ready(s, pid, expected_digit=259)
 
-        # 6. Verify review.status and zero UI-piece / foreign approval cards.
+        # 6. Verify review.status, program.status, and zero UI-piece / foreign approval cards.
         rev = s.call("review_status", {})
-        if not isinstance(rev, dict) or "origin" not in rev:
+        if (
+            not isinstance(rev, dict)
+            or rev.get("origin") != "mcp"
+            or rev.get("blueprint_edits") is not True
+            or rev.get("destructive") is not True
+            or rev.get("pending", 0) != 0
+            or set(rev.keys()) != {"origin", "blueprint_edits", "destructive"}
+        ):
             raise Fail(f"unexpected review.status response: {rev}")
+        prog_st = s.call("program_status", {})
+        programs = prog_st.get("programs")
+        if not isinstance(programs, list) or len(programs) < 6:
+            raise Fail(f"unexpected program.status response: {prog_st}")
+        for prog in programs:
+            pstate = prog.get("state")
+            dstate = (prog.get("draw") or {}).get("state")
+            err = prog.get("error") or {}
+            if pstate == "review" or dstate == "review" or err.get("code") == "program.needs_review":
+                raise Fail(f"program requires foreign review: {prog}")
+            if prog.get("kind") != "piece" and (pstate == "refused" or prog.get("error") is not None):
+                raise Fail(f"WGSL program failed: {prog}")
         alog_fh.flush()
         log_txt = app_log.read_text(errors="replace")
         if "program.needs_review" in log_txt:
@@ -506,13 +581,26 @@ def drive(args) -> dict:
             "selected_digit": st_map["selected_digit"],
             "projection_space": st_map["projection_space"],
             "review_status": rev,
+            "program_states": {p["id"]: p["state"] for p in programs},
             "capture": {"path": str(shot_path), "width": w, "height": h, "color_type": ctype, "distinct": distinct},
         }
     finally:
+        primary_exc = sys.exc_info()[0]
+        try:
+            pids.update(pids_of(ws / "mnist.py"))
+        except Exception:
+            pass
         transcript.close()
         for p in reversed(procs):
-            stop_proc(p)
+            try:
+                stop_proc(p)
+            except Exception:
+                pass
         alog_fh.close()
+        try:
+            pids.update(pids_of(ws / "mnist.py"))
+        except Exception:
+            pass
         deadline = time.monotonic() + 10.0
         while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -522,7 +610,7 @@ def drive(args) -> dict:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        if left:
+        if left and primary_exc is None:
             raise Fail(f"MNIST child process survived shutdown: {left}")
 
 

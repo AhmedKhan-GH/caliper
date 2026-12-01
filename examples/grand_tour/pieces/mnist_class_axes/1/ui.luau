@@ -91,8 +91,14 @@ end
 local gs_order: { number } = table.create(10, 0)
 local gs_tmp: { number } = table.create(10, 0.0)
 
-local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx: number, ty: number): ()
+local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx: number, ty: number): boolean
+	if tx ~= tx or ty ~= ty or math.abs(tx) == math.huge or math.abs(ty) == math.huge then
+		return false
+	end
 	local r2 = tx * tx + ty * ty
+	if r2 ~= r2 or r2 == math.huge then
+		return false
+	end
 	local max_r = 0.992
 	if r2 > max_r * max_r then
 		local inv = max_r / math.sqrt(r2)
@@ -195,6 +201,7 @@ local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx:
 			ri[j] *= inv_norm
 		end
 	end
+	return true
 end
 
 -- Module-local interactive state
@@ -203,8 +210,13 @@ local basis_ver = 1
 local dragging_axis: number? = nil
 local hovered_axis: number? = nil
 local was_down = false
+local last_drag_mx = 0.0
+local last_drag_my = 0.0
+local has_drag_pos = false
 local suppress_pick_frames = 0
 local scrubbing_timeline = false
+local was_timeline_down = false
+local last_latest_step = 0
 
 local filter_mode = 1
 local class_filter = 1
@@ -728,6 +740,11 @@ end
 
 local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 	local n = cached_n
+	if #proj_xs ~= n then
+		proj_xs = table.create(n, 0.0)
+		proj_ys = table.create(n, 0.0)
+		proj_colors = table.create(n, 0)
+	end
 	local vecs = if use_logits then cached_clogits else cached_probs
 	local u1 = basis[1][1]; local v1 = basis[1][2]
 	local u2 = basis[2][1]; local v2 = basis[2][2]
@@ -826,6 +843,31 @@ return {
 
 		local cur_info = cursor.get()
 
+		-- Reset cached per-run state if a new run started in the same session
+		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
+			labels_loaded = false
+			cached_n = 0
+			last_logits_step = -1
+			logits_refresh_countdown = 2
+			last_traj_step = -1
+			last_traj_sel = -1
+			cached_traj_steps = 0
+			traj_refresh_countdown = 3
+			table.clear(step_summaries)
+			table.clear(observed_steps)
+			cached_caption_line1 = "Waiting for MNIST probe batch..."
+			table.clear(cached_outlier_chips)
+			proj_key = ""
+			traj_proj_key = ""
+			data_ver += 1
+			traj_ver += 1
+			scrubbing_timeline = false
+			was_timeline_down = false
+		end
+		if cur_info.latest > 0 then
+			last_latest_step = cur_info.latest
+		end
+
 		-- Lazy fetch static labels ONCE
 		if not labels_loaded then
 			local labels_t = sources.tensor("labels")
@@ -908,6 +950,7 @@ return {
 				basis = make_initial_basis()
 				basis_ver += 1
 				dragging_axis = nil
+				has_drag_pos = false
 			end
 
 			if cached_n > 0 then
@@ -965,13 +1008,14 @@ return {
 				local track_w = lx2 - lx1
 				local mid_y = trect.y + trect.h * 0.5
 
-				if tinp.clicked then
+				if (tinp.hovered and tinp.down and not was_timeline_down) or tinp.clicked then
 					scrubbing_timeline = true
 				elseif not tinp.down then
 					scrubbing_timeline = false
 				end
+				was_timeline_down = tinp.down
 
-				if scrubbing_timeline and tinp.down then
+				if tinp.clicked or (scrubbing_timeline and tinp.down) then
 					local frac = math.clamp((tinp.x - lx1) / track_w, 0.0, 1.0)
 					local target_idx = math.clamp(math.floor(frac * (step_count - 1) + 0.5) + 1, 1, step_count)
 					local target_step = steps[target_idx]
@@ -979,6 +1023,10 @@ return {
 						cursor.set(target_step)
 						active_pos = target_idx
 					end
+				end
+
+				if not tinp.down then
+					scrubbing_timeline = false
 				end
 
 				local frac_cur = if step_count > 1 then (active_pos - 1) / (step_count - 1) else 1.0
@@ -1007,6 +1055,9 @@ return {
 						cursor.follow()
 					end
 				end
+			else
+				scrubbing_timeline = false
+				was_timeline_down = false
 			end
 		end)
 
@@ -1034,22 +1085,6 @@ return {
 		local legend_h = 26
 		local view_h = math.max(180, avail_h - legend_h - theme.gap * 2 - 4)
 
-		if cached_n > 0 then
-			local key = string.format("%d:%d:%d:%d:%d:%d", data_ver, basis_ver, if use_logits then 1 else 0, filter_mode, class_filter, sel_idx)
-			if key ~= proj_key then
-				proj_key = key
-				recompute_projection(use_logits, sel_idx)
-			end
-		end
-
-		if show_trail then
-			local tkey = string.format("%d:%d:%d", traj_ver, basis_ver, if use_logits then 1 else 0)
-			if tkey ~= traj_proj_key then
-				traj_proj_key = tkey
-				recompute_traj_projection(use_logits)
-			end
-		end
-
 		local scene_interactive = (dragging_axis == nil) and (hovered_axis == nil)
 
 		if scene.begin("class_axes_scene", avail_w, view_h, {
@@ -1059,79 +1094,7 @@ return {
 			center_x = 0.0,
 			center_y = 0.0,
 		}) then
-			-- 1. GPU point cloud (points@1)
-			if cached_n > 0 then
-				scene.points("digits", {
-					xs = proj_xs,
-					ys = proj_ys,
-					colors = proj_colors,
-					size = 7.5,
-				})
-			end
-
-			-- 2. GPU trajectory strip (lines@1)
-			if show_trail and #traj_xs >= 2 then
-				scene.lines("trajectory", {
-					xs = traj_xs,
-					ys = traj_ys,
-					colors = traj_colors,
-					width = 2.6,
-					strip = true,
-				})
-			end
-
-			-- 3. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
-			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
-			local unit_col = theme.with_alpha(theme.rule, 155)
-			local inner_col = theme.with_alpha(theme.rule_faint, 115)
-			local prev_ux, prev_uy = scene.world_to_pixels(CIRCLE_COS[1], CIRCLE_SIN[1], 0.0)
-			local prev_ix, prev_iy = scene.world_to_pixels(R_EQ * CIRCLE_COS[1], R_EQ * CIRCLE_SIN[1], 0.0)
-			for s = 2, CIRCLE_SEGS + 1 do
-				local ca = CIRCLE_COS[s]
-				local sa = CIRCLE_SIN[s]
-				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				scene.draw_line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
-				prev_ux, prev_uy = ux, uy
-
-				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
-				scene.draw_line(prev_ix, prev_iy, ix, iy, inner_col, 1.0)
-				prev_ix, prev_iy = ix, iy
-			end
-			scene.draw_line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
-			scene.draw_line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
-
-			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-			scene.draw_text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
-
-			-- 4. Hollow error rings over misclassified test digits
-			local err_ring_col = theme.with_alpha(theme.text, 210)
-			for _, idx1 in proj_err_indices do
-				local ex, ey = scene.world_to_pixels(proj_xs[idx1], proj_ys[idx1], 0.0)
-				scene.draw_circle(ex, ey, 6.2, err_ring_col, 1.2)
-			end
-
-			-- 5. 10 class centroids (diamonds)
-			if show_centroids and cached_n > 0 then
-				local cents = if use_logits then cached_centroid_logits else cached_centroid_probs
-				for c = 1, 10 do
-					if cached_class_counts[c] > 0 then
-						local cv = cents[c]
-						local cx_w = cv[1]*basis[1][1] + cv[2]*basis[2][1] + cv[3]*basis[3][1] + cv[4]*basis[4][1] + cv[5]*basis[5][1]
-							+ cv[6]*basis[6][1] + cv[7]*basis[7][1] + cv[8]*basis[8][1] + cv[9]*basis[9][1] + cv[10]*basis[10][1]
-						local cy_w = cv[1]*basis[1][2] + cv[2]*basis[2][2] + cv[3]*basis[3][2] + cv[4]*basis[4][2] + cv[5]*basis[5][2]
-							+ cv[6]*basis[6][2] + cv[7]*basis[7][2] + cv[8]*basis[8][2] + cv[9]*basis[9][2] + cv[10]*basis[10][2]
-						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
-						local d = 5.5
-						local cc = class_color(c - 1, 245)
-						scene.draw_line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
-						scene.draw_line(cpx + d, cpy, cpx, cpy + d, cc, 1.6)
-						scene.draw_line(cpx, cpy + d, cpx - d, cpy, cc, 1.6)
-						scene.draw_line(cpx - d, cpy, cpx, cpy - d, cc, 1.6)
-					end
-				end
-			end
-
-			-- 6. Compute class axis handle pixel coordinates and handle pointer dragging
+			-- 1. Compute class axis handle pixel coordinates and handle pointer dragging before projection
 			for c = 1, 10 do
 				local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
 				handle_px[c] = hx
@@ -1163,32 +1126,134 @@ return {
 				local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
 				local dx_w = if len > 1e-4 then ax[1] / len else 1.0
 				local dy_w = if len > 1e-4 then ax[2] / len else 0.0
-				rotate_basis_for_drag(basis, nearest_axis, dx_w * 0.92, dy_w * 0.92)
-				basis_ver += 1
-				suppress_pick_frames = 3
-				for c = 1, 10 do
-					local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
-					handle_px[c] = hx
-					handle_py[c] = hy
+				if rotate_basis_for_drag(basis, nearest_axis, dx_w * 0.92, dy_w * 0.92) then
+					basis_ver += 1
+					for c = 1, 10 do
+						local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
+						handle_px[c] = hx
+						handle_py[c] = hy
+					end
 				end
+				suppress_pick_frames = 3
 			elseif pressed and nearest_axis ~= nil then
 				dragging_axis = nearest_axis
+				last_drag_mx = cur.x
+				last_drag_my = cur.y
+				has_drag_pos = true
 			end
 
 			if dragging_axis ~= nil and cur.down then
-				local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0.0)
-				rotate_basis_for_drag(basis, dragging_axis, wx, wy)
-				basis_ver += 1
-				for c = 1, 10 do
-					local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
-					handle_px[c] = hx
-					handle_py[c] = hy
+				local mx = cur.x
+				local my = cur.y
+				if (not has_drag_pos) or math.abs(mx - last_drag_mx) > 1e-4 or math.abs(my - last_drag_my) > 1e-4 then
+					last_drag_mx = mx
+					last_drag_my = my
+					has_drag_pos = true
+					local wx, wy, _wz = scene.pixels_to_world(mx, my, 0.0)
+					if rotate_basis_for_drag(basis, dragging_axis, wx, wy) then
+						basis_ver += 1
+						for c = 1, 10 do
+							local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
+							handle_px[c] = hx
+							handle_py[c] = hy
+						end
+					end
 				end
 			elseif released and dragging_axis ~= nil then
 				dragging_axis = nil
+				has_drag_pos = false
 				suppress_pick_frames = 3
 			elseif not cur.down then
 				dragging_axis = nil
+				has_drag_pos = false
+			end
+
+			if cached_n > 0 then
+				local key = string.format("%d:%d:%d:%d:%d:%d", data_ver, basis_ver, if use_logits then 1 else 0, filter_mode, class_filter, sel_idx)
+				if key ~= proj_key then
+					proj_key = key
+					recompute_projection(use_logits, sel_idx)
+				end
+			end
+
+			if show_trail then
+				local tkey = string.format("%d:%d:%d", traj_ver, basis_ver, if use_logits then 1 else 0)
+				if tkey ~= traj_proj_key then
+					traj_proj_key = tkey
+					recompute_traj_projection(use_logits)
+				end
+			end
+
+			-- 2. GPU point cloud (points@1)
+			if cached_n > 0 and #proj_xs == cached_n then
+				scene.points("digits", {
+					xs = proj_xs,
+					ys = proj_ys,
+					colors = proj_colors,
+					size = 7.5,
+				})
+			end
+
+			-- 3. GPU trajectory strip (lines@1)
+			if show_trail and #traj_xs >= 2 then
+				scene.lines("trajectory", {
+					xs = traj_xs,
+					ys = traj_ys,
+					colors = traj_colors,
+					width = 2.6,
+					strip = true,
+				})
+			end
+
+			-- 4. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
+			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
+			local unit_col = theme.with_alpha(theme.rule, 155)
+			local inner_col = theme.with_alpha(theme.rule_faint, 115)
+			local prev_ux, prev_uy = scene.world_to_pixels(CIRCLE_COS[1], CIRCLE_SIN[1], 0.0)
+			local prev_ix, prev_iy = scene.world_to_pixels(R_EQ * CIRCLE_COS[1], R_EQ * CIRCLE_SIN[1], 0.0)
+			for s = 2, CIRCLE_SEGS + 1 do
+				local ca = CIRCLE_COS[s]
+				local sa = CIRCLE_SIN[s]
+				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
+				scene.draw_line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				prev_ux, prev_uy = ux, uy
+
+				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
+				scene.draw_line(prev_ix, prev_iy, ix, iy, inner_col, 1.0)
+				prev_ix, prev_iy = ix, iy
+			end
+			scene.draw_line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
+			scene.draw_line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
+
+			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
+			scene.draw_text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+
+			-- 5. Hollow error rings over misclassified test digits
+			local err_ring_col = theme.with_alpha(theme.text, 210)
+			for _, idx1 in proj_err_indices do
+				local ex, ey = scene.world_to_pixels(proj_xs[idx1], proj_ys[idx1], 0.0)
+				scene.draw_circle(ex, ey, 6.2, err_ring_col, 1.2)
+			end
+
+			-- 6. 10 class centroids (diamonds)
+			if show_centroids and cached_n > 0 then
+				local cents = if use_logits then cached_centroid_logits else cached_centroid_probs
+				for c = 1, 10 do
+					if cached_class_counts[c] > 0 then
+						local cv = cents[c]
+						local cx_w = cv[1]*basis[1][1] + cv[2]*basis[2][1] + cv[3]*basis[3][1] + cv[4]*basis[4][1] + cv[5]*basis[5][1]
+							+ cv[6]*basis[6][1] + cv[7]*basis[7][1] + cv[8]*basis[8][1] + cv[9]*basis[9][1] + cv[10]*basis[10][1]
+						local cy_w = cv[1]*basis[1][2] + cv[2]*basis[2][2] + cv[3]*basis[3][2] + cv[4]*basis[4][2] + cv[5]*basis[5][2]
+							+ cv[6]*basis[6][2] + cv[7]*basis[7][2] + cv[8]*basis[8][2] + cv[9]*basis[9][2] + cv[10]*basis[10][2]
+						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
+						local d = 5.5
+						local cc = class_color(c - 1, 245)
+						scene.draw_line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
+						scene.draw_line(cpx + d, cpy, cpx, cpy + d, cc, 1.6)
+						scene.draw_line(cpx, cpy + d, cpx - d, cpy, cc, 1.6)
+						scene.draw_line(cpx - d, cpy, cpx, cpy - d, cc, 1.6)
+					end
+				end
 			end
 
 			-- 7. Draw all 10 class axis spokes and draggable handles

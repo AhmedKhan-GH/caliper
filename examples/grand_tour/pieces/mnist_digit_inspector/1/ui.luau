@@ -54,12 +54,18 @@ local cached_img_tensor: TensorData = {
 local has_stitched_img = false
 
 -- Cached selected digit trajectory
+local last_latest_step = 0
 local last_traj_step = -1
 local last_traj_sel = -1
 local last_traj_poll_frame = -1000
 local traj_refresh_countdown = 0
 local cached_traj_vals: { number } = {}
 local cached_traj_steps = 0
+local traj_ver = 0
+local trace_cache_key = ""
+local cached_trace_xs: { number } = {}
+local cached_trace_ys_true: { number } = {}
+local cached_trace_ys_pred: { number } = {}
 
 local curve_tab = 1
 local CURVE_TABS: { string } = { "Accuracy", "Loss", "Digit Trace" }
@@ -115,6 +121,27 @@ return {
 		local use_logits = raw_space == "logits"
 
 		local cur_info = cursor.get()
+
+		-- Reset cached per-run state if a new run started in the same session
+		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
+			labels_loaded = false
+			cached_n = 0
+			last_logits_step = -1
+			logits_refresh_countdown = 2
+			last_img_sel = -1
+			has_stitched_img = false
+			img_refresh_countdown = 4
+			last_traj_step = -1
+			last_traj_sel = -1
+			cached_traj_vals = {}
+			cached_traj_steps = 0
+			traj_refresh_countdown = 3
+			traj_ver += 1
+			trace_cache_key = ""
+		end
+		if cur_info.latest > 0 then
+			last_latest_step = cur_info.latest
+		end
 
 		-- Lazy load static labels once
 		if not labels_loaded then
@@ -189,10 +216,11 @@ return {
 				cached_traj_vals = {}
 				cached_traj_steps = 0
 			end
+			traj_ver += 1
 		end
 
 		local max_digit = math.max(0, cached_n - 1)
-		if sel_idx > max_digit then
+		if cached_n > 0 and sel_idx > max_digit then
 			sel_idx = max_digit
 		end
 
@@ -445,41 +473,57 @@ return {
 			end
 		else
 			if cached_traj_steps >= 2 then
-				local w_steps = cached_traj_steps
-				local xs: { number } = table.create(w_steps, 0.0)
-				local ys_true: { number } = table.create(w_steps, 0.0)
-				local ys_pred: { number } = table.create(w_steps, 0.0)
-				local vals = cached_traj_vals
-				local kept_steps = cur_info.steps
-				local step_offset = 0
-				if #kept_steps >= w_steps then
-					local cur_idx = #kept_steps
-					for k = 1, #kept_steps do
-						if kept_steps[k] <= cur_info.step then
-							cur_idx = k
+				local trace_key = string.format(
+					"%d:%d:%d:%d:%d:%d:%d",
+					sel_idx,
+					cur_info.latest,
+					cur_info.step,
+					#cached_traj_vals,
+					traj_ver,
+					true_lbl,
+					pred_lbl
+				)
+				if trace_key ~= trace_cache_key then
+					trace_cache_key = trace_key
+					local w_steps = cached_traj_steps
+					local xs: { number } = table.create(w_steps, 0.0)
+					local ys_true: { number } = table.create(w_steps, 0.0)
+					local ys_pred: { number } = table.create(w_steps, 0.0)
+					local vals = cached_traj_vals
+					local kept_steps = cur_info.steps
+					local step_offset = 0
+					if #kept_steps >= w_steps then
+						local cur_idx = #kept_steps
+						for k = 1, #kept_steps do
+							if kept_steps[k] <= cur_info.step then
+								cur_idx = k
+							end
 						end
+						step_offset = math.max(0, cur_idx - w_steps)
 					end
-					step_offset = math.max(0, cur_idx - w_steps)
-				end
 
-				for s = 0, w_steps - 1 do
-					local base = s * 10
-					local mz = -math.huge
-					for c = 1, 10 do
-						local v = vals[base + c] or 0.0
-						if v > mz then
-							mz = v
+					for s = 0, w_steps - 1 do
+						local base = s * 10
+						local mz = -math.huge
+						for c = 1, 10 do
+							local v = vals[base + c] or 0.0
+							if v > mz then
+								mz = v
+							end
 						end
+						local sum_e = 0.0
+						for c = 1, 10 do
+							sum_e += math.exp((vals[base + c] or 0.0) - mz)
+						end
+						local inv = if sum_e > 0.0 then 1.0 / sum_e else 0.1
+						local step_x = if step_offset + s + 1 <= #kept_steps then kept_steps[step_offset + s + 1] else (s + 1)
+						xs[s + 1] = step_x
+						ys_true[s + 1] = math.exp((vals[base + true_lbl + 1] or 0.0) - mz) * inv
+						ys_pred[s + 1] = math.exp((vals[base + pred_lbl + 1] or 0.0) - mz) * inv
 					end
-					local sum_e = 0.0
-					for c = 1, 10 do
-						sum_e += math.exp((vals[base + c] or 0.0) - mz)
-					end
-					local inv = if sum_e > 0.0 then 1.0 / sum_e else 0.1
-					local step_x = if step_offset + s + 1 <= #kept_steps then kept_steps[step_offset + s + 1] else (s + 1)
-					xs[s + 1] = step_x
-					ys_true[s + 1] = math.exp((vals[base + true_lbl + 1] or 0.0) - mz) * inv
-					ys_pred[s + 1] = math.exp((vals[base + pred_lbl + 1] or 0.0) - mz) * inv
+					cached_trace_xs = xs
+					cached_trace_ys_true = ys_true
+					cached_trace_ys_pred = ys_pred
 				end
 
 				if plot.begin(string.format("Digit #%d Probability###trace_plot", sel_idx), {
@@ -490,15 +534,18 @@ return {
 					y_max = 1.05,
 					legend = true,
 				}) then
-					plot.line(string.format("True %d", true_lbl), xs, ys_true, {
+					plot.line(string.format("True %d", true_lbl), cached_trace_xs, cached_trace_ys_true, {
 						color = class_color(true_lbl, 240),
 						line_weight = 2.0,
 					})
 					if pred_lbl ~= true_lbl then
-						plot.line(string.format("Pred %d", pred_lbl), xs, ys_pred, {
+						plot.line(string.format("Pred %d", pred_lbl), cached_trace_xs, cached_trace_ys_pred, {
 							color = class_color(pred_lbl, 220),
 							line_weight = 1.6,
 						})
+					end
+					if cur_info.has_history then
+						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
 					end
 					local clicked, cx, _cy = plot.clicked(0)
 					if clicked and cur_info.has_history then

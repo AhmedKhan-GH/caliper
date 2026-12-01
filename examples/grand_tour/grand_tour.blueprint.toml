@@ -143,13 +143,13 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:03656d9bc8efe2f83eeb88546bd8e5a67f7df88dbf5a703c097f36b2ef055a33", name = "mnist_class_axes", version = 1 }
+piece = { from = "workspace", hash = "sha256:8a4885aa58013578edba1af7911b13c363f84411afe03aa8815995f42093cd98", name = "mnist_class_axes", version = 1 }
 panel = "class_projection"
 
 [[program]]
 id = "digit_inspector_ui"
 title = "Test Digit Inspector UI"
-piece = { from = "workspace", hash = "sha256:0b2a23cf63b338949524a6c1c1be24c4fea8b711ec1224a38aaccc8b728240b3", name = "mnist_digit_inspector", version = 1 }
+piece = { from = "workspace", hash = "sha256:85064a31a32761ef3fab4b5a973fb15866333cca3f5e9513355ba71a748cc38a", name = "mnist_digit_inspector", version = 1 }
 panel = "digit_inspector"
 
 [[program]]

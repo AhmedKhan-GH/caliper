@@ -21,7 +21,7 @@ The instrument attaches to `python/caliper/examples/mnist.py` without code edits
 
 Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. That transform yields at most `5,120` floats for the selected digit across all probe steps. The `selected_img_top` and `selected_img_bot` sources slice axis `0` by `selected_digit`. As a result, the inspector stitches one `28x28` digit image on demand.
 
-The `StepHistory` buffer holds all probe steps for time scrub controls without a second history buffer on the GPU. The `class_axes_ui` piece tracks lightweight per-step metrics in a Luau table keyed by the cursor step.
+The `StepHistory` buffer holds all probe steps for time scrub controls without a second history buffer on the GPU. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
 
 ## Interactive Views
 
@@ -32,11 +32,11 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) render the instrum
 | `class_projection` | `mnist_class_axes@1` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, step scrubber, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` digit image (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
-| `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active training run. |
+| `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
 
 In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` and the selected digit trail with `scene.lines`. When you hover or drag a class handle (`0..9`), the script sets `interactive = false` on `scene.begin`. Thus, the pan-zoom camera stays locked during axis rotation. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
 
-In `digit_inspector`, the top section shows the `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix normalized by row at the cursor step. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line.
+In `digit_inspector`, the top section shows the `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix at the cursor step. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line.
 
 ## Separation Milestones
 
@@ -44,9 +44,9 @@ With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe
 
 | Step Range | Simplex State | Observed Milestones (`lr=0.1`, `probe_every=2`, `seed=1`) |
 |---|---|---|
-| `1..14` | Uncommitted center | `95.7%` to `100.0%` of digits stay below `max p < 0.5`. Mean centroid distance rises from `0.015` to `0.307`. |
-| `16..50` | Early breakouts | Digits `1`, `0`, and `7` break out first. Class `1` sustains `>= 80%` recall at step `10`, and `0` and `7` reach it at step `50`. |
-| `40..194` | Confusable separation | Centroid distance `d >= 0.80` holds for `4-9` at step `86`, `5-8` at step `90`, and `3-5` at step `100`. All 10 classes sustain `>= 80%` by step `194`. |
+| `1..14` | Uncommitted center | `95.7%` to `100.0%` of digits stay below `max p < 0.5`, and mean centroid distance rises from `0.015` to `0.307`. Class `1` sustains `>= 80%` recall from step `10`. |
+| `16..50` | Early breakouts | Digits `0` and `7` join class `1` outside the center, and both sustain `>= 80%` recall by step `50`. |
+| `52..194` | Confusable separation | Centroid distance `d >= 0.80` holds for `4-9` at step `86`, `5-8` at step `90`, and `3-5` at step `100`. All 10 classes sustain `>= 80%` recall by step `194`. |
 | `200..400` | Convergence and outliers | Probe accuracy climbs from `92.4%` to `95.7%` (`88.1%` committed `> 0.85`), while `22` digits stay misclassified at step `400`. |
 
 At step `400`, three confident misclassifications sit deep inside wrong class corners:
@@ -57,7 +57,7 @@ At step `400`, three confident misclassifications sit deep inside wrong class co
 
 Other hard test digits stay on the decision boundary between two classes. Digit `#63` splits between `3` (`0.491`) and `2` (`0.494`), while digit `#508` splits between `6` (`0.422`) and `5` (`0.434`). Digit `#449` sits between `3` (`0.422`) and `5` (`0.569`). Drag the two relevant class handles outward to inspect how each outlier moves across the simplex.
 
-## Running the Instrument
+## Instrument Execution
 
 Install Caliper App and Caliper Python with `caliper[examples]` on [Installation](../introduction/installation.md) before you run the example.
 
