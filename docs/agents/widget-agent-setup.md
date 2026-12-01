@@ -170,6 +170,21 @@ The key also appears in the Keychain Access app as an item under the service `ca
 
 ## Python Features
 
-In a packaged install, Settings (**⌘,**) show a **Python Features** section backed by the same private environment as [`caliper setup`](../reference/cli.md#caliper-setup). The list covers **PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**. Each row shows **Installed** when the stack is present, or an **Install** button to add it on demand.
+In a packaged install, Settings (**⌘,**) show a **Python Features** section backed by the same private environment as [`caliper setup`](../reference/cli.md#caliper-setup). The list covers **PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**. Each row shows **Installed** with a **Remove** button when the stack is present, or an **Install** button to add it on demand. Removal keeps packages that other installed features still need, and removal of **PyTorch** also removes **Examples** and **Interpretability**.
 
 If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) on a disk-image install, **Settings** (**⌘,**) also offer base setup actions. Choose **Install** for the `caliper` command and **Set Up** for the private Python environment. Run **Set Up** before you add optional Python features.
+
+## Demos
+
+Settings (**⌘,**) also show a **Demos** section for the built-in and external demos that [`caliper demo`](../reference/cli.md#caliper-demo) manages. Each row displays the demo title, kind (**Built in** or **External**), download size, license list, and current status. Built-in demos such as **MNIST** ship inside Caliper App and show **Built in** with no separate installation action.
+
+External demos such as **Circuit Trace** install into isolated folders under the app-data directory. When you choose **Install** on a **Not installed** demo, Settings show an inline license notice with **Accept & Install** and **Cancel**. Installation starts only after you choose **Accept & Install**, and Settings display progress until the task completes.
+
+| Status | Actions |
+|---|---|
+| **Built in** | None. The demo ships inside Caliper App. |
+| **Not installed** | **Install** opens the inline license notice. **Unavailable** appears when Python or `uv` is absent. |
+| **Installed** | **Remove** deletes the demo folder and frees disk space. |
+| **Update available** | **Update** moves the demo to the pinned commit. **Remove** deletes the demo folder. |
+
+Only one setup, feature, or demo task runs at a time, and other action buttons stay disabled until it finishes. If an error occurs, Settings display the error message under the **Demos** title.

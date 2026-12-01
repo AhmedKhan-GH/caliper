@@ -6,6 +6,7 @@
 // server on loopback (suite "agent"); and caliper-agent-settings-shot as a
 // process (suite "gpu"). No test touches the system's key store, reaches a
 // host off loopback or uses a real key.
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "builder/agent_settings.h"
 #include "builder/tests/fake_model_server.h"
 #include "builder/widget_agent_acp.h"
@@ -15,6 +16,7 @@
 #include <caliper_builder/agent/key_store.h>
 
 #include <doctest/doctest.h>
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <stb_image.h>
 
@@ -713,21 +715,41 @@ TEST_CASE("agent settings: default options hide Python Features without probing"
     CHECK(s.python_features().empty());
     CHECK(s.installing_step().empty());
     CHECK(s.installing_feature().empty());
+    CHECK(s.removing_feature().empty());
     CHECK(s.feature_note().empty());
+    CHECK_FALSE(s.has_demos());
+    CHECK_FALSE(s.demos_busy());
+    CHECK(s.demos_state().demos.empty());
+    CHECK(s.active_demo_id().empty());
+    CHECK(s.active_demo_verb().empty());
+    CHECK(s.demo_progress().empty());
+    CHECK(s.demo_note().empty());
+    CHECK(s.pending_license_demo_id().empty());
     CHECK_FALSE(contains(s.visible_text(), "Python Features"));
     CHECK_FALSE(contains(s.visible_text(), "Command Line & Python"));
+    CHECK_FALSE(contains(s.visible_text(), "Demos"));
     const AgentSettingsLayoutInput in = s.layout_input({0, 0, 1280, 800});
     CHECK(in.feature_titles.empty());
     CHECK(in.feature_actions.empty());
+    CHECK_FALSE(in.show_demos);
+    CHECK(in.demos.empty());
     const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
     const AgentSettingsLayout lay =
         layout_agent_settings(in, AgentSettingsMetrics::for_text_scale(1.0f), measure);
     CHECK(lay.features_title.empty());
     CHECK(lay.feature_labels.empty());
     CHECK(lay.feature_buttons.empty());
+    CHECK(lay.feature_secondary_buttons.empty());
+    CHECK(lay.demos_title.empty());
+    CHECK(lay.demo_rows.empty());
     CHECK_FALSE(s.install_feature("torch"));
+    CHECK_FALSE(s.remove_feature("torch"));
     CHECK_FALSE(s.install_cli());
     CHECK_FALSE(s.install_runtime());
+    CHECK_FALSE(s.request_install_demo("circuit-trace"));
+    CHECK_FALSE(s.install_demo("circuit-trace"));
+    CHECK_FALSE(s.update_demo("circuit-trace"));
+    CHECK_FALSE(s.remove_demo("circuit-trace"));
 }
 
 #ifndef _WIN32
@@ -1249,6 +1271,707 @@ TEST_CASE("agent settings: First-Launch Setup offer, skip persistence, installer
         CHECK(s.has_python_features());
         CHECK(s.setup_state().has_cli);
         CHECK(s.setup_state().has_python);
+        // Setup rows (caliper Command, Python Environment) must NOT carry a Remove button,
+        // while installed Python Features (PyTorch, Examples) DO carry a Remove button.
+        const AgentSettingsLayoutInput in = s.layout_input({0, 0, 1280, 900});
+        REQUIRE(in.feature_titles.size() == 6);
+        REQUIRE(in.feature_secondary_actions.size() == 6);
+        CHECK(in.feature_secondary_actions[0].empty());   // caliper Command
+        CHECK(in.feature_secondary_actions[1].empty());   // Python Environment
+        CHECK(in.feature_secondary_actions[2] == "Remove");   // PyTorch
+        CHECK(in.feature_secondary_actions[3] == "Remove");   // Examples
+        CHECK(in.feature_secondary_actions[4].empty());   // Interpretability
+        CHECK(in.feature_secondary_actions[5].empty());   // Notebook Widgets
+    }
+}
+
+namespace {
+
+std::string find_test_git() {
+    for (const char* p : {"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"}) {
+        std::error_code ec;
+        if (fs::is_regular_file(p, ec)) return p;
+    }
+    return "git";
+}
+
+std::string run_git_checked(const std::vector<std::string>& args) {
+    acp::SpawnOptions o;
+    o.argv.push_back(find_test_git());
+    o.argv.insert(o.argv.end(), args.begin(), args.end());
+    o.inherit_environment = true;
+    o.env = {{"GIT_CONFIG_NOSYSTEM", "1"},
+             {"GIT_AUTHOR_NAME", "Caliper Test"},
+             {"GIT_AUTHOR_EMAIL", "test@caliper.invalid"},
+             {"GIT_COMMITTER_NAME", "Caliper Test"},
+             {"GIT_COMMITTER_EMAIL", "test@caliper.invalid"}};
+    o.env_remove = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"};
+    acp::RunLimits lim;
+    lim.timeout_ms = 30000;
+    const acp::RunResult r = acp::run_process(o, lim);
+    REQUIRE_MESSAGE((r.error.ok() && r.status.success()), r.error.message << " / " << r.err);
+    std::string out = r.out;
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
+void write_fixture_catalog(const fs::path& path, const fs::path& repo_dir, const std::string& commit,
+                           const std::string& caliper_min = "0.6.0") {
+    const json cat = {
+        {"schema_version", 1},
+        {"demos",
+         json::array({
+             {{"id", "mnist"},
+              {"title", "MNIST"},
+              {"kind", "built in"},
+              {"summary", "Built-in handwritten digit demo."},
+              {"bundled_path", "examples/mnist"},
+              {"license", "Apache-2.0"},
+              {"python_features", {"examples"}},
+              {"downloads",
+               json::array({{{"id", "mnist-idx"},
+                             {"title", "MNIST Dataset"},
+                             {"kind", "torchvision"},
+                             {"source_repo", "torchvision.datasets.MNIST"},
+                             {"approximate_bytes", 66568192ULL},
+                             {"estimate", false},
+                             {"license", "CC-BY-SA-3.0"}}})}},
+             {{"id", "fixture-ext"},
+              {"example_id", "ai.caliperapp.fixture-ext"},
+              {"title", "Fixture External"},
+              {"kind", "external"},
+              {"summary", "Local fixture external demo."},
+              {"repository", repo_dir.string()},
+              {"commit", commit},
+              {"caliper_min", caliper_min},
+              {"python_version", "3.12"},
+              {"license", "Apache-2.0"},
+              {"install_args", json::array({"-e", "."})},
+              {"downloads",
+               json::array({{{"id", "weights"},
+                             {"title", "Fixture Weights"},
+                             {"kind", "file"},
+                             {"source_repo", "weights/model.bin"},
+                             {"approximate_bytes", 1200000000ULL},
+                             {"estimate", true},
+                             {"license", "CC-BY-4.0"}}})}},
+         })},
+    };
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << cat.dump(2) << "\n";
+}
+
+}  // namespace
+
+TEST_CASE("agent settings: Python Features Remove layout, Removing... state, uv pip uninstall, and re-probe") {
+    const std::string dir = tmp_dir("python-features-remove");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path torch_flag = rt / "torch.installed";
+    const fs::path tv_flag = rt / "torchvision.installed";
+    const fs::path fail_flag = rt / "remove.fail";
+    const fs::path gate_flag = rt / "remove.gate";
+    const fs::path uv_log = rt / "uv-remove.log";
+
+    fs::create_directories(rt);
+    std::ofstream(torch_flag) << "1";
+    std::ofstream(tv_flag) << "1";
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "t=false; tv=false\n"
+        "[ -f '" + torch_flag.string() + "' ] && t=true\n"
+        "[ -f '" + tv_flag.string() + "' ] && tv=true\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":%s,\"torchvision\":%s,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$t\" \"$tv\"\n");
+
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "printf 'ARGS:%s\\n' \"$*\" > '" + uv_log.string() + "'\n"
+        "if [ -f '" + gate_flag.string() + "' ]; then\n"
+        "  i=0\n"
+        "  while [ -f '" + gate_flag.string() + "' ] && [ $i -lt 500 ]; do\n"
+        "    sleep 0.02\n"
+        "    i=$((i + 1))\n"
+        "  done\n"
+        "fi\n"
+        "if [ -f '" + fail_flag.string() + "' ]; then\n"
+        "  printf 'permission denied removing package\\n' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "for a in \"$@\"; do\n"
+        "  [ \"$a\" = 'torchvision' ] && rm -f '" + tv_flag.string() + "'\n"
+        "  [ \"$a\" = 'torch' ] && rm -f '" + torch_flag.string() + "' '" + tv_flag.string() + "'\n"
+        "done\n"
+        "exit 0\n");
+
+    agent::MemoryKeyStore keys;
+    std::vector<std::tuple<std::string, std::string, std::string>> logs;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    o.log = [&](const std::string& e, const std::string& obj, const std::string& det) {
+        logs.emplace_back(e, obj, det);
+    };
+    s.start(o);
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    REQUIRE(s.has_python_features());
+    REQUIRE(s.python_features().size() == 4);
+    CHECK(s.python_features()[0].installed);   // torch
+    CHECK(s.python_features()[1].installed);   // examples
+    CHECK_FALSE(s.python_features()[2].installed);
+    CHECK_FALSE(s.python_features()[3].installed);
+    CHECK(contains(s.visible_text(), "Installed"));
+    CHECK(contains(s.visible_text(), "Remove"));
+
+    // Verify Remove button layout at two sizes: non-empty for installed features, empty for others, zero overlaps.
+    const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
+    for (const auto& size : std::vector<std::pair<float, float>>{{1280, 900}, {800, 640}}) {
+        const WidgetRect area{0, 0, size.first, size.second};
+        const AgentSettingsLayoutInput in = s.layout_input(area);
+        REQUIRE(in.feature_secondary_actions.size() == 4);
+        CHECK(in.feature_secondary_actions[0] == "Remove");
+        CHECK(in.feature_secondary_actions[1] == "Remove");
+        CHECK(in.feature_secondary_actions[2].empty());
+        CHECK(in.feature_secondary_actions[3].empty());
+        const AgentSettingsLayout L = layout_agent_settings(in, AgentSettingsMetrics::for_text_scale(1.0f), measure);
+        REQUIRE(L.feature_secondary_buttons.size() == 4);
+        CHECK_FALSE(L.feature_secondary_buttons[0].empty());
+        CHECK_FALSE(L.feature_secondary_buttons[1].empty());
+        CHECK(L.feature_secondary_buttons[2].empty());
+        CHECK(L.feature_secondary_buttons[3].empty());
+        const WidgetRect box{L.window.x, L.window.y, L.window.w, std::max(L.window.h, L.content_h)};
+        std::vector<WidgetRect> rects = {L.features_title};
+        for (size_t i = 0; i < 4; ++i) {
+            rects.push_back(L.feature_labels[i]);
+            rects.push_back(L.feature_buttons[i]);
+            if (!L.feature_secondary_buttons[i].empty()) rects.push_back(L.feature_secondary_buttons[i]);
+        }
+        for (const auto& r : rects) CHECK(box.contains(r));
+        for (size_t i = 0; i < rects.size(); ++i)
+            for (size_t j = i + 1; j < rects.size(); ++j) CHECK_FALSE(rects[i].overlaps(rects[j]));
+    }
+
+    // Cannot remove an uninstalled feature.
+    CHECK_FALSE(s.remove_feature("notebook"));
+
+    // Start removing examples while gated: shows Removing... and blocks concurrent feature/demo actions.
+    std::ofstream(gate_flag) << "1";
+    const int rev_before = s.revision();
+    REQUIRE(s.remove_feature("examples"));
+    CHECK(s.removing_feature() == "examples");
+    CHECK(contains(s.visible_text(), "Removing..."));
+    CHECK_FALSE(s.install_feature("notebook"));
+    CHECK_FALSE(s.remove_feature("torch"));
+    CHECK_FALSE(s.request_install_demo("circuit-trace"));
+    fs::remove(gate_flag);
+
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    CHECK(s.revision() == rev_before + 1);
+    CHECK(s.removing_feature().empty());
+    CHECK(s.feature_note().empty());
+    CHECK(s.python_features()[0].installed);         // torch preserved
+    CHECK_FALSE(s.python_features()[1].installed);   // examples removed
+    const std::string invoked = read_text(uv_log.string());
+    CHECK(invoked.find("pip uninstall --python " + py.string() + " torchvision") != std::string::npos);
+    CHECK(invoked.find(" torch\n") == std::string::npos);
+    REQUIRE_FALSE(logs.empty());
+    CHECK(logs.back() == std::make_tuple(std::string("python feature"), std::string("Examples"),
+                                         std::string("removed")));
+
+    // Removal failure surfaces stderr error in feature_note_ and keeps torch installed.
+    std::ofstream(fail_flag) << "1";
+    REQUIRE(s.remove_feature("torch"));
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.feature_note().find("permission denied removing package") != std::string::npos);
+    CHECK(s.python_features()[0].installed);
+    fs::remove(fail_flag);
+
+    // Removal of torch succeeds and clears feature_note_.
+    REQUIRE(s.remove_feature("torch"));
+    REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.feature_note().empty());
+    CHECK_FALSE(s.python_features()[0].installed);
+    CHECK(s.layout_input({0, 0, 1280, 900}).feature_secondary_actions[0].empty());
+}
+
+TEST_CASE("agent settings: Demos layout, all 4 statuses, inline license prompt, install/update/remove, and errors") {
+    const std::string dir = tmp_dir("demos-lifecycle");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path repo = fs::path(dir) / "fixture-repo";
+    const fs::path catalog = fs::path(dir) / "catalog.json";
+    const fs::path uv_gate = fs::path(dir) / "uv.gate";
+
+    // Create local fixture git repo with Commit A.
+    fs::create_directories(repo / "weights");
+    run_git_checked({"init", repo.string()});
+    run_git_checked({"-C", repo.string(), "config", "commit.gpgsign", "false"});
+    std::ofstream(repo / "weights" / "model.bin") << "weights-v1\n";
+    run_git_checked({"-C", repo.string(), "add", "-A"});
+    run_git_checked({"-C", repo.string(), "commit", "-m", "Commit A"});
+    const std::string commit_a = run_git_checked({"-C", repo.string(), "rev-parse", "HEAD"});
+    REQUIRE(commit_a.size() == 40);
+
+    write_fixture_catalog(catalog, repo, commit_a);
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
+
+    // Offline stub uv: creates <venv>/bin/python on `uv venv` and emits a progress line on `uv pip install`.
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "if [ \"$1\" = 'venv' ]; then\n"
+        "  last=''\n"
+        "  for a in \"$@\"; do last=\"$a\"; done\n"
+        "  mkdir -p \"$last/bin\"\n"
+        "  printf '#!/bin/sh\\nexit 0\\n' > \"$last/bin/python\"\n"
+        "  chmod +x \"$last/bin/python\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf 'Installing fixture packages...\\n'\n"
+        "if [ -f '" + uv_gate.string() + "' ]; then\n"
+        "  i=0\n"
+        "  while [ -f '" + uv_gate.string() + "' ] && [ $i -lt 500 ]; do\n"
+        "    sleep 0.02\n"
+        "    i=$((i + 1))\n"
+        "  done\n"
+        "fi\n"
+        "exit 0\n");
+
+    agent::MemoryKeyStore keys;
+    std::vector<std::tuple<std::string, std::string, std::string>> logs;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    o.demo_catalog_path = catalog.string();
+    o.log = [&](const std::string& e, const std::string& obj, const std::string& det) {
+        logs.emplace_back(e, obj, det);
+    };
+    s.start(o);
+    REQUIRE(wait_until([&] { return !s.features_busy() && !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    REQUIRE(s.has_demos());
+    REQUIRE(s.demos_state().demos.size() == 2);
+    CHECK(s.demo_note().empty());
+    CHECK(s.demos_state().demos[0].status == DemoInstallStatus::BuiltIn);
+    CHECK(s.demos_state().demos[1].status == DemoInstallStatus::NotInstalled);
+
+    const auto vt = s.visible_text();
+    CHECK(contains(vt, "Demos"));
+    CHECK(contains(vt, "MNIST"));
+    CHECK(contains(vt, "Built in"));
+    CHECK(contains(vt, "66.6 MB"));
+    CHECK(contains(vt, "Apache-2.0, CC-BY-SA-3.0"));
+    CHECK(contains(vt, "Fixture External"));
+    CHECK(contains(vt, "External"));
+    CHECK(contains(vt, "~1.2 GB"));
+    CHECK(contains(vt, "Apache-2.0, CC-BY-4.0"));
+    CHECK(contains(vt, "Not installed"));
+    CHECK(contains(vt, "Install"));
+
+    // Built-in demo cannot be installed, updated, or removed.
+    CHECK_FALSE(s.request_install_demo("mnist"));
+    CHECK_FALSE(s.install_demo("mnist"));
+    CHECK_FALSE(s.update_demo("mnist"));
+    CHECK_FALSE(s.remove_demo("mnist"));
+
+    const WidgetMeasure measure = [](const std::string& t, WidgetFont) { return 8.0f * (float)t.size(); };
+    auto check_demos_layout = [&](const AgentSettings& st) {
+        for (const auto& size : std::vector<std::pair<float, float>>{{1440, 1180}, {800, 640}}) {
+            CAPTURE(size.first);
+            CAPTURE(size.second);
+            const WidgetRect area{0, 0, size.first, size.second};
+            const AgentSettingsLayout L =
+                layout_agent_settings(st.layout_input(area), AgentSettingsMetrics::for_text_scale(1.0f), measure);
+            CHECK(area.contains(L.window));
+            CHECK_FALSE(L.demos_title.empty());
+            const WidgetRect box{L.window.x, L.window.y, L.window.w, std::max(L.window.h, L.content_h)};
+            std::vector<WidgetRect> rects = {L.demos_title};
+            if (!L.demos_note.empty()) rects.push_back(L.demos_note);
+            if (!L.demos_progress.empty()) rects.push_back(L.demos_progress);
+            for (const DemoRowLayout& dr : L.demo_rows) {
+                CHECK_FALSE(dr.label.empty());
+                rects.push_back(dr.label);
+                if (!dr.status.empty()) rects.push_back(dr.status);
+                if (!dr.primary_button.empty()) rects.push_back(dr.primary_button);
+                if (!dr.secondary_button.empty()) rects.push_back(dr.secondary_button);
+                if (!dr.license_box.empty()) {
+                    CHECK(box.contains(dr.license_box));
+                    CHECK(dr.license_box.contains(dr.license_text));
+                    CHECK(dr.license_box.contains(dr.license_accept));
+                    CHECK(dr.license_box.contains(dr.license_cancel));
+                    CHECK_FALSE(dr.license_text.overlaps(dr.license_accept));
+                    CHECK_FALSE(dr.license_text.overlaps(dr.license_cancel));
+                    CHECK_FALSE(dr.license_accept.overlaps(dr.license_cancel));
+                    rects.push_back(dr.license_box);
+                }
+            }
+            for (const auto& r : rects) CHECK(box.contains(r));
+            for (size_t i = 0; i < rects.size(); ++i)
+                for (size_t j = i + 1; j < rects.size(); ++j) CHECK_FALSE(rects[i].overlaps(rects[j]));
+            if (!L.feature_labels.empty()) {
+                CHECK(L.demos_title.y >= L.feature_labels.back().bottom());
+            }
+        }
+    };
+    check_demos_layout(s);
+
+    // Inline license prompt: Install -> Cancel does nothing.
+    REQUIRE(s.request_install_demo("fixture-ext"));
+    CHECK(s.pending_license_demo_id() == "fixture-ext");
+    CHECK(contains(s.visible_text(), "License: Apache-2.0, CC-BY-4.0"));
+    CHECK(contains(s.visible_text(), "Accept & Install"));
+    CHECK(contains(s.visible_text(), "Cancel"));
+    check_demos_layout(s);
+
+    s.cancel_demo_license();
+    CHECK(s.pending_license_demo_id().empty());
+    CHECK_FALSE(s.demos_busy());
+    CHECK_FALSE(fs::exists(rt / "demos" / "fixture-ext"));
+
+    // Inline license prompt: Install -> Accept & Install runs async install with progress.
+    std::ofstream(uv_gate) << "1";
+    REQUIRE(s.request_install_demo("ai.caliperapp.fixture-ext"));
+    CHECK(s.pending_license_demo_id() == "fixture-ext");
+    const int rev_before_install = s.revision();
+    REQUIRE(s.confirm_install_demo());
+    CHECK(s.pending_license_demo_id().empty());
+    CHECK(s.demos_busy());
+    CHECK(s.active_demo_id() == "fixture-ext");
+    CHECK(s.active_demo_verb() == "Installing...");
+    CHECK(contains(s.visible_text(), "Installing..."));
+    CHECK_FALSE(s.install_feature("notebook"));   // concurrent feature button disabled
+    CHECK_FALSE(s.remove_feature("torch"));       // concurrent remove button disabled
+
+    REQUIRE(wait_until([&] {
+        s.frame();
+        return s.demo_progress().find("Installing fixture packages") != std::string::npos;
+    }, std::chrono::seconds(15)));
+    CHECK(contains(s.visible_text(), s.demo_progress()));
+    check_demos_layout(s);
+
+    fs::remove(uv_gate);
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    CHECK(s.revision() == rev_before_install + 1);
+    CHECK(s.demo_note().empty());
+    CHECK(s.demo_progress().empty());
+    CHECK(s.active_demo_id().empty());
+    REQUIRE(s.demos_state().demos.size() == 2);
+    CHECK(s.demos_state().demos[1].status == DemoInstallStatus::Installed);
+    CHECK(s.demos_state().demos[1].installed_commit == commit_a);
+    CHECK(fs::is_regular_file(rt / "demos" / "fixture-ext" / "demo.json"));
+    CHECK(fs::is_regular_file(rt / "demos" / "fixture-ext" / "models" / "weights"));
+    CHECK(contains(s.visible_text(), "Installed"));
+    CHECK(contains(s.visible_text(), "Remove"));
+    check_demos_layout(s);
+    REQUIRE_FALSE(logs.empty());
+    CHECK(logs.back() == std::make_tuple(std::string("demo"), std::string("Fixture External"),
+                                         std::string("installed")));
+
+    // Commit B in repo + updated catalog -> Update available -> Update -> Installed at Commit B.
+    std::ofstream(repo / "weights" / "model.bin") << "weights-v2\n";
+    run_git_checked({"-C", repo.string(), "add", "-A"});
+    run_git_checked({"-C", repo.string(), "commit", "-m", "Commit B"});
+    const std::string commit_b = run_git_checked({"-C", repo.string(), "rev-parse", "HEAD"});
+    REQUIRE(commit_b != commit_a);
+    write_fixture_catalog(catalog, repo, commit_b);
+
+    s.refresh_demos();
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.demos_state().demos[1].status == DemoInstallStatus::UpdateAvailable);
+    CHECK(contains(s.visible_text(), "Update available"));
+    CHECK(contains(s.visible_text(), "Update"));
+    CHECK(contains(s.visible_text(), "Remove"));
+    check_demos_layout(s);
+
+    REQUIRE(s.update_demo("fixture-ext"));
+    CHECK(s.active_demo_verb() == "Updating...");
+    CHECK(contains(s.visible_text(), "Updating..."));
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.demo_note().empty());
+    CHECK(s.demos_state().demos[1].status == DemoInstallStatus::Installed);
+    CHECK(s.demos_state().demos[1].installed_commit == commit_b);
+    CHECK(read_text((rt / "demos" / "fixture-ext" / "models" / "weights").string()) == "weights-v2\n");
+    CHECK(logs.back() == std::make_tuple(std::string("demo"), std::string("Fixture External"),
+                                         std::string("updated")));
+
+    // Remove external demo -> deletes folder and returns status to Not installed.
+    REQUIRE(s.remove_demo("fixture-ext"));
+    CHECK(s.active_demo_verb() == "Removing...");
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.demo_note().empty());
+    CHECK(s.demos_state().demos[1].status == DemoInstallStatus::NotInstalled);
+    CHECK_FALSE(fs::exists(rt / "demos" / "fixture-ext"));
+    CHECK(logs.back() == std::make_tuple(std::string("demo"), std::string("Fixture External"),
+                                         std::string("removed")));
+
+    // Action error note display (caliper_min mismatch).
+    write_fixture_catalog(catalog, repo, commit_b, "99.0.0");
+    s.refresh_demos();
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    REQUIRE(s.install_demo("fixture-ext"));
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.demo_note().find("99.0.0") != std::string::npos);
+    CHECK(contains(s.visible_text(), s.demo_note()));
+    check_demos_layout(s);
+
+    // Invalid catalog JSON surfaces catalog error note cleanly.
+    std::ofstream(catalog, std::ios::binary | std::ios::trunc) << "{broken json";
+    s.refresh_demos();
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.has_demos());
+    CHECK_FALSE(s.demo_note().empty());
+    CHECK(contains(s.visible_text(), s.demo_note()));
+
+    // Missing uv reports Unavailable on external demo and refuses request_install_demo.
+    write_fixture_catalog(catalog, repo, commit_b);
+    fs::remove(uv);
+    {
+        EnvGuard env;
+        env.set("PATH", "");
+        s.refresh_demos();
+        REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(contains(s.visible_text(), "Unavailable"));
+        CHECK_FALSE(s.request_install_demo("fixture-ext"));
+        CHECK_FALSE(s.demo_note().empty());
+    }
+}
+
+TEST_CASE("agent settings: shutdown kills active demo subprocess quickly") {
+    const std::string dir = tmp_dir("demos-shutdown");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path repo = fs::path(dir) / "fixture-repo";
+    const fs::path catalog = fs::path(dir) / "catalog.json";
+    const fs::path pid_file = rt / "uv-demo.pid";
+
+    fs::create_directories(repo / "weights");
+    run_git_checked({"init", repo.string()});
+    run_git_checked({"-C", repo.string(), "config", "commit.gpgsign", "false"});
+    std::ofstream(repo / "weights" / "model.bin") << "weights\n";
+    run_git_checked({"-C", repo.string(), "add", "-A"});
+    run_git_checked({"-C", repo.string(), "commit", "-m", "Init"});
+    const std::string commit = run_git_checked({"-C", repo.string(), "rev-parse", "HEAD"});
+    write_fixture_catalog(catalog, repo, commit);
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
+
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$$\" > '" + pid_file.string() + ".tmp'\n"
+        "mv '" + pid_file.string() + ".tmp' '" + pid_file.string() + "'\n"
+        "sleep 30\n");
+
+    agent::MemoryKeyStore keys;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    o.demo_catalog_path = catalog.string();
+    s.start(o);
+    REQUIRE(wait_until([&] { return !s.features_busy() && !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    REQUIRE(s.has_demos());
+
+    REQUIRE(s.install_demo("fixture-ext"));
+    REQUIRE(wait_until([&] { return fs::exists(pid_file); }, std::chrono::seconds(15)));
+    const long pid = std::stol(read_text(pid_file.string()));
+    REQUIRE(alive(pid));
+
+    const auto t0 = std::chrono::steady_clock::now();
+    s.shutdown();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(elapsed_ms < 1000);
+    CHECK_FALSE(s.demos_busy());
+    CHECK(s.active_demo_id().empty());
+
+    const bool ended = wait_until([&] { return !alive(pid); }, std::chrono::seconds(5));
+    CHECK(ended);
+    if (!ended) ::kill((pid_t)pid, SIGKILL);
+}
+
+TEST_CASE("agent settings: ImGui clicks drive Python feature Remove and Demos inline license prompt") {
+    const std::string dir = tmp_dir("demos-imgui-clicks");
+    const fs::path rt = fs::path(dir) / "rt";
+    const fs::path py = rt / "venv" / "bin" / "python";
+    const fs::path uv = rt / "bin" / "uv";
+    const fs::path repo = fs::path(dir) / "fixture-repo";
+    const fs::path catalog = fs::path(dir) / "catalog.json";
+    const fs::path tv_flag = rt / "torchvision.installed";
+
+    fs::create_directories(rt);
+    std::ofstream(tv_flag) << "1";
+    fs::create_directories(repo / "weights");
+    run_git_checked({"init", repo.string()});
+    run_git_checked({"-C", repo.string(), "config", "commit.gpgsign", "false"});
+    std::ofstream(repo / "weights" / "model.bin") << "weights\n";
+    run_git_checked({"-C", repo.string(), "add", "-A"});
+    run_git_checked({"-C", repo.string(), "commit", "-m", "Init"});
+    const std::string commit = run_git_checked({"-C", repo.string(), "rev-parse", "HEAD"});
+    write_fixture_catalog(catalog, repo, commit);
+
+    write_executable_script(
+        py,
+        "#!/bin/sh\n"
+        "tv=false; [ -f '" + tv_flag.string() + "' ] && tv=true\n"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":%s,"
+        "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$tv\"\n");
+    write_executable_script(
+        uv,
+        "#!/bin/sh\n"
+        "if [ \"$1\" = 'venv' ]; then\n"
+        "  last=''; for a in \"$@\"; do last=\"$a\"; done\n"
+        "  mkdir -p \"$last/bin\"\n"
+        "  printf '#!/bin/sh\\nexit 0\\n' > \"$last/bin/python\"\n"
+        "  chmod +x \"$last/bin/python\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "for a in \"$@\"; do [ \"$a\" = 'torchvision' ] && rm -f '" + tv_flag.string() + "'; done\n"
+        "exit 0\n");
+
+    agent::MemoryKeyStore keys;
+    AgentSettings s;
+    AgentSettings::Options o = options_in(dir, &keys);
+    o.setup_runtime_dir = rt.string();
+    o.demo_catalog_path = catalog.string();
+    s.start(o);
+    s.set_open(true);
+    s.choose_preset("anthropic");
+    REQUIRE(wait_until([&] { return !s.features_busy() && !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    struct CtxGuard {
+        ImGuiContext* c;
+        ~CtxGuard() { ImGui::DestroyContext(c); }
+    } guard{ctx};
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    constexpr float kW = 1440.0f, kH = 1180.0f;
+    io.DisplaySize = ImVec2(kW, kH);
+    io.DeltaTime = 1.0f / 60.0f;
+    BlueprintLook look;
+
+    auto draw_once = [&] {
+        ImGui::NewFrame();
+        s.draw(0.0f, 0.0f, kW, kH, look);
+        ImGui::Render();
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                tex->SetTexID((ImTextureID)(intptr_t)1);
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+    auto measure = [&look](const std::string& t, WidgetFont f) {
+        ImFont* font = f == WidgetFont::mono ? look.mono : look.ui;
+        if (!font) font = ImGui::GetFont();
+        const float sz = f == WidgetFont::mono ? look.mono_size : look.ui_size;
+        return font->CalcTextSizeA(sz, FLT_MAX, 0.0f, t.c_str()).x;
+    };
+    auto current_layout = [&] {
+        return layout_agent_settings(s.layout_input({0.0f, 0.0f, kW, kH}),
+                                     AgentSettingsMetrics::for_text_scale(look.text_scale), measure);
+    };
+    auto click_rect = [&](const WidgetRect& r) {
+        REQUIRE_FALSE(r.empty());
+        const float cx = r.x + r.w * 0.5f;
+        const float cy = r.y + r.h * 0.5f;
+        io.AddMousePosEvent(cx, cy);
+        draw_once();
+        io.AddMouseButtonEvent(0, true);
+        draw_once();
+        io.AddMouseButtonEvent(0, false);
+        draw_once();
+    };
+
+    // Initial frame so fonts/window are ready.
+    draw_once();
+
+    // 1. Click Remove on Examples (feature row 1).
+    {
+        const AgentSettingsLayout lay = current_layout();
+        REQUIRE(lay.feature_secondary_buttons.size() == 4);
+        REQUIRE_FALSE(lay.feature_secondary_buttons[1].empty());
+        click_rect(lay.feature_secondary_buttons[1]);
+        CHECK(s.removing_feature() == "examples");
+        REQUIRE(wait_until([&] { return !s.features_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK_FALSE(s.python_features()[1].installed);
+    }
+
+    // 2. Click Install on Fixture External -> opens inline license prompt -> click Cancel -> stays NotInstalled.
+    {
+        const AgentSettingsLayout lay = current_layout();
+        REQUIRE(lay.demo_rows.size() == 2);
+        click_rect(lay.demo_rows[1].primary_button);
+        CHECK(s.pending_license_demo_id() == "fixture-ext");
+
+        const AgentSettingsLayout lay_prompt = current_layout();
+        click_rect(lay_prompt.demo_rows[1].license_cancel);
+        CHECK(s.pending_license_demo_id().empty());
+        CHECK_FALSE(s.demos_busy());
+        CHECK_FALSE(fs::exists(rt / "demos" / "fixture-ext"));
+    }
+
+    // 3. Click Install -> click Accept & Install -> installs fixture demo -> click Remove -> removes it.
+    {
+        const AgentSettingsLayout lay = current_layout();
+        click_rect(lay.demo_rows[1].primary_button);
+        REQUIRE(s.pending_license_demo_id() == "fixture-ext");
+
+        const AgentSettingsLayout lay_prompt = current_layout();
+        click_rect(lay_prompt.demo_rows[1].license_accept);
+        CHECK(s.pending_license_demo_id().empty());
+        REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.demos_state().demos[1].status == DemoInstallStatus::Installed);
+
+        const AgentSettingsLayout lay_installed = current_layout();
+        click_rect(lay_installed.demo_rows[1].secondary_button);
+        REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+        s.frame();
+        CHECK(s.demos_state().demos[1].status == DemoInstallStatus::NotInstalled);
     }
 }
 #endif
@@ -1721,6 +2444,69 @@ TEST_CASE("agent settings: caliper-agent-settings-shot draws the cache note of a
     CHECK(w == 1440);
     CHECK(h == 900);
     stbi_image_free(px);
+}
+
+TEST_CASE("agent settings: caliper-agent-settings-shot draws the Demos scenarios") {
+    const std::string dir = tmp_dir("shot-demos");
+    const std::string fake_caliper_data = (fs::path(dir) / "caliper-data").string();
+    fs::create_directories(fake_caliper_data);
+    for (const std::string scenario :
+         {"demos-overview", "demos-license-prompt", "demos-states", "demos-error"}) {
+        CAPTURE(scenario);
+        acp::SpawnOptions o;
+        const std::string file = (fs::path(dir) / (scenario + ".png")).string();
+        o.argv = {CALIPER_AGENT_SETTINGS_SHOT_EXE, "--scenario", scenario, "--out", file, "--data-dir",
+                  (fs::path(dir) / scenario).string()};
+        o.env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"CALIPER_DATA_DIR", fake_caliper_data}};
+        acp::RunLimits limits;
+        limits.timeout_ms = 120000;
+        const acp::RunResult run = acp::run_process(o, limits);
+        if (run.out.empty() && run.err.find("cannot draw offscreen") != std::string::npos) {
+            MESSAGE("caliper_agent_settings_gpu skipped: no offscreen canvas");
+            return;
+        }
+        REQUIRE_MESSAGE(run.status.success(), run.err);
+        const json j = json::parse(run.out);
+        CHECK(j["scenario"] == scenario);
+        CHECK(run.out.find("TESTONLY") == std::string::npos);
+        auto has_shown = [&](const std::string& needle) {
+            for (const auto& t : j["shown"]) {
+                if (t == needle) return true;
+            }
+            return false;
+        };
+        CHECK(has_shown("Python Features"));
+        CHECK(has_shown("Demos"));
+        CHECK(has_shown("MNIST"));
+        CHECK(has_shown("Built in"));
+        CHECK(has_shown("Circuit Trace"));
+        CHECK(has_shown("Remove"));
+        if (scenario == "demos-overview") {
+            CHECK(has_shown("66.6 MB"));
+            CHECK(has_shown("~14.5 GB"));
+            CHECK(has_shown("Not installed"));
+            CHECK(has_shown("Install"));
+        } else if (scenario == "demos-license-prompt") {
+            CHECK(j["pending_license_demo"] == "circuit-trace");
+            CHECK(has_shown("Accept & Install"));
+            CHECK(has_shown("Cancel"));
+        } else if (scenario == "demos-states") {
+            CHECK(has_shown("Update available"));
+            CHECK(has_shown("Update"));
+            CHECK(has_shown("Installed"));
+            CHECK(has_shown("Installing..."));
+            CHECK_FALSE(j["demo_progress"].get<std::string>().empty());
+        } else if (scenario == "demos-error") {
+            CHECK_FALSE(j["demo_note"].get<std::string>().empty());
+            CHECK(has_shown(j["demo_note"].get<std::string>()));
+        }
+        int w = 0, h = 0, n = 0;
+        unsigned char* px = stbi_load(file.c_str(), &w, &h, &n, 4);
+        REQUIRE(px != nullptr);
+        CHECK(w == 1440);
+        CHECK(h == 1180);
+        stbi_image_free(px);
+    }
 }
 
 TEST_SUITE_END();
