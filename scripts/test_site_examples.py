@@ -107,7 +107,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
             '58fd56a64525b9ad1090a434e7dd3aea162b885a"',
             rendered,
         )
-        self.assertIn("../assets/fonts/SternbildDisplay-Regular.woff2", rendered)
+        self.assertIn("https://AhmedKhan-GH.github.io/organization/assets/fonts/SternbildDisplay-Regular.woff2", rendered)
         self.assertIn("../assets/fonts/IBMPlexSansCondensed-Regular.ttf", rendered)
         self.assertIn("../assets/fonts/SourceCodePro-Regular.ttf", rendered)
 
