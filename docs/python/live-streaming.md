@@ -28,7 +28,7 @@ A snapshot travels from a view call to Caliper Embed through shared memory, an i
   <source src="../../assets/animations/snapshot-ring.mp4" type="video/mp4">
 </video>
 
-The animation replays 240 ms of `python -m caliper.examples.mnist --mode attach` on an Apple M5 Max at 1/60 speed, with a headless Caliper Viewer attached. The recorder (`docs/assets/animations/snapshot-ring/record.py`) logs each `caliper.show` call of the `conv1.filters` view, each slot choice and each publish, and the viewer logs each read. In 900 steps, the 60 Hz rate limit stops 719 calls, and 181 calls write a snapshot into a free slot. A snapshot waits a median of 2.8 ms from its call to its publish, thus no call finds the ring full and the drop counter stays at 0. The viewer reads 157 snapshots at 47.5 frames per second. A newer snapshot replaces the other 24 snapshots before the viewer reads them.
+The animation replays 240 ms of `python -m caliper.examples.mnist --mode attach` on an Apple M5 Max at 1/60 speed, with a headless Caliper Viewer attached. The recorder (`docs/assets/animations/snapshot-ring/record.py`) logs each `caliper.show` call of the `conv1.filters` view, each slot choice and each publish, and the viewer logs each read. In 900 steps, the 60 Hz rate limit stops 719 calls, and 181 calls write a snapshot into a free slot. A snapshot waits a median of 2.8 ms from its call to its publish. Thus no call finds the ring full, and the drop counter stays at 0. The viewer reads 157 snapshots at 47.5 frames per second, and a newer snapshot replaces the other 24 before the viewer reads them.
 
 ## Sessions and Viewers
 

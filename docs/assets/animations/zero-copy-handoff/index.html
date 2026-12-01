@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1600, height=900" />
+    <title>Zero-Copy Handoff</title>
+    <style>
+      @font-face {
+        font-family: "IBM Plex Sans Condensed";
+        src: url("assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype");
+        font-weight: 400;
+      }
+      :root {
+        --ground: #12110f;
+        --panel: #181715;
+        --ink: #e8e0d0;
+        --bronze: #b38b59;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1600px; height: 900px; overflow: hidden; background: var(--ground); }
+      #root { position: absolute; inset: 0; background: var(--ground); }
+      svg { position: absolute; inset: 0; font-family: "IBM Plex Sans Condensed"; font-variant-numeric: tabular-nums; }
+      text { fill: var(--ink); }
+      .dim { fill: rgba(232, 224, 208, 0.56); }
+      .rule { stroke: rgba(232, 224, 208, 0.2); stroke-width: 1; fill: none; shape-rendering: crispEdges; }
+      .hot { stroke: var(--bronze); stroke-width: 2; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-no-timeline data-start="0" data-duration="9.98" data-width="1600" data-height="900">
+      <svg id="figure" viewBox="0 0 1600 900" width="1600" height="900">
+        <rect x="0" y="0" width="1600" height="900" fill="#12110f"/>
+        <text x="64" y="74" font-size="44" text-anchor="start">Zero-Copy Handoff</text>
+        <text class="dim" x="64" y="116" font-size="26" text-anchor="start">fc1.weight · 128 × 9216 float32 on MPS</text>
+        <text class="dim" x="1536" y="74" font-size="26" text-anchor="end">Apple M5 Max</text>
+        <rect id="box0" class="rule" x="64.5" y="146.5" width="349" height="175" fill="#181715"/>
+        <text x="84" y="188" font-size="30" text-anchor="start">1 Training Step</text>
+        <text class="dim" x="84" y="220" font-size="23" text-anchor="start">GPU · torch&#x27;s queue</text>
+        <text class="dim" x="84" y="250" font-size="23" text-anchor="start">record.py:128</text>
+        <text id="val0" x="84" y="298" font-size="40" text-anchor="start" fill-opacity="0">1.68 ms</text>
+        <rect id="box1" class="rule" x="438.5" y="146.5" width="349" height="175" fill="#181715"/>
+        <text x="458" y="188" font-size="30" text-anchor="start">2 Handoff</text>
+        <text class="dim" x="458" y="220" font-size="23" text-anchor="start">CPU · DLPack and view call</text>
+        <text class="dim" x="458" y="250" font-size="23" text-anchor="start">embed_views.cpp:419</text>
+        <text id="val1" x="458" y="298" font-size="40" text-anchor="start" fill-opacity="0">22.2 µs</text>
+        <rect id="box2" class="rule" x="812.5" y="146.5" width="349" height="175" fill="#181715"/>
+        <text x="832" y="188" font-size="30" text-anchor="start">3 Colormap Pass</text>
+        <text class="dim" x="832" y="220" font-size="23" text-anchor="start">GPU · Caliper&#x27;s queue</text>
+        <text class="dim" x="832" y="250" font-size="23" text-anchor="start">metal_renderer.mm:918</text>
+        <text id="val2" x="832" y="298" font-size="40" text-anchor="start" fill-opacity="0">9.6 µs</text>
+        <rect id="box3" class="rule" x="1186.5" y="146.5" width="349" height="175" fill="#181715"/>
+        <text x="1206" y="188" font-size="30" text-anchor="start">4 Frame Draw</text>
+        <text class="dim" x="1206" y="220" font-size="23" text-anchor="start">GPU · Caliper&#x27;s queue</text>
+        <text class="dim" x="1206" y="250" font-size="23" text-anchor="start">metal_renderer.mm:255</text>
+        <text id="val3" x="1206" y="298" font-size="40" text-anchor="start" fill-opacity="0">27.0 µs</text>
+        <rect class="rule" x="64.5" y="360.5" width="1097" height="47" fill="#181715"/>
+        <text x="84" y="392" font-size="24" text-anchor="start">MTLBuffer · 4,718,592 bytes in unified memory</text>
+        <rect class="rule" x="812.5" y="448.5" width="723" height="127" fill="#181715"/>
+        <clipPath id="texclip"><rect id="texwipe" x="812" y="448" width="0" height="128"/></clipPath>
+        <image href="assets/texture-crop.png" x="812" y="448" width="724" height="128" preserveAspectRatio="xMinYMin slice" clip-path="url(#texclip)" style="image-rendering: pixelated"/>
+        <text class="dim" x="812" y="604" font-size="23" text-anchor="start">MTLTexture readback · 9216 × 128 · columns 0 to 723 at 1:1</text>
+        <line id="link0" class="rule" x1="239.5" y1="322" x2="239.5" y2="360"/>
+        <text class="dim" x="251" y="349.0" font-size="23" text-anchor="start">writes</text>
+        <line id="link1" class="rule" x1="613.5" y1="322" x2="613.5" y2="360"/>
+        <text class="dim" x="625" y="349.0" font-size="23" text-anchor="start">handle only</text>
+        <line id="link2" class="rule" x1="987.5" y1="322" x2="987.5" y2="360"/>
+        <text class="dim" x="999" y="349.0" font-size="23" text-anchor="start">reads</text>
+        <line id="link3" class="rule" x1="987.5" y1="408" x2="987.5" y2="448"/>
+        <text class="dim" x="999" y="436.0" font-size="23" text-anchor="start">writes</text>
+        <line id="link4" class="rule" x1="1361.5" y1="322" x2="1361.5" y2="448"/>
+        <text class="dim" x="1373" y="393.0" font-size="23" text-anchor="start">samples</text>
+        <text class="dim" x="64" y="472" font-size="24" text-anchor="start">Copies</text>
+        <text x="64" y="536" font-size="60" text-anchor="start">0</text>
+        <text class="dim" x="324" y="472" font-size="24" text-anchor="start">Bytes Copied</text>
+        <text x="324" y="536" font-size="60" text-anchor="start">0</text>
+        <text class="dim" x="64" y="572" font-size="23" text-anchor="start">Renderer copy counters, 400 frames</text>
+        <text x="64" y="652" font-size="26" text-anchor="start">Time per Stage · median of 400 frames</text>
+        <text class="dim" x="1536" y="652" font-size="23" text-anchor="end">95th percentile</text>
+        <text x="64" y="700" font-size="24" text-anchor="start">Training Step</text>
+        <rect id="bar0" x="290" y="683" width="0" height="18" fill="#b38b59"/>
+        <text id="barv0" x="1143.1" y="700" font-size="24" text-anchor="start" fill-opacity="0">1.68 ms</text>
+        <text id="barp0" class="dim" x="1536" y="700" font-size="23" text-anchor="end" fill-opacity="0">1.78 ms</text>
+        <text x="64" y="732" font-size="24" text-anchor="start">Handoff</text>
+        <rect id="bar1" x="290" y="715" width="0" height="18" fill="#b38b59"/>
+        <text id="barv1" x="313.1" y="732" font-size="24" text-anchor="start" fill-opacity="0">22.2 µs</text>
+        <text id="barp1" class="dim" x="1536" y="732" font-size="23" text-anchor="end" fill-opacity="0">50.1 µs</text>
+        <text x="64" y="764" font-size="24" text-anchor="start">Colormap Pass</text>
+        <rect id="bar2" x="290" y="747" width="0" height="18" fill="#b38b59"/>
+        <text id="barv2" x="306.8" y="764" font-size="24" text-anchor="start" fill-opacity="0">9.6 µs</text>
+        <text id="barp2" class="dim" x="1536" y="764" font-size="23" text-anchor="end" fill-opacity="0">9.8 µs</text>
+        <text x="64" y="796" font-size="24" text-anchor="start">Frame Draw</text>
+        <rect id="bar3" x="290" y="779" width="0" height="18" fill="#b38b59"/>
+        <text id="barv3" x="315.5" y="796" font-size="24" text-anchor="start" fill-opacity="0">27.0 µs</text>
+        <text id="barp3" class="dim" x="1536" y="796" font-size="23" text-anchor="end" fill-opacity="0">28.5 µs</text>
+        <line class="rule" x1="290" y1="808.5" x2="1290" y2="808.5"/>
+        <line class="rule" x1="290.5" y1="803" x2="290.5" y2="814"/>
+        <text class="dim" x="290.0" y="835" font-size="23" text-anchor="middle">0</text>
+        <line class="rule" x1="540.5" y1="803" x2="540.5" y2="814"/>
+        <text class="dim" x="540.0" y="835" font-size="23" text-anchor="middle">0.5</text>
+        <line class="rule" x1="790.5" y1="803" x2="790.5" y2="814"/>
+        <text class="dim" x="790.0" y="835" font-size="23" text-anchor="middle">1</text>
+        <line class="rule" x1="1040.5" y1="803" x2="1040.5" y2="814"/>
+        <text class="dim" x="1040.0" y="835" font-size="23" text-anchor="middle">1.5</text>
+        <line class="rule" x1="1290.5" y1="803" x2="1290.5" y2="814"/>
+        <text class="dim" x="1290.0" y="835" font-size="23" text-anchor="middle">2 ms</text>
+        <text class="dim" x="64" y="884" font-size="23" text-anchor="start">Recorded 2026-12-01 · macOS 27.0.1 · PyTorch 2.15.0 · commit ca9d23d9d · load 5.8 · view path compute-imported</text>
+      </svg>
+    </div>
+    <script>
+      const DATA = {"starts":[0.6,2.982208327110857,4.148874993777524,5.3155416604441905],"grow":[1.6822083271108568,0.06666666666666667,0.06666666666666667,0.06666666666666667],"widths":[841.1041635554284,11.125,4.812492989003658,13.520853593945503],"holdEnd":9.082208327110857,"texW":724,"linkStage":[0,1,2,2,3]};
+
+      const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+      const ramp = (t, a, d) => (d <= 0 ? (t >= a ? 1 : 0) : clamp((t - a) / d, 0, 1));
+      const ease = (x) => 1 - Math.pow(1 - x, 3);
+      const el = (id) => document.getElementById(id);
+      const fmt = (n) => n.toLocaleString("en-US");
+
+      function renderAt(t) {
+        const back = 1 - ramp(t, DATA.holdEnd, 0.4);          // everything returns to the first frame
+        DATA.starts.forEach((s, i) => {
+          const g = DATA.grow[i];
+          const on = t >= s && t < (DATA.starts[i + 1] ?? DATA.holdEnd);
+          el("box" + i).setAttribute("class", on ? "rule hot" : "rule");
+          el("bar" + i).setAttribute("width", (DATA.widths[i] * ramp(t, s, g) * back).toFixed(2));
+          const shown = (ramp(t, s + g, 0.25) * back).toFixed(3);
+          for (const id of ["val", "barv", "barp"]) el(id + i).setAttribute("fill-opacity", shown);
+        });
+        DATA.linkStage.forEach((i, j) => {
+          const on = t >= DATA.starts[i] && t < (DATA.starts[i + 1] ?? DATA.holdEnd);
+          el("link" + j).setAttribute("class", on ? "rule hot" : "rule");
+        });
+        // The colormap pass writes the texture: its readback appears from the left while that stage runs.
+        const w = DATA.texW * ease(ramp(t, DATA.starts[2], 0.35)) * back;
+        el("texwipe").setAttribute("width", w.toFixed(2));
+      }
+
+      window.addEventListener("hf-seek", (e) => renderAt(e.detail.time));
+      renderAt(0);
+    </script>
+  </body>
+</html>
