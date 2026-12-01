@@ -80,7 +80,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_entities.cpp
         tests/test_blueprint_transport.cpp
         tests/test_blueprint_annotations.cpp
-        tests/test_label_layout.cpp)
+        tests/test_label_layout.cpp
+        tests/test_ui_scene_views.cpp)
     target_link_libraries(caliper_blueprint_runtime_tests PRIVATE
         caliper_blueprint_runtime doctest::doctest caliper_builder_duckdb caliper_builder_acp
         caliper_catalog_providers)

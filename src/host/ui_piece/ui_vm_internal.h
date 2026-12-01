@@ -78,6 +78,7 @@ struct UiVm::Impl {
     void consume_image_pixels(lua_State* state, std::size_t count);
     void consume_scene_view(lua_State* state);
     void check_scene_batch_points(lua_State* state, std::size_t count);
+    void notify_scene_pre_render();
     void consume_command(lua_State* state);
 
     static void step_interrupt(lua_State* state, int gc);

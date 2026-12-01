@@ -41,6 +41,11 @@ public:
     using PanelSceneResolver = std::function<BorrowedScene(const std::string& scene_panel_id)>;
     using LiveSceneResolver = std::function<SceneView*(const std::string& live_scene_name)>;
     using BeforeDrawHook = std::function<void()>;
+    using PreRenderWritesHook = std::function<void(
+        const std::string& panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::optional<caliper_ui::UiPickWrite>& pick_write,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes)>;
 
     UiSceneHost();
     ~UiSceneHost() override;
@@ -54,6 +59,7 @@ public:
     void set_panel_scene_resolver(PanelSceneResolver fn);
     void set_live_scene_resolver(LiveSceneResolver fn);
     void set_before_draw_hook(BeforeDrawHook fn);
+    void set_pre_render_writes_hook(PreRenderWritesHook fn);
 
     // Releases all owned SceneView GPU resources. Must be called BEFORE the
     // underlying caliper_gfx::Backend is destroyed.
@@ -76,6 +82,12 @@ public:
 
     std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;
+
+    void pre_render_writes(
+        std::string_view panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::optional<caliper_ui::UiPickWrite>& pick_write,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) override;
 
     caliper_ui::UiSceneInput finish_viewport(ImDrawList* dl) override;
     void abort_viewport() override;

@@ -1032,6 +1032,15 @@ void ImGuiUiBackend::scene_draw_text(
         text.data() + text.size());
 }
 
+void ImGuiUiBackend::scene_pre_render(
+    const std::vector<UiStateWrite>& state_writes,
+    const std::optional<UiPickWrite>& pick_write,
+    const std::vector<UiCursorWrite>& cursor_writes) {
+    if (!scene_open_ || !scene_provider_)
+        return;
+    scene_provider_->pre_render_writes(panel_id_, state_writes, pick_write, cursor_writes);
+}
+
 UiSceneInput ImGuiUiBackend::scene_finish() {
     if (!scene_open_)
         return last_scene_input_;

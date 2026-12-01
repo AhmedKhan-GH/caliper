@@ -334,6 +334,7 @@ struct UiSceneHost::Impl {
     PanelSceneResolver panel_scene_resolver;
     LiveSceneResolver live_scene_resolver;
     BeforeDrawHook before_draw_hook;
+    PreRenderWritesHook pre_render_writes_hook;
 
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
     ActiveViewport active;
@@ -831,6 +832,10 @@ void UiSceneHost::set_before_draw_hook(BeforeDrawHook fn) {
     impl_->before_draw_hook = std::move(fn);
 }
 
+void UiSceneHost::set_pre_render_writes_hook(PreRenderWritesHook fn) {
+    impl_->pre_render_writes_hook = std::move(fn);
+}
+
 void UiSceneHost::reset() {
     impl_->active = Impl::ActiveViewport{};
     impl_->viewports.clear();
@@ -1285,6 +1290,15 @@ std::tuple<double, double, double> UiSceneHost::pixels_to_world(float px, float 
         px,
         py,
         z);
+}
+
+void UiSceneHost::pre_render_writes(
+    std::string_view panel_id,
+    const std::vector<caliper_ui::UiStateWrite>& state_writes,
+    const std::optional<caliper_ui::UiPickWrite>& pick_write,
+    const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) {
+    if (impl_->pre_render_writes_hook)
+        impl_->pre_render_writes_hook(std::string(panel_id), state_writes, pick_write, cursor_writes);
 }
 
 caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {

@@ -2231,6 +2231,17 @@ void UiVm::Impl::check_scene_batch_points(lua_State* state, std::size_t count) {
     }
 }
 
+void UiVm::Impl::notify_scene_pre_render() {
+    if (!active_backend)
+        return;
+    std::vector<UiCursorWrite> cws;
+    if (t_active_cursor_frame && t_active_cursor_frame->owner == this &&
+        t_active_cursor_frame->folded_write.has_value()) {
+        cws.push_back(*t_active_cursor_frame->folded_write);
+    }
+    active_backend->scene_pre_render(state_writes, pending_pick_write, cws);
+}
+
 void UiVm::Impl::consume_command(lua_State* state) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
@@ -2518,6 +2529,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
     if (impl_->scene_open) {
+        impl_->notify_scene_pre_render();
         backend.scene_finish();
         impl_->scene_open = false;
     }

@@ -1474,7 +1474,7 @@ int l_canvas_image(lua_State* state) {
 void require_scene_open(lua_State* state, UiVm::Impl* self, const char* fn_name) {
     self->require_frame(state);
     if (!self->scene_open)
-        luaL_error(state, "%s may only be called between scene.begin and scene.finish", fn_name);
+        luaL_error(state, "scene.%s may only be called between scene.begin and scene.finish", fn_name);
 }
 
 void read_finite_float_array(
@@ -1678,7 +1678,7 @@ int l_scene_begin(lua_State* state) {
 
 int l_scene_points(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.points");
+    require_scene_open(state, self, "points");
 
     std::size_t id_len = 0;
     const char* id_raw = luaL_checklstring(state, 1, &id_len);
@@ -1817,7 +1817,7 @@ int l_scene_points(lua_State* state) {
 
 int l_scene_lines(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.lines");
+    require_scene_open(state, self, "lines");
 
     std::size_t id_len = 0;
     const char* id_raw = luaL_checklstring(state, 1, &id_len);
@@ -1949,7 +1949,7 @@ int l_scene_lines(lua_State* state) {
 
 int l_scene_rect(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.rect");
+    require_scene_open(state, self, "rect");
 
     const UiCanvasRect r = self->active_backend->scene_rect();
     lua_createtable(state, 0, 4);
@@ -1967,7 +1967,7 @@ int l_scene_rect(lua_State* state) {
 
 int l_scene_input(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.input");
+    require_scene_open(state, self, "input");
 
     push_scene_input_table(state, self->active_backend->scene_input());
     return 1;
@@ -1975,7 +1975,7 @@ int l_scene_input(lua_State* state) {
 
 int l_scene_world_to_pixels(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.world_to_pixels");
+    require_scene_open(state, self, "world_to_pixels");
 
     const double x = check_finite_number(state, 1, "scene.world_to_pixels x");
     const double y = check_finite_number(state, 2, "scene.world_to_pixels y");
@@ -1988,7 +1988,7 @@ int l_scene_world_to_pixels(lua_State* state) {
 
 int l_scene_pixels_to_world(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.pixels_to_world");
+    require_scene_open(state, self, "pixels_to_world");
 
     const float px = static_cast<float>(check_finite_number(state, 1, "scene.pixels_to_world px"));
     const float py = static_cast<float>(check_finite_number(state, 2, "scene.pixels_to_world py"));
@@ -2002,7 +2002,7 @@ int l_scene_pixels_to_world(lua_State* state) {
 
 int l_scene_draw_line(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_line");
+    require_scene_open(state, self, "draw_line");
     self->consume_canvas_primitives(state, 1);
 
     const float x1 = static_cast<float>(check_finite_number(state, 1, "scene draw_line x1"));
@@ -2018,7 +2018,7 @@ int l_scene_draw_line(lua_State* state) {
 
 int l_scene_draw_rect(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_rect");
+    require_scene_open(state, self, "draw_rect");
     self->consume_canvas_primitives(state, 1);
 
     const float x = static_cast<float>(check_finite_number(state, 1, "scene draw_rect x"));
@@ -2034,7 +2034,7 @@ int l_scene_draw_rect(lua_State* state) {
 
 int l_scene_draw_rect_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_rect_filled");
+    require_scene_open(state, self, "draw_rect_filled");
     self->consume_canvas_primitives(state, 1);
 
     const float x = static_cast<float>(check_finite_number(state, 1, "scene draw_rect_filled x"));
@@ -2048,7 +2048,7 @@ int l_scene_draw_rect_filled(lua_State* state) {
 
 int l_scene_draw_circle(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_circle");
+    require_scene_open(state, self, "draw_circle");
     self->consume_canvas_primitives(state, 1);
 
     const float cx = static_cast<float>(check_finite_number(state, 1, "scene draw_circle cx"));
@@ -2063,7 +2063,7 @@ int l_scene_draw_circle(lua_State* state) {
 
 int l_scene_draw_circle_filled(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_circle_filled");
+    require_scene_open(state, self, "draw_circle_filled");
     self->consume_canvas_primitives(state, 1);
 
     const float cx = static_cast<float>(check_finite_number(state, 1, "scene draw_circle_filled cx"));
@@ -2076,7 +2076,7 @@ int l_scene_draw_circle_filled(lua_State* state) {
 
 int l_scene_draw_text(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.draw_text");
+    require_scene_open(state, self, "draw_text");
     self->consume_canvas_primitives(state, 1);
 
     const float x = static_cast<float>(check_finite_number(state, 1, "scene draw_text x"));
@@ -2095,8 +2095,9 @@ int l_scene_draw_text(lua_State* state) {
 
 int l_scene_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    require_scene_open(state, self, "scene.finish");
+    require_scene_open(state, self, "finish");
 
+    self->notify_scene_pre_render();
     self->scene_open = false;
     const UiSceneInput inp = self->active_backend->scene_finish();
     push_scene_input_table(state, inp);

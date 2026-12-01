@@ -273,6 +273,10 @@ public:
         std::string_view text,
         std::uint32_t color,
         bool mono) override;
+    void scene_pre_render(
+        const std::vector<UiStateWrite>& state_writes,
+        const std::optional<UiPickWrite>& pick_write,
+        const std::vector<UiCursorWrite>& cursor_writes) override;
     UiSceneInput scene_finish() override;
     void scene_abort() override;
 

@@ -655,6 +655,10 @@ public:
         std::string_view /*text*/,
         std::uint32_t /*color*/,
         bool /*mono*/) {}
+    virtual void scene_pre_render(
+        const std::vector<UiStateWrite>& /*state_writes*/,
+        const std::optional<UiPickWrite>& /*pick_write*/,
+        const std::vector<UiCursorWrite>& /*cursor_writes*/) {}
     virtual UiSceneInput scene_finish() { return UiSceneInput{}; }
     virtual void scene_abort() {}
 

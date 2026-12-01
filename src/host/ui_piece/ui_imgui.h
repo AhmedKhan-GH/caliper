@@ -116,6 +116,12 @@ public:
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
 
+    virtual void pre_render_writes(
+        std::string_view /*panel_id*/,
+        const std::vector<UiStateWrite>& /*state_writes*/,
+        const std::optional<UiPickWrite>& /*pick_write*/,
+        const std::vector<UiCursorWrite>& /*cursor_writes*/) {}
+
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
     virtual void abort_viewport() = 0;
 };
