@@ -54,6 +54,10 @@ function(caliper_blueprint_runtime_fonts target)
         add_custom_target(${_copy}
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${_fonts_dir}" "${_dir}/assets/fonts"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/assets/fonts/CaliperDisplay-Regular.otf"
+                "${CMAKE_SOURCE_DIR}/assets/fonts/COPYRIGHT-caliperdisplay.txt"
+                "${_dir}/assets/fonts"
             COMMENT "Copying house fonts to ${_dir}")
     endif()
     add_dependencies(${target} ${_copy})

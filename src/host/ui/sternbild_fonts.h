@@ -3,13 +3,14 @@
 // Font loading for the Sternbild chrome.
 //
 // Three faces, two families in the UI: a compact sans for labels, a mono for
-// data and the command line, and Sternbild Display for the CALIPER wordmark and
-// nothing else. The font files and the type sizes come from the Sternbild design
-// tokens (cmake/SternbildTokens.cmake); nothing is copied into this repository.
+// data and the command line, and Caliper Display for the CALIPER wordmark and
+// nothing else. The UI and mono faces and the type sizes come from the
+// Sternbild design tokens (cmake/SternbildTokens.cmake); Caliper Display lives
+// in assets/fonts/ in this repository.
 //
 //   ui       IBM Plex Sans Condensed Regular   SIL OFL 1.1   design token package
 //   mono     Source Code Pro Regular           SIL OFL 1.1   design token package
-//   display  Sternbild Display Regular         house-owned   design token package
+//   display  Caliper Display Regular           house-owned   assets/fonts/
 //
 // Dear ImGui 1.92 rasterises on demand at the viewport's framebuffer scale
 // (ImGuiBackendFlags_RendererHasTextures on Metal, GL3 and Vulkan), so one
@@ -52,8 +53,9 @@ constexpr float display  = tokens::app::font_size::display;   // CALIPER wordmar
 //   assets_dir:   $CALIPER_FONTS_DIR, else <exe dir>/assets/fonts (copied by
 //                 CMake from the token package), else the package's own font
 //                 folder (CALIPER_TOKEN_FONTS_DIR, dev builds).
-//   display_font: $CALIPER_DISPLAY_FONT, else SternbildDisplay-Regular.otf in
-//                 assets_dir.
+//   display_font: $CALIPER_DISPLAY_FONT, else the first candidate folder
+//                 (starting with assets_dir) that holds
+//                 CaliperDisplay-Regular.otf, falling back to assets_dir.
 struct FontPaths {
     std::string assets_dir;
     std::string display_font;
@@ -79,5 +81,11 @@ bool load_fonts_from_memory(const void* ui_ttf, size_t ui_size, const void* mono
 
 // The loaded faces; all null until load_fonts() has run.
 const Fonts& fonts();
+
+// Horizontal OpenType GPOS PairPos kerning adjustment between two Unicode code
+// points in the loaded Display face, normalized by the face's hhea height
+// (multiply by ImGui font size to get logical pixels). Returns 0 when no pair
+// or no Display face is loaded.
+float display_kern(unsigned int left_cp, unsigned int right_cp);
 
 }  // namespace sternbild
