@@ -1727,7 +1727,7 @@ entries:
   - SPC-53
 - page: docs/roadmap/milestones.md#later-milestones
   item: Reordered M11 through M21 sequence for Live Linked Views, M13 Caliper C++, M15 Component Kit, M16 Demo
-    Manager (started early), M17 Saved Instruments, and deferred packages, Time Axis, and WebAssembly modules.
+    Manager (started early), M18 Saved Instruments, and deferred packages, Time Axis, and WebAssembly modules.
   ids:
   - SPC-21
   - SPC-54
