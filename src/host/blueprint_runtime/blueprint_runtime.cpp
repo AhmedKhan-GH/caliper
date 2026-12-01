@@ -1402,8 +1402,9 @@ const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, con
     for (const blueprint::Program& p : shown.programs) {
         if (!p.piece || p.panel.value_or("") != panel_id) continue;
         if (!fallback) fallback = &p;
-        const caliper_builder::FoundPiece f = caliper_builder::resolve_blueprint_pin(
-            caliper_builder::PieceLibrary::builtin(), workspace, shown, *p.piece);
+        const caliper_builder::FoundPiece f = caliper_builder::find_piece(
+            caliper_builder::PieceLibrary::builtin(), workspace, shown,
+            p.piece->from, p.piece->name, p.piece->version);
         if (!f.error && f.piece.ui.has_value())
             return &p;
     }
@@ -3144,7 +3145,15 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     std::size_t pre_flushed_states = 0;
                     bool pre_flushed_pick = false;
                     std::optional<caliper_ui::UiPickWrite> last_flushed_pick;
-                    bool pre_flushed_cursor = false;
+                    std::optional<caliper_ui::UiCursorWrite> last_flushed_cursor;
+                    auto same_cursor_write = [](const caliper_ui::UiCursorWrite& a, const caliper_ui::UiCursorWrite& b) {
+                        return a.kind == b.kind &&
+                               a.step == b.step &&
+                               a.delta == b.delta &&
+                               a.live == b.live &&
+                               a.playing == b.playing &&
+                               a.speed == b.speed;
+                    };
                     ui_states_->scene_host.set_before_draw_hook([this, panel_id]() {
                         give_program_cursor(history_);
                         sync_program_pick(panel_id, values_);
@@ -3152,7 +3161,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     if (!input.viewer_only) {
                         ui_states_->scene_host.set_pre_render_writes_hook(
                             [this, &shown, panel_id, out_changed, out_cursor_changed,
-                             &pre_flushed_states, &pre_flushed_pick, &last_flushed_pick, &pre_flushed_cursor](
+                             &pre_flushed_states, &pre_flushed_pick, &last_flushed_pick,
+                             &last_flushed_cursor, same_cursor_write](
                                 const std::string& /*pid*/,
                                 const std::vector<caliper_ui::UiStateWrite>& sws,
                                 const std::optional<caliper_ui::UiPickWrite>& pw,
@@ -3176,12 +3186,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         last_flushed_pick = *pw;
                                     }
                                 }
-                                if (history_ != nullptr && !cws.empty() && !pre_flushed_cursor) {
-                                    if (apply_ui_cursor_writes(cws, history_, values_, events_)) {
-                                        if (out_changed) *out_changed = true;
-                                        if (out_cursor_changed) *out_cursor_changed = true;
+                                if (history_ != nullptr && !cws.empty()) {
+                                    const caliper_ui::UiCursorWrite& latest = cws.back();
+                                    const bool already = last_flushed_cursor.has_value() &&
+                                                         same_cursor_write(*last_flushed_cursor, latest);
+                                    if (!already) {
+                                        if (apply_ui_cursor_writes(cws, history_, values_, events_)) {
+                                            if (out_changed) *out_changed = true;
+                                            if (out_cursor_changed) *out_cursor_changed = true;
+                                        }
+                                        last_flushed_cursor = latest;
                                     }
-                                    pre_flushed_cursor = true;
                                 }
                             });
                     } else {
@@ -3226,9 +3241,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
                         }
                         if (history_ != nullptr) {
-                            if (!pre_flushed_cursor && apply_ui_cursor_writes(out.cursor_writes, history_, values_, events_)) {
-                                if (out_changed) *out_changed = true;
-                                if (out_cursor_changed) *out_cursor_changed = true;
+                            if (!out.cursor_writes.empty()) {
+                                const caliper_ui::UiCursorWrite& latest = out.cursor_writes.back();
+                                const bool already = last_flushed_cursor.has_value() &&
+                                                     same_cursor_write(*last_flushed_cursor, latest);
+                                if (!already && apply_ui_cursor_writes(out.cursor_writes, history_, values_, events_)) {
+                                    if (out_changed) *out_changed = true;
+                                    if (out_cursor_changed) *out_cursor_changed = true;
+                                }
                             }
                         } else {
                             for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);

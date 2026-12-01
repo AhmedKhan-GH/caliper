@@ -1709,7 +1709,7 @@ int l_scene_points(lua_State* state) {
         lua_pop(state, 2);
         luaL_error(state, "scene.points 'xs' and 'ys' must have equal length");
     }
-    self->check_scene_batch_points(state, n);
+    self->consume_scene_points(state, n);
 
     std::vector<float> xs;
     std::vector<float> ys;
@@ -1848,7 +1848,7 @@ int l_scene_lines(lua_State* state) {
         lua_pop(state, 2);
         luaL_error(state, "scene.lines 'xs' and 'ys' must have equal length");
     }
-    self->check_scene_batch_points(state, n);
+    self->consume_scene_points(state, n);
 
     std::vector<float> xs;
     std::vector<float> ys;

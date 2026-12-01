@@ -2150,6 +2150,7 @@ void UiVm::Impl::close() {
     heatmap_cells_drawn = 0;
     image_pixels_drawn = 0;
     scene_views_drawn = 0;
+    scene_points_drawn = 0;
     state_writes.clear();
     pending_pick_write.reset();
     pending_commands.clear();
@@ -2242,16 +2243,18 @@ void UiVm::Impl::consume_scene_view(lua_State* state) {
     ++scene_views_drawn;
 }
 
-void UiVm::Impl::check_scene_batch_points(lua_State* state, std::size_t count) {
+void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_scene_points) {
+    if (count > limits.max_scene_points ||
+        scene_points_drawn > limits.max_scene_points - count) {
         limits_exceeded = true;
         limits_error_msg =
-            "UI piece exceeded scene batch vertex limit (" +
+            "UI piece exceeded per-frame scene vertex limit (" +
             std::to_string(limits.max_scene_points) + ").";
         luaL_error(state, "%s", limits_error_msg.c_str());
     }
+    scene_points_drawn += count;
 }
 
 void UiVm::Impl::notify_scene_pre_render() {
@@ -2482,6 +2485,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->heatmap_cells_drawn = 0;
     impl_->image_pixels_drawn = 0;
     impl_->scene_views_drawn = 0;
+    impl_->scene_points_drawn = 0;
     impl_->commands_count = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;

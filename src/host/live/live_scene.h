@@ -244,6 +244,7 @@ public:
     // Null draws no program. Without the draw layer in the build (CALIPER_HAVE_DRAW), the view
     // draws none.
     void set_draw_feed(caliper_draw::DrawFeed* feed);
+    caliper_draw::DrawFeed* draw_feed() const { return draw_feed_; }
     // The installed programs of the feed, in draw order.
     std::vector<const caliper_draw::DrawRuntime*> draw_runtimes() const;
     // The frames that the installed programs encoded together, each counted since its install, and

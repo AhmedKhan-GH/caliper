@@ -195,6 +195,7 @@ template <typename EndFn>
 struct LayoutScopeGuard {
     UiVm::Impl* self;
     bool saved_plot_open;
+    bool saved_scene_open;
     int saved_table_depth;
     int saved_tab_bar_depth;
     int saved_tab_item_depth;
@@ -203,6 +204,7 @@ struct LayoutScopeGuard {
     LayoutScopeGuard(UiVm::Impl* impl, EndFn fn)
         : self(impl),
           saved_plot_open(impl->plot_open),
+          saved_scene_open(impl->scene_open),
           saved_table_depth(impl->table_depth),
           saved_tab_bar_depth(impl->tab_bar_depth),
           saved_tab_item_depth(impl->tab_item_depth),
@@ -219,6 +221,7 @@ struct LayoutScopeGuard {
         // remain balanced; on an uncaught mid-plot or mid-table fault, UiPanelHost
         // unwinds all open ImGui/ImPlot stacks in LIFO order via UiCheckpoint.
         if (self->plot_open == saved_plot_open &&
+            self->scene_open == saved_scene_open &&
             self->table_depth == saved_table_depth &&
             self->tab_bar_depth == saved_tab_bar_depth &&
             self->tab_item_depth == saved_tab_item_depth) {
@@ -355,6 +358,8 @@ int l_ui_scroll(lua_State* state) {
 int l_ui_begin_table(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (self->scene_open)
+        luaL_error(state, "ui.begin_table cannot be called inside scene.begin");
     self->consume_widget(state);
     if (self->table_depth >= kMaxTableDepth)
         luaL_error(state, "table nesting depth exceeds maximum (%d)", kMaxTableDepth);

@@ -1247,7 +1247,11 @@ local function draw(_ctx: UiContext): ()
             width = 10,
         })
         local ox, oy = scene.world_to_pixels(-0.5, 0.0)
+        if math.abs(ox - 100.0) > 1.5 or math.abs(oy - 120.0) > 1.5 then
+            error(string.format("expected viewport-local world_to_pixels (~100, 120), got (%.2f, %.2f)", ox, oy))
+        end
         scene.draw_circle_filled(ox, oy, 14, theme.rgba(40, 120, 255, 255))
+        scene.draw_rect(12, 12, 80, 40, theme.rgba(255, 220, 30, 255), 3)
         local inp = scene.finish()
         if inp.pick then
             state.set("picked_idx", inp.pick.index or -1)
@@ -1333,6 +1337,12 @@ return { draw = draw }
     const [r, g, b] = await sampleUiSceneRgb(page, 'viewer', 'tour', 0.3125, 0.5);
     return b > 180 && r < 90 && g > 70 && g < 170;
   }, { timeout: 10_000, message: 'blue scene.draw_circle_filled overlay at world (-0.5, 0)' }).toBe(true);
+
+  // 3b. Top-left viewport-local border (x=52/320=0.1625, y=12/240=0.05): yellow scene.draw_rect border pixels.
+  await expect.poll(async () => {
+    const [r, g, b] = await sampleUiSceneRgb(page, 'viewer', 'tour', 52 / 320, 12 / 240);
+    return r > 200 && g > 170 && b < 80;
+  }, { timeout: 10_000, message: 'yellow scene.draw_rect border pixels at viewport-local (52, 12)' }).toBe(true);
 
   // 4. Click viewport center -> WebGPU FramePick resolves inp.pick (index == 0, entity == "pts").
   await clickUiSceneFrac(page, 'viewer', 'tour', 0.5, 0.5);

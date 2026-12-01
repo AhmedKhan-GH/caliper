@@ -48,6 +48,7 @@ struct UiVm::Impl {
     std::size_t heatmap_cells_drawn = 0;
     std::size_t image_pixels_drawn = 0;
     std::size_t scene_views_drawn = 0;
+    std::size_t scene_points_drawn = 0;
     std::size_t commands_count = 0;
     bool plot_open = false;
     bool scene_open = false;
@@ -77,7 +78,7 @@ struct UiVm::Impl {
     void consume_heatmap_cells(lua_State* state, std::size_t count);
     void consume_image_pixels(lua_State* state, std::size_t count);
     void consume_scene_view(lua_State* state);
-    void check_scene_batch_points(lua_State* state, std::size_t count);
+    void consume_scene_points(lua_State* state, std::size_t count);
     void notify_scene_pre_render();
     void consume_command(lua_State* state);
 

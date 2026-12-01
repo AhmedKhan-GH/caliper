@@ -3467,8 +3467,8 @@ return {
             scene.lines("path", l)
             local px, py = scene.world_to_pixels(0.5, 0.5, 0.0)
             local wx, wy, wz = scene.pixels_to_world(px, py, 0.0)
-            scene.draw_line(r.x, r.y, px, py, theme.accent, 1.5)
-            scene.draw_rect(px, py, 10, 10, theme.rule, 1.0)
+            scene.draw_line(0, 0, px, py, theme.accent, 1.5)
+            scene.draw_rect(px, py, math.min(10, r.w), math.min(10, r.h), theme.rule, 1.0)
             scene.draw_rect_filled(px, py, 4, 4, theme.plate)
             scene.draw_circle(px, py, 8, theme.warning, 1.0)
             scene.draw_circle_filled(px, py, 3, theme.status_run)
@@ -3531,6 +3531,7 @@ return {
             "if plot.begin(\"p\") then scene.begin(\"a\", 100, 100) end",
             "if scene.begin(\"a\", 100, 100) then plot.begin(\"p\") end",
             "if scene.begin(\"a\", 100, 100) then canvas.reserve(\"c\", 50, 50) end",
+            "if scene.begin(\"a\", 100, 100) then ui.begin_table(\"t\", 2) end",
         };
         for (const char* stmt : nesting_cases) {
             CAPTURE(stmt);
@@ -3601,6 +3602,79 @@ return {
             CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
         }
 
+        // Cumulative per-frame max_scene_points across multiple scene.points + scene.lines calls.
+        {
+            const std::string over_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local pxs: { number } = {}
+        local pys: { number } = {}
+        for i = 1, 10 do
+            pxs[i] = i
+            pys[i] = i
+        end
+        local lxs: { number } = {}
+        local lys: { number } = {}
+        for i = 1, 7 do
+            lxs[i] = i
+            lys[i] = -i
+        end
+        if scene.begin("v", 100, 100) then
+            scene.points("pts", { xs = pxs, ys = pys })
+            scene.lines("seg", { xs = lxs, ys = lys, strip = true })
+            scene.finish()
+        end
+    end,
+}
+)luau";
+            caliper_ui::UiFrameLimits lim;
+            lim.max_scene_points = 16;
+            caliper_ui::UiVm vm;
+            REQUIRE(vm.load(over_src, lim));
+            RecordingBackend backend;
+            const auto res = vm.frame(caliper_ui::UiFrameInput{}, backend);
+            CHECK_FALSE(res.ok());
+            CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
+        }
+
+        // Exactly at per-frame max_scene_points across points + lines succeeds across frames.
+        {
+            const std::string exact_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local pxs: { number } = {}
+        local pys: { number } = {}
+        for i = 1, 10 do
+            pxs[i] = i
+            pys[i] = i
+        end
+        local lxs: { number } = {}
+        local lys: { number } = {}
+        for i = 1, 6 do
+            lxs[i] = i
+            lys[i] = -i
+        end
+        if scene.begin("v", 100, 100) then
+            scene.points("pts", { xs = pxs, ys = pys })
+            scene.lines("seg", { xs = lxs, ys = lys, strip = true })
+            scene.finish()
+        end
+    end,
+}
+)luau";
+            caliper_ui::UiFrameLimits lim;
+            lim.max_scene_points = 16;
+            caliper_ui::UiVm vm;
+            REQUIRE(vm.load(exact_src, lim));
+            RecordingBackend backend;
+            const auto r1 = vm.frame(caliper_ui::UiFrameInput{}, backend);
+            CHECK_MESSAGE(r1.ok(), r1.error.code << ": " << r1.error.message);
+            const auto r2 = vm.frame(caliper_ui::UiFrameInput{}, backend);
+            CHECK_MESSAGE(r2.ok(), r2.error.code << ": " << r2.error.message);
+        }
+
         // Mismatched array lengths and NaN fail with program.ui_error.
         const char* bad_batches[] = {
             "scene.points(\"p\", { xs = { 0, 1 }, ys = { 0 } })",
@@ -3632,12 +3706,15 @@ return {
         ImGuiErrorCounter errors;
         const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
 
-        // 1. CPU-only fallback: verify +y UP (y_down=false) and +y DOWN (y_down=true) round-trips.
+        // 1. CPU-only fallback: verify +y UP (y_down=false) and +y DOWN (y_down=true) viewport-local round-trips
+        //    with non-zero viewport origin below header widgets.
         {
             const std::string src = R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
+        ui.text("Header above viewport")
+        ui.button("Top Action", 100, 24)
         if scene.begin("up", 200, 100, { center_x = 1.0, center_y = -0.5, half_height = 2.0, y_down = false }) then
             local r = scene.rect()
             local cx, cy = scene.world_to_pixels(1.0, -0.5)
@@ -3648,14 +3725,14 @@ return {
             if not table.isfrozen(r) or not table.isfrozen(inp) then
                 error("scene rect and input must be frozen")
             end
-            state.set("up_check", { cx - (r.x + r.w * 0.5), cy - (r.y + r.h * 0.5), ty - r.y, wx, wy, wz })
+            state.set("up_check", { cx - (r.w * 0.5), cy - (r.h * 0.5), ty, wx, wy, wz, r.x, r.y })
         end
         if scene.begin("down", 200, 100, { center_x = 0.0, center_y = 0.0, half_height = 1.0, y_down = true }) then
             local r = scene.rect()
             local bx, by = scene.world_to_pixels(0.0, 1.0)
             local wx, wy, _ = scene.pixels_to_world(bx, by)
             scene.finish()
-            state.set("down_check", { by - (r.y + r.h), wx, wy })
+            state.set("down_check", { by - r.h, wx, wy })
         end
     end,
 }
@@ -3686,6 +3763,8 @@ return {
             CHECK(up[3].get<double>() == doctest::Approx(1.0).epsilon(1e-3));
             CHECK(up[4].get<double>() == doctest::Approx(1.5).epsilon(1e-3));
             CHECK(up[5].get<double>() == doctest::Approx(3.25).epsilon(1e-3));
+            CHECK(up[6].get<double>() >= 10.0);
+            CHECK(up[7].get<double>() > 40.0);
             const auto& dn = out.state_writes[1].value;
             CHECK(dn[0].get<double>() == doctest::Approx(0.0).epsilon(1e-3));
             CHECK(dn[1].get<double>() == doctest::Approx(0.0).epsilon(1e-3));
@@ -3841,6 +3920,49 @@ return {
 
             CHECK_FALSE(out.error.ok());
             CHECK(out.error.code == caliper_codes::kProgramUiError);
+            CHECK(out.error_card);
+            CHECK(provider.begins == 1);
+            CHECK(provider.finishes == 0);
+            CHECK(provider.aborts == 1);
+            CHECK_FALSE(caliper_host::UiCheckpoint::in_scene());
+            CHECK_MESSAGE(errors.count == 0, errors.first_message);
+        }
+
+        // 4. ui.begin_table inside scene.begin raises a clean Luau error and unwinds splitter/provider cleanly.
+        {
+            MockSceneProvider provider;
+            const std::string tbl_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp_tbl", 200, 150) then
+            if ui.begin_table("bad_tbl", 2) then
+                ui.end_table()
+            end
+            scene.finish()
+        end
+    end,
+}
+)luau";
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("prog_scene_tbl", "sha256:scene_tbl", tbl_src);
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(500.0f, 400.0f));
+            ImGui::Begin("Scene Table Guard Host");
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "ui_tbl_err";
+            in.frame = 1;
+            const auto out = host.draw(ImVec2(10.0f, 10.0f), ImVec2(480.0f, 380.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+
+            CHECK_FALSE(out.error.ok());
+            CHECK(out.error.code == caliper_codes::kProgramUiError);
+            CHECK(out.error.message.find("begin_table") != std::string::npos);
             CHECK(out.error_card);
             CHECK(provider.begins == 1);
             CHECK(provider.finishes == 0);

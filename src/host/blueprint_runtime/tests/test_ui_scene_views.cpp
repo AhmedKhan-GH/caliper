@@ -18,6 +18,7 @@
 
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/session/values.h>
@@ -30,6 +31,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <variant>
@@ -147,11 +149,14 @@ return {
                 width = 8.0,
                 strip = true,
             })
+            local r = scene.rect()
             local px0, py0 = scene.world_to_pixels(0.0, 0.0)
             scene.draw_circle_filled(px0, py0 - 70.0, 14.0, theme.rgba(32, 96, 255, 255))
             if ctx.frame == 1 then
-                state.set("click_px", px0)
-                state.set("click_py", py0)
+                state.set("local_px", px0)
+                state.set("local_py", py0)
+                state.set("click_px", r.x + px0)
+                state.set("click_py", r.y + py0)
             end
             local inp = scene.finish()
             if inp.pick then
@@ -174,6 +179,8 @@ return {
     panel.id = "main";
     panel.primitive = blueprint::Primitive::ui;
     bp.panels.push_back(panel);
+    bp.states.push_back(make_number_state("local_px", 0.0));
+    bp.states.push_back(make_number_state("local_py", 0.0));
     bp.states.push_back(make_number_state("click_px", 0.0));
     bp.states.push_back(make_number_state("click_py", 0.0));
     bp.states.push_back(make_number_state("pick_hits", 0.0));
@@ -222,10 +229,12 @@ return {
     CHECK(green.n > 150);
     CHECK(blue.n > 150);
 
+    CHECK(read_state_num(values, "local_px") == doctest::Approx(160.0).epsilon(1.0));
+    CHECK(read_state_num(values, "local_py") == doctest::Approx(160.0).epsilon(1.0));
     const float click_px = static_cast<float>(read_state_num(values, "click_px"));
     const float click_py = static_cast<float>(read_state_num(values, "click_py"));
-    REQUIRE(click_px > 20.0f);
-    REQUIRE(click_py > 20.0f);
+    REQUIRE(click_px > 160.0f);
+    REQUIRE(click_py > 160.0f);
 
     // Click dot 0 at (0, 0).
     c->with_context([&] {
@@ -664,6 +673,433 @@ return {
         return r > 200 && g > 190 && b < 80;
     });
     CHECK(yellow.n > 150);
+
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("ui scene: scene.draw_rect draws visible border pixels and non-zero viewport origin aligns coordinates") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string src = R"luau(
+--!strict
+local handle_x: number = 0.3
+local handle_y: number = 0.25
+local dragging: boolean = false
+local was_down: boolean = false
+
+return {
+    draw = function(ctx: UiContext): ()
+        ui.text("Header above embedded scene")
+        ui.button("Top Toolbar Button", 140, 28)
+        if scene.begin("offset_vp", 260, 220, {
+            center_x = 0.0,
+            center_y = 0.0,
+            half_height = 1.0,
+            y_down = false,
+            interactive = not dragging,
+        }) then
+            scene.points("anchor", {
+                xs = { 0.0 },
+                ys = { 0.0 },
+                color = theme.rgba(255, 40, 40, 255),
+                size = 12.0,
+            })
+            local r = scene.rect()
+            -- Viewport-local bordered rectangle at (20, 20), size 120 x 80, thickness 3.
+            scene.draw_rect(20.0, 20.0, 120.0, 80.0, theme.rgba(255, 220, 20, 255), 3.0)
+
+            local hx, hy = scene.world_to_pixels(handle_x, handle_y, 0.0)
+            local cur = scene.input()
+            local pressed = cur.down and not was_down
+            was_down = cur.down
+            local dx, dy = cur.x - hx, cur.y - hy
+            if pressed and (dx * dx + dy * dy) <= 225.0 then
+                dragging = true
+            end
+            if dragging and cur.down then
+                local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0.0)
+                handle_x, handle_y = wx, wy
+                hx, hy = cur.x, cur.y
+            elseif not cur.down then
+                dragging = false
+            end
+            scene.draw_circle_filled(hx, hy, 9.0, theme.rgba(240, 40, 240, 255))
+            local rwx, rwy, _rwz = scene.pixels_to_world(hx, hy, 0.0)
+
+            local inp = scene.finish()
+            state.set(
+                "geom",
+                string.format(
+                    "%.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f",
+                    r.x, r.y, hx, hy, inp.x, inp.y, handle_x, handle_y, rwx, rwy
+                )
+            )
+        end
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("offset_rect_demo", src);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    bp.states.push_back(make_string_state("geom", ""));
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "main";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+
+    auto read_geom = [&]() {
+        std::vector<double> nums;
+        std::istringstream iss(read_state_str(values, "geom"));
+        double v = 0.0;
+        while (iss >> v) nums.push_back(v);
+        REQUIRE(nums.size() == 10);
+        return nums;
+    };
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, nullptr);
+        attach_metal_scene_layer(*rt, c);
+        rt->set_blueprint(bp);
+        ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+    });
+
+    const Image f1 = render_runtime_frame(c, *rt, 420, 420);
+    const auto out1 = rt->ui_panel_output("main");
+    REQUIRE(out1.has_value());
+    REQUIRE_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
+
+    const std::vector<double> g1 = read_geom();
+    const float rx = static_cast<float>(g1[0]);
+    const float ry = static_cast<float>(g1[1]);
+    const float hx = static_cast<float>(g1[2]);
+    const float hy = static_cast<float>(g1[3]);
+
+    // Viewport sits well below panel title, ui.text, and ui.button.
+    REQUIRE(ry > 50.0f);
+    // Viewport-local handle projection for (0.3, 0.25) in 260x220 (aspect = 260/220, half_height = 1.0):
+    const double expect_hx = (0.3 / (260.0 / 220.0) + 1.0) * 0.5 * 260.0;
+    const double expect_hy = (1.0 - 0.25) * 0.5 * 220.0;
+    CHECK(hx == doctest::Approx(expect_hx).epsilon(1.0));
+    CHECK(hy == doctest::Approx(expect_hy).epsilon(1.0));
+    CHECK(g1[8] == doctest::Approx(0.3).epsilon(0.01));
+    CHECK(g1[9] == doctest::Approx(0.25).epsilon(0.01));
+
+    // Verify scene.draw_rect(20, 20, 120, 80, yellow, 3.0) drew visible border pixels at (rx+20..rx+140, ry+20..ry+100)
+    // and left the interior unfilled.
+    auto is_yellow = [](uint32_t rgb) {
+        const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
+        return r > 200 && g > 170 && b < 70;
+    };
+    const int bx0 = static_cast<int>(std::floor(rx + 16.0f));
+    const int by0 = static_cast<int>(std::floor(ry + 16.0f));
+    const int bx1 = static_cast<int>(std::ceil(rx + 144.0f));
+    const int by1 = static_cast<int>(std::ceil(ry + 104.0f));
+    const auto border = f1.count(is_yellow, bx0, by0, bx1, by1);
+    CHECK(border.n > 400);
+    CHECK(border.cx == doctest::Approx(rx + 80.0).epsilon(2.5));
+    CHECK(border.cy == doctest::Approx(ry + 60.0).epsilon(2.5));
+    const auto interior = f1.count(
+        is_yellow,
+        static_cast<int>(rx + 35.0f),
+        static_cast<int>(ry + 35.0f),
+        static_cast<int>(rx + 125.0f),
+        static_cast<int>(ry + 85.0f));
+    CHECK(interior.n == 0);
+
+    // Verify scene.draw_circle_filled(hx, hy, ...) landed at screen (rx + hx, ry + hy) with no offset!
+    auto is_magenta = [](uint32_t rgb) {
+        const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
+        return r > 180 && b > 180 && g < 90;
+    };
+    const auto handle_px = f1.count(is_magenta);
+    CHECK(handle_px.n > 120);
+    CHECK(handle_px.cx == doctest::Approx(rx + hx).epsilon(2.5));
+    CHECK(handle_px.cy == doctest::Approx(ry + hy).epsilon(2.5));
+
+    // Move mouse to the screen position of the handle and confirm SceneInput.x/y matches viewport-local (hx, hy),
+    // then press and drag the handle by (-40, +30) px without moving the camera.
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(rx + hx, ry + hy); });
+    render_runtime_frame(c, *rt, 420, 420);
+    const std::vector<double> g2 = read_geom();
+    CHECK(g2[4] == doctest::Approx(hx).epsilon(1.0));
+    CHECK(g2[5] == doctest::Approx(hy).epsilon(1.0));
+
+    c->with_context([&] { ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true); });
+    render_runtime_frame(c, *rt, 420, 420);
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(rx + hx - 40.0f, ry + hy + 30.0f); });
+    render_runtime_frame(c, *rt, 420, 420);
+    c->with_context([&] { ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false); });
+    render_runtime_frame(c, *rt, 420, 420);
+
+    const std::vector<double> g3 = read_geom();
+    const double moved_x = g3[6];
+    const double moved_y = g3[7];
+    const double expect_moved_x = (((hx - 40.0) / 260.0) * 2.0 - 1.0) * (260.0 / 220.0);
+    const double expect_moved_y = 1.0 - ((hy + 30.0) / 220.0) * 2.0;
+    CHECK(moved_x == doctest::Approx(expect_moved_x).epsilon(0.03));
+    CHECK(moved_y == doctest::Approx(expect_moved_y).epsilon(0.03));
+
+    caliper_live_views::SceneView* sv = rt->ui_viewport_scene("main", "offset_vp");
+    REQUIRE(sv != nullptr);
+    const auto* pz = std::get_if<caliper_scene::PanZoom>(&sv->camera());
+    REQUIRE(pz != nullptr);
+    CHECK(pz->center[0] == doctest::Approx(0.0).epsilon(1e-6));
+    CHECK(pz->center[1] == doctest::Approx(0.0).epsilon(1e-6));
+
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("ui scene: 3-D orbit world_to_pixels/pixels_to_world round-trip and 30 Hz hover_pick") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if scene.begin("orbit_vp", 300, 300, {
+            camera = "orbit",
+            target = { 0.0, 0.0, 0.0 },
+            distance = 4.0,
+            azimuth = 35.0,
+            elevation = 20.0,
+            up = "y",
+            interactive = false,
+        }) then
+            scene.points("dots3d", {
+                xs = { 0.0, -1.0 },
+                ys = { 0.0, 0.8 },
+                zs = { 0.0, 0.0 },
+                color = theme.rgba(255, 64, 64, 255),
+                size = 32.0,
+            })
+            local r = scene.rect()
+            if ctx.frame == 1 then
+                local c0x, c0y = scene.world_to_pixels(0.0, 0.0, 0.0)
+                local p1x, p1y = scene.world_to_pixels(0.5, 0.25, 0.0)
+                local w1x, w1y, w1z = scene.pixels_to_world(p1x, p1y, 0.0)
+                local p2x, p2y = scene.world_to_pixels(0.3, -0.2, 0.4)
+                local w2x, w2y, w2z = scene.pixels_to_world(p2x, p2y, 0.4)
+                state.set(
+                    "proj",
+                    string.format(
+                        "%.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f",
+                        c0x, c0y, p1x, p1y, w1x, w1y, w1z, w2x, w2y, w2z, r.x + c0x, r.y + c0y
+                    )
+                )
+            end
+            local inp = scene.finish()
+            state.set("has_click", if inp.pick ~= nil then 1.0 else 0.0)
+            if inp.hover_pick then
+                state.set("has_hover", 1.0)
+                state.set("hover_entity", inp.hover_pick.entity or "")
+                state.set("hover_index", inp.hover_pick.index or -1)
+            else
+                state.set("has_hover", 0.0)
+                state.set("hover_entity", "")
+                state.set("hover_index", -1.0)
+            end
+        end
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("orbit_hover_demo", src);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    bp.states.push_back(make_string_state("proj", ""));
+    for (const char* k : {"has_click", "has_hover", "hover_index"}) {
+        bp.states.push_back(make_number_state(k, -1.0));
+    }
+    bp.states.push_back(make_string_state("hover_entity", ""));
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "main";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, nullptr);
+        attach_metal_scene_layer(*rt, c);
+        rt->set_blueprint(bp);
+        ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+    });
+
+    render_runtime_frame(c, *rt, 420, 420);
+    const auto out1 = rt->ui_panel_output("main");
+    REQUIRE(out1.has_value());
+    REQUIRE_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
+
+    std::vector<double> pr;
+    {
+        std::istringstream iss(read_state_str(values, "proj"));
+        double v = 0.0;
+        while (iss >> v) pr.push_back(v);
+    }
+    REQUIRE(pr.size() == 12);
+
+    // Target (0, 0, 0) projects to viewport-local center (150, 150).
+    CHECK(pr[0] == doctest::Approx(150.0).epsilon(1.0));
+    CHECK(pr[1] == doctest::Approx(150.0).epsilon(1.0));
+    // Non-origin 3-D points project away from center and unproject back onto their z planes.
+    CHECK(std::fabs(pr[2] - 150.0) > 10.0);
+    CHECK(std::fabs(pr[3] - 150.0) > 5.0);
+    CHECK(pr[4] == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(pr[5] == doctest::Approx(0.25).epsilon(0.01));
+    CHECK(pr[6] == doctest::Approx(0.0).epsilon(0.01));
+    CHECK(pr[7] == doctest::Approx(0.3).epsilon(0.01));
+    CHECK(pr[8] == doctest::Approx(-0.2).epsilon(0.01));
+    CHECK(pr[9] == doctest::Approx(0.4).epsilon(0.01));
+
+    // Hover over dot 0 at (0, 0, 0) without clicking -> 30 Hz GPU hover_pick resolves!
+    const float hsx = static_cast<float>(pr[10]);
+    const float hsy = static_cast<float>(pr[11]);
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(hsx, hsy); });
+    for (int i = 0; i < 10 && read_state_num(values, "has_hover") < 0.5; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        render_runtime_frame(c, *rt, 420, 420);
+    }
+
+    CHECK(read_state_num(values, "has_click") == 0.0);
+    CHECK(read_state_num(values, "has_hover") == 1.0);
+    CHECK(read_state_str(values, "hover_entity") == "dots3d");
+    CHECK(read_state_num(values, "hover_index") == 0.0);
+
+    // Move mouse outside viewport -> hover_pick clears cleanly to nil.
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f); });
+    render_runtime_frame(c, *rt, 420, 420);
+    CHECK(read_state_num(values, "has_hover") == 0.0);
+
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("ui scene: foreign review gates an unreviewed [draw] program beside an approved [ui] program") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    auto strip_sha256 = [](const std::string& h) {
+        return h.compare(0, 7, "sha256:") == 0 ? h.substr(7) : h;
+    };
+
+    blueprint::Piece draw_piece;
+    draw_piece.name = "foreign_draw_layer";
+    draw_piece.version = 1;
+    blueprint::Draw draw_half;
+    draw_half.camera = blueprint::CameraMode::pan_zoom;
+    blueprint::DrawPass pass;
+    pass.kind = blueprint::PassKind::render;
+    pass.fragment = "fs";
+    draw_half.passes.push_back(pass);
+    draw_piece.draw = draw_half;
+    draw_piece.files["draw.wgsl"] = R"wgsl(
+@fragment
+fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+}
+)wgsl";
+    draw_piece.hash = pg::piece_hash(draw_piece);
+
+    const std::string ui_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp", 260, 260, { interactive = false }) then
+            scene.finish()
+        end
+    end,
+}
+)luau";
+    blueprint::Piece ui_piece = make_inline_ui_piece("approved_ui_shell", ui_src);
+
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(ui_piece);
+    bp.pieces.push_back(draw_piece);
+
+    blueprint::Program ui_prog;
+    ui_prog.id = "shell";
+    ui_prog.panel = "main";
+    ui_prog.piece = blueprint::PieceRef{ui_piece.name, ui_piece.version, ui_piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(ui_prog);
+
+    blueprint::Program draw_prog;
+    draw_prog.id = "shader";
+    draw_prog.panel = "main";
+    draw_prog.piece = blueprint::PieceRef{draw_piece.name, draw_piece.version, draw_piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(draw_prog);
+
+    // Foreign blueprint where ONLY the [ui] piece is reviewed; the [draw] program awaits review.
+    bp.provenance.foreign = true;
+    bp.provenance.from = "external-test";
+    bp.provenance.reviewed.push_back(
+        blueprint::ReviewedSource{blueprint::program_target(ui_prog), strip_sha256(ui_piece.hash)});
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, nullptr);
+        attach_metal_scene_layer(*rt, c);
+        rt->set_blueprint(bp);
+    });
+
+    auto is_magenta = [](uint32_t rgb) {
+        const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
+        return r > 220 && b > 220 && g < 40;
+    };
+
+    // Unreviewed [draw] shader MUST be blocked from running, and the review card MUST appear on "main".
+    const Image blocked = render_runtime_frame(c, *rt, 420, 420);
+    const auto out_blocked = rt->ui_panel_output("main");
+    REQUIRE(out_blocked.has_value());
+    CHECK_MESSAGE(out_blocked->error.ok(), out_blocked->error.code << ": " << out_blocked->error.message);
+    CHECK(blocked.count(is_magenta).n == 0);
+    CHECK(rt->foreign_approve_rects().count("main") == 1);
+    bool saw_review_state = false;
+    for (const auto& ds : app_draw_status_host()->status()) {
+        if (ds.id == "shader" && ds.draw && ds.draw->state == "review") {
+            saw_review_state = true;
+        }
+    }
+    CHECK(saw_review_state);
+
+    // Approving the [draw] program clears the review gate and renders its magenta shader pixels.
+    bp.provenance.reviewed.push_back(
+        blueprint::ReviewedSource{blueprint::program_target(draw_prog), strip_sha256(draw_piece.hash)});
+    c->with_context([&] { rt->set_blueprint(bp); });
+
+    const Image approved_img = render_runtime_frame(c, *rt, 420, 420);
+    CHECK(rt->foreign_approve_rects().count("main") == 0);
+    CHECK(approved_img.count(is_magenta).n > 10000);
 
     c->with_context([&] { rt.reset(); });
 }

@@ -523,17 +523,28 @@ export class UiPieceViews {
     }
     if (typeof h.select === 'function' && programs.length > 0) {
       const sel: { program: string; item: number; index: number[]; newest: boolean }[] = [];
-      for (const p of Object.values(this.programPicks)) {
-        if (!p || typeof p !== 'object') continue;
+      const pushPick = (p: unknown): void => {
+        if (!p || typeof p !== 'object') return;
         const pick = p as { program?: unknown; item?: unknown; index?: unknown };
-        if (typeof pick.program !== 'string' || typeof pick.item !== 'number') continue;
+        if (typeof pick.program !== 'string' || typeof pick.item !== 'number' || !Number.isFinite(pick.item)) return;
+        const idx = Array.isArray(pick.index)
+          ? pick.index.slice(0, 4).map((v) => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : -1))
+          : (typeof pick.index === 'number' && Number.isFinite(pick.index)
+              ? [Math.trunc(pick.index), -1, -1, -1]
+              : [-1, -1, -1, -1]);
+        while (idx.length < 4) idx.push(-1);
         sel.push({
           program: pick.program,
-          item: pick.item,
-          index: Array.isArray(pick.index) ? pick.index.slice(0, 4) : [-1, -1, -1, -1],
+          item: Math.trunc(pick.item),
+          index: idx,
           newest: false,
         });
+      };
+      for (const [pid, p] of Object.entries(this.programPicks)) {
+        if (Object.prototype.hasOwnProperty.call(this.localPicks, pid)) continue;
+        pushPick(p);
       }
+      for (const p of Object.values(this.localPicks)) pushPick(p);
       if (sel.length > 0) sel[sel.length - 1].newest = true;
       const selJson = JSON.stringify(sel);
       if (m.lastSelectionJson !== selJson && h.select(sel)) {

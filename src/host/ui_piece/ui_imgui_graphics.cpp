@@ -847,6 +847,7 @@ bool ImGuiUiBackend::scene_begin(
     const UiCanvasInput canvas_inp = capture_last_item_canvas_input(rmin, rmax);
     record_rect_item("scene", id_str, rmin, rmax);
 
+    scene_rect_min_ = rmin;
     scene_rect_ = UiCanvasRect{rmin.x, rmin.y, std::max(1.0f, rmax.x - rmin.x), std::max(1.0f, rmax.y - rmin.y)};
     scene_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
     scene_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
@@ -913,8 +914,8 @@ std::pair<float, float> ImGuiUiBackend::scene_world_to_pixels(double x, double y
     const double half_w = half_h * aspect;
     const double nx = (x - fallback_center_x_) / half_w;
     const double ny = (fallback_y_down_ ? (fallback_center_y_ - y) : (y - fallback_center_y_)) / half_h;
-    const float px = static_cast<float>(static_cast<double>(scene_rect_.x) + (nx + 1.0) * 0.5 * w);
-    const float py = static_cast<float>(static_cast<double>(scene_rect_.y) + (1.0 - ny) * 0.5 * h);
+    const float px = static_cast<float>((nx + 1.0) * 0.5 * w);
+    const float py = static_cast<float>((1.0 - ny) * 0.5 * h);
     return {px, py};
 }
 
@@ -926,8 +927,8 @@ std::tuple<double, double, double> ImGuiUiBackend::scene_pixels_to_world(float p
     const double aspect = w / h;
     const double half_h = std::max(1e-9, fallback_half_height_);
     const double half_w = half_h * aspect;
-    const double nx = ((static_cast<double>(px) - static_cast<double>(scene_rect_.x)) / w) * 2.0 - 1.0;
-    const double ny = 1.0 - ((static_cast<double>(py) - static_cast<double>(scene_rect_.y)) / h) * 2.0;
+    const double nx = (static_cast<double>(px) / w) * 2.0 - 1.0;
+    const double ny = 1.0 - (static_cast<double>(py) / h) * 2.0;
     const double wx = fallback_center_x_ + nx * half_w;
     const double wy = fallback_y_down_
         ? (fallback_center_y_ - ny * half_h)
@@ -946,7 +947,11 @@ void ImGuiUiBackend::scene_draw_line(
         return;
     if (scene_clip_max_.x <= scene_clip_min_.x || scene_clip_max_.y <= scene_clip_min_.y)
         return;
-    scene_draw_list_->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), static_cast<ImU32>(color), thickness);
+    scene_draw_list_->AddLine(
+        ImVec2(scene_rect_min_.x + x1, scene_rect_min_.y + y1),
+        ImVec2(scene_rect_min_.x + x2, scene_rect_min_.y + y2),
+        static_cast<ImU32>(color),
+        thickness);
 }
 
 void ImGuiUiBackend::scene_draw_rect(
@@ -960,10 +965,11 @@ void ImGuiUiBackend::scene_draw_rect(
         return;
     if (scene_clip_max_.x <= scene_clip_min_.x || scene_clip_max_.y <= scene_clip_min_.y)
         return;
-    const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
-    const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+    const ImVec2 p_min(scene_rect_min_.x + std::min(x, x + w), scene_rect_min_.y + std::min(y, y + h));
+    const ImVec2 p_max(scene_rect_min_.x + std::max(x, x + w), scene_rect_min_.y + std::max(y, y + h));
     if (p_max.x <= p_min.x || p_max.y <= p_min.y)
         return;
+    // Dear ImGui 1.92.8+ AddRect signature: (p_min, p_max, col, rounding, thickness, flags).
     scene_draw_list_->AddRect(p_min, p_max, static_cast<ImU32>(color), 0.0f, thickness, ImDrawFlags_None);
 }
 
@@ -977,8 +983,8 @@ void ImGuiUiBackend::scene_draw_rect_filled(
         return;
     if (scene_clip_max_.x <= scene_clip_min_.x || scene_clip_max_.y <= scene_clip_min_.y)
         return;
-    const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
-    const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+    const ImVec2 p_min(scene_rect_min_.x + std::min(x, x + w), scene_rect_min_.y + std::min(y, y + h));
+    const ImVec2 p_max(scene_rect_min_.x + std::max(x, x + w), scene_rect_min_.y + std::max(y, y + h));
     if (p_max.x <= p_min.x || p_max.y <= p_min.y)
         return;
     scene_draw_list_->AddRectFilled(p_min, p_max, static_cast<ImU32>(color), 0.0f, ImDrawFlags_None);
@@ -994,7 +1000,12 @@ void ImGuiUiBackend::scene_draw_circle(
         return;
     if (scene_clip_max_.x <= scene_clip_min_.x || scene_clip_max_.y <= scene_clip_min_.y)
         return;
-    scene_draw_list_->AddCircle(ImVec2(cx, cy), r, static_cast<ImU32>(color), 0, thickness);
+    scene_draw_list_->AddCircle(
+        ImVec2(scene_rect_min_.x + cx, scene_rect_min_.y + cy),
+        r,
+        static_cast<ImU32>(color),
+        0,
+        thickness);
 }
 
 void ImGuiUiBackend::scene_draw_circle_filled(
@@ -1006,7 +1017,11 @@ void ImGuiUiBackend::scene_draw_circle_filled(
         return;
     if (scene_clip_max_.x <= scene_clip_min_.x || scene_clip_max_.y <= scene_clip_min_.y)
         return;
-    scene_draw_list_->AddCircleFilled(ImVec2(cx, cy), r, static_cast<ImU32>(color), 0);
+    scene_draw_list_->AddCircleFilled(
+        ImVec2(scene_rect_min_.x + cx, scene_rect_min_.y + cy),
+        r,
+        static_cast<ImU32>(color),
+        0);
 }
 
 void ImGuiUiBackend::scene_draw_text(
@@ -1026,7 +1041,7 @@ void ImGuiUiBackend::scene_draw_text(
     scene_draw_list_->AddText(
         font,
         font_size,
-        ImVec2(x, y),
+        ImVec2(scene_rect_min_.x + x, scene_rect_min_.y + y),
         static_cast<ImU32>(color),
         text.data(),
         text.data() + text.size());
@@ -1059,7 +1074,8 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
             const ImU32 deep = look_.deep ? look_.deep : sternbild::col::deep;
             const ImU32 rule = look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint;
             dl->AddRectFilled(p0, p1, deep);
-            dl->AddRect(p0, p1, rule, 0.0f, 1.0f);
+            // Dear ImGui 1.92.8+ AddRect signature: (p_min, p_max, col, rounding, thickness, flags).
+            dl->AddRect(p0, p1, rule, 0.0f, 1.0f, ImDrawFlags_None);
         }
         scene_splitter_.Merge(dl);
         scene_splitter_active_ = false;

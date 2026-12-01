@@ -1,6 +1,6 @@
 # UI Pieces
 
-UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper Web. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, a clipped 2-D draw list, and embedded GPU scene viewports. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
+UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper Web. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, a clipped 2-D draw list, and GPU scene viewports. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
 
 ```mermaid
 flowchart LR
@@ -195,37 +195,38 @@ The `canvas` module provides clipped 2-D primitives and small images through Dea
 | `canvas` | `canvas.text(x, y, text, color, mono?)` | Draws clipped text in the UI or monospace font |
 | `canvas` | `canvas.image(x, y, w, h, data, opts?)` | Draws a colormapped 2-D tensor or array image inside the clipped box |
 
-### Embedded GPU Scene Views
+### GPU Scene Views
 
-The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport can render Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel.
+The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport renders Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel. In Caliper App, `state.set` and `cursor.*` update embedded `[draw]` shaders on the same frame, while Caliper Web applies `cursor.*` on the next frame.
 
-Inside an open viewport, `scene.points(id, opts)` renders GPU point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. Both calls cache a digest per `id` and skip GPU uploads when positions, colors, radii, and options stay unchanged. When a later frame omits a previous `id`, `scene.finish()` removes that batch automatically. A `ui` panel also accepts `[draw]` programs beside its `[ui]` program, or one hybrid piece with both halves. Pass `opts.program` to render one named `[draw]` program, or omit `opts.program` to render all `[draw]` programs on that `ui` panel. Pass `opts.panel` to borrow a blueprint `scene` panel even outside `[layout]`, or pass `opts.live_scene` for a live scene stream.
+Inside an open viewport, `scene.points(id, opts)` renders GPU point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. Both calls cache a digest per `id` and skip GPU uploads when positions, colors, radii, and options stay unchanged. When a later frame omits a previous `id`, `scene.finish()` removes that batch automatically. Pass `opts.program` to draw one `[draw]` program, or omit it to draw all `[draw]` programs on that panel. Pass `opts.panel` to borrow a scene panel outside `[layout]`, or pass `opts.live_scene` for a live scene. Both `opts.panel` and `opts.live_scene` require a live Caliper App window and render placeholders in Caliper Web and single-panel `panel.render`.
 
-By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, center `(0, 0)`, and `half_height = 1.25`. Set `opts.camera = "orbit"` for a 3-D orbit camera, or set `opts.lock_view = true` to apply initial camera fields every frame. When `opts.interactive` is `true` (the default), pointer drags and wheel motion move the viewport camera. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer deltas. `scene.world_to_pixels(x, y, z?)` and `scene.pixels_to_world(px, py, z?)` map between world space and logical screen pixels that match `CanvasRect`, `SceneInput`, and `scene.draw_*`. Every `scene.draw_*` call paints in a clipped 2-D overlay layer above the GPU texture on the same frame.
+By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, center `(0, 0)`, and `half_height = 1.25`. Set `opts.camera = "orbit"` for 3-D orbit, or set `opts.lock_view = true` to lock the initial camera. When `opts.interactive` is `true` (the default), pointer drags and wheel motion move the viewport camera. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer deltas. `SceneInput.x`, `SceneInput.y`, `scene.world_to_pixels`, `scene.pixels_to_world`, and `scene.draw_*` all use viewport-local logical pixels (`0..w`, `0..h`), while `scene.rect()` returns panel placement. Every `scene.draw_*` call paints in a clipped 2-D overlay above the GPU texture on the same frame.
 
-Both `scene.input()` and `scene.finish()` return a frozen `SceneInput` table with pointer state, mouse buttons, modifiers, `pick`, and `hover_pick`. When a click resolves on the GPU, `inp.pick` holds a `PickData` table for one frame (`if inp.pick then`), then returns to `nil`. A `scene.points` or `scene.lines` hit sets `entity` to `id`, zero-based `index` and `row_id`, and hit coordinates `x`, `y`, and `z`. A hit on a `[draw]` program sets `program`, zero-based `item` and `index`, `step`, and decoded `fields`. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit. Nested `scene.begin` calls, calls inside `plot.begin`, or stray `scene.*` calls raise `program.ui_error`, and `UiCheckpoint` unwinds open viewports on any fault.
+Both `scene.input()` and `scene.finish()` return a frozen `SceneInput` table with pointer state, mouse buttons, modifiers, `pick`, and `hover_pick`. When a click resolves on the GPU, `inp.pick` holds a `PickData` table for one frame (`if inp.pick then`), then returns to `nil`. A `scene.points` or `scene.lines` hit sets `entity` to `id`, zero-based `index` and `row_id`, and hit coordinates `x`, `y`, and `z`. A hit on a `[draw]` program sets `program`, zero-based `item` and `index`, `step`, and decoded `fields`. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit. Nested `scene.begin` calls, `ui.begin_table` inside `scene.begin`, calls inside `plot.begin`, or stray `scene.*` calls raise `program.ui_error`, and `UiCheckpoint` unwinds open viewports.
 
 | Module | Function Signature | Behavior |
 |---|---|---|
-| `scene` | `scene.begin(id, w, h, opts?) -> boolean` | Opens an embedded GPU scene viewport with optional camera, source, and interaction options |
-| `scene` | `scene.points(id, opts)` | Submits a GPU point cloud batch through `points@1` |
+| `scene` | `scene.begin(id, w, h, opts?) -> boolean` | Opens a GPU scene viewport with optional camera, source, and interaction options |
+| `scene` | `scene.points(id, opts)` | Submits a GPU point cloud through `points@1` |
 | `scene` | `scene.lines(id, opts)` | Submits a GPU segment or strip batch through `lines@1` |
-| `scene` | `scene.rect() -> CanvasRect` | Returns the logical screen rectangle (`x`, `y`, `w`, `h`) of the open viewport |
-| `scene` | `scene.input() -> SceneInput` | Returns the frozen pointer and GPU pick snapshot of the open viewport |
-| `scene` | `scene.world_to_pixels(x, y, z?) -> (number, number)` | Projects world coordinates into logical screen pixels |
-| `scene` | `scene.pixels_to_world(px, py, z?) -> (number, number, number)` | Unprojects logical screen pixels onto world plane `z` (default `0`) |
-| `scene` | `scene.draw_line(x1, y1, x2, y2, color, thickness?)` | Draws a clipped 2-D line segment above the GPU texture |
-| `scene` | `scene.draw_rect(x, y, w, h, color, thickness?)` | Draws a clipped 2-D rectangle outline above the GPU texture |
-| `scene` | `scene.draw_rect_filled(x, y, w, h, color)` | Draws a clipped filled 2-D rectangle above the GPU texture |
-| `scene` | `scene.draw_circle(cx, cy, r, color, thickness?)` | Draws a clipped 2-D circle outline above the GPU texture |
-| `scene` | `scene.draw_circle_filled(cx, cy, r, color)` | Draws a clipped filled 2-D circle above the GPU texture |
-| `scene` | `scene.draw_text(x, y, text, color, mono?)` | Draws clipped UI or monospace text above the GPU texture |
+| `scene` | `scene.rect() -> CanvasRect` | Returns the panel screen rectangle (`x`, `y`, `w`, `h`) of the open viewport |
+| `scene` | `scene.input() -> SceneInput` | Returns the frozen pointer (`0..w`, `0..h`) and GPU pick snapshot of the open viewport |
+| `scene` | `scene.world_to_pixels(x, y, z?) -> (number, number)` | Projects world coordinates into viewport-local logical pixels (`0..w`, `0..h`) |
+| `scene` | `scene.pixels_to_world(px, py, z?) -> (number, number, number)` | Unprojects viewport-local logical pixels (`0..w`, `0..h`) onto world plane `z` (default `0`) |
+| `scene` | `scene.draw_line(x1, y1, x2, y2, color, thickness?)` | Draws a clipped 2-D line above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_rect(x, y, w, h, color, thickness?)` | Draws a clipped rectangle outline above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_rect_filled(x, y, w, h, color)` | Draws a clipped filled rectangle above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_circle(cx, cy, r, color, thickness?)` | Draws a clipped circle outline above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_circle_filled(cx, cy, r, color)` | Draws a clipped filled circle above the GPU texture in viewport-local pixels |
+| `scene` | `scene.draw_text(x, y, text, color, mono?)` | Draws clipped UI or monospace text above the GPU texture in viewport-local pixels |
 | `scene` | `scene.finish() -> SceneInput` | Renders the GPU texture beneath overlays and returns frozen `SceneInput` |
 
 ```luau
 --!strict
 local handle_x, handle_y = 0.5, 0.5
 local dragging = false
+local was_down = false
 
 return {
     draw = function(_ctx: UiContext): ()
@@ -233,14 +234,17 @@ return {
             scene.points("cloud", { xs = { -0.5, 0.0, 0.5 }, ys = { -0.2, 0.4, 0.1 }, size = 6 })
             local hx, hy = scene.world_to_pixels(handle_x, handle_y, 0)
             local cur = scene.input()
+            local pressed = cur.down and not was_down
+            was_down = cur.down
             local dx, dy = cur.x - hx, cur.y - hy
-            if cur.clicked and (dx * dx + dy * dy) <= 100 then
+            if pressed and (dx * dx + dy * dy) <= 100 then
                 dragging = true
             end
             if dragging and cur.down then
                 local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0)
                 handle_x, handle_y = wx, wy
-            elseif cur.released then
+                hx, hy = cur.x, cur.y
+            elseif not cur.down then
                 dragging = false
             end
             scene.draw_circle_filled(hx, hy, 6, theme.accent)
@@ -405,8 +409,8 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Table column cap | `256` columns | Checked in `ui.begin_table(id, cols, flags?)` | `limits::kTableColumnsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_table_columns_max` in `registry/limits.toml`) |
 | Choice item cap | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` | `limits::kChoiceItemsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_choice_items_max` in `registry/limits.toml`) |
 | Canvas primitive cap per frame | `4,096` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | Estimate (`limits::kCanvasPrimitivesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`) |
-| Embedded scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
-| Scene batch vertex cap per call | `65,536` vertices | Counter checked on `scene.points` and `scene.lines` calls | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
+| Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
+| Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Tensor values cap per frame | `65,536` values | Checked when encoding and exposing `sources.tensor(slot)` | Estimate (`limits::kTensorValuesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_tensor_values_max` in `registry/limits.toml`) |
 | Table row cap per frame | `1,024` rows | Checked when encoding and exposing `sources.table(slot)` | Estimate (`limits::kTableRowsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_table_rows_max` in `registry/limits.toml`) |
 | Resource element cap per frame | `4,096` elements | Checked when decoding published resources for `sources.resource(name)` | `limits::kResourceElementsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_resource_elements_max` in `registry/limits.toml`, matches `kResourceKeepMax`) |

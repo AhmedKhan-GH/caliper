@@ -334,6 +334,7 @@ public:
     ImDrawListSplitter scene_splitter_{};
     ImVec2 scene_clip_min_{0.0f, 0.0f};
     ImVec2 scene_clip_max_{0.0f, 0.0f};
+    ImVec2 scene_rect_min_{0.0f, 0.0f};
     UiCanvasRect scene_rect_{};
     UiSceneInput last_scene_input_{};
     double fallback_center_x_ = 0.0;

@@ -40,6 +40,8 @@ namespace {
 constexpr int kMaxViewportTargetPx = 8192;
 constexpr int kViewportResizeHysteresisPx = 8;
 constexpr double kHoverPickIntervalMs = 33.0;  // ~30 Hz hover picking
+constexpr int kViewportIdleEvictFrames = 2;
+constexpr std::size_t kMaxCachedViewports = 32;
 
 std::uint64_t fnv1a_init() {
     return 14695981039346656037ull;
@@ -307,6 +309,8 @@ struct UiSceneHost::Impl {
         std::optional<caliper_ui::UiPickData> hover_pick;
         bool has_hover_attempt = false;
         std::chrono::steady_clock::time_point last_hover_request{};
+        int last_used_frame = 0;
+        std::uint64_t last_used_seq = 0;
     };
 
     struct ActiveViewport {
@@ -314,6 +318,9 @@ struct UiSceneHost::Impl {
         ViewportEntry* entry = nullptr;
         SceneView* view = nullptr;
         bool borrowed = false;
+        bool saved_borrowed_state = false;
+        bool prev_scale_bar = false;
+        caliper_draw::DrawFeed* prev_draw_feed = nullptr;
         caliper_draw::DrawFeed* feed = nullptr;
         bool has_pan_zoom_program = false;
         bool has_orbit_program = false;
@@ -338,6 +345,49 @@ struct UiSceneHost::Impl {
 
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
     ActiveViewport active;
+    int fallback_frame = 0;
+    std::uint64_t use_seq = 0;
+
+    void restore_borrowed_view() {
+        if (active.open && active.borrowed && active.view && active.saved_borrowed_state) {
+            active.view->set_scale_bar(active.prev_scale_bar);
+            active.view->set_draw_feed(active.prev_draw_feed);
+        }
+        active.saved_borrowed_state = false;
+    }
+
+    void evict_stale_viewports(int cur_frame, const ViewportKey& keep_key) {
+        for (auto it = viewports.begin(); it != viewports.end();) {
+            const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
+                                  it->first.viewport_id == keep_key.viewport_id);
+            const bool is_active = (active.open && it->second && it->second.get() == active.entry);
+            if (!is_keep && !is_active && it->second) {
+                const int last = it->second->last_used_frame;
+                if (cur_frame < last || (cur_frame - last) > kViewportIdleEvictFrames) {
+                    it = viewports.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+        while (viewports.size() > kMaxCachedViewports) {
+            auto victim = viewports.end();
+            for (auto it = viewports.begin(); it != viewports.end(); ++it) {
+                const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
+                                      it->first.viewport_id == keep_key.viewport_id);
+                const bool is_active = (active.open && it->second && it->second.get() == active.entry);
+                if (is_keep || is_active || !it->second)
+                    continue;
+                if (victim == viewports.end() ||
+                    it->second->last_used_seq < victim->second->last_used_seq) {
+                    victim = it;
+                }
+            }
+            if (victim == viewports.end())
+                break;
+            viewports.erase(victim);
+        }
+    }
 
     bool ensure_backend() {
         if (gfx && programs)
@@ -430,15 +480,15 @@ struct UiSceneHost::Impl {
         const double h = std::max(1.0, static_cast<double>(rmax.y - rmin.y));
         caliper_scene::Mat4 clip;
         if (!compute_viewport_clip(view, has_pan_zoom_program, rmin, rmax, fb_w, fb_h, &clip, nullptr))
-            return {rmin.x + static_cast<float>(w * 0.5), rmin.y + static_cast<float>(h * 0.5)};
+            return {static_cast<float>(w * 0.5), static_cast<float>(h * 0.5)};
         double hp[4] = {};
         caliper_scene::transform_h(clip, {x, y, z}, hp);
         if (!std::isfinite(hp[3]) || std::fabs(hp[3]) < 1e-12)
-            return {rmin.x + static_cast<float>(w * 0.5), rmin.y + static_cast<float>(h * 0.5)};
+            return {static_cast<float>(w * 0.5), static_cast<float>(h * 0.5)};
         const double nx = hp[0] / hp[3];
         const double ny = hp[1] / hp[3];
-        const float px = static_cast<float>(static_cast<double>(rmin.x) + (nx + 1.0) * 0.5 * w);
-        const float py = static_cast<float>(static_cast<double>(rmin.y) + (1.0 - ny) * 0.5 * h);
+        const float px = static_cast<float>((nx + 1.0) * 0.5 * w);
+        const float py = static_cast<float>((1.0 - ny) * 0.5 * h);
         return {px, py};
     }
 
@@ -454,8 +504,8 @@ struct UiSceneHost::Impl {
         double z) const {
         const double w = std::max(1.0, static_cast<double>(rmax.x - rmin.x));
         const double h = std::max(1.0, static_cast<double>(rmax.y - rmin.y));
-        const double nx = ((static_cast<double>(px) - static_cast<double>(rmin.x)) / w) * 2.0 - 1.0;
-        const double ny = 1.0 - ((static_cast<double>(py) - static_cast<double>(rmin.y)) / h) * 2.0;
+        const double nx = (static_cast<double>(px) / w) * 2.0 - 1.0;
+        const double ny = 1.0 - (static_cast<double>(py) / h) * 2.0;
 
         const caliper_scene::ViewCamera cam = view.effective_camera();
         if (const auto* pz = std::get_if<caliper_scene::PanZoom>(&cam)) {
@@ -547,8 +597,8 @@ struct UiSceneHost::Impl {
             const double py_phys = static_cast<double>(win.y0) + static_cast<double>(hit.texel[1]) + 0.5;
             const float rect_w = std::max(1.0f, active.rmax.x - active.rmin.x);
             const float rect_h = std::max(1.0f, active.rmax.y - active.rmin.y);
-            const float lx = active.rmin.x + static_cast<float>(px_phys * rect_w / view.width());
-            const float ly = active.rmin.y + static_cast<float>(py_phys * rect_h / view.height());
+            const float lx = static_cast<float>(px_phys * rect_w / view.width());
+            const float ly = static_cast<float>(py_phys * rect_h / view.height());
             const auto [wx, wy, wz] = unproject_pixels_to_world(
                 view,
                 active.has_pan_zoom_program,
@@ -662,6 +712,31 @@ struct UiSceneHost::Impl {
         } else if (resolved_kind == PickKind::Hover) {
             vp.hover_pick = winner;
         }
+    }
+
+    void cancel_pending_hover_pick(ViewportEntry& vp, SceneView& view) {
+        vp.hover_pick.reset();
+        if (vp.pending_kind != PickKind::Hover)
+            return;
+        if (vp.entity_pending) {
+            caliper_scene::Hit hit;
+            (void)view.poll_pick(&hit);
+        }
+        if (vp.program_pending) {
+#if defined(CALIPER_HAVE_DRAW)
+            caliper_draw::PickedItem picked;
+            float depth = 1.0f;
+            (void)view.poll_program_pick(vp.program_ticket, &picked, &depth);
+#endif
+        }
+        vp.pending_kind = PickKind::None;
+        vp.entity_pending = false;
+        vp.program_pending = false;
+        vp.program_ticket = 0;
+        vp.entity_pick.reset();
+        vp.program_pick.reset();
+        vp.entity_depth = 1.0f;
+        vp.program_depth = 1.0f;
     }
 
     void draw_viewport_overlays(
@@ -837,6 +912,7 @@ void UiSceneHost::set_pre_render_writes_hook(PreRenderWritesHook fn) {
 }
 
 void UiSceneHost::reset() {
+    impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
     impl_->viewports.clear();
 }
@@ -865,11 +941,16 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     if (rect_w < 2.0f || rect_h < 2.0f)
         return res;
 
+    const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
     Impl::ViewportKey key{std::string(panel_id), std::string(viewport_id)};
+    impl_->evict_stale_viewports(cur_frame, key);
     std::unique_ptr<Impl::ViewportEntry>& slot = impl_->viewports[key];
     if (!slot)
         slot = std::make_unique<Impl::ViewportEntry>();
     Impl::ViewportEntry& vp = *slot;
+    vp.last_used_frame = cur_frame;
+    vp.last_used_seq = ++impl_->use_seq;
+    impl_->evict_stale_viewports(cur_frame, key);
 
     // Resolve view source and draw feed.
     SceneView* view = nullptr;
@@ -953,6 +1034,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
                 vp.up_applied = want_up;
                 vp.camera_initialized = false;
                 vp.part_digests.clear();
+                vp.path_to_part.clear();
             }
 
             if (!vp.camera_initialized || opts.lock_view) {
@@ -1016,7 +1098,17 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
             vp.drag_down = false;
             vp.press = {};
         }
+    }
 
+    bool saved_borrowed_state = false;
+    bool prev_scale_bar = false;
+    caliper_draw::DrawFeed* prev_draw_feed = nullptr;
+    if (view) {
+        if (borrowed) {
+            saved_borrowed_state = true;
+            prev_scale_bar = view->scale_bar_on();
+            prev_draw_feed = view->draw_feed();
+        }
         view->set_scale_bar(opts.scale_bar.value_or(false));
         view->set_draw_feed(effective_feed);
         view->poll();
@@ -1029,6 +1121,9 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     impl_->active.entry = &vp;
     impl_->active.view = view;
     impl_->active.borrowed = borrowed;
+    impl_->active.saved_borrowed_state = saved_borrowed_state;
+    impl_->active.prev_scale_bar = prev_scale_bar;
+    impl_->active.prev_draw_feed = prev_draw_feed;
     impl_->active.feed = effective_feed;
     impl_->active.has_pan_zoom_program = has_pan_zoom_program;
     impl_->active.has_orbit_program = has_orbit_program;
@@ -1042,11 +1137,8 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
 
     // Poll any in-flight GPU pick from the previous frame before scene.input() is read.
     if (view) {
-        if (!canvas_input.hovered) {
-            vp.hover_pick.reset();
-            if (vp.pending_kind == Impl::PickKind::Hover)
-                vp.pending_kind = Impl::PickKind::None;
-        }
+        if (!canvas_input.hovered)
+            impl_->cancel_pending_hover_pick(vp, *view);
         impl_->poll_pending_pick(vp, *view);
     }
 
@@ -1065,13 +1157,13 @@ void UiSceneHost::stage_points(std::string_view part_id, const caliper_ui::UiSce
 
     const std::string path = luau_part_entity_path(part_id);
     const Impl::PartKey pkey{path, /*is_lines=*/false};
-    vp.path_to_part[path] = std::string(part_id);
 
     if (pts.count == 0 || !pts.xs || !pts.ys) {
         // Omitting from emitted_this_frame causes finish_viewport to clear any previous batch.
         return;
     }
 
+    vp.path_to_part[path] = std::string(part_id);
     vp.emitted_this_frame.insert(pkey);
 
     const bool is_3d = vp.is_3d;
@@ -1168,7 +1260,6 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
 
     const std::string path = luau_part_entity_path(part_id);
     const Impl::PartKey pkey{path, /*is_lines=*/true};
-    vp.path_to_part[path] = std::string(part_id);
 
     std::size_t n = lines.count;
     if (!lines.strip)
@@ -1178,6 +1269,7 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
         return;
     }
 
+    vp.path_to_part[path] = std::string(part_id);
     vp.emitted_this_frame.insert(pkey);
 
     const bool is_3d = vp.is_3d;
@@ -1264,7 +1356,7 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
 
 std::pair<float, float> UiSceneHost::world_to_pixels(double x, double y, double z) const {
     if (!impl_->active.open || !impl_->active.view)
-        return {impl_->active.rmin.x, impl_->active.rmin.y};
+        return {0.0f, 0.0f};
     return impl_->project_world_to_pixels(
         *impl_->active.view,
         impl_->active.has_pan_zoom_program,
@@ -1328,7 +1420,13 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                         it->first.is_lines ? CALIPER_NET_PART_LINES : CALIPER_NET_PART_POINTS};
                     std::string why;
                     view->apply(c, &why);
+                    const std::string cleared_path = it->first.path;
                     it = vp.part_digests.erase(it);
+                    const bool still_used =
+                        vp.part_digests.find(Impl::PartKey{cleared_path, false}) != vp.part_digests.end() ||
+                        vp.part_digests.find(Impl::PartKey{cleared_path, true}) != vp.part_digests.end();
+                    if (!still_used)
+                        vp.path_to_part.erase(cleared_path);
                 } else {
                     ++it;
                 }
@@ -1404,9 +1502,11 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
         const ImU32 bg = impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep;
         const ImU32 rule = impl_->active.look.rule_faint ? impl_->active.look.rule_faint : sternbild::col::rule_faint;
         dl->AddRectFilled(p0, p1, bg);
-        dl->AddRect(p0, p1, rule, 0.0f, 1.0f);
+        // Dear ImGui 1.92.8+ AddRect signature: (p_min, p_max, col, rounding, thickness, flags).
+        dl->AddRect(p0, p1, rule, 0.0f, 1.0f, ImDrawFlags_None);
     }
 
+    impl_->restore_borrowed_view();
     impl_->active.open = false;
     impl_->active.entry = nullptr;
     impl_->active.view = nullptr;
@@ -1414,6 +1514,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 }
 
 void UiSceneHost::abort_viewport() {
+    impl_->restore_borrowed_view();
     impl_->active.open = false;
     impl_->active.entry = nullptr;
     impl_->active.view = nullptr;
