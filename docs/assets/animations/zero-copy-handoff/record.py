@@ -14,13 +14,15 @@ Each frame records these durations:
   records with timing (PyTorch's own MPS timer).
 - `drain_ms`: the CPU wait in `torch.mps.synchronize()`, the drain rung of the sync ladder. The Python view call
   passes no stream, so the bytes are complete before the handoff.
-- `handoff_ms`: the CPU time of the view call: validation, the import lookup, and the encode and commit of the
-  colormap pass.
+- `handoff_ms`: the CPU time from the drain to the return of the view call: the DLPack export of the tensor, then
+  the view call's validation, import lookup, and the encode and commit of the colormap pass. `core_view_ms` is the
+  view call alone, as the core measures it.
 - `gpu_update_ms`, `gpu_frame_ms`: GPU times of the colormap pass and of the frame pass, from the command buffers'
   `GPUStartTime` and `GPUEndTime` (`CALIPER_METAL_STATS`, read with `frame_stats(reset=True)` once per frame).
 - `copies`, `copy_bytes`: the renderer's copy counters for the frame, and the view's own counters.
 
-The trace keeps every frame, the medians and 95th percentiles, the machine, the versions and the load average.
+The trace keeps every frame, the medians and 95th percentiles, the machine, the versions and the load average. After
+the recorded frames, one more frame with the colormap range of the trained weights gives the texture image.
 `build.py` turns the trace into the HyperFrames composition. The run needs a quiet machine and runs no window.
 """
 from __future__ import annotations
@@ -152,6 +154,10 @@ def main() -> int:
             "path": vi["path"], "imported": bool(vi["imported"]),
         })
     vi = core.view_info(VIEW)
+    # The image: one more frame, not measured, with the colormap range of the trained weights.
+    lo_img, hi_img = (float(x) for x in torch.aminmax(w.detach()))
+    core.view_tensor(VIEW, w.detach().__dlpack__(), 0, cmap, lo_img, hi_img, 0)
+    core.frame()
     pixels = core.view_readback(VIEW)
     load_end = os.getloadavg()
     core.close()
@@ -170,7 +176,7 @@ def main() -> int:
         "tensor": {"name": VIEW, "shape": list(w.shape), "dtype": "float32",
                    "bytes": w.numel() * w.element_size(), "device": "mps", "colormap": "greys",
                    "vmin": lo, "vmax": hi, "texture": [int(pixels.shape[1]), int(pixels.shape[0])],
-                   "image": {"file": args.image.name, "columns": [0, CROP - 1]}},
+                   "image": {"file": args.image.name, "columns": [0, CROP - 1], "vmin": lo_img, "vmax": hi_img}},
         "route": {"call": "Caliper Embed view call (caliper_core_view_tensor)", "path": vi["path"],
                   "imported": bool(vi["imported"]), "updates": vi["updates"], "creates": vi["creates"],
                   "view_copies": vi["copies"], "view_copy_bytes": vi["copy_bytes"],
