@@ -15,6 +15,7 @@
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PanelProgress } from './draw.js';
 import type { Rect } from './layout.js';
+import type { ModuleProgram, ViewerProgram, ViewerResource } from './programs.js';
 import type { Blueprint, BlueprintPanel, CursorInfo, UiPieceDescriptor, UiPiecePayload, UiPiecePick } from './types.js';
 
 export interface ModuleUiWidget {
@@ -36,6 +37,7 @@ export interface ModuleUiStats {
   widgetsDrawn: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn?: number;
+  sceneViewsDrawn?: number;
   commandsQueued?: number;
   errorCard: boolean;
   stateValues: Record<string, unknown>;
@@ -54,7 +56,7 @@ export interface UiPanelState {
 interface UiHandle {
   canvas: HTMLCanvasElement;
   ready: Promise<void>;
-  readonly stats: { ui?: string | ModuleUiStats; [k: string]: unknown };
+  readonly stats: { ui?: string | ModuleUiStats; programs?: string | ModuleProgram[]; [k: string]: unknown };
   feedUiPiece(piece: UiPieceDescriptor | null): boolean;
   feedUiData(data: {
     series: Record<string, unknown>;
@@ -66,6 +68,11 @@ interface UiHandle {
     cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
+  feedProgram?(p: Record<string, unknown>): boolean;
+  feedResource?(r: Omit<ViewerResource, 'base64'> & { program: string }, bytes: Uint8Array): boolean;
+  select?(picks: { program: string; item: number; index: number[]; newest: boolean }[]): boolean;
+  setCursor?(step: number, live: boolean): boolean;
+  clearResources?(): boolean;
   destroy(): void;
 }
 
@@ -76,6 +83,43 @@ interface Loader {
 
 /** A state or selection reference in a program's params (blueprint version 4). */
 type ParamRef = { state?: string; selection?: string; field?: string };
+
+const MAX_RESOURCE_B64 = Math.ceil((256 * 1024 * 1024) / 3) * 4;
+const KEEP_DEFAULT = 256;
+const KEEP_MAX = 4096;
+
+function keepLimitOf(p: ViewerProgram, resource: string): number {
+  const manifest = (p.instance as { manifest?: { resources?: { id?: unknown; keep?: unknown }[] } } | null)?.manifest;
+  const res = Array.isArray(manifest?.resources) ? manifest.resources.find((r) => r?.id === resource) : undefined;
+  const raw = typeof res?.keep === 'number' && Number.isFinite(res.keep) ? Math.trunc(res.keep) : KEEP_DEFAULT;
+  return Math.max(1, Math.min(KEEP_MAX, raw));
+}
+
+function resourceToken(r: ViewerResource): string {
+  if (typeof r.version === 'string' && r.version.length > 0) return `v:${r.version}`;
+  const b64 = r.base64;
+  let h = 0x811c9dc5;
+  const stride = b64.length > 65536 ? Math.ceil(b64.length / 4096) : 1;
+  for (let i = 0; i < b64.length; i += stride) {
+    h ^= b64.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const head = b64.slice(0, 16);
+  const tail = b64.length > 16 ? b64.slice(-16) : '';
+  return `b:${b64.length}:${r.count}:${r.stride}:${h.toString(16)}:${head}:${tail}`;
+}
+
+function bytesOf(b64: string): Uint8Array | null {
+  if (b64.length > MAX_RESOURCE_B64) return null;
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 class UiMount {
   readonly box: HTMLDivElement;
@@ -93,6 +137,11 @@ class UiMount {
   lastPieceJson = '';
   lastDataJson = '';
   lastStateJson = '';
+  readonly fedPrograms = new Map<string, string>();
+  readonly programParams = new Map<string, string>();
+  readonly versions = new Map<string, Map<number, string>>();
+  lastCursor = '';
+  lastSelectionJson = '';
 
   constructor(readonly panel: string, area: HTMLElement) {
     this.box = document.createElement('div');
@@ -123,6 +172,7 @@ export class UiPieceViews {
   private gpuAvailable: Promise<boolean> | null = null;
   private blueprint: Blueprint | null = null;
   private localCursor: { step: number; live: boolean; playing: boolean; speed: number } | null = null;
+  private externalCursor: { step: number; live: boolean } | null = null;
   /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
   readonly localPicks: Record<string, UiPiecePick | null> = {};
 
@@ -137,8 +187,35 @@ export class UiPieceViews {
     private readonly onLocalCursorChange?: (cursor: CursorInfo) => void,
   ) {}
 
+  setCursor(step: number, live: boolean): void {
+    if (!Number.isFinite(step)) return;
+    const s = Math.trunc(step);
+    const lv = Boolean(live);
+    if (this.externalCursor && this.externalCursor.step === s && this.externalCursor.live === lv) return;
+    this.externalCursor = { step: s, live: lv };
+    for (const m of this.mounts.values()) {
+      if (!m.handle || !m.payload || !m.payload.ui_piece || m.payload.ui_piece.state === 'review') continue;
+      if (m.payload.programs?.length) this.feed(m);
+    }
+  }
+
   clearCursor(): void {
     this.localCursor = null;
+    this.externalCursor = null;
+    for (const m of this.mounts.values()) m.lastCursor = '';
+  }
+
+  clearResources(): void {
+    for (const m of this.mounts.values()) {
+      if (m.payload?.programs) {
+        m.payload = {
+          ...m.payload,
+          programs: m.payload.programs.map((p) => ({ ...p, resources: [] })),
+        };
+      }
+      m.versions.clear();
+      m.handle?.clearResources?.();
+    }
   }
 
   setBlueprint(blueprint: Blueprint | null): void {
@@ -175,6 +252,7 @@ export class UiPieceViews {
       if (m.handle && m.lastPieceJson !== 'null' && m.handle.feedUiPiece(null)) {
         m.lastPieceJson = 'null';
       }
+      this.feedPrograms(m, undefined, null);
       return;
     }
     if (piece.state === 'review') {
@@ -383,6 +461,100 @@ export class UiPieceViews {
     if (m.lastPieceJson !== pieceJson && h.feedUiPiece(effectivePiece)) {
       m.lastPieceJson = pieceJson;
     }
+
+    this.feedPrograms(m, effectiveCursor, effectiveStep);
+  }
+
+  /** Feeds embedded [draw] programs, step-versioned resources, selections, and cursor to a UI mount. */
+  private feedPrograms(m: UiMount, effectiveCursor: CursorInfo | undefined, effectiveStep: number | null): void {
+    const h = m.handle;
+    if (!h || typeof h.feedProgram !== 'function' || typeof h.feedResource !== 'function') return;
+    const programs = m.payload?.programs ?? [];
+    const wanted = new Set(programs.filter((p) => p.state === 'ready').map((p) => p.id));
+    for (const id of [...m.fedPrograms.keys()]) {
+      if (!wanted.has(id) && h.feedProgram({ op: 'remove', id })) {
+        m.fedPrograms.delete(id);
+        m.programParams.delete(id);
+        for (const key of [...m.versions.keys()]) {
+          if (key.startsWith(`${id}/`)) m.versions.delete(key);
+        }
+      }
+    }
+    for (const p of programs) {
+      if (p.state !== 'ready' || !p.instance) continue;
+      const pin = JSON.stringify((p.instance as { piece?: unknown }).piece ?? null);
+      const params = { ...(p.params ?? {}), ...this.localParams(p.id, effectiveCursor) };
+      const paramsJson = JSON.stringify(params);
+      if (m.fedPrograms.get(p.id) !== pin) {
+        if (!h.feedProgram({ ...p.instance, params })) continue;
+        m.fedPrograms.set(p.id, pin);
+        m.programParams.set(p.id, paramsJson);
+        for (const k of [...m.versions.keys()]) {
+          if (k.startsWith(`${p.id}/`)) m.versions.delete(k);
+        }
+      } else if (m.programParams.get(p.id) !== paramsJson) {
+        if (h.feedProgram({ op: 'params', id: p.id, params })) {
+          m.programParams.set(p.id, paramsJson);
+        }
+      }
+      for (const r of p.resources ?? []) {
+        const resKey = `${p.id}/${r.resource}`;
+        let sent = m.versions.get(resKey);
+        if (!sent) {
+          sent = new Map<number, string>();
+          m.versions.set(resKey, sent);
+        }
+        const tok = resourceToken(r);
+        if (sent.get(r.step) === tok) continue;
+        const bytes = bytesOf(r.base64);
+        if (!bytes || bytes.length !== r.count * r.stride) continue;
+        const { base64: _, ...meta } = r;
+        if (h.feedResource({ ...meta, program: p.id }, bytes)) {
+          sent.set(r.step, tok);
+          const keep = keepLimitOf(p, r.resource);
+          while (sent.size > keep) {
+            let oldest = Infinity;
+            for (const s of sent.keys()) if (s < oldest) oldest = s;
+            if (!Number.isFinite(oldest)) break;
+            sent.delete(oldest);
+          }
+        }
+      }
+    }
+    if (typeof h.select === 'function' && programs.length > 0) {
+      const sel: { program: string; item: number; index: number[]; newest: boolean }[] = [];
+      for (const p of Object.values(this.programPicks)) {
+        if (!p || typeof p !== 'object') continue;
+        const pick = p as { program?: unknown; item?: unknown; index?: unknown };
+        if (typeof pick.program !== 'string' || typeof pick.item !== 'number') continue;
+        sel.push({
+          program: pick.program,
+          item: pick.item,
+          index: Array.isArray(pick.index) ? pick.index.slice(0, 4) : [-1, -1, -1, -1],
+          newest: false,
+        });
+      }
+      if (sel.length > 0) sel[sel.length - 1].newest = true;
+      const selJson = JSON.stringify(sel);
+      if (m.lastSelectionJson !== selJson && h.select(sel)) {
+        m.lastSelectionJson = selJson;
+      }
+    }
+    if (typeof h.setCursor === 'function') {
+      const curStep = effectiveCursor
+        ? (effectiveCursor.live && effectiveCursor.has_history ? effectiveCursor.latest : effectiveCursor.step)
+        : (this.externalCursor ? this.externalCursor.step : effectiveStep);
+      const curLive = effectiveCursor
+        ? effectiveCursor.live
+        : (this.externalCursor ? this.externalCursor.live : true);
+      if (curStep !== null && Number.isFinite(curStep)) {
+        const stepInt = Math.trunc(curStep);
+        const key = `${stepInt}:${curLive ? 1 : 0}`;
+        if (m.lastCursor !== key && h.setCursor(stepInt, curLive)) {
+          m.lastCursor = key;
+        }
+      }
+    }
   }
 
   /** Pushes updated shared localState and localPicks to every mounted UI piece. */
@@ -522,6 +694,15 @@ export class UiPieceViews {
     return null;
   }
 
+  private moduleProgramsOf(m: UiMount): ModuleProgram[] {
+    const raw = m.handle?.stats.programs as unknown;
+    try {
+      return typeof raw === 'string' ? JSON.parse(raw) as ModuleProgram[] : Array.isArray(raw) ? raw as ModuleProgram[] : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Diagnostic snapshot of every mounted UI panel for browser tests. */
   debug(): Record<string, {
     mounted: boolean;
@@ -529,17 +710,40 @@ export class UiPieceViews {
     piece: { id: string; state: string; code: string } | null;
     pick: UiPiecePick | null;
     stats: ModuleUiStats | null;
+    programs: {
+      id: string;
+      state: string;
+      code: string;
+      module: string;
+      step: number;
+      frames: number;
+      params: Record<string, unknown> | null;
+    }[];
   }> {
     const out: ReturnType<UiPieceViews['debug']> = {};
     for (const [id, m] of this.mounts) {
       const piece = m.payload?.ui_piece ?? null;
       const stats = this.moduleStatsOf(m);
+      const mod = this.moduleProgramsOf(m);
       out[id] = {
         mounted: !!m.handle,
         failed: m.failed,
         piece: piece ? { id: piece.id, state: piece.state, code: piece.error?.code ?? stats?.code ?? '' } : null,
         pick: this.localPicks[id] ?? null,
         stats,
+        programs: (m.payload?.programs ?? []).map((p) => {
+          const s = mod.find((q) => q.id === p.id);
+          const sent = m.programParams.get(p.id);
+          return {
+            id: p.id,
+            state: p.state,
+            code: p.error?.code ?? s?.code ?? '',
+            module: s?.state ?? '',
+            step: s?.step ?? -1,
+            frames: s?.frames ?? 0,
+            params: sent ? JSON.parse(sent) as Record<string, unknown> : null,
+          };
+        }),
       };
     }
     return out;
