@@ -1421,7 +1421,9 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
     std::optional<double> vmin, vmax;
     bool raw = false;
     bool local_hit = false;
+    bool offer_changed = false;
     Json default_dv;
+    OfferSpec offer_snapshot;
     uint64_t seq = 0;
 
     {
@@ -1437,14 +1439,30 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
         raw = vr.raw;
         seq = ++vr.seq;
         bool found = false;
-        for (const auto& s : vr.offer.sources) {
+        for (auto& s : vr.offer.sources) {
             if (s.name == source_name) {
+                if (s.sizes != owned.shape || s.dtype != dtype_name(owned.dtype)) {
+                    s.sizes = owned.shape;
+                    s.dtype = dtype_name(owned.dtype);
+                    if (s.dims.size() != owned.shape.size()) {
+                        s.dims = default_dim_names(owned.shape.size(), vr.kind);
+                    }
+                    offer_changed = true;
+                }
                 src_spec = s;
                 found = true;
                 break;
             }
         }
         if (!found) return;
+        if (offer_changed) {
+            try {
+                vr.offer.default_view = resolve_data_view(vr.offer, vr.offer.default_view, series_retain_);
+            } catch (const DataViewError&) {
+                vr.offer.default_view = auto_default_data_view(vr.offer);
+            }
+        }
+        offer_snapshot = vr.offer;
         if (local_.is_open()) {
             const Json* def_src = vr.offer.default_view.find("source");
             if (def_src && def_src->is_string() && def_src->as_string() == source_name) {
@@ -1461,17 +1479,37 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
         }
     }
 
+    if (offer_changed) sync_views();
+
     if (local_hit) {
-        PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, default_dv, cmap, vmin, vmax, raw);
-        std::lock_guard<std::mutex> lk(mu_);
-        if (local_.is_open()) local_.publish_snapshot(view_name, ps, now);
+        try {
+            PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, default_dv, cmap, vmin, vmax, raw);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (local_.is_open()) local_.publish_snapshot(view_name, ps, now);
+        } catch (...) {
+        }
     }
 
     for (const auto& [gid, dv] : targets) {
-        PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, dv, cmap, vmin, vmax, raw);
-        auto snap = make_net_snap(view_name, seq, now, ps);
-        std::lock_guard<std::mutex> lk(mu_);
-        if (net_) net_->publish_snap(gid, std::move(snap));
+        Json eff_dv = dv;
+        try {
+            eff_dv = resolve_data_view(offer_snapshot, dv, series_retain_);
+        } catch (const DataViewError&) {
+            Json req = Json::object();
+            req.set("source", source_name);
+            try {
+                eff_dv = resolve_data_view(offer_snapshot, req, series_retain_);
+            } catch (...) {
+                continue;
+            }
+        }
+        try {
+            PreparedSnapshot ps = apply_data_view(owned, src_spec, kind, eff_dv, cmap, vmin, vmax, raw);
+            auto snap = make_net_snap(view_name, seq, now, ps);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (net_) net_->publish_snap(gid, std::move(snap));
+        } catch (...) {
+        }
     }
 }
 
@@ -1831,16 +1869,31 @@ bool SessionImpl::scene_transform(const std::string& name, const std::string& pa
 
 bool SessionImpl::scene_classes(const std::string& name, const std::vector<SceneClassEntry>& entries,
                                 bool is_static) {
-    Json arr = Json::array();
+    static constexpr std::array<std::array<uint8_t, 4>, 10> kPalette = {{
+        {31, 119, 180, 255},
+        {255, 127, 14, 255},
+        {44, 160, 44, 255},
+        {214, 39, 40, 255},
+        {148, 103, 189, 255},
+        {140, 86, 75, 255},
+        {227, 119, 194, 255},
+        {127, 127, 127, 255},
+        {188, 189, 34, 255},
+        {23, 190, 207, 255},
+    }};
+    std::map<int32_t, SceneClassEntry> sorted;
     for (const auto& e : entries) {
+        if (e.id >= 0) sorted[e.id] = e;
+    }
+    Json arr = Json::array();
+    for (const auto& [id, e] : sorted) {
         Json item = Json::object();
         item.set("id", static_cast<int64_t>(e.id));
         item.set("label", e.label);
-        if (e.color.has_value()) {
-            Json c = Json::array();
-            for (uint8_t v : *e.color) c.push(static_cast<int64_t>(v));
-            item.set("color", std::move(c));
-        }
+        const auto col = e.color.value_or(kPalette[static_cast<size_t>(e.id) % kPalette.size()]);
+        Json c = Json::array();
+        for (uint8_t v : col) c.push(static_cast<int64_t>(v));
+        item.set("color", std::move(c));
         arr.push(std::move(item));
     }
     std::lock_guard<std::mutex> lk(mu_);
@@ -2223,17 +2276,8 @@ ParamHandle<std::string> Session::param(const std::string& name, const char* val
     return ParamHandle<std::string>(impl_->param_string(name, value ? std::string(value) : std::string(), opts));
 }
 
-ActionHandle Session::action(const std::string& name, std::function<void()> fn, const ActionOptions& opts) {
-    return ActionHandle(impl_->action(
-        name,
-        [f = std::move(fn)]() -> std::string {
-            if (f) f();
-            return {};
-        },
-        opts));
-}
-
-ActionHandle Session::action(const std::string& name, std::function<std::string()> fn, const ActionOptions& opts) {
+ActionHandle Session::register_action_impl(const std::string& name, std::function<std::string()> fn,
+                                           const ActionOptions& opts) {
     return ActionHandle(impl_->action(name, std::move(fn), opts));
 }
 

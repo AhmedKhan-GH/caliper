@@ -13,6 +13,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #if defined(_WIN32)
@@ -571,9 +572,26 @@ public:
     ParamHandle<std::string> param(const std::string& name, const char* value,
                                    const ParamOptions& opts = {});
 
-    ActionHandle action(const std::string& name, std::function<void()> fn, const ActionOptions& opts = {});
-    ActionHandle action(const std::string& name, std::function<std::string()> fn,
-                        const ActionOptions& opts = {});
+    ActionHandle register_action_impl(const std::string& name, std::function<std::string()> fn,
+                                      const ActionOptions& opts = {});
+
+    template <typename Fn,
+              typename R = std::invoke_result_t<Fn&>,
+              typename = std::enable_if_t<std::is_void_v<R> || std::is_convertible_v<R, std::string>>>
+    ActionHandle action(const std::string& name, Fn&& fn, const ActionOptions& opts = {}) {
+        if constexpr (std::is_void_v<R>) {
+            return register_action_impl(
+                name,
+                [f = std::forward<Fn>(fn)]() mutable -> std::string {
+                    f();
+                    return {};
+                },
+                opts);
+        } else {
+            return register_action_impl(
+                name, [f = std::forward<Fn>(fn)]() mutable -> std::string { return std::string(f()); }, opts);
+        }
+    }
 
     ItemSpace items(const std::string& name, const ItemSpaceOptions& opts = {});
 
@@ -671,13 +689,11 @@ inline ParamHandle<std::string> param(const std::string& name, const char* value
                                       const ParamOptions& opts = {}) {
     return default_session().param(name, value, opts);
 }
-inline ActionHandle action(const std::string& name, std::function<void()> fn,
-                           const ActionOptions& opts = {}) {
-    return default_session().action(name, std::move(fn), opts);
-}
-inline ActionHandle action(const std::string& name, std::function<std::string()> fn,
-                           const ActionOptions& opts = {}) {
-    return default_session().action(name, std::move(fn), opts);
+template <typename Fn,
+          typename R = std::invoke_result_t<Fn&>,
+          typename = std::enable_if_t<std::is_void_v<R> || std::is_convertible_v<R, std::string>>>
+inline ActionHandle action(const std::string& name, Fn&& fn, const ActionOptions& opts = {}) {
+    return default_session().action(name, std::forward<Fn>(fn), opts);
 }
 inline ItemSpace items(const std::string& name, const ItemSpaceOptions& opts = {}) {
     return default_session().items(name, opts);

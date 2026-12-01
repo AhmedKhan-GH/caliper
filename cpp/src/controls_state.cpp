@@ -973,14 +973,16 @@ void ControlsState::on_select_event(const wire::Event& ev) {
         set_selection_internal(target_space, {}, ev.view, false);
         return;
     }
-    if (const Json* rids = ev.detail.find("row_ids"); rids && rids->is_array()) {
-        std::vector<int64_t> ids;
-        for (const Json& x : rids->items()) {
-            int64_t id = 0;
-            if (x.is_int() && x.get_i64(&id) && id >= 0) ids.push_back(id);
+    for (const char* list_key : {"items", "row_ids", "indices"}) {
+        if (const Json* rids = ev.detail.find(list_key); rids && rids->is_array()) {
+            std::vector<int64_t> ids;
+            for (const Json& x : rids->items()) {
+                int64_t id = 0;
+                if (x.is_int() && x.get_i64(&id) && id >= 0) ids.push_back(id);
+            }
+            set_selection_internal(target_space, ids, ev.view, trunc);
+            return;
         }
-        set_selection_internal(target_space, ids, ev.view, trunc);
-        return;
     }
     for (const char* range_key : {"steps", "rows", "cols"}) {
         if (const Json* rng = ev.detail.find(range_key); rng && rng->is_array() && rng->size() == 2) {

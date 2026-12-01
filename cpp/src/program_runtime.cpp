@@ -276,6 +276,7 @@ struct ProgramRecord {
     uint64_t memory_mb = 64;
     uint32_t handle = 0;
     bool compiled = false;
+    bool params_dirty = false;
     std::map<std::string, uint32_t> bound_handles;   // var -> import handle
     std::map<std::string, StorageKey> bound_keys;
     uint64_t runs = 0;
@@ -357,6 +358,7 @@ struct ProgramManager::Impl {
 
     std::map<std::string, ProgramRecord> programs;
     std::vector<std::string> program_order;
+    std::vector<uint32_t> pending_remove_handles;
     uint64_t split_version = 0;
 
     bool ensure_runtime_locked(Json* err_out) {
@@ -696,8 +698,7 @@ struct ProgramManager::Impl {
         ProgramRecord rec = std::move(it->second);
         programs.erase(it);
         program_order.erase(std::remove(program_order.begin(), program_order.end(), id), program_order.end());
-        if (rec.compiled && rt) g_api.remove(rt, rec.handle);
-        release_unused_imports_locked();
+        if (rec.compiled) pending_remove_handles.push_back(rec.handle);
 
         if (rec.is_piece) {
             if (cbs.broadcast) {
@@ -841,22 +842,10 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
             auto it = impl_->programs.find(msg.id);
             if (it != impl_->programs.end() && msg.params.is_object()) {
                 ProgramRecord& p = it->second;
-                std::vector<caliper_producer_param> c_params;
                 for (const auto& [k, v] : msg.params.members()) {
                     if (v.is_number() && std::isfinite(v.as_double())) {
                         p.params[k] = v.as_double();
-                        c_params.push_back({k.c_str(), v.as_double()});
-                    }
-                }
-                if (p.compiled && impl_->rt && !c_params.empty()) {
-                    caliper_producer_error pe{};
-                    const caliper_producer_status st =
-                        g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
-                    if (st != CALIPER_PRODUCER_OK) {
-                        const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
-                        const std::string text = pe.message ? pe.message : "set_params refused";
-                        p.error = make_prog_error(code, text, pe.line, pe.column);
-                        g_api.error_free(&pe);
+                        p.params_dirty = true;
                     }
                 }
             }
@@ -1050,8 +1039,13 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                 }
             }
 
-            impl_->try_compile_locked(p);
-            if (p.is_piece && p.state != "refused") relay_msg = p.build_relay_set_msg();
+            if (p.is_piece && !p.has_derive) {
+                p.state = "compiled";
+                relay_msg = p.build_relay_set_msg();
+            } else {
+                p.state = "waiting";
+                if (p.is_piece) relay_msg = p.build_relay_set_msg();
+            }
             impl_->program_order.push_back(p.id);
             impl_->programs[p.id] = std::move(p);
             state_reply = impl_->build_state_locked(msg.request_id);
@@ -1067,7 +1061,7 @@ void ProgramManager::run_at_step(int64_t step) {
     std::function<void()> sync_fn;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
-        if (impl_->programs.empty()) return;
+        if (impl_->programs.empty() && impl_->pending_remove_handles.empty()) return;
         sync_fn = impl_->pre_sync;
     }
     if (sync_fn) sync_fn();
@@ -1082,6 +1076,11 @@ void ProgramManager::run_at_step(int64_t step) {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         broadcast = impl_->cbs.broadcast;
+        if (!impl_->pending_remove_handles.empty() && impl_->rt) {
+            for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
+            impl_->pending_remove_handles.clear();
+            impl_->release_unused_imports_locked();
+        }
         if (impl_->programs.empty()) return;
 
         bool state_changed = false;
@@ -1148,6 +1147,22 @@ void ProgramManager::run_at_step(int64_t step) {
                 if (p.state != "compiled" && p.state != "running") continue;
             }
             if (!p.compiled || p.state == "refused" || p.state == "stopped") continue;
+            if (p.params_dirty && impl_->rt && !p.params.empty()) {
+                std::vector<caliper_producer_param> c_params;
+                c_params.reserve(p.params.size());
+                for (const auto& [k, v] : p.params) c_params.push_back({k.c_str(), v});
+                caliper_producer_error pe{};
+                const caliper_producer_status pst =
+                    g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
+                if (pst != CALIPER_PRODUCER_OK) {
+                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
+                    const std::string text = pe.message ? pe.message : "set_params refused";
+                    p.error = make_prog_error(code, text, pe.line, pe.column);
+                    g_api.error_free(&pe);
+                    state_changed = true;
+                }
+                p.params_dirty = false;
+            }
             if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(p.every_min)) continue;
 
             due_handles.push_back(p.handle);
@@ -1163,14 +1178,11 @@ void ProgramManager::run_at_step(int64_t step) {
                                std::chrono::steady_clock::now() - impl_->programs[due_ids[0]].installed_at)
                                .count();
             frame.every = impl_->programs[due_ids[0]].every_min;
-            double max_time_ms = 0.0;
-            for (const auto& pid : due_ids) max_time_ms = std::max(max_time_ms, impl_->programs[pid].time_ms);
-            const double timeout_ms = std::max(100.0, max_time_ms * 10.0 * double(due_handles.size()));
 
             caliper_producer_pass pass{};
             caliper_producer_error pe{};
             const caliper_producer_status run_st = g_api.run(
-                impl_->rt, due_handles.data(), due_handles.size(), &frame, timeout_ms, &pass, &pe);
+                impl_->rt, due_handles.data(), due_handles.size(), &frame, 0.0, &pass, &pe);
             if (run_st != CALIPER_PRODUCER_OK) {
                 const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
                 const std::string msg = pe.message ? pe.message : "GPU program run failed.";
@@ -1340,6 +1352,8 @@ void ProgramManager::run_at_step(int64_t step) {
 void ProgramManager::shutdown() {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (impl_->rt && g_loaded.load(std::memory_order_acquire)) {
+        for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
+        impl_->pending_remove_handles.clear();
         for (auto& [id, p] : impl_->programs) {
             if (p.compiled) g_api.remove(impl_->rt, p.handle);
         }

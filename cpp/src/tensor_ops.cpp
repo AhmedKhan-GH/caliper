@@ -949,8 +949,10 @@ Json resolve_data_view(const OfferSpec& offer, const Json& request, size_t serie
 
     if (offer.sources.empty()) throw DataViewError("this view has no source with data yet");
     const SourceSpec* src = &offer.sources[0];
+    bool explicit_source = false;
     if (const Json* sv = dv.find("source"); sv && !sv->is_null()) {
         if (!sv->is_string()) throw DataViewError("source must be a string");
+        explicit_source = request.is_object() && request.find("source") != nullptr;
         src = nullptr;
         for (const auto& s : offer.sources) {
             if (s.name == sv->as_string()) {
@@ -959,6 +961,30 @@ Json resolve_data_view(const OfferSpec& offer, const Json& request, size_t serie
             }
         }
         if (!src) throw DataViewError("no source '" + sv->as_string() + "'");
+    }
+
+    // If the caller omitted "index", derive the default index for the selected source
+    // (dropping any dim that the request tiles or reduces).
+    const bool explicit_index = request.is_object() && request.find("index") != nullptr;
+    if (!explicit_index) {
+        Json auto_idx = Json::object();
+        const size_t need = (offer.kind == CALIPER_NET_KIND_POINTS) ? 1 : 2;
+        std::string req_tile;
+        if (const Json* tv = dv.find("tile"); tv && tv->is_string()) req_tile = tv->as_string();
+        const Json* req_red = dv.find("reduce");
+        if (src->dims.size() > need) {
+            size_t to_index = src->dims.size() - need;
+            if (!req_tile.empty() && to_index > 0) --to_index;
+            for (size_t i = 0; i < src->dims.size() && auto_idx.size() < to_index; ++i) {
+                const std::string& dn = src->dims[i];
+                if (dn == req_tile) continue;
+                if (req_red && req_red->is_object() && req_red->find(dn)) continue;
+                auto_idx.set(dn, int64_t(0));
+            }
+        }
+        if (explicit_source || !req_tile.empty() || (req_red && req_red->is_object() && req_red->size() > 0)) {
+            dv.set("index", std::move(auto_idx));
+        }
     }
 
     std::map<std::string, int64_t> sizes;
