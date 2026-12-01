@@ -355,7 +355,7 @@ public:
                     if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
                     if (slot_served) {
                         served = true;
-                        generation = mix_generation(generation, data.generation);
+                        generation = mix_generation(generation, sources_ ? sources_->generation(c.catalog) : data.generation);
                     }
                     continue;
                 }

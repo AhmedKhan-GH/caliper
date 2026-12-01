@@ -29,6 +29,7 @@ class FakeSource : public CatalogDataSource {
 public:
     struct Item {
         std::uint64_t generation = 0;
+        bool unavailable = false;
         ServedData data;
     };
     std::uint64_t generation(const std::string& id) override {
@@ -41,7 +42,7 @@ public:
         ++reads;
         last_request = request;
         const auto it = items.find(id);
-        if (it == items.end()) {
+        if (it == items.end() || it->second.unavailable) {
             ServedData gone;
             gone.error = Error("resolve.unavailable", "The source " + id + " went away.");
             return gone;
@@ -58,6 +59,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         Item& item = items[id];
         ++item.generation;
+        item.unavailable = false;
         item.data = ServedData{};
         item.data.tensor = t.tensor;
     }
@@ -65,10 +67,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         Item& item = items[id];
         ++item.generation;
+        item.unavailable = false;
         item.data = ServedData{};
         item.data.tabular = true;
         item.data.columns = std::move(columns);
         item.data.rows = std::move(rows);
+    }
+    void mark_unavailable(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        Item& item = items[id];
+        ++item.generation;
+        item.unavailable = true;
+        item.data = ServedData{};
     }
     void erase(const std::string& id) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -399,6 +409,23 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     REQUIRE(cold_partial.slots.size() == 1);
     CHECK(cold_partial.slots[0].slot == "eval_probs");
     CHECK(cold_partial.generation == panel_generation(bp, "cold_ui", sources));
+
+    // An evicted live key that retains a non-zero generation still omits the slot
+    // and keeps PanelData::generation aligned with panel_generation().
+    f.live->mark_unavailable("live:eval.probs");
+    REQUIRE(sources.generation("live:eval.probs") > 0);
+    const PanelData mixed_evicted = f.s->resolve("mixed_ui");
+    REQUIRE_MESSAGE(mixed_evicted.error.ok(), mixed_evicted.error.message);
+    REQUIRE(mixed_evicted.slots.size() == 1);
+    CHECK(mixed_evicted.slots[0].slot == "available");
+    CHECK(mixed_evicted.generation == panel_generation(bp, "mixed_ui", sources));
+    CHECK(mixed_evicted.generation != mixed_ready.generation);
+
+    const PanelData cold_evicted = f.s->resolve("cold_ui");
+    REQUIRE_MESSAGE(cold_evicted.error.ok(), cold_evicted.error.message);
+    CHECK(cold_evicted.slots.empty());
+    CHECK(cold_evicted.generation == panel_generation(bp, "cold_ui", sources));
+    CHECK(cold_evicted.generation != cold.generation);
 
     // Structural and schema errors still fail on ui panels even alongside an unavailable live binding.
     blueprint::Blueprint broken = bp;
