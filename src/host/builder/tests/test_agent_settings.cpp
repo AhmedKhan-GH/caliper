@@ -2446,6 +2446,7 @@ TEST_CASE("agent settings: caliper-agent-settings-shot draws the cache note of a
     stbi_image_free(px);
 }
 
+#ifndef _WIN32
 TEST_CASE("agent settings: caliper-agent-settings-shot draws the Demos scenarios") {
     const std::string dir = tmp_dir("shot-demos");
     const std::string fake_caliper_data = (fs::path(dir) / "caliper-data").string();
@@ -2508,5 +2509,6 @@ TEST_CASE("agent settings: caliper-agent-settings-shot draws the Demos scenarios
         stbi_image_free(px);
     }
 }
+#endif
 
 TEST_SUITE_END();

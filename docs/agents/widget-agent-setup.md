@@ -176,15 +176,15 @@ If you skip [First-Launch Setup](../introduction/installation.md#first-launch-se
 
 ## Demos
 
-Settings (**⌘,**) also show a **Demos** section for the built-in and external demos that [`caliper demo`](../reference/cli.md#caliper-demo) manages. Each row displays the demo title, kind (**Built in** or **External**), download size, license list, and current status. Built-in demos such as **MNIST** ship inside Caliper App and show **Built in** with no separate installation action.
+Settings (**⌘,**) also show a **Demos** section for the built-in and external demos that [`caliper demo`](../reference/cli.md#caliper-demo) manages. Each row shows the demo title, kind (**Built in** or **External**), download size, license list, and current status. Built-in demos such as **MNIST** are bundled inside Caliper App and show **Built in** with no installation action.
 
-External demos such as **Circuit Trace** install into isolated folders under the app-data directory. When you choose **Install** on a **Not installed** demo, Settings show an inline license notice with **Accept & Install** and **Cancel**. Installation starts only after you choose **Accept & Install**, and Settings display progress until the task completes.
+External demos such as **Circuit Trace** install into isolated folders under the app-data folder. When you choose **Install** on a **Not installed** demo, Settings show an inline license notice with **Accept & Install** and **Cancel**. Installation starts only after you choose **Accept & Install**, and Settings show progress until the task completes.
 
 | Status | Actions |
 |---|---|
-| **Built in** | None. The demo ships inside Caliper App. |
+| **Built in** | None. Caliper App includes this demo. |
 | **Not installed** | **Install** opens the inline license notice. **Unavailable** appears when Python or `uv` is absent. |
-| **Installed** | **Remove** deletes the demo folder and frees disk space. |
-| **Update available** | **Update** moves the demo to the pinned commit. **Remove** deletes the demo folder. |
+| **Installed** | **Remove** deletes the demo folder and frees disk space. **Unavailable** appears when Python or `uv` is absent. |
+| **Update available** | **Update** moves the demo to the pinned commit. **Remove** deletes the demo folder. **Unavailable** appears when Python or `uv` is absent. |
 
-Only one setup, feature, or demo task runs at a time, and other action buttons stay disabled until it finishes. If an error occurs, Settings display the error message under the **Demos** title.
+Only one setup, feature, or demo task runs at a time, and other action buttons stay disabled until it finishes. If an error occurs, Settings show the error message under the **Demos** title.

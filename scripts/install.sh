@@ -252,8 +252,13 @@ parse_args() {
     set -f
     for _d in $_check_demos; do
       if [ -n "$_d" ]; then
+        case "$_d" in
+          -*)
+            set +f
+            die "invalid demo identifier '$_d'"
+            ;;
+        esac
         _has_demo=1
-        break
       fi
     done
     set +f

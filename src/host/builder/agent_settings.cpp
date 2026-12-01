@@ -1401,8 +1401,9 @@ struct AgentSettings::FeatureInstallShared {
             return;
         }
         std::string demo_err;
+        const std::string resolved_rt = refreshed.runtime_dir.empty() ? runtime_dir : refreshed.runtime_dir;
         DemoCatalogState refreshed_demos =
-            probe_demos(runtime_dir, demo_catalog_path, &refreshed, &demo_err);
+            probe_demos(resolved_rt, demo_catalog_path, &refreshed, &demo_err);
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
@@ -1508,8 +1509,10 @@ struct AgentSettings::DemoActionShared {
         }
         std::string probe_err;
         const SetupEnvironmentState empty_setup;
+        const std::string resolved_rt =
+            (probe_setup && !refreshed_setup.runtime_dir.empty()) ? refreshed_setup.runtime_dir : runtime_dir;
         DemoCatalogState refreshed_demos = probe_demos(
-            runtime_dir, demo_catalog_path, probe_setup ? &refreshed_setup : &empty_setup, &probe_err);
+            resolved_rt, demo_catalog_path, probe_setup ? &refreshed_setup : &empty_setup, &probe_err);
         if (shared->cancel.load()) {
             std::lock_guard<std::mutex> lock(shared->m);
             shared->done = true;
@@ -1768,8 +1771,10 @@ void AgentSettings::refresh_features() {
         }
         std::string demo_err;
         const SetupEnvironmentState empty_setup;
+        const std::string resolved_rt =
+            (probe_setup && !found.runtime_dir.empty()) ? found.runtime_dir : runtime_dir;
         DemoCatalogState found_demos =
-            probe_demos(runtime_dir, demo_catalog_path, probe_setup ? &found : &empty_setup, &demo_err);
+            probe_demos(resolved_rt, demo_catalog_path, probe_setup ? &found : &empty_setup, &demo_err);
         std::lock_guard<std::mutex> lock(shared->m);
         if (!shared->cancel.load()) {
             if (probe_setup) shared->state = std::move(found);
