@@ -49,6 +49,10 @@ _REGISTRY_META: dict[str, tuple[str, str]] = {
         "Diagnostic and Refusal Codes",
         "Stable error, refusal, and diagnostic codes across commands, loaders, and pieces.",
     ),
+    "demos": (
+        "Demo Catalog",
+        "Built-in and external demos, pinned commits, Python features, licenses, and asset downloads.",
+    ),
 }
 
 _VIRTUAL_DOC_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
