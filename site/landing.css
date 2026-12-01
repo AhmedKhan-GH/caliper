@@ -88,7 +88,7 @@ body { background: transparent; }
 .site-foot .inner { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .foot-brand { display: inline-flex; align-items: center; gap: 12px; }
 .foot-brand img { width: 28px; height: 28px; flex: none; }
-.foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--display); font-kerning: normal; font-synthesis: none; text-transform: uppercase; color: var(--parchment); }
+.foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--display); font-kerning: normal; font-feature-settings: "kern" 1; font-synthesis: none; text-transform: uppercase; color: var(--parchment); }
 .foot-nav { display: flex; gap: 28px; font: 15px/1 var(--text); color: var(--faint); }
 .foot-nav a { transition: color .15s; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--parchment); }

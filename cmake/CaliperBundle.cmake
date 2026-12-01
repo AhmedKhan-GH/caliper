@@ -176,6 +176,7 @@ set(_bundle_deps
     "${_bundle_icns}"
     "${_bundle_install_script}"
     "${_bundle_demos_json}"
+    ${_bundle_font_files}
 )
 if(TARGET caliper-mcp)
     list(APPEND _bundle_deps caliper-mcp)

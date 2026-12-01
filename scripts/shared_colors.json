@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "sternbild_tokens": {
-    "tag": "design-v2.0.0",
-    "commit": "f88dc88a2223cdeb029625639d23be1ab5755f95"
+    "tag": "design-v2.1.0",
+    "commit": "2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99"
   },
   "colormaps": {
     "sources": {

@@ -511,8 +511,10 @@ void caliper_mark(ImDrawList* dl, ImVec2 p_min, float size, ImU32 c) {
     }
 }
 
-void text_tracked(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
-                  const char* text, float tracking_px) {
+namespace {
+
+void text_kerned(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
+                 const char* text, float tracking_px, bool use_display_kern) {
     if (!dl || !text || text[0] == '\0')
         return;
     if (!font)
@@ -525,15 +527,17 @@ void text_tracked(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
     const float scale = size / baked->Size;
 
     // AddText truncates each call's position to a whole logical pixel, which
-    // would make fractional tracking uneven glyph to glyph. Snap the run's
-    // origin as AddText does, then place each glyph on the device pixel grid
-    // (the rasteriser density: 2 on Retina).
+    // would make fractional tracking or kerning uneven glyph to glyph. Snap
+    // the run's origin as AddText does, then place each glyph on the device
+    // pixel grid (the rasteriser density: 2 on Retina).
     const float density = ImMax(font->CurrentRasterizerDensity, 1.0f);
     const float x0 = ImFloor(pos.x);
     const float y = ImFloor(pos.y);
     const ImDrawListFlags saved = dl->Flags;
     dl->Flags |= ImDrawListFlags_TextNoPixelSnap;
     float pen = 0.0f;
+    bool has_prev = false;
+    unsigned int prev_cp = 0;
     const char* s = text;
     const char* end = text + std::strlen(text);
     while (s < end) {
@@ -541,15 +545,20 @@ void text_tracked(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
         const int n = ImTextCharFromUtf8(&cp, s, end);
         if (n <= 0)
             break;
+        if (has_prev && use_display_kern)
+            pen += display_kern(prev_cp, cp) * size;
         const float x = x0 + ImFloor(pen * density + 0.5f) / density;
         dl->AddText(font, size, ImVec2(x, y), c, s, s + n);
         pen += baked->GetCharAdvance(static_cast<ImWchar>(cp)) * scale + tracking_px;
+        prev_cp = cp;
+        has_prev = true;
         s += n;
     }
     dl->Flags = saved;
 }
 
-float text_tracked_width(ImFont* font, float size, const char* text, float tracking_px) {
+float text_kerned_width(ImFont* font, float size, const char* text, float tracking_px,
+                        bool use_display_kern) {
     if (!text || text[0] == '\0')
         return 0.0f;
     if (!font)
@@ -564,6 +573,7 @@ float text_tracked_width(ImFont* font, float size, const char* text, float track
     // word, so centred tracked text stays centred.
     float width = 0.0f;
     int glyphs = 0;
+    unsigned int prev_cp = 0;
     const char* s = text;
     const char* end = text + std::strlen(text);
     while (s < end) {
@@ -571,11 +581,25 @@ float text_tracked_width(ImFont* font, float size, const char* text, float track
         const int n = ImTextCharFromUtf8(&cp, s, end);
         if (n <= 0)
             break;
+        if (glyphs > 0 && use_display_kern)
+            width += display_kern(prev_cp, cp) * size;
         width += baked->GetCharAdvance(static_cast<ImWchar>(cp)) * scale;
+        prev_cp = cp;
         ++glyphs;
         s += n;
     }
     return glyphs > 0 ? width + tracking_px * static_cast<float>(glyphs - 1) : 0.0f;
+}
+
+}  // namespace
+
+void text_tracked(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
+                  const char* text, float tracking_px) {
+    text_kerned(dl, font, size, pos, c, text, tracking_px, false);
+}
+
+float text_tracked_width(ImFont* font, float size, const char* text, float tracking_px) {
+    return text_kerned_width(font, size, text, tracking_px, false);
 }
 
 // ---- Widgets --------------------------------------------------------------------
@@ -1139,15 +1163,17 @@ void masthead() {
     const ImVec2 mark_min(ImFloor(cursor.x), ImFloor(mid - kMarkSize * 0.5f + 0.5f));
     caliper_mark(dl, mark_min, kMarkSize, styled(col::parchment));
 
-    // Wordmark in Sternbild Display; without it, the UI face in capitals.
+    // Wordmark in Caliper Display (0 tracking with GPOS kerning); without it,
+    // the UI face in capitals with display tracking.
     ImFont* face = fonts().display;
-    const float base = face ? font_size::display : font_size::ui;
-    ImGui::PushFont(face ? face : fonts().ui, base);
+    const bool use_display = face != nullptr;
+    const float base = use_display ? font_size::display : font_size::ui;
+    ImGui::PushFont(use_display ? face : fonts().ui, base);
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
-    const float tracking = kWordmarkTrack * font_size::display;
+    const float tracking = use_display ? 0.0f : kWordmarkTrack * font_size::display;
     const char* word = "CALIPER";
-    const float width = text_tracked_width(font, size, word, tracking);
+    const float width = text_kerned_width(font, size, word, tracking, use_display);
     // Optical centring: the capitals' ink, not the line box, on the mark's
     // centre line.
     float ink_top = 0.0f;
@@ -1155,8 +1181,8 @@ void masthead() {
     caps_ink(font, size, &ink_top, &ink_bottom);
     const float word_x = mark_min.x + kMarkSize + kMarkGap;
     const float word_y = ImFloor(mid - (ink_top + ink_bottom) * 0.5f + 0.5f);
-    text_tracked(dl, font, size, ImVec2(word_x, word_y), styled(col::parchment), word,
-                 tracking);
+    text_kerned(dl, font, size, ImVec2(word_x, word_y), styled(col::parchment), word,
+                tracking, use_display);
     ImGui::PopFont();
 
     ImGui::Dummy(ImVec2(word_x + width - cursor.x, ImGui::GetTextLineHeight()));

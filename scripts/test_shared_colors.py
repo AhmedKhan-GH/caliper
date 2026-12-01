@@ -104,7 +104,7 @@ class SharedColorsTest(unittest.TestCase):
             stage_managed_tree(root)
             cmake_file = root / shared_colors.STERNBILD_CMAKE_REL
             text = cmake_file.read_text(encoding="utf-8")
-            cmake_file.write_text(text.replace("design-v2.0.0", "design-v9.9.9", 1), encoding="utf-8")
+            cmake_file.write_text(text.replace("design-v2.1.0", "design-v9.9.9", 1), encoding="utf-8")
             issues = shared_colors.check_files(root)
             self.assertEqual(len(issues), 1)
             self.assertIn(shared_colors.STERNBILD_CMAKE_REL, issues[0])
