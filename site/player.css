@@ -1,7 +1,6 @@
 /* The demo player: play, pause and reset in the header, and the progress line with its markers on the header's
    bottom edge. Then the Download section. The header keeps its height, so the pinned demos stay where they are. */
 .pl-ctl { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
-.cal-head .pl-ctl ~ .cal-actions { margin-left: 0; }
 .pl-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0;
           border: 1px solid var(--rule); background: transparent; color: var(--parchment); cursor: pointer; transition: border-color .15s, color .15s; }
 .pl-btn:hover, .pl-btn:focus-visible { border-color: var(--bronze); color: var(--bronze-hover); outline: none; }
@@ -27,17 +26,12 @@ button.btn-outline { border: 1px solid var(--bronze); }
 /* On a phone the header has no room, so play and reset float at the lower right, clear of the panels' captions. */
 @media (max-width: 760px) {
   .pl-ctl { position: fixed; right: 12px; bottom: 12px; z-index: 20; gap: 6px; margin: 0; padding: 6px; background: rgba(24, 23, 21, .94); border: 1px solid var(--rule); }
-  .cal-head .pl-ctl ~ .cal-actions { margin-left: auto; }
   .pl-btn { width: 38px; height: 38px; }
 }
 
-/* The narrowest phones fit the nav row by showing Source as its icon. A stray pixel of overflow no longer scrolls the
+/* A stray pixel of overflow no longer scrolls the
    page sideways; clip, unlike hidden, keeps the sticky demos working. */
 html { overflow-x: clip; }
-@media (max-width: 400px) {
-  .cal-nav { gap: 16px; }
-  .cal-source { gap: 0; font-size: 0; }
-}
 
 /* Download: the published release, its files and the install command. */
 .download { padding: 112px 0 0; }
