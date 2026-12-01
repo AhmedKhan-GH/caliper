@@ -28,7 +28,7 @@ namespace caliper::detail {
 struct SessionImpl;
 
 struct SceneImpl {
-    std::shared_ptr<SessionImpl> session;
+    std::weak_ptr<SessionImpl> session;
     std::string name;
 };
 
@@ -192,7 +192,7 @@ private:
 
     void ensure_net_started_locked(int listen_port, const std::string& assets_dir, int max_connections,
                                    size_t series_retain);
-    void pump_loop();
+    static void pump_loop_entry(std::weak_ptr<SessionImpl> weak);
     void handle_ctl(const caliper_net::NetSender::Ctl& ctl);
     void handle_subscribe(caliper_net::ConnId conn, const caliper_net::wire::Subscribe& msg);
     void handle_unsubscribe(caliper_net::ConnId conn, const caliper_net::wire::Unsubscribe& msg);
@@ -216,8 +216,9 @@ private:
     std::unique_ptr<caliper_net::NetSender> net_;
     std::thread pump_thread_;
     std::atomic<bool> pump_stop_{false};
+    std::atomic<bool> closing_{false};
 
-    ControlsState controls_;
+    std::shared_ptr<ControlsState> controls_ = std::make_shared<ControlsState>();
     ProgramManager programs_;
 
     std::string session_id_;

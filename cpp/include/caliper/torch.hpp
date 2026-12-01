@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -328,14 +329,24 @@ inline std::array<uint8_t, 4> viridis_rgba(float t) {
     };
 }
 
+constexpr size_t kWatchMaxSources = 64;
+constexpr double kWatchSceneRateHz = 10.0;
+constexpr int64_t kWatchSceneIntervalMs = static_cast<int64_t>(1000.0 / kWatchSceneRateHz);
+
 struct WatchState : public std::enable_shared_from_this<WatchState> {
+    struct WeightSource {
+        std::string name;
+        torch::Tensor param;
+    };
+
     struct ModInfo {
         std::string label;
         bool is_conv = false;
         int64_t param_count = 0;
-        std::vector<std::string> weight_sources;
+        std::vector<WeightSource> weight_sources;
         int64_t call_count = 0;
         std::optional<double> last_mean_abs;
+        torch::Tensor pending_mean_abs;
         bool act_shape_offered = false;
     };
 
@@ -344,17 +355,62 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
         unsigned hook_handle = 0;
     };
 
-    Session* session = nullptr;
+    static std::vector<const WatchState*>& current_thread_states() {
+        thread_local std::vector<const WatchState*> stk;
+        return stk;
+    }
+
+    struct CallbackGuard {
+        WatchState* st = nullptr;
+        bool acquired = false;
+
+        explicit CallbackGuard(WatchState* s) : st(s) {
+            if (!st) return;
+            std::lock_guard<std::mutex> lk(st->mu);
+            if (!st->active.load(std::memory_order_acquire)) return;
+            ++st->in_flight;
+            acquired = true;
+            current_thread_states().push_back(st);
+        }
+
+        ~CallbackGuard() {
+            if (!acquired) return;
+            auto& stk = current_thread_states();
+            for (size_t i = stk.size(); i-- > 0;) {
+                if (stk[i] == st) {
+                    stk.erase(stk.begin() + static_cast<std::ptrdiff_t>(i));
+                    break;
+                }
+            }
+            bool notify = false;
+            {
+                std::lock_guard<std::mutex> lk(st->mu);
+                if (--st->in_flight == 0) notify = true;
+            }
+            if (notify) st->done_cv.notify_all();
+        }
+
+        CallbackGuard(const CallbackGuard&) = delete;
+        CallbackGuard& operator=(const CallbackGuard&) = delete;
+        explicit operator bool() const noexcept { return acquired; }
+    };
+
+    WeakSession session;
     torch::optim::Optimizer* optimizer = nullptr;
+    bool has_optimizer = false;
+    bool has_model_scene = false;
     WatchOptions opts;
 
     std::atomic<bool> active{true};
     std::mutex mu;
+    std::condition_variable done_cv;
+    size_t in_flight = 0;
 
     std::vector<ModInfo> mods;
     std::unordered_map<const c10::TensorImpl*, size_t> impl_to_mod;
     std::vector<GradHookReg> grad_hooks;
     std::vector<std::string> published_names;
+    std::map<std::string, TensorView> weight_cpu_cache;
 
     std::vector<std::string> module_names;
     std::vector<std::string> view_names;
@@ -363,14 +419,14 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
     std::string activations_group;
     std::string gradients_group;
 
-    // Optimizer run state
+    // Optimizer run state (lr_param and seen_lr_version guarded by mu)
     ParamHandle<double> lr_param;
     uint64_t seen_lr_version = 0;
     std::atomic<bool> post_backward_queued{false};
     torch::Tensor last_loss;
     int last_loss_priority = 0;
 
-    // Model 3-D scene state
+    // Model 3-D scene state (model_scene, last_scene_emit, scene_has_colors guarded by mu)
     Scene model_scene;
     std::vector<float> scene_centers;
     std::vector<float> scene_halves;
@@ -378,9 +434,10 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
     std::chrono::steady_clock::time_point last_scene_emit{};
     bool scene_has_colors = false;
 
-    void publish_model_scene(bool with_colors) {
-        if (!model_scene || mods.empty()) return;
-        const int64_t n = static_cast<int64_t>(mods.size());
+    void publish_model_scene_unlocked(Scene& scene_handle, bool with_colors,
+                                      const std::vector<std::optional<double>>& means_snap) {
+        if (!scene_handle || scene_labels.empty()) return;
+        const int64_t n = static_cast<int64_t>(scene_labels.size());
         TensorView centers_tv = TensorView::from_cpu(scene_centers.data(), DType::F32, {n, 3});
         TensorView halves_tv = TensorView::from_cpu(scene_halves.data(), DType::F32, {n, 3});
         SceneBoxesOptions bopts;
@@ -391,16 +448,16 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
         if (with_colors) {
             double max_m = 1e-30;
             bool any = false;
-            for (const auto& m : mods) {
-                if (m.last_mean_abs.has_value() && std::isfinite(*m.last_mean_abs)) {
-                    max_m = (std::max)(max_m, *m.last_mean_abs);
+            for (const auto& m : means_snap) {
+                if (m.has_value() && std::isfinite(*m)) {
+                    max_m = (std::max)(max_m, *m);
                     any = true;
                 }
             }
             if (any) {
                 rgba.resize(static_cast<size_t>(n) * 4);
-                for (size_t i = 0; i < mods.size(); ++i) {
-                    const double val = mods[i].last_mean_abs.value_or(0.0);
+                for (size_t i = 0; i < means_snap.size() && i < static_cast<size_t>(n); ++i) {
+                    const double val = means_snap[i].value_or(0.0);
                     const auto c = viridis_rgba(static_cast<float>(val / max_m));
                     rgba[i * 4 + 0] = c[0];
                     rgba[i * 4 + 1] = c[1];
@@ -414,24 +471,34 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
         } else {
             bopts.color = std::array<uint8_t, 4>{140, 140, 153, 255};
         }
-        model_scene.boxes("modules", centers_tv, halves_tv, bopts);
+        scene_handle.boxes("modules", centers_tv, halves_tv, bopts);
     }
 
     void on_forward_output(size_t mod_idx, const torch::Tensor& out) {
-        if (!active.load(std::memory_order_relaxed)) return;
+        CallbackGuard guard(this);
+        if (!guard) return;
         if (!out.defined() || !out.is_floating_point() || out.numel() == 0) return;
+
+        auto sess = session.lock();
+        if (!sess) return;
+
+        // If a previous backward() aborted before running its queued callback, recover on the next forward.
+        post_backward_queued.store(false, std::memory_order_release);
 
         std::string label;
         bool is_conv = false;
         bool emit_act = false;
-        std::vector<std::string> wsrcs;
+        std::vector<WeightSource> wsrcs;
         std::string act_grp;
         std::string w_grp;
         std::optional<double> rate_hz;
+        Scene scene_copy;
+        bool force_scene_capture = false;
+        bool check_scene_watched = false;
 
         {
             std::lock_guard<std::mutex> lk(mu);
-            if (!active.load(std::memory_order_relaxed) || mod_idx >= mods.size()) return;
+            if (!active.load(std::memory_order_acquire) || mod_idx >= mods.size()) return;
             ModInfo& mi = mods[mod_idx];
             label = mi.label;
             is_conv = mi.is_conv;
@@ -439,16 +506,30 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
             act_grp = activations_group;
             w_grp = weights_group;
             rate_hz = opts.rate_hz;
-
-            if (model_scene) {
-                try {
-                    torch::Tensor ma = out.detach().abs().mean();
-                    mi.last_mean_abs = ma.to(torch::kCPU).item<double>();
-                } catch (...) {
+            scene_copy = model_scene;
+            if (scene_copy) {
+                if (!scene_has_colors) {
+                    force_scene_capture = true;
+                } else {
+                    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                std::chrono::steady_clock::now() - last_scene_emit)
+                                                .count();
+                    if (elapsed_ms >= kWatchSceneIntervalMs) check_scene_watched = true;
                 }
             }
             mi.call_count++;
             emit_act = opts.activations && (opts.every <= 1 || (mi.call_count % opts.every) == 0);
+        }
+
+        // Capture a device-resident scalar mean-abs only when the 3-D scene is due,
+        // avoiding any GPU->CPU sync during forward.
+        if (force_scene_capture || (check_scene_watched && scene_copy.watched())) {
+            try {
+                torch::Tensor ma = out.detach().abs().mean();
+                std::lock_guard<std::mutex> lk(mu);
+                if (mod_idx < mods.size()) mods[mod_idx].pending_mean_abs = std::move(ma);
+            } catch (...) {
+            }
         }
 
         if (emit_act) {
@@ -456,24 +537,27 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
             ShowOptions so;
             so.rate_hz = rate_hz;
             so.dims = activation_dim_names(static_cast<size_t>(out.dim()), is_conv);
-            session->show(tv, label + ".act", so);
+            sess.show(tv, label + ".act", so);
             if (!act_grp.empty()) {
-                session->update_source(act_grp, label, tv);
+                sess.update_source(act_grp, label, tv);
             }
-            session->publish(label + ".act", tv);
+            sess.publish(label + ".act", tv);
         }
         if (!w_grp.empty()) {
             for (const auto& ws : wsrcs) {
-                session->trigger_source(w_grp, ws);
+                // Zero-copy no-op when unwatched; safely stages on the training thread when watched.
+                sess.update_source(w_grp, ws.name, from_torch(flatten_weight_2d(ws.param)));
             }
         }
     }
 
     void on_loss_output(const torch::Tensor& loss_t, int priority) {
-        if (!active.load(std::memory_order_relaxed) || !optimizer) return;
+        CallbackGuard guard(this);
+        if (!guard) return;
         if (!loss_t.defined() || loss_t.dim() != 0 || !loss_t.is_floating_point()) return;
         if (priority == 1 && !loss_t.requires_grad()) return;
         std::lock_guard<std::mutex> lk(mu);
+        if (!optimizer) return;
         if (priority >= last_loss_priority || !last_loss.defined()) {
             last_loss = loss_t.detach();
             last_loss_priority = priority;
@@ -481,14 +565,21 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
     }
 
     void on_post_backward() {
-        post_backward_queued.store(false, std::memory_order_release);
-        if (!active.load(std::memory_order_relaxed) || !optimizer) return;
+        if (!post_backward_queued.exchange(false, std::memory_order_acq_rel)) return;
+        CallbackGuard guard(this);
+        if (!guard) return;
         at::DisableRecordFunctionGuard no_rf;
+
+        auto sess = session.lock();
+        if (!sess) return;
 
         // 1. Publish loss series.
         torch::Tensor loss_snap;
+        torch::optim::Optimizer* opt = nullptr;
         {
             std::lock_guard<std::mutex> lk(mu);
+            opt = optimizer;
+            if (!opt) return;
             loss_snap = last_loss;
             last_loss = torch::Tensor();
             last_loss_priority = 0;
@@ -496,24 +587,38 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
         if (loss_snap.defined()) {
             try {
                 const double lv = loss_snap.to(torch::kCPU).item<double>();
-                if (std::isfinite(lv)) session->series(lv, "loss");
+                if (std::isfinite(lv)) sess.series(lv, "loss");
             } catch (...) {
             }
         }
 
         // 2. Checkpoint: apply pending params, run queued actions, pause/wait, run GPU programs.
-        session->step();
+        sess.step();
 
-        if (!active.load(std::memory_order_relaxed)) return;
+        if (!active.load(std::memory_order_acquire)) return;
 
         // 3. Apply changed lr parameter to all optimizer param groups.
-        auto& groups = optimizer->param_groups();
+        ParamHandle<double> lp;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            opt = optimizer;
+            lp = lr_param;
+        }
+        if (!opt) return;
+        auto& groups = opt->param_groups();
         if (!groups.empty()) {
-            if (lr_param) {
-                const uint64_t ver = lr_param.version();
-                if (ver != seen_lr_version) {
-                    seen_lr_version = ver;
-                    const double target_lr = lr_param.value();
+            if (lp) {
+                const uint64_t ver = lp.version();
+                bool changed = false;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (ver != seen_lr_version) {
+                        seen_lr_version = ver;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    const double target_lr = lp.value();
                     const double cur_g0 = groups[0].options().get_lr();
                     if (cur_g0 > 0.0 && std::isfinite(cur_g0)) {
                         const double scale = target_lr / cur_g0;
@@ -529,22 +634,63 @@ struct WatchState : public std::enable_shared_from_this<WatchState> {
             }
             // 4. Publish effective lr series.
             const double cur_lr = groups[0].options().get_lr();
-            if (std::isfinite(cur_lr)) session->series(cur_lr, "lr");
+            if (std::isfinite(cur_lr)) sess.series(cur_lr, "lr");
         }
 
         // 5. Update `model` 3-D scene box colors at up to 10 Hz (and once after first activations).
-        if (model_scene) {
-            const auto now = std::chrono::steady_clock::now();
-            const bool watched = model_scene.watched();
-            const bool due = !scene_has_colors ||
-                             (watched && std::chrono::duration_cast<std::chrono::milliseconds>(now - last_scene_emit)
-                                                 .count() >= 100);
-            if (due) {
+        Scene scene_copy;
+        bool force_emit = false;
+        bool check_watched = false;
+        const auto now = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            scene_copy = model_scene;
+            if (scene_copy) {
+                if (!scene_has_colors) {
+                    force_emit = true;
+                } else {
+                    const auto elapsed_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_scene_emit).count();
+                    if (elapsed_ms >= kWatchSceneIntervalMs) check_watched = true;
+                }
+            }
+        }
+        if (scene_copy && (force_emit || (check_watched && scene_copy.watched()))) {
+            std::vector<size_t> pending_idx;
+            std::vector<torch::Tensor> pending_t;
+            {
                 std::lock_guard<std::mutex> lk(mu);
-                publish_model_scene(/*with_colors=*/true);
+                for (size_t i = 0; i < mods.size(); ++i) {
+                    if (mods[i].pending_mean_abs.defined()) {
+                        pending_idx.push_back(i);
+                        pending_t.push_back(std::move(mods[i].pending_mean_abs));
+                        mods[i].pending_mean_abs = torch::Tensor();
+                    }
+                }
+            }
+            std::vector<double> read_vals;
+            if (!pending_t.empty()) {
+                try {
+                    // Single batched device->CPU transfer for all layers.
+                    torch::Tensor stacked =
+                        torch::stack(pending_t).to(torch::kCPU, torch::kFloat64, /*non_blocking=*/false).contiguous();
+                    const double* ptr = stacked.data_ptr<double>();
+                    read_vals.assign(ptr, ptr + pending_t.size());
+                } catch (...) {
+                }
+            }
+            std::vector<std::optional<double>> means_snap;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                for (size_t k = 0; k < read_vals.size() && k < pending_idx.size(); ++k) {
+                    mods[pending_idx[k]].last_mean_abs = read_vals[k];
+                }
+                means_snap.reserve(mods.size());
+                for (const auto& m : mods) means_snap.push_back(m.last_mean_abs);
                 last_scene_emit = now;
                 scene_has_colors = true;
             }
+            publish_model_scene_unlocked(scene_copy, /*with_colors=*/true, means_snap);
         }
     }
 };
@@ -646,7 +792,7 @@ struct WatchDispatcher {
 
         if (lprio > 0) {
             for (const auto& st : live) {
-                if (!st->optimizer) continue;
+                if (!st->has_optimizer) continue;
                 if (!ctx) ctx = std::make_unique<Ctx>();
                 ctx->loss_targets.push_back(st);
                 ctx->loss_prio = lprio;
@@ -779,25 +925,64 @@ public:
 
     void remove() {
         if (!state_) return;
-        const bool was_active = state_->active.exchange(false, std::memory_order_acq_rel);
-        if (!was_active) {
-            state_.reset();
-            return;
+        std::vector<detail::WatchState::GradHookReg> hooks;
+        ParamHandle<double> lr_p;
+        bool had_model_scene = false;
+        bool had_optimizer = false;
+        {
+            std::lock_guard<std::mutex> lk(state_->mu);
+            if (!state_->active.exchange(false, std::memory_order_acq_rel)) {
+                state_.reset();
+                return;
+            }
+            hooks = std::move(state_->grad_hooks);
+            state_->grad_hooks.clear();
+            lr_p = std::move(state_->lr_param);
+            state_->model_scene = Scene();
+            had_model_scene = state_->has_model_scene;
+            had_optimizer = state_->has_optimizer;
         }
+
         detail::WatchDispatcher::instance().remove(state_.get());
-        for (auto& gh : state_->grad_hooks) {
+        for (auto& gh : hooks) {
             try {
                 if (gh.param.defined()) gh.param.remove_hook(gh.hook_handle);
             } catch (...) {
             }
         }
-        state_->grad_hooks.clear();
-        if (state_->lr_param) state_->lr_param.remove();
-        for (const auto& gname : state_->group_names) {
-            state_->session->remove(gname);
+        hooks.clear();
+
+        // Drain any in-flight callbacks on other threads without deadlocking if called from a callback thread.
+        size_t self_count = 0;
+        for (const auto* s : detail::WatchState::current_thread_states()) {
+            if (s == state_.get()) ++self_count;
         }
-        for (const auto& pname : state_->published_names) {
-            state_->session->unpublish(pname);
+        {
+            std::unique_lock<std::mutex> lk(state_->mu);
+            state_->done_cv.wait(lk, [&] { return state_->in_flight <= self_count; });
+            state_->optimizer = nullptr;
+            state_->weight_cpu_cache.clear();
+            state_->last_loss = torch::Tensor();
+            for (auto& m : state_->mods) m.pending_mean_abs = torch::Tensor();
+        }
+
+        if (lr_p) lr_p.remove();
+        if (auto sess = state_->session.lock()) {
+            for (const auto& vname : state_->view_names) {
+                sess.remove(vname);
+            }
+            for (const auto& gname : state_->group_names) {
+                sess.remove(gname);
+            }
+            for (const auto& pname : state_->published_names) {
+                sess.unpublish(pname);
+            }
+            if (had_model_scene) sess.remove("model");
+            if (had_optimizer) {
+                sess.remove("loss");
+                sess.remove("lr");
+                sess.set_pre_program_sync(nullptr);
+            }
         }
         state_.reset();
     }
@@ -821,10 +1006,15 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
     if (opts.every < 1) throw std::invalid_argument("watch: every must be >= 1");
     at::DisableRecordFunctionGuard no_rf;
 
+    Session& target_sess = opts.session ? *opts.session : default_session();
     auto st = std::make_shared<WatchState>();
-    st->session = opts.session ? opts.session : &default_session();
+    st->session = WeakSession(target_sess);
     st->optimizer = optimizer;
+    st->has_optimizer = (optimizer != nullptr);
     st->opts = opts;
+
+    auto sess = st->session.lock();
+    if (!sess) throw std::runtime_error("watch: session is unavailable");
 
     std::vector<std::pair<std::string, const torch::nn::Module*>> picked;
     collect_modules_recursive("", model, opts.include, picked);
@@ -838,6 +1028,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
 
     std::vector<int64_t> param_counts;
     int64_t max_params = 1;
+    std::weak_ptr<WatchState> weak_st = st;
 
     for (size_t i = 0; i < picked.size(); ++i) {
         const std::string& label = picked[i].first;
@@ -856,22 +1047,35 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             st->impl_to_mod[p.unsafeGetTensorImpl()] = i;
 
             const std::string pname = label + "." + item.key();
-            st->session->publish(pname, from_torch(p));
+            sess.publish(pname, from_torch(p));
             st->published_names.push_back(pname);
 
-            if (p.dim() >= 2 && opts.groups && weight_sources.size() < 64) {
+            if (p.dim() >= 2 && opts.groups && weight_sources.size() < kWatchMaxSources) {
                 const int64_t out_d = p.size(0);
                 const int64_t in_d = p.numel() / (std::max)(int64_t(1), out_d);
+
+                // Cache an immutable CPU snapshot for cross-thread subscription reads so pump_thread_
+                // never races with optimizer.step() mutating live parameters.
+                torch::Tensor cpu_snap = flatten_weight_2d(p).to(torch::kCPU, /*non_blocking=*/false).contiguous();
+                if (p.is_cpu()) cpu_snap = cpu_snap.clone();
+                st->weight_cpu_cache[pname] = from_torch(cpu_snap);
+
                 OfferSource ws;
                 ws.name = pname;
                 ws.dims = {"out", "in"};
                 ws.sizes = {out_d, in_d};
                 ws.dtype = DType::F32;
-                ws.getter = [p]() -> TensorView { return from_torch(flatten_weight_2d(p)); };
+                ws.getter = [weak_st, pname]() -> TensorView {
+                    auto sp = weak_st.lock();
+                    if (!sp) return TensorView{};
+                    std::lock_guard<std::mutex> lk(sp->mu);
+                    auto it = sp->weight_cpu_cache.find(pname);
+                    return it != sp->weight_cpu_cache.end() ? it->second : TensorView{};
+                };
                 weight_sources.push_back(std::move(ws));
-                mi.weight_sources.push_back(pname);
+                mi.weight_sources.push_back({pname, p});
 
-                if (opts.gradients && p.requires_grad() && grad_sources.size() < 64) {
+                if (opts.gradients && p.requires_grad() && grad_sources.size() < kWatchMaxSources) {
                     OfferSource gs;
                     gs.name = pname;
                     gs.dims = {"out", "in"};
@@ -888,13 +1092,14 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             if (!b.defined()) continue;
             st->impl_to_mod[b.unsafeGetTensorImpl()] = i;
             const std::string bname = label + "." + item.key();
-            st->session->publish(bname, from_torch(b));
+            sess.publish(bname, from_torch(b));
             st->published_names.push_back(bname);
         }
 
         if (opts.activations) {
             st->view_names.push_back(label + ".act");
-            if (opts.groups && act_sources.size() < 64) {
+            st->published_names.push_back(label + ".act");
+            if (opts.groups && act_sources.size() < kWatchMaxSources) {
                 OfferSource as;
                 as.name = label;
                 as.dims = {"batch", "feature"};
@@ -919,7 +1124,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             oo.cmap = "viridis";
             oo.rate_hz = opts.rate_hz;
             st->weights_group = prefix + "weights";
-            st->session->offer(st->weights_group, weight_sources, oo);
+            sess.offer(st->weights_group, weight_sources, oo);
             st->group_names.push_back(st->weights_group);
         }
         if (!act_sources.empty()) {
@@ -928,7 +1133,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             oo.cmap = "viridis";
             oo.rate_hz = opts.rate_hz;
             st->activations_group = prefix + "activations";
-            st->session->offer(st->activations_group, act_sources, oo);
+            sess.offer(st->activations_group, act_sources, oo);
             st->group_names.push_back(st->activations_group);
         }
         if (!grad_sources.empty()) {
@@ -937,22 +1142,21 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             oo.cmap = "rdbu";
             oo.rate_hz = opts.rate_hz;
             st->gradients_group = prefix + "gradients";
-            st->session->offer(st->gradients_group, grad_sources, oo);
+            sess.offer(st->gradients_group, grad_sources, oo);
             st->group_names.push_back(st->gradients_group);
         }
     }
 
     // Optimizer integration: serve(), lr param, pre-program MPS sync, and `model` 3-D scene.
     if (optimizer != nullptr) {
-        st->session->enable_programs(true);
-        st->session->enable_interventions(true);
+        sess.enable_programs(true);
 #if defined(__APPLE__)
-        st->session->set_pre_program_sync([]() {
+        sess.set_pre_program_sync([]() {
             if (torch::mps::is_available()) torch::mps::commit();
         });
 #endif
-        if (!st->session->serving() && !st->session->connected()) {
-            st->session->serve();
+        if (!sess.serving() && !sess.connected()) {
+            sess.serve();
         }
         auto& pgroups = optimizer->param_groups();
         if (!pgroups.empty()) {
@@ -964,7 +1168,7 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
                 po.log = true;
                 po.help = "The learning rate of parameter group 0. A new value applies at the next step and "
                           "moves every group by the same factor.";
-                st->lr_param = st->session->param("lr", start_lr, po);
+                st->lr_param = sess.param("lr", start_lr, po);
                 st->seen_lr_version = st->lr_param.version();
             }
         }
@@ -972,7 +1176,8 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             SceneOptions so;
             so.is_3d = true;
             so.up = "+y";
-            st->model_scene = st->session->scene("model", so);
+            st->model_scene = sess.scene("model", so);
+            st->has_model_scene = true;
             const size_t n = st->mods.size();
             st->scene_centers.resize(n * 3);
             st->scene_halves.resize(n * 3);
@@ -989,14 +1194,15 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
                 st->scene_halves[i * 3 + 2] = side * 0.5f;
                 st->scene_labels.push_back(st->mods[i].label);
             }
-            st->publish_model_scene(/*with_colors=*/false);
+            Scene sc = st->model_scene;
+            st->publish_model_scene_unlocked(sc, /*with_colors=*/false, {});
             st->last_scene_emit = std::chrono::steady_clock::now();
         }
     }
 
-    // Register gradient hooks on parameters requiring grad (both for gradient views
-    // and for the post-backward step checkpoint when an optimizer is attached).
-    std::weak_ptr<WatchState> weak_st = st;
+    // Register gradient hooks on parameters requiring grad: emit .grad heatmap views only
+    // for 2-D+ parameters (matching python/caliper/_watch.py), while keeping the post-backward
+    // checkpoint hook active when an optimizer is attached.
     for (size_t i = 0; i < picked.size(); ++i) {
         const std::string& label = picked[i].first;
         const torch::nn::Module* mod = picked[i].second;
@@ -1006,14 +1212,22 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             if (!p.defined() || !p.requires_grad()) continue;
             const std::string pname = label + "." + item.key();
             const std::string gview = pname + ".grad";
-            if (opts.gradients) st->view_names.push_back(gview);
+            const bool emit_grad = opts.gradients && p.dim() >= 2;
+            if (emit_grad) {
+                st->view_names.push_back(gview);
+                st->published_names.push_back(gview);
+            }
 
-            if (opts.gradients || optimizer != nullptr) {
+            if (emit_grad || optimizer != nullptr) {
                 unsigned handle = p.register_hook(
-                    [weak_st, pname, gview, want_grad = opts.gradients, has_opt = (optimizer != nullptr)](
+                    [weak_st, pname, gview, want_grad = emit_grad, has_opt = (optimizer != nullptr)](
                         const torch::Tensor& grad) -> torch::Tensor {
                         auto s = weak_st.lock();
-                        if (!s || !s->active.load(std::memory_order_relaxed)) return grad;
+                        if (!s) return grad;
+                        WatchState::CallbackGuard guard(s.get());
+                        if (!guard) return grad;
+                        auto hook_sess = s->session.lock();
+                        if (!hook_sess) return grad;
                         at::DisableRecordFunctionGuard inner_no_rf;
                         if (want_grad && grad.defined() && grad.is_floating_point() && grad.numel() > 0) {
                             torch::Tensor flat = flatten_weight_2d(grad);
@@ -1021,11 +1235,11 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
                             ShowOptions so;
                             so.cmap = "rdbu";
                             so.rate_hz = s->opts.rate_hz;
-                            s->session->show(tv, gview, so);
+                            hook_sess.show(tv, gview, so);
                             if (!s->gradients_group.empty()) {
-                                s->session->update_source(s->gradients_group, pname, tv);
+                                hook_sess.update_source(s->gradients_group, pname, tv);
                             }
-                            s->session->publish(gview, tv);
+                            hook_sess.publish(gview, tv);
                         }
                         if (has_opt && !s->post_backward_queued.exchange(true, std::memory_order_acq_rel)) {
                             torch::autograd::Engine::get_default_engine().queue_callback([weak_st]() {

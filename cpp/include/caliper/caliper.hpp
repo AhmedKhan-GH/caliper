@@ -298,6 +298,8 @@ struct ParamImpl;
 struct ActionImpl;
 struct ItemSpaceImpl;
 struct SceneImpl;
+class WeakSession;
+class SessionLease;
 }  // namespace detail
 
 template <typename T>
@@ -606,8 +608,67 @@ public:
     void set_release_grace_ms(int ms);
 
 private:
+    friend class detail::WeakSession;
     std::shared_ptr<detail::SessionImpl> impl_;
 };
+
+namespace detail {
+
+// Non-closing temporary lease to a live SessionImpl, used by header-only adapters
+// such as caliper::watch so callbacks never dereference a destroyed Session.
+class CALIPER_CPP_API SessionLease {
+public:
+    SessionLease() = default;
+    explicit SessionLease(std::shared_ptr<SessionImpl> impl);
+    ~SessionLease();
+    SessionLease(SessionLease&&) noexcept;
+    SessionLease& operator=(SessionLease&&) noexcept;
+    SessionLease(const SessionLease&) = delete;
+    SessionLease& operator=(const SessionLease&) = delete;
+
+    explicit operator bool() const noexcept { return static_cast<bool>(impl_); }
+
+    bool serving() const;
+    bool connected() const;
+    void serve(const ServeOptions& opts = {});
+    bool show(const TensorView& tensor, const std::string& name, const ShowOptions& opts = {});
+    bool series(double value, const std::string& name, const SeriesOptions& opts = {});
+    void offer(const std::string& view_name, const std::vector<OfferSource>& sources,
+               const OfferOptions& opts = {});
+    void update_source(const std::string& view_name, const std::string& source_name,
+                       const TensorView& tensor);
+    void trigger_source(const std::string& view_name, const std::string& source_name);
+    void remove(const std::string& name);
+    void publish(const std::string& name, const TensorView& tensor);
+    void unpublish(const std::string& name);
+    void enable_programs(bool enabled);
+    void set_pre_program_sync(std::function<void()> fn);
+    Scene scene(const std::string& name, const SceneOptions& opts = {});
+    ParamHandle<double> param(const std::string& name, double value, const ParamOptions& opts = {});
+    void step(std::optional<int64_t> step_number = std::nullopt);
+
+private:
+    std::shared_ptr<SessionImpl> impl_;
+};
+
+class CALIPER_CPP_API WeakSession {
+public:
+    WeakSession() = default;
+    explicit WeakSession(const Session& s);
+    ~WeakSession();
+    WeakSession(const WeakSession&);
+    WeakSession& operator=(const WeakSession&);
+    WeakSession(WeakSession&&) noexcept;
+    WeakSession& operator=(WeakSession&&) noexcept;
+
+    SessionLease lock() const;
+    bool expired() const noexcept;
+
+private:
+    std::weak_ptr<SessionImpl> weak_;
+};
+
+}  // namespace detail
 
 // Explicit template instantiations exported from libcaliper_cpp.
 extern template class CALIPER_CPP_EXTERN_TEMPLATE_API ParamHandle<double>;

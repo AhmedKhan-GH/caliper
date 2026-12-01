@@ -27,7 +27,7 @@ namespace caliper::detail {
 class ControlsState;
 
 struct ParamImpl {
-    ControlsState* owner = nullptr;
+    std::weak_ptr<ControlsState> owner;
     std::string name;
     std::string type;   // "number", "integer", "boolean", "choice", "text"
     caliper_net::Json value;
@@ -45,7 +45,7 @@ struct ParamImpl {
 };
 
 struct ActionImpl {
-    ControlsState* owner = nullptr;
+    std::weak_ptr<ControlsState> owner;
     std::string name;
     std::string help;
     std::function<std::string()> fn;
@@ -58,7 +58,7 @@ struct ActionImpl {
 };
 
 struct ItemSpaceImpl {
-    ControlsState* owner = nullptr;
+    std::weak_ptr<ControlsState> owner;
     std::string name;
     std::vector<int64_t> selection;
     bool truncated = false;
@@ -78,7 +78,7 @@ struct ControlsTransportHooks {
     std::function<void()> views_changed;
 };
 
-class ControlsState {
+class ControlsState : public std::enable_shared_from_this<ControlsState> {
 public:
     ControlsState();
     ~ControlsState();

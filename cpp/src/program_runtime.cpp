@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -359,7 +360,39 @@ struct ProgramManager::Impl {
     std::map<std::string, ProgramRecord> programs;
     std::vector<std::string> program_order;
     std::vector<uint32_t> pending_remove_handles;
+    std::vector<std::shared_ptr<const void>> abandoned_owners;
     uint64_t split_version = 0;
+    bool shutting_down = false;
+
+    void reap_abandoned_locked() {
+        if (!abandoned_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
+            g_api.reaping() == 0) {
+            abandoned_owners.clear();
+        }
+    }
+
+    void abandon_runtime_locked(const std::string& code, const std::string& msg) {
+        for (auto& [pid, p] : programs) {
+            if (p.state == "compiled" || p.state == "running") {
+                p.state = "stopped";
+                p.error = make_prog_error(code, msg);
+            }
+            p.compiled = false;
+            p.handle = 0;
+            p.bound_handles.clear();
+            p.bound_keys.clear();
+        }
+        for (auto& [h, rec] : imports) {
+            if (rec.owner) abandoned_owners.push_back(std::move(rec.owner));
+        }
+        imports.clear();
+        newest_import.clear();
+        pending_remove_handles.clear();
+        if (rt && g_loaded.load(std::memory_order_acquire)) {
+            g_api.destroy(rt);
+        }
+        rt = nullptr;
+    }
 
     bool ensure_runtime_locked(Json* err_out) {
         if (rt) return true;
@@ -676,13 +709,10 @@ struct ProgramManager::Impl {
         release_unused_imports_locked();
     }
 
-    wire::ProgramState build_state_locked(std::optional<uint32_t> request_id) const {
+    wire::ProgramState build_state_locked(std::optional<uint32_t> request_id, int64_t step) const {
         wire::ProgramState ps;
         ps.request_id = request_id;
-        if (cbs.current_step) {
-            const int64_t s = cbs.current_step();
-            if (s >= 0) ps.step = static_cast<uint64_t>(s);
-        }
+        if (step >= 0) ps.step = static_cast<uint64_t>(step);
         Json arr = Json::array();
         for (const auto& pid : program_order) {
             auto it = programs.find(pid);
@@ -771,13 +801,22 @@ const void* ProgramManager::mtl_buffer_contents_if_loaded(void* mtl_buffer) cons
 }
 
 void ProgramManager::on_peer_attached(ConnId conn, bool cap_programs, bool cap_resources) {
+    std::function<int64_t()> current_step_fn;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
+        current_step_fn = impl_->cbs.current_step;
+    }
+    const int64_t cur_step = current_step_fn ? current_step_fn() : -1;
+
     std::vector<wire::Program> relays;
     std::optional<wire::ProgramState> ps;
     std::function<void(ConnId, const wire::Message&)> send_peer;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
         send_peer = impl_->cbs.send_peer;
-        if (cap_programs && !impl_->programs.empty()) ps = impl_->build_state_locked(std::nullopt);
+        if (cap_programs && !impl_->programs.empty()) ps = impl_->build_state_locked(std::nullopt, cur_step);
         if (cap_resources) {
             for (const auto& pid : impl_->program_order) {
                 auto it = impl_->programs.find(pid);
@@ -795,11 +834,14 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
     std::function<void(ConnId, const wire::Message&)> send_peer;
     std::function<void(const wire::Message&, const std::string&)> broadcast;
     std::function<bool(ConnId)> may_control;
+    std::function<int64_t()> current_step_fn;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
         send_peer = impl_->cbs.send_peer;
         broadcast = impl_->cbs.broadcast;
         may_control = impl_->cbs.peer_may_control;
+        current_step_fn = impl_->cbs.current_step;
     }
 
     auto send_err = [&](const char* code, const std::string& text) {
@@ -829,15 +871,19 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
         }
     }
 
+    const int64_t cur_step = current_step_fn ? current_step_fn() : -1;
+
     std::vector<std::function<void()>> post_actions;
-    wire::ProgramState state_reply;
+    std::optional<wire::ProgramState> state_reply;
     std::optional<wire::Program> relay_msg;
+    std::optional<std::pair<const char*, std::string>> err_reply;
 
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
         if (msg.op == CALIPER_NET_PROGRAM_REMOVE) {
             impl_->remove_program_locked(msg.id, &post_actions);
-            state_reply = impl_->build_state_locked(msg.request_id);
+            state_reply = impl_->build_state_locked(msg.request_id, cur_step);
         } else if (msg.op == CALIPER_NET_PROGRAM_PARAMS) {
             auto it = impl_->programs.find(msg.id);
             if (it != impl_->programs.end() && msg.params.is_object()) {
@@ -849,13 +895,12 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                     }
                 }
             }
-            state_reply = impl_->build_state_locked(msg.request_id);
+            state_reply = impl_->build_state_locked(msg.request_id, cur_step);
         } else if (msg.op == CALIPER_NET_PROGRAM_SET) {
             if (!impl_->programs.count(msg.id) && impl_->programs.size() >= CALIPER_NET_MAX_PROGRAMS) {
-                send_err(CALIPER_NET_ERR_LIMIT, "at most 16 programs installed");
-                return;
-            }
-            impl_->remove_program_locked(msg.id, &post_actions);
+                err_reply = std::make_pair(CALIPER_NET_ERR_LIMIT, std::string("at most 16 programs installed"));
+            } else {
+                impl_->remove_program_locked(msg.id, &post_actions);
 
             ProgramRecord p;
             p.id = msg.id;
@@ -1039,28 +1084,35 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                 }
             }
 
-            if (p.is_piece && !p.has_derive) {
-                p.state = "compiled";
-                relay_msg = p.build_relay_set_msg();
-            } else {
-                p.state = "waiting";
-                if (p.is_piece) relay_msg = p.build_relay_set_msg();
+                if (p.is_piece && !p.has_derive) {
+                    p.state = "compiled";
+                    relay_msg = p.build_relay_set_msg();
+                } else {
+                    p.state = "waiting";
+                    if (p.is_piece) relay_msg = p.build_relay_set_msg();
+                }
+                impl_->program_order.push_back(p.id);
+                impl_->programs[p.id] = std::move(p);
+                state_reply = impl_->build_state_locked(msg.request_id, cur_step);
             }
-            impl_->program_order.push_back(p.id);
-            impl_->programs[p.id] = std::move(p);
-            state_reply = impl_->build_state_locked(msg.request_id);
         }
     }
 
+    if (err_reply.has_value()) {
+        send_err(err_reply->first, err_reply->second);
+        return;
+    }
     for (auto& fn : post_actions) fn();
     if (relay_msg.has_value() && broadcast) broadcast(*relay_msg, CALIPER_NET_CAP_RESOURCES);
-    if (send_peer) send_peer(conn, state_reply);
+    if (state_reply.has_value() && send_peer) send_peer(conn, *state_reply);
 }
 
 void ProgramManager::run_at_step(int64_t step) {
     std::function<void()> sync_fn;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
+        impl_->reap_abandoned_locked();
         if (impl_->programs.empty() && impl_->pending_remove_handles.empty()) return;
         sync_fn = impl_->pre_sync;
     }
@@ -1075,6 +1127,8 @@ void ProgramManager::run_at_step(int64_t step) {
 
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->shutting_down) return;
+        impl_->reap_abandoned_locked();
         broadcast = impl_->cbs.broadcast;
         if (!impl_->pending_remove_handles.empty() && impl_->rt) {
             for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
@@ -1187,10 +1241,14 @@ void ProgramManager::run_at_step(int64_t step) {
                 const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
                 const std::string msg = pe.message ? pe.message : "GPU program run failed.";
                 g_api.error_free(&pe);
-                for (const auto& pid : due_ids) {
-                    ProgramRecord& p = impl_->programs[pid];
-                    p.state = "stopped";
-                    p.error = make_prog_error(code, msg);
+                if (run_st == CALIPER_PRODUCER_TIMEOUT) {
+                    impl_->abandon_runtime_locked(code, msg);
+                } else {
+                    for (const auto& pid : due_ids) {
+                        ProgramRecord& p = impl_->programs[pid];
+                        p.state = "stopped";
+                        p.error = make_prog_error(code, msg);
+                    }
                 }
                 state_changed = true;
             } else {
@@ -1342,7 +1400,7 @@ void ProgramManager::run_at_step(int64_t step) {
             }
         }
 
-        if (state_changed) state_broadcast = impl_->build_state_locked(std::nullopt);
+        if (state_changed) state_broadcast = impl_->build_state_locked(std::nullopt, step);
     }
 
     for (auto& o : outputs) o.emit();
@@ -1350,27 +1408,48 @@ void ProgramManager::run_at_step(int64_t step) {
 }
 
 void ProgramManager::shutdown() {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    if (impl_->rt && g_loaded.load(std::memory_order_acquire)) {
-        for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
-        impl_->pending_remove_handles.clear();
-        for (auto& [id, p] : impl_->programs) {
-            if (p.compiled) g_api.remove(impl_->rt, p.handle);
+    std::vector<std::shared_ptr<const void>> keep_owners;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->shutting_down = true;
+        for (auto& o : impl_->abandoned_owners) {
+            if (o) keep_owners.push_back(std::move(o));
         }
-        impl_->programs.clear();
-        impl_->program_order.clear();
-        for (auto& [h, rec] : impl_->imports) g_api.release(impl_->rt, h);
-        impl_->imports.clear();
-        impl_->newest_import.clear();
-        g_api.destroy(impl_->rt);
-        impl_->rt = nullptr;
-    } else {
-        impl_->programs.clear();
-        impl_->program_order.clear();
-        impl_->imports.clear();
-        impl_->newest_import.clear();
+        impl_->abandoned_owners.clear();
+        for (auto& [h, rec] : impl_->imports) {
+            if (rec.owner) keep_owners.push_back(std::move(rec.owner));
+        }
+        if (impl_->rt && g_loaded.load(std::memory_order_acquire)) {
+            for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
+            impl_->pending_remove_handles.clear();
+            for (auto& [id, p] : impl_->programs) {
+                if (p.compiled) g_api.remove(impl_->rt, p.handle);
+            }
+            impl_->programs.clear();
+            impl_->program_order.clear();
+            for (auto& [h, rec] : impl_->imports) g_api.release(impl_->rt, h);
+            impl_->imports.clear();
+            impl_->newest_import.clear();
+            g_api.destroy(impl_->rt);
+            impl_->rt = nullptr;
+        } else {
+            impl_->programs.clear();
+            impl_->program_order.clear();
+            impl_->imports.clear();
+            impl_->newest_import.clear();
+        }
+        impl_->published.clear();
     }
-    impl_->published.clear();
+    if (!keep_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
+        g_api.reaping() > 0) {
+        // Keep imported Metal buffers alive until the GPU driver finishes any timed-out pass.
+        std::thread([owners = std::move(keep_owners)]() mutable {
+            while (g_api.reaping() > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            owners.clear();
+        }).detach();
+    }
 }
 
 }  // namespace caliper::detail

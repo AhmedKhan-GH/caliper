@@ -1,9 +1,12 @@
 // controls_state.cpp: run control state machine, parameters, actions, and selection.
 #include "controls_state.h"
 
+#include "net/wire_internal.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <future>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -17,9 +20,68 @@ namespace wire = caliper_net::wire;
 namespace {
 
 constexpr int64_t kInt53Max = int64_t(1) << 53;
+constexpr int kControlsOrderPollMs = 5;
+constexpr int kControlsPausePollMs = 25;
+
+bool in_int53_range(int64_t v) { return v >= -kInt53Max && v <= kInt53Max; }
+
+bool valid_utf8_no_nul(const std::string& s, size_t max_bytes) {
+    return s.size() <= max_bytes && s.find('\0') == std::string::npos &&
+           wire::detail::utf8_ok(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+}
 
 bool valid_name(const std::string& s) {
-    return !s.empty() && s.size() <= CALIPER_NET_NAME_MAX;
+    return !s.empty() && s.size() <= CALIPER_NET_NAME_MAX && s.find('\0') == std::string::npos;
+}
+
+bool validate_selection_details(const Json& d, std::string* err) {
+    if (!d.is_object()) {
+        *err = "selection details must be a JSON object";
+        return false;
+    }
+    const Json* fields = d.find("fields");
+    const Json* items = d.find("items");
+    const Json* values = d.find("values");
+    if (!fields || !fields->is_array() || fields->size() > CALIPER_NET_MAX_DETAIL_FIELDS) {
+        *err = "selection details requires a 'fields' array of at most 16 field names";
+        return false;
+    }
+    std::set<std::string> seen;
+    for (const Json& f : fields->items()) {
+        if (!f.is_string() || !valid_name(f.as_string()) || !seen.insert(f.as_string()).second) {
+            *err = "selection details 'fields' entries must be unique 1..63 byte names";
+            return false;
+        }
+    }
+    if (!items || !items->is_array() || items->size() > CALIPER_NET_MAX_DETAIL_ITEMS) {
+        *err = "selection details requires an 'items' array of at most 32 non-negative integers";
+        return false;
+    }
+    for (const Json& x : items->items()) {
+        uint64_t u = 0;
+        if (x.is_bool() || !x.is_int() || !x.get_u64(&u)) {
+            *err = "selection details 'items' entries must be non-negative integers";
+            return false;
+        }
+    }
+    if (!values || !values->is_array() || values->size() != items->size()) {
+        *err = "selection details 'values' must have one row per item";
+        return false;
+    }
+    for (const Json& row : values->items()) {
+        if (!row.is_array() || row.size() != fields->size()) {
+            *err = "selection details row length must match 'fields' length";
+            return false;
+        }
+        for (const Json& c : row.items()) {
+            if (c.is_null() || c.is_bool()) continue;
+            if (c.is_number() && std::isfinite(c.as_double())) continue;
+            if (c.is_string() && c.as_string().size() <= CALIPER_NET_DETAIL_TEXT_MAX) continue;
+            *err = "selection details cell must be null, bool, finite number, or string <= 256 bytes";
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string truncate_utf8(const std::string& s, size_t max_bytes) {
@@ -79,13 +141,7 @@ Json ActionImpl::to_entry_json() const {
 }
 
 ControlsState::ControlsState() = default;
-ControlsState::~ControlsState() {
-    notify_shutdown();
-    std::lock_guard<std::mutex> lk(mu_);
-    for (auto& [k, p] : params_) p->owner = nullptr;
-    for (auto& [k, a] : actions_) a->owner = nullptr;
-    for (auto& [k, s] : spaces_) s->owner = nullptr;
-}
+ControlsState::~ControlsState() { notify_shutdown(); }
 
 void ControlsState::set_hooks(ControlsTransportHooks hooks) {
     std::lock_guard<std::mutex> lk(mu_);
@@ -128,7 +184,7 @@ bool ControlsState::validate_and_coerce_param_value(const ParamImpl& p, const Js
     }
     if (p.type == CALIPER_NET_PARAM_INTEGER) {
         int64_t iv = 0;
-        if (raw.is_bool() || !raw.is_int() || !raw.get_i64(&iv) || std::abs(iv) > kInt53Max) {
+        if (raw.is_bool() || !raw.is_int() || !raw.get_i64(&iv) || !in_int53_range(iv)) {
             *err_code = CALIPER_NET_ERR_BAD_VALUE;
             *err_msg = "parameter '" + p.name + "' expects an integer within +-2^53";
             return false;
@@ -160,8 +216,7 @@ bool ControlsState::validate_and_coerce_param_value(const ParamImpl& p, const Js
         return true;
     }
     if (p.type == CALIPER_NET_PARAM_TEXT) {
-        if (!raw.is_string() || raw.as_string().size() > CALIPER_NET_PARAM_TEXT_MAX ||
-            raw.as_string().find('\0') != std::string::npos) {
+        if (!raw.is_string() || !valid_utf8_no_nul(raw.as_string(), CALIPER_NET_PARAM_TEXT_MAX)) {
             *err_code = CALIPER_NET_ERR_BAD_VALUE;
             *err_msg = "parameter '" + p.name + "' expects UTF-8 text without NUL within 4096 bytes";
             return false;
@@ -190,7 +245,7 @@ std::shared_ptr<ParamImpl> ControlsState::register_number(const std::string& nam
     if (opts.help.size() > CALIPER_NET_TEXT_MAX) throw std::invalid_argument("help text too long");
 
     auto p = std::make_shared<ParamImpl>();
-    p->owner = this;
+    p->owner = weak_from_this();
     p->name = name;
     p->type = CALIPER_NET_PARAM_NUMBER;
     p->value = Json(value);
@@ -218,24 +273,38 @@ std::shared_ptr<ParamImpl> ControlsState::register_number(const std::string& nam
 std::shared_ptr<ParamImpl> ControlsState::register_integer(const std::string& name, int64_t value,
                                                            const ParamOptions& opts) {
     if (!valid_name(name)) throw std::invalid_argument("invalid parameter name: " + name);
-    if (std::abs(value) > kInt53Max) throw std::invalid_argument("integer parameter outside +-2^53");
+    if (!in_int53_range(value)) throw std::invalid_argument("integer parameter outside +-2^53");
     if (!opts.choices.empty()) throw std::invalid_argument("integer parameter takes no choices");
-    if (opts.min.has_value() && opts.max.has_value() && *opts.min > *opts.max)
+    const double kMaxD = static_cast<double>(kInt53Max);
+    std::optional<int64_t> min_i;
+    std::optional<int64_t> max_i;
+    if (opts.min.has_value()) {
+        const double v = *opts.min;
+        if (!std::isfinite(v) || v < -kMaxD || v > kMaxD || std::trunc(v) != v)
+            throw std::invalid_argument("integer parameter min must be a finite integer within +-2^53");
+        min_i = static_cast<int64_t>(v);
+    }
+    if (opts.max.has_value()) {
+        const double v = *opts.max;
+        if (!std::isfinite(v) || v < -kMaxD || v > kMaxD || std::trunc(v) != v)
+            throw std::invalid_argument("integer parameter max must be a finite integer within +-2^53");
+        max_i = static_cast<int64_t>(v);
+    }
+    if (min_i.has_value() && max_i.has_value() && *min_i > *max_i)
         throw std::invalid_argument("min must be <= max");
-    if ((opts.min.has_value() && value < static_cast<int64_t>(*opts.min)) ||
-        (opts.max.has_value() && value > static_cast<int64_t>(*opts.max)))
+    if ((min_i.has_value() && value < *min_i) || (max_i.has_value() && value > *max_i))
         throw std::invalid_argument("parameter value outside [min, max]");
-    if (opts.log && !(opts.min.has_value() && *opts.min > 0.0 && opts.max.has_value()))
+    if (opts.log && !(min_i.has_value() && *min_i > 0 && max_i.has_value()))
         throw std::invalid_argument("log=true requires min > 0 and max");
     if (opts.help.size() > CALIPER_NET_TEXT_MAX) throw std::invalid_argument("help text too long");
 
     auto p = std::make_shared<ParamImpl>();
-    p->owner = this;
+    p->owner = weak_from_this();
     p->name = name;
     p->type = CALIPER_NET_PARAM_INTEGER;
     p->value = Json(value);
-    p->min_val = opts.min;
-    p->max_val = opts.max;
+    p->min_val = min_i.has_value() ? std::optional<double>(static_cast<double>(*min_i)) : std::nullopt;
+    p->max_val = max_i.has_value() ? std::optional<double>(static_cast<double>(*max_i)) : std::nullopt;
     p->is_log = opts.log;
     p->help = opts.help;
     {
@@ -263,7 +332,7 @@ std::shared_ptr<ParamImpl> ControlsState::register_boolean(const std::string& na
     if (opts.help.size() > CALIPER_NET_TEXT_MAX) throw std::invalid_argument("help text too long");
 
     auto p = std::make_shared<ParamImpl>();
-    p->owner = this;
+    p->owner = weak_from_this();
     p->name = name;
     p->type = CALIPER_NET_PARAM_BOOLEAN;
     p->value = Json(value);
@@ -293,7 +362,7 @@ std::shared_ptr<ParamImpl> ControlsState::register_string(const std::string& nam
     if (opts.help.size() > CALIPER_NET_TEXT_MAX) throw std::invalid_argument("help text too long");
 
     auto p = std::make_shared<ParamImpl>();
-    p->owner = this;
+    p->owner = weak_from_this();
     p->name = name;
     p->help = opts.help;
     if (!opts.choices.empty()) {
@@ -309,7 +378,7 @@ std::shared_ptr<ParamImpl> ControlsState::register_string(const std::string& nam
         p->choices = opts.choices;
         p->value = Json(value);
     } else {
-        if (value.size() > CALIPER_NET_PARAM_TEXT_MAX || value.find('\0') != std::string::npos)
+        if (!valid_utf8_no_nul(value, CALIPER_NET_PARAM_TEXT_MAX))
             throw std::invalid_argument("text parameter must be UTF-8 without NUL within 4096 bytes");
         p->type = CALIPER_NET_PARAM_TEXT;
         p->value = Json(value);
@@ -401,7 +470,7 @@ std::shared_ptr<ActionImpl> ControlsState::register_action(const std::string& na
     if (opts.help.size() > CALIPER_NET_TEXT_MAX) throw std::invalid_argument("help text too long");
 
     auto a = std::make_shared<ActionImpl>();
-    a->owner = this;
+    a->owner = weak_from_this();
     a->name = name;
     a->fn = std::move(fn);
     a->help = opts.help;
@@ -432,6 +501,7 @@ std::shared_ptr<ActionImpl> ControlsState::register_action(const std::string& na
 
 bool ControlsState::remove_action(ActionImpl& a) {
     std::vector<std::pair<ConnId, uint32_t>> waiters;
+    std::function<void(ConnId, const wire::Message&)> reply_fn;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = actions_.find(a.name);
@@ -448,12 +518,13 @@ bool ControlsState::remove_action(ActionImpl& a) {
                                [&](const auto& x) { return x.get() == &a; }),
                 action_queue_.end());
         }
+        reply_fn = hooks_.reply;
     }
     broadcast_controls();
-    if (!waiters.empty() && hooks_.reply) {
+    if (!waiters.empty() && reply_fn) {
         for (const auto& [conn, rid] : waiters) {
-            hooks_.reply(conn, make_error_reply(rid, CALIPER_NET_OP_RUN, a.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
-                                                "the action '" + a.name + "' was removed"));
+            reply_fn(conn, make_error_reply(rid, CALIPER_NET_OP_RUN, a.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
+                                            "the action '" + a.name + "' was removed"));
         }
     }
     return true;
@@ -473,7 +544,7 @@ std::shared_ptr<ItemSpaceImpl> ControlsState::register_items(const std::string& 
         if (spaces_.size() >= CALIPER_NET_MAX_ITEM_SPACES)
             throw std::invalid_argument("at most 16 item spaces");
         auto sp = std::make_shared<ItemSpaceImpl>();
-        sp->owner = this;
+        sp->owner = weak_from_this();
         sp->name = name;
         sp->on_select = opts.on_select;
         sp->details_json = opts.details_json;
@@ -521,6 +592,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
     wire::Selection msg;
     std::function<void(const std::vector<int64_t>&)> cb;
     std::function<std::string(const std::vector<int64_t>&)> details_cb;
+    std::function<void(const wire::Message&, const std::string&)> broadcast_fn;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = spaces_.find(space_name);
@@ -528,7 +600,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         if (it == spaces_.end()) {
             if (spaces_.size() >= CALIPER_NET_MAX_ITEM_SPACES) return;
             sp = std::make_shared<ItemSpaceImpl>();
-            sp->owner = this;
+            sp->owner = weak_from_this();
             sp->name = space_name;
             spaces_[space_name] = sp;
         } else {
@@ -539,6 +611,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         sp->last_view = view;
         cb = sp->on_select;
         details_cb = sp->details_json;
+        broadcast_fn = hooks_.broadcast;
         msg = build_selection_msg_locked(*sp);
     }
 
@@ -546,19 +619,47 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         std::vector<int64_t> sub(
             sorted.begin(),
             sorted.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(sorted.size(), CALIPER_NET_MAX_DETAIL_ITEMS)));
-        try {
-            const std::string dj = details_cb(sub);
-            if (!dj.empty()) {
+        struct DetailsOutcome {
+            bool ok = true;
+            std::string payload;
+        };
+        auto prom = std::make_shared<std::promise<DetailsOutcome>>();
+        auto fut = prom->get_future();
+        std::thread([cb_copy = std::move(details_cb), sub = std::move(sub), prom = std::move(prom)]() mutable {
+            DetailsOutcome out;
+            try {
+                out.payload = cb_copy(sub);
+            } catch (const std::exception& e) {
+                out.ok = false;
+                out.payload = e.what();
+            } catch (...) {
+                out.ok = false;
+                out.payload = "details callback raised an unknown exception";
+            }
+            prom->set_value(std::move(out));
+        }).detach();
+
+        if (fut.wait_for(std::chrono::milliseconds(CALIPER_NET_DETAILS_TIMEOUT_MS)) != std::future_status::ready) {
+            msg.details_error = "details callback timed out";
+        } else {
+            DetailsOutcome res = fut.get();
+            if (!res.ok) {
+                msg.details_error = truncate_utf8(res.payload, CALIPER_NET_TEXT_MAX);
+            } else if (!res.payload.empty()) {
                 Json d;
                 std::string err;
-                if (Json::parse(dj.data(), dj.size(), &d, &err, 16) && d.is_object()) msg.details = std::move(d);
+                if (!Json::parse(res.payload.data(), res.payload.size(), &d, &err, CALIPER_NET_MAX_JSON_DEPTH)) {
+                    msg.details_error = truncate_utf8("invalid selection details JSON: " + err, CALIPER_NET_TEXT_MAX);
+                } else if (!validate_selection_details(d, &err)) {
+                    msg.details_error = truncate_utf8(err, CALIPER_NET_TEXT_MAX);
+                } else {
+                    msg.details = std::move(d);
+                }
             }
-        } catch (const std::exception& e) {
-            msg.details_error = truncate_utf8(e.what(), CALIPER_NET_TEXT_MAX);
         }
     }
 
-    if (hooks_.broadcast) hooks_.broadcast(msg, CALIPER_NET_CAP_SELECTION);
+    if (broadcast_fn) broadcast_fn(msg, CALIPER_NET_CAP_SELECTION);
     if (cb) cb(sorted);
 }
 
@@ -566,6 +667,7 @@ void ControlsState::set_view_items(const std::string& view, int64_t kind, const 
                                    const std::map<std::string, std::string>& dim_spaces) {
     if (single_space.empty() && dim_spaces.empty()) return;
     bool changed = false;
+    std::function<void()> views_changed_fn;
     {
         std::lock_guard<std::mutex> lk(mu_);
         ViewItemsDesc desc;
@@ -577,9 +679,10 @@ void ControlsState::set_view_items(const std::string& view, int64_t kind, const 
             it->second.single_space != desc.single_space || it->second.dim_spaces != desc.dim_spaces) {
             view_items_[view] = std::move(desc);
             changed = true;
+            views_changed_fn = hooks_.views_changed;
         }
     }
-    if (changed && hooks_.views_changed) hooks_.views_changed();
+    if (changed && views_changed_fn) views_changed_fn();
 }
 
 void ControlsState::forget_view_items(const std::string& view) {
@@ -635,7 +738,12 @@ Json ControlsState::annotate_view_entry(const Json& entry) const {
 }
 
 bool ControlsState::pause() {
-    if (!hooks_.has_transport || !hooks_.has_transport()) return false;
+    std::function<bool()> has_transport_fn;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        has_transport_fn = hooks_.has_transport;
+    }
+    if (!has_transport_fn || !has_transport_fn()) return false;
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -723,13 +831,15 @@ void ControlsState::service_work() {
             text = "action raised an unknown exception";
         }
 
+        std::function<void(ConnId, const wire::Message&)> reply_fn;
         {
             std::lock_guard<std::mutex> lk(mu_);
             act->running = false;
+            reply_fn = hooks_.reply;
         }
         broadcast_controls();
 
-        if (hooks_.reply) {
+        if (reply_fn) {
             for (const auto& [conn, rid] : waiters) {
                 wire::ControlReply rep;
                 rep.request_id = rid;
@@ -744,24 +854,26 @@ void ControlsState::service_work() {
                     err.set("message", text);
                     rep.error = std::move(err);
                 }
-                hooks_.reply(conn, rep);
+                reply_fn(conn, rep);
             }
         }
     }
 }
 
 void ControlsState::wait_while_paused() {
+    std::function<bool()> data_pending_fn;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (state_ != CALIPER_NET_RUN_PAUSING || shutting_down_) return;
         state_ = CALIPER_NET_RUN_PAUSED;
+        data_pending_fn = hooks_.data_pending;
     }
     // Wait briefly for in-flight snapshot/series data before announcing paused.
-    if (hooks_.data_pending) {
+    if (data_pending_fn) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(CALIPER_NET_ORDER_WAIT_MS);
-        while (hooks_.data_pending() && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        while (data_pending_fn() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kControlsOrderPollMs));
         }
     }
     broadcast_controls();
@@ -769,12 +881,16 @@ void ControlsState::wait_while_paused() {
     std::optional<std::chrono::steady_clock::time_point> absent_since;
     for (;;) {
         service_work();
+        std::function<bool()> has_transport_fn;
+        std::function<int()> controllers_count_fn;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (state_ != CALIPER_NET_RUN_PAUSED || shutting_down_) return;
+            has_transport_fn = hooks_.has_transport;
+            controllers_count_fn = hooks_.controllers_count;
         }
-        const bool has_net = hooks_.has_transport && hooks_.has_transport();
-        const int controllers = (has_net && hooks_.controllers_count) ? hooks_.controllers_count() : 0;
+        const bool has_net = has_transport_fn && has_transport_fn();
+        const int controllers = (has_net && controllers_count_fn) ? controllers_count_fn() : 0;
         const auto now = std::chrono::steady_clock::now();
         if (controllers > 0) {
             absent_since.reset();
@@ -802,7 +918,7 @@ void ControlsState::wait_while_paused() {
         std::unique_lock<std::mutex> lk(mu_);
         if (state_ != CALIPER_NET_RUN_PAUSED || shutting_down_) return;
         if (pending_count_ == 0 && action_queue_.empty()) {
-            cv_.wait_for(lk, std::chrono::milliseconds(25), [&] {
+            cv_.wait_for(lk, std::chrono::milliseconds(kControlsPausePollMs), [&] {
                 return state_ != CALIPER_NET_RUN_PAUSED || shutting_down_ || pending_count_ > 0 ||
                        !action_queue_.empty();
             });
@@ -838,10 +954,17 @@ void ControlsState::step(std::optional<int64_t> step_number, const std::function
 }
 
 void ControlsState::on_control(ConnId conn, const wire::Control& msg) {
+    std::function<void(ConnId, const wire::Message&)> reply_fn;
+    std::function<bool(ConnId)> may_control_fn;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        reply_fn = hooks_.reply;
+        may_control_fn = hooks_.peer_may_control;
+    }
     auto reply = [&](const wire::ControlReply& r) {
-        if (hooks_.reply) hooks_.reply(conn, r);
+        if (reply_fn) reply_fn(conn, r);
     };
-    const bool allowed = hooks_.peer_may_control ? hooks_.peer_may_control(conn) : false;
+    const bool allowed = may_control_fn ? may_control_fn(conn) : false;
     if (!allowed) {
         reply(make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_FORBIDDEN,
                                "this connection may not control the run"));
@@ -854,22 +977,21 @@ void ControlsState::on_control(ConnId conn, const wire::Control& msg) {
     out.status = CALIPER_NET_STATUS_OK;
     out.name = msg.name;
     bool should_publish = false;
+    bool should_notify = false;
 
     {
         std::lock_guard<std::mutex> lk(mu_);
         if ((msg.op == CALIPER_NET_OP_PAUSE || msg.op == CALIPER_NET_OP_STEP) &&
             state_ == CALIPER_NET_RUN_NONE) {
-            reply(make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNSUPPORTED,
-                                   "the script has called no checkpoint (step()) yet"));
-            return;
-        }
-
-        if (msg.op == CALIPER_NET_OP_PAUSE) {
+            out = make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNSUPPORTED,
+                                   "the script has called no checkpoint (step()) yet");
+        } else if (msg.op == CALIPER_NET_OP_PAUSE) {
             if (state_ == CALIPER_NET_RUN_RUNNING || state_ == CALIPER_NET_RUN_STEPPING) {
                 state_ = CALIPER_NET_RUN_PAUSING;
                 steps_left_ = 0;
             }
             should_publish = true;
+            should_notify = true;
         } else if (msg.op == CALIPER_NET_OP_RESUME) {
             if (state_ == CALIPER_NET_RUN_PAUSING || state_ == CALIPER_NET_RUN_PAUSED ||
                 state_ == CALIPER_NET_RUN_STEPPING) {
@@ -877,63 +999,66 @@ void ControlsState::on_control(ConnId conn, const wire::Control& msg) {
                 steps_left_ = 0;
             }
             should_publish = true;
+            should_notify = true;
         } else if (msg.op == CALIPER_NET_OP_STEP) {
             state_ = CALIPER_NET_RUN_STEPPING;
             steps_left_ = msg.count.value_or(1u);
             should_publish = true;
+            should_notify = true;
         } else if (msg.op == CALIPER_NET_OP_SET) {
             const std::string pname = msg.name.value_or("");
             auto it = params_.find(pname);
             if (it == params_.end()) {
-                reply(make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
-                                       "no parameter '" + pname + "'"));
-                return;
-            }
-            Json coerced;
-            std::string code, emsg;
-            if (!validate_and_coerce_param_value(*it->second, msg.value, &coerced, &code, &emsg)) {
-                reply(make_error_reply(msg.request_id, msg.op, msg.name, code, emsg));
-                return;
-            }
-            if (state_ == CALIPER_NET_RUN_NONE) {
-                it->second->value = coerced;
-                ++it->second->version;
-                if (it->second->has_pending) {
-                    it->second->has_pending = false;
-                    it->second->pending = Json();
-                    if (pending_count_ > 0) --pending_count_;
-                }
+                out = make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
+                                       "no parameter '" + pname + "'");
             } else {
-                if (!it->second->has_pending) ++pending_count_;
-                it->second->has_pending = true;
-                it->second->pending = coerced;
+                Json coerced;
+                std::string code, emsg;
+                if (!validate_and_coerce_param_value(*it->second, msg.value, &coerced, &code, &emsg)) {
+                    out = make_error_reply(msg.request_id, msg.op, msg.name, code, emsg);
+                } else {
+                    if (state_ == CALIPER_NET_RUN_NONE) {
+                        it->second->value = coerced;
+                        ++it->second->version;
+                        if (it->second->has_pending) {
+                            it->second->has_pending = false;
+                            it->second->pending = Json();
+                            if (pending_count_ > 0) --pending_count_;
+                        }
+                    } else {
+                        if (!it->second->has_pending) ++pending_count_;
+                        it->second->has_pending = true;
+                        it->second->pending = coerced;
+                    }
+                    out.value = coerced;
+                    should_publish = true;
+                    should_notify = true;
+                }
             }
-            out.value = coerced;
-            should_publish = true;
         } else if (msg.op == CALIPER_NET_OP_RUN) {
             const std::string aname = msg.name.value_or("");
             auto it = actions_.find(aname);
             if (it == actions_.end()) {
-                reply(make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
-                                       "no action '" + aname + "'"));
-                return;
+                out = make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNKNOWN_CONTROL,
+                                       "no action '" + aname + "'");
+            } else {
+                auto act = it->second;
+                if (!act->queued) {
+                    act->queued = true;
+                    action_queue_.push_back(act);
+                }
+                act->waiters.push_back({conn, msg.request_id});
+                out.status = CALIPER_NET_STATUS_QUEUED;
+                should_publish = true;
+                should_notify = true;
             }
-            auto act = it->second;
-            if (!act->queued) {
-                act->queued = true;
-                action_queue_.push_back(act);
-            }
-            act->waiters.push_back({conn, msg.request_id});
-            out.status = CALIPER_NET_STATUS_QUEUED;
-            should_publish = true;
         } else {
-            reply(make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNSUPPORTED,
-                                   "unsupported control op '" + msg.op + "'"));
-            return;
+            out = make_error_reply(msg.request_id, msg.op, msg.name, CALIPER_NET_ERR_UNSUPPORTED,
+                                   "unsupported control op '" + msg.op + "'");
         }
     }
 
-    cv_.notify_all();
+    if (should_notify) cv_.notify_all();
     if (should_publish) broadcast_controls();
     reply(out);
 }
@@ -1050,9 +1175,15 @@ std::vector<wire::Selection> ControlsState::build_selection_msgs() const {
 }
 
 void ControlsState::broadcast_controls() {
-    if (!hooks_.broadcast) return;
-    wire::Controls msg = build_controls_msg();
-    hooks_.broadcast(msg, CALIPER_NET_CAP_CONTROLS);
+    std::function<void(const wire::Message&, const std::string&)> broadcast_fn;
+    wire::Controls msg;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        broadcast_fn = hooks_.broadcast;
+        if (!broadcast_fn) return;
+        msg = build_controls_msg_locked();
+    }
+    broadcast_fn(msg, CALIPER_NET_CAP_CONTROLS);
 }
 
 }  // namespace caliper::detail

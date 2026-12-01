@@ -230,7 +230,7 @@ void SessionImpl::init_hooks() {
     ch.views_changed = [weak]() {
         if (auto self = weak.lock()) self->sync_views();
     };
-    controls_.set_hooks(std::move(ch));
+    controls_->set_hooks(std::move(ch));
 
     ProgramCallbacks pc;
     pc.publish_view = [weak](const std::string& view_name, const TensorView& tv) {
@@ -304,7 +304,7 @@ void SessionImpl::init_hooks() {
     };
     pc.current_step = [weak]() -> int64_t {
         auto self = weak.lock();
-        return self ? self->controls_.current_step() : 0;
+        return self ? self->controls_->current_step() : 0;
     };
     programs_.set_callbacks(std::move(pc));
 }
@@ -367,8 +367,9 @@ void SessionImpl::ensure_net_started_locked(int listen_port, const std::string& 
     net_->enable_controls(allow_control_);
     net_->enable_programs(programs_enabled_);
     net_->enable_interventions(interventions_enabled_);
-    pump_stop_ = false;
-    pump_thread_ = std::thread([this] { pump_loop(); });
+    pump_stop_.store(false, std::memory_order_release);
+    std::weak_ptr<SessionImpl> weak = shared_from_this();
+    pump_thread_ = std::thread([weak]() { SessionImpl::pump_loop_entry(weak); });
 }
 
 void SessionImpl::serve(const ServeOptions& opts) {
@@ -419,32 +420,43 @@ void SessionImpl::disconnect() {
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) net_->disconnect_upstream();
     }
-    controls_.notify_transport_change();
+    controls_->notify_transport_change();
 }
 
 void SessionImpl::close() {
-    controls_.notify_shutdown();
-    programs_.shutdown();
+    closing_.store(true, std::memory_order_release);
 
-    std::unique_ptr<NetSender> old_net;
+    // 1. Stop and join pump_thread_ before shutting down programs so no concurrent
+    // on_program() or control dispatch can race with teardown.
     std::thread old_pump;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        local_.close();
-        pump_stop_ = true;
+        pump_stop_.store(true, std::memory_order_release);
         if (net_) net_->wake();
         old_pump = std::move(pump_thread_);
     }
     if (old_pump.joinable()) {
-        // Make sure net_->wake() unblocks pump_loop before joining.
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) net_->wake();
+        if (old_pump.get_id() == std::this_thread::get_id()) {
+            old_pump.detach();
+        } else {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->wake();
+            }
+            old_pump.join();
         }
-        old_pump.join();
     }
+
+    // 2. Wake any paused training step (which skips programs_.run_at_step() because
+    // closing_ is set), then shut down the GPU producer runtime and reap owners safely.
+    controls_->notify_shutdown();
+    programs_.shutdown();
+
+    // 3. Close local shm and network transports and clear subscription tables.
+    std::unique_ptr<NetSender> old_net;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        local_.close();
         old_net = std::move(net_);
         peers_.clear();
         subs_.clear();
@@ -517,19 +529,21 @@ bool SessionImpl::wait_connected(int timeout_ms) const {
 
 // ---- Pump thread ------------------------------------------------------------
 
-void SessionImpl::pump_loop() {
-    while (!pump_stop_.load()) {
+void SessionImpl::pump_loop_entry(std::weak_ptr<SessionImpl> weak) {
+    for (;;) {
+        auto self = weak.lock();
+        if (!self || self->pump_stop_.load(std::memory_order_acquire)) break;
         NetSender* net = nullptr;
         {
-            std::lock_guard<std::mutex> lk(mu_);
-            net = net_.get();
+            std::lock_guard<std::mutex> lk(self->mu_);
+            net = self->net_.get();
         }
         if (!net) break;
-        std::vector<NetSender::Ctl> batch = net->wait_control(50);
-        if (pump_stop_.load()) break;
+        std::vector<NetSender::Ctl> batch = net->wait_control(caliper_net::kMaxPollMs);
+        if (self->pump_stop_.load(std::memory_order_acquire)) break;
         for (const auto& ctl : batch) {
-            if (pump_stop_.load()) break;
-            handle_ctl(ctl);
+            if (self->pump_stop_.load(std::memory_order_acquire)) break;
+            self->handle_ctl(ctl);
         }
     }
 }
@@ -540,7 +554,8 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
         if (!ctl.frame.empty()) {
             Json j;
             std::string err;
-            if (Json::parse(reinterpret_cast<const char*>(ctl.frame.data()), ctl.frame.size(), &j, &err, 16) &&
+            if (Json::parse(reinterpret_cast<const char*>(ctl.frame.data()), ctl.frame.size(), &j, &err,
+                            CALIPER_NET_MAX_JSON_DEPTH) &&
                 j.is_object()) {
                 auto flag = [&](const char* k) {
                     const Json* v = j.find(k);
@@ -569,12 +584,12 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             if (it != peers_.end()) info = it->second;
         }
         if (info.controls) {
-            wire::Controls cmsg = controls_.build_controls_msg();
+            wire::Controls cmsg = controls_->build_controls_msg();
             std::lock_guard<std::mutex> lk(mu_);
             if (net_) net_->send_after_views_message(ctl.conn, cmsg);
         }
         if (info.selection) {
-            auto smsgs = controls_.build_selection_msgs();
+            auto smsgs = controls_->build_selection_msgs();
             std::lock_guard<std::mutex> lk(mu_);
             if (net_) {
                 for (const auto& sm : smsgs) net_->send_after_views_message(ctl.conn, sm);
@@ -583,7 +598,7 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
         if (info.programs) {
             programs_.on_peer_attached(ctl.conn, info.programs, info.resources);
         }
-        controls_.notify_transport_change();
+        controls_->notify_transport_change();
         return;
     }
 
@@ -593,7 +608,7 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             drop_conn_locked(ctl.conn);
             if (ctl.kind == "closed") peers_.erase(ctl.conn);
         }
-        controls_.notify_transport_change();
+        controls_->notify_transport_change();
         return;
     }
 
@@ -608,9 +623,9 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
         } else if (const auto* vr = std::get_if<wire::ViewRequest>(&m)) {
             handle_view_request(ctl.conn, *vr);
         } else if (const auto* ev = std::get_if<wire::Event>(&m)) {
-            controls_.on_select_event(*ev);
+            controls_->on_select_event(*ev);
         } else if (const auto* cm = std::get_if<wire::Control>(&m)) {
-            controls_.on_control(ctl.conn, *cm);
+            controls_->on_control(ctl.conn, *cm);
         } else if (const auto* pm = std::get_if<wire::Program>(&m)) {
             programs_.on_program(ctl.conn, *pm);
         }
@@ -904,7 +919,7 @@ void SessionImpl::sync_views() {
 
     Json annotated = Json::array();
     for (const Json& entry : plain.items()) {
-        annotated.push(controls_.annotate_view_entry(entry));
+        annotated.push(controls_->annotate_view_entry(entry));
     }
 
     std::lock_guard<std::mutex> lk(mu_);
@@ -934,7 +949,7 @@ std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& v
     s->has_aux = ps.has_aux;
     s->aux = ps.aux;
     s->has_stamp = true;
-    const int64_t st = controls_.current_step();
+    const int64_t st = controls_->current_step();
     s->stamp[0] = st > 0 ? st : CALIPER_NET_STAMP_ABSENT;
     s->stamp[1] = static_cast<int64_t>(wall_ns());
     if (s->stats.empty()) NetSender::host_stats(*s);
@@ -1151,7 +1166,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
     }
 
     if (!opts.items.empty() || !opts.dim_items.empty()) {
-        controls_.set_view_items(name, kind, opts.items, opts.dim_items);
+        controls_->set_view_items(name, kind, opts.items, opts.dim_items);
     }
     if (views_changed) sync_views();
 
@@ -1249,7 +1264,7 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
     }
 
     if (!opts.items.empty()) {
-        controls_.set_view_items(name, CALIPER_NET_KIND_POINTS, opts.items, {});
+        controls_->set_view_items(name, CALIPER_NET_KIND_POINTS, opts.items, {});
     }
     if (views_changed) sync_views();
 
@@ -1299,7 +1314,7 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
     }
 
     if (!opts.items.empty()) {
-        controls_.set_view_items(name, CALIPER_NET_KIND_SERIES, opts.items, {});
+        controls_->set_view_items(name, CALIPER_NET_KIND_SERIES, opts.items, {});
     }
     if (views_changed) sync_views();
     return true;
@@ -1448,7 +1463,7 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
     }
 
     if (!opts.dim_items.empty()) {
-        controls_.set_view_items(view_name, kind, "", opts.dim_items);
+        controls_->set_view_items(view_name, kind, "", opts.dim_items);
     }
     sync_views();
 }
@@ -1642,10 +1657,31 @@ void SessionImpl::remove(const std::string& name) {
             views_.erase(vit);
             view_order_.erase(std::remove(view_order_.begin(), view_order_.end(), name), view_order_.end());
         }
+        // Close and erase all network subscriptions and groups referencing this view.
+        std::vector<std::pair<ConnId, uint32_t>> to_drop;
+        for (const auto& [key, sub] : subs_) {
+            if (sub.view == name) to_drop.push_back(key);
+        }
+        for (const auto& [conn, sub_id] : to_drop) {
+            drop_sub_locked(conn, sub_id);
+            if (net_) net_->sub_close(conn, sub_id);
+        }
+        for (auto git = groups_.begin(); git != groups_.end();) {
+            if (git->second.view == name) {
+                group_by_key_.erase({git->second.view, git->second.dv_key});
+                git = groups_.erase(git);
+            } else {
+                ++git;
+            }
+        }
+        for (auto kit = group_by_key_.begin(); kit != group_by_key_.end();) {
+            if (kit->first.first == name) kit = group_by_key_.erase(kit);
+            else ++kit;
+        }
         if (local_.is_open()) local_.remove_view(name);
         if (net_) net_->series_drop(name);
     }
-    controls_.forget_view_items(name);
+    controls_->forget_view_items(name);
     if (existed) sync_views();
 }
 
@@ -1763,7 +1799,7 @@ bool SessionImpl::emit_scene_batch(
         vr.scene_last_emit_ns[key] = now;
     }
 
-    const int64_t step_val = std::max<int64_t>(0, controls_.current_step());
+    const int64_t step_val = std::max<int64_t>(0, controls_->current_step());
     SceneBatch batch = builder(dims, prog_id, seq, now, static_cast<uint64_t>(step_val));
 
     std::lock_guard<std::mutex> lk(mu_);
@@ -2005,41 +2041,45 @@ bool SessionImpl::scene_clear(const std::string& name, const std::string& path, 
 // ---- Controls ---------------------------------------------------------------
 
 std::shared_ptr<ParamImpl> SessionImpl::param_double(const std::string& name, double v, const ParamOptions& opts) {
-    return controls_.register_number(name, v, opts);
+    return controls_->register_number(name, v, opts);
 }
 
 std::shared_ptr<ParamImpl> SessionImpl::param_int(const std::string& name, int64_t v, const ParamOptions& opts) {
-    return controls_.register_integer(name, v, opts);
+    return controls_->register_integer(name, v, opts);
 }
 
 std::shared_ptr<ParamImpl> SessionImpl::param_bool(const std::string& name, bool v, const ParamOptions& opts) {
-    return controls_.register_boolean(name, v, opts);
+    return controls_->register_boolean(name, v, opts);
 }
 
 std::shared_ptr<ParamImpl> SessionImpl::param_string(const std::string& name, const std::string& v,
                                                      const ParamOptions& opts) {
-    return controls_.register_string(name, v, opts);
+    return controls_->register_string(name, v, opts);
 }
 
 std::shared_ptr<ActionImpl> SessionImpl::action(const std::string& name, std::function<std::string()> fn,
                                                 const ActionOptions& opts) {
-    return controls_.register_action(name, std::move(fn), opts);
+    return controls_->register_action(name, std::move(fn), opts);
 }
 
 std::shared_ptr<ItemSpaceImpl> SessionImpl::items(const std::string& name, const ItemSpaceOptions& opts) {
-    return controls_.register_items(name, opts);
+    return controls_->register_items(name, opts);
 }
 
-bool SessionImpl::pause() { return controls_.pause(); }
-void SessionImpl::resume() { controls_.resume(); }
-bool SessionImpl::paused() const { return controls_.paused(); }
-int64_t SessionImpl::current_step() const { return controls_.current_step(); }
+bool SessionImpl::pause() { return controls_->pause(); }
+void SessionImpl::resume() { controls_->resume(); }
+bool SessionImpl::paused() const { return controls_->paused(); }
+int64_t SessionImpl::current_step() const { return controls_->current_step(); }
 
 void SessionImpl::step(std::optional<int64_t> step_number) {
-    controls_.step(step_number, [this]() { programs_.run_at_step(controls_.current_step()); });
+    controls_->step(step_number, [this]() {
+        if (!closing_.load(std::memory_order_acquire)) {
+            programs_.run_at_step(controls_->current_step());
+        }
+    });
 }
 
-void SessionImpl::set_release_grace_ms(int ms) { controls_.set_release_grace_ms(ms); }
+void SessionImpl::set_release_grace_ms(int ms) { controls_->set_release_grace_ms(ms); }
 
 }  // namespace detail
 
@@ -2086,40 +2126,46 @@ std::string ParamHandle<T>::name() const {
 
 template <typename T>
 T ParamHandle<T>::value() const {
-    if (!impl_ || !impl_->owner) return T{};
-    return json_to_typed<T>(impl_->owner->read_param_value(*impl_));
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return T{};
+    return json_to_typed<T>(owner->read_param_value(*impl_));
 }
 
 template <typename T>
 std::optional<T> ParamHandle<T>::pending() const {
-    if (!impl_ || !impl_->owner) return std::nullopt;
-    auto p = impl_->owner->read_param_pending(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return std::nullopt;
+    auto p = owner->read_param_pending(*impl_);
     if (!p.has_value()) return std::nullopt;
     return json_to_typed<T>(*p);
 }
 
 template <typename T>
 T ParamHandle<T>::set(const T& v) {
-    if (!impl_ || !impl_->owner) throw std::runtime_error("parameter handle is unbound");
-    return json_to_typed<T>(impl_->owner->script_set_param(*impl_, typed_to_json(v)));
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) throw std::runtime_error("parameter handle is unbound");
+    return json_to_typed<T>(owner->script_set_param(*impl_, typed_to_json(v)));
 }
 
 template <typename T>
 bool ParamHandle<T>::remove() {
-    if (!impl_ || !impl_->owner) return false;
-    return impl_->owner->remove_param(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return false;
+    return owner->remove_param(*impl_);
 }
 
 template <typename T>
 uint64_t ParamHandle<T>::version() const {
-    if (!impl_ || !impl_->owner) return 0;
-    return impl_->owner->read_param_version(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return 0;
+    return owner->read_param_version(*impl_);
 }
 
 template <typename T>
 bool ParamHandle<T>::removed() const {
-    if (!impl_ || !impl_->owner) return true;
-    return impl_->owner->read_param_removed(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return true;
+    return owner->read_param_removed(*impl_);
 }
 
 template class CALIPER_CPP_API ParamHandle<double>;
@@ -2135,97 +2181,195 @@ std::string ActionHandle::operator()() const {
 }
 
 bool ActionHandle::remove() {
-    if (!impl_ || !impl_->owner) return false;
-    return impl_->owner->remove_action(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return false;
+    return owner->remove_action(*impl_);
 }
 
 bool ActionHandle::removed() const {
-    if (!impl_ || !impl_->owner) return true;
-    return impl_->owner->read_action_removed(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return true;
+    return owner->read_action_removed(*impl_);
 }
 
 std::string ItemSpace::name() const { return impl_ ? impl_->name : std::string(); }
 
 std::vector<int64_t> ItemSpace::selection() const {
-    if (!impl_ || !impl_->owner) return {};
-    return impl_->owner->read_selection(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return {};
+    return owner->read_selection(*impl_);
 }
 
 bool ItemSpace::truncated() const {
-    if (!impl_ || !impl_->owner) return false;
-    return impl_->owner->read_truncated(*impl_);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return false;
+    return owner->read_truncated(*impl_);
 }
 
 std::vector<int64_t> ItemSpace::select(const std::vector<int64_t>& items) {
-    if (!impl_ || !impl_->owner) return {};
-    return impl_->owner->script_select(*impl_, items);
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return {};
+    return owner->script_select(*impl_, items);
 }
 
 void ItemSpace::clear() {
-    if (!impl_ || !impl_->owner) return;
-    impl_->owner->script_select(*impl_, {});
+    auto owner = impl_ ? impl_->owner.lock() : nullptr;
+    if (!owner) return;
+    owner->script_select(*impl_, {});
 }
 
 // ---- Public Scene -----------------------------------------------------------
 
 std::string Scene::name() const { return impl_ ? impl_->name : std::string(); }
-bool Scene::is_3d() const { return impl_ && impl_->session && impl_->session->scene_is_3d(impl_->name); }
-bool Scene::watched() const { return impl_ && impl_->session && impl_->session->scene_watched(impl_->name); }
+
+bool Scene::is_3d() const {
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_is_3d(impl_->name);
+}
+
+bool Scene::watched() const {
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_watched(impl_->name);
+}
 
 bool Scene::boxes(const std::string& path, const TensorView& centers, const TensorView& half_sizes,
                   const SceneBoxesOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_boxes(impl_->name, path, centers, half_sizes, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_boxes(impl_->name, path, centers, half_sizes, opts);
 }
 
 bool Scene::points(const std::string& path, const TensorView& positions, const ScenePointsOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_points(impl_->name, path, positions, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_points(impl_->name, path, positions, opts);
 }
 
 bool Scene::lines(const std::string& path, const TensorView& positions, const SceneLinesOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_lines(impl_->name, path, positions, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_lines(impl_->name, path, positions, opts);
 }
 
 bool Scene::arrows(const std::string& path, const TensorView& origins, const TensorView& vectors,
                    const SceneArrowsOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_arrows(impl_->name, path, origins, vectors, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_arrows(impl_->name, path, origins, vectors, opts);
 }
 
 bool Scene::mesh(const std::string& path, const TensorView& positions, const SceneMeshOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_mesh(impl_->name, path, positions, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_mesh(impl_->name, path, positions, opts);
 }
 
 bool Scene::image(const std::string& path, const TensorView& pixels, const SceneImageOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_image(impl_->name, path, pixels, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_image(impl_->name, path, pixels, opts);
 }
 
 bool Scene::depth(const std::string& path, const TensorView& pixels, const SceneDepthOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_depth(impl_->name, path, pixels, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_depth(impl_->name, path, pixels, opts);
 }
 
 bool Scene::segmentation(const std::string& path, const TensorView& pixels, const SceneSegmentationOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_segmentation(impl_->name, path, pixels, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_segmentation(impl_->name, path, pixels, opts);
 }
 
 bool Scene::camera(const std::string& path, const SceneCameraOptions& opts) {
-    return impl_ && impl_->session && impl_->session->scene_camera(impl_->name, path, opts);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_camera(impl_->name, path, opts);
 }
 
 bool Scene::transform(const std::string& path, const std::array<float, 16>& col_major_4x4, bool is_static) {
-    return impl_ && impl_->session && impl_->session->scene_transform(impl_->name, path, col_major_4x4, is_static);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_transform(impl_->name, path, col_major_4x4, is_static);
 }
 
 bool Scene::classes(const std::vector<SceneClassEntry>& entries, bool is_static) {
-    return impl_ && impl_->session && impl_->session->scene_classes(impl_->name, entries, is_static);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_classes(impl_->name, entries, is_static);
 }
 
 bool Scene::clear(const std::string& path, bool recursive, bool is_static) {
-    return impl_ && impl_->session && impl_->session->scene_clear(impl_->name, path, recursive, is_static);
+    auto sess = impl_ ? impl_->session.lock() : nullptr;
+    return sess && sess->scene_clear(impl_->name, path, recursive, is_static);
 }
+
+// ---- detail::SessionLease and detail::WeakSession ---------------------------
+
+namespace detail {
+
+SessionLease::SessionLease(std::shared_ptr<SessionImpl> impl) : impl_(std::move(impl)) {}
+SessionLease::~SessionLease() = default;
+SessionLease::SessionLease(SessionLease&&) noexcept = default;
+SessionLease& SessionLease::operator=(SessionLease&&) noexcept = default;
+
+bool SessionLease::serving() const { return impl_ && impl_->serving(); }
+bool SessionLease::connected() const { return impl_ && impl_->connected(); }
+void SessionLease::serve(const ServeOptions& opts) {
+    if (impl_) impl_->serve(opts);
+}
+bool SessionLease::show(const TensorView& tensor, const std::string& name, const ShowOptions& opts) {
+    return impl_ && impl_->show(tensor, name, opts);
+}
+bool SessionLease::series(double value, const std::string& name, const SeriesOptions& opts) {
+    if (!impl_) return false;
+    const float v = static_cast<float>(value);
+    return impl_->series(&v, 1, name, opts);
+}
+void SessionLease::offer(const std::string& view_name, const std::vector<OfferSource>& sources,
+                         const OfferOptions& opts) {
+    if (impl_) impl_->offer(view_name, sources, opts);
+}
+void SessionLease::update_source(const std::string& view_name, const std::string& source_name,
+                                 const TensorView& tensor) {
+    if (impl_) impl_->update_source(view_name, source_name, tensor);
+}
+void SessionLease::trigger_source(const std::string& view_name, const std::string& source_name) {
+    if (impl_) impl_->trigger_source(view_name, source_name);
+}
+void SessionLease::remove(const std::string& name) {
+    if (impl_) impl_->remove(name);
+}
+void SessionLease::publish(const std::string& name, const TensorView& tensor) {
+    if (impl_) impl_->publish(name, tensor);
+}
+void SessionLease::unpublish(const std::string& name) {
+    if (impl_) impl_->unpublish(name);
+}
+void SessionLease::enable_programs(bool enabled) {
+    if (impl_) impl_->enable_programs(enabled);
+}
+void SessionLease::set_pre_program_sync(std::function<void()> fn) {
+    if (impl_) impl_->set_pre_program_sync(std::move(fn));
+}
+Scene SessionLease::scene(const std::string& name, const SceneOptions& opts) {
+    return impl_ ? Scene(impl_->scene(name, opts)) : Scene();
+}
+ParamHandle<double> SessionLease::param(const std::string& name, double value, const ParamOptions& opts) {
+    return impl_ ? ParamHandle<double>(impl_->param_double(name, value, opts)) : ParamHandle<double>();
+}
+void SessionLease::step(std::optional<int64_t> step_number) {
+    if (impl_) impl_->step(step_number);
+}
+
+WeakSession::WeakSession(const Session& s) : weak_(s.impl_) {}
+WeakSession::~WeakSession() = default;
+WeakSession::WeakSession(const WeakSession&) = default;
+WeakSession& WeakSession::operator=(const WeakSession&) = default;
+WeakSession::WeakSession(WeakSession&&) noexcept = default;
+WeakSession& WeakSession::operator=(WeakSession&&) noexcept = default;
+
+SessionLease WeakSession::lock() const { return SessionLease(weak_.lock()); }
+bool WeakSession::expired() const noexcept { return weak_.expired(); }
+
+}  // namespace detail
 
 // ---- Public Session ---------------------------------------------------------
 
 Session::Session() : impl_(std::make_shared<detail::SessionImpl>()) { impl_->init_hooks(); }
-Session::~Session() = default;
+Session::~Session() {
+    if (impl_) impl_->close();
+}
 Session::Session(Session&&) noexcept = default;
 Session& Session::operator=(Session&&) noexcept = default;
 
