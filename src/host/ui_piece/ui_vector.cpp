@@ -19,6 +19,8 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kHalfPi = 1.57079265358979323846f;
+constexpr double kTwoPiD = 6.28318530717958647692;
+constexpr double kQuarterPiD = 0.78539816339744830962;
 constexpr float kFlatnessTolPx = 0.35f;
 constexpr int kMaxCurveDepth = 10;
 constexpr std::size_t kBatchVerticesMax = 49152;
@@ -39,6 +41,12 @@ inline float dot2(ImVec2 a, ImVec2 b) {
 inline float dist_sq(ImVec2 a, ImVec2 b) {
     const float dx = b.x - a.x;
     const float dy = b.y - a.y;
+    return dx * dx + dy * dy;
+}
+
+inline double dist_sq_d(ImVec2 a, ImVec2 b) {
+    const double dx = static_cast<double>(b.x) - static_cast<double>(a.x);
+    const double dy = static_cast<double>(b.y) - static_cast<double>(a.y);
     return dx * dx + dy * dy;
 }
 
@@ -73,19 +81,33 @@ inline ImU32 scale_alpha(std::uint32_t rgba8, float factor) {
     return static_cast<ImU32>((rgba8 & 0x00FFFFFFu) | (ai << 24));
 }
 
-inline float point_segment_dist_sq(ImVec2 p, ImVec2 a, ImVec2 b) {
-    const float vx = b.x - a.x;
-    const float vy = b.y - a.y;
-    const float len_sq = vx * vx + vy * vy;
-    if (len_sq <= 1e-12f)
-        return dist_sq(p, a);
-    float t = ((p.x - a.x) * vx + (p.y - a.y) * vy) / len_sq;
-    t = std::max(0.0f, std::min(1.0f, t));
-    const float proj_x = a.x + t * vx;
-    const float proj_y = a.y + t * vy;
-    const float dx = p.x - proj_x;
-    const float dy = p.y - proj_y;
+inline double point_segment_dist_sq_d(ImVec2 p, ImVec2 a, ImVec2 b) {
+    const double vx = static_cast<double>(b.x) - static_cast<double>(a.x);
+    const double vy = static_cast<double>(b.y) - static_cast<double>(a.y);
+    const double len_sq = vx * vx + vy * vy;
+    if (len_sq <= 1e-18)
+        return dist_sq_d(p, a);
+    double t = ((static_cast<double>(p.x) - static_cast<double>(a.x)) * vx +
+                (static_cast<double>(p.y) - static_cast<double>(a.y)) * vy) /
+               len_sq;
+    t = std::max(0.0, std::min(1.0, t));
+    const double proj_x = static_cast<double>(a.x) + t * vx;
+    const double proj_y = static_cast<double>(a.y) + t * vy;
+    const double dx = static_cast<double>(p.x) - proj_x;
+    const double dy = static_cast<double>(p.y) - proj_y;
     return dx * dx + dy * dy;
+}
+
+inline bool point_on_polygon_boundary(
+    ImVec2 p,
+    const std::vector<ImVec2>& poly,
+    double eps_sq = 1e-8) {
+    const std::size_t n = poly.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (point_segment_dist_sq_d(p, poly[i], poly[(i + 1) % n]) <= eps_sq)
+            return true;
+    }
+    return false;
 }
 
 inline bool point_in_triangle_cw(ImVec2 p, ImVec2 a, ImVec2 b, ImVec2 c, double eps = 1e-7) {
@@ -107,12 +129,17 @@ inline double signed_area_2(const std::vector<ImVec2>& poly) {
     const std::size_t n = poly.size();
     if (n < 3)
         return 0.0;
+    const double ox = static_cast<double>(poly[0].x);
+    const double oy = static_cast<double>(poly[0].y);
     double area = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         const ImVec2& p0 = poly[i];
         const ImVec2& p1 = poly[(i + 1) % n];
-        area += static_cast<double>(p0.x) * static_cast<double>(p1.y) -
-                static_cast<double>(p1.x) * static_cast<double>(p0.y);
+        const double x0 = static_cast<double>(p0.x) - ox;
+        const double y0 = static_cast<double>(p0.y) - oy;
+        const double x1 = static_cast<double>(p1.x) - ox;
+        const double y1 = static_cast<double>(p1.y) - oy;
+        area += x0 * y1 - x1 * y0;
     }
     return area;
 }
@@ -166,22 +193,97 @@ inline bool is_in_interior_cone_cw(ImVec2 p_prev, ImVec2 p_curr, ImVec2 p_next, 
            cross2d(p_curr, p_next, target) > 1e-7;
 }
 
+bool contour_inside_contour(const std::vector<ImVec2>& inner, const std::vector<ImVec2>& outer) {
+    const std::size_t n = inner.size();
+    if (n < 3 || outer.size() < 3)
+        return false;
+    constexpr double kBoundaryEpsSq = 1e-8;
+    for (const ImVec2& p : inner) {
+        if (!point_on_polygon_boundary(p, outer, kBoundaryEpsSq))
+            return point_in_polygon_evenodd(p, outer);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const ImVec2 mid = vec_mid(inner[i], inner[(i + 1) % n]);
+        if (!point_on_polygon_boundary(mid, outer, kBoundaryEpsSq))
+            return point_in_polygon_evenodd(mid, outer);
+    }
+    // Every vertex and edge midpoint lies on outer's boundary (for example identical contours).
+    double cx = 0.0;
+    double cy = 0.0;
+    for (const ImVec2& p : inner) {
+        cx += static_cast<double>(p.x);
+        cy += static_cast<double>(p.y);
+    }
+    const ImVec2 centroid(
+        static_cast<float>(cx / static_cast<double>(n)),
+        static_cast<float>(cy / static_cast<double>(n)));
+    if (is_finite_pt(centroid.x, centroid.y) &&
+        point_in_polygon_evenodd(centroid, inner) &&
+        !point_on_polygon_boundary(centroid, inner, kBoundaryEpsSq) &&
+        !point_on_polygon_boundary(centroid, outer, kBoundaryEpsSq)) {
+        return point_in_polygon_evenodd(centroid, outer);
+    }
+    const double area2 = signed_area_2(inner);
+    const double orient = (area2 >= 0.0) ? 1.0 : -1.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const ImVec2 a = inner[i];
+        const ImVec2 b = inner[(i + 1) % n];
+        const double dx = static_cast<double>(b.x) - static_cast<double>(a.x);
+        const double dy = static_cast<double>(b.y) - static_cast<double>(a.y);
+        const double len = std::sqrt(dx * dx + dy * dy);
+        if (len <= 1e-9)
+            continue;
+        const double in_x = orient * (-dy / len);
+        const double in_y = orient * (dx / len);
+        const double mx = 0.5 * (static_cast<double>(a.x) + static_cast<double>(b.x));
+        const double my = 0.5 * (static_cast<double>(a.y) + static_cast<double>(b.y));
+        double best_t = std::numeric_limits<double>::infinity();
+        for (std::size_t j = 0; j < n; ++j) {
+            if (j == i)
+                continue;
+            const ImVec2 e0 = inner[j];
+            const ImVec2 e1 = inner[(j + 1) % n];
+            const double ex = static_cast<double>(e1.x) - static_cast<double>(e0.x);
+            const double ey = static_cast<double>(e1.y) - static_cast<double>(e0.y);
+            const double denom = in_x * ey - in_y * ex;
+            if (std::fabs(denom) <= 1e-12)
+                continue;
+            const double rx = static_cast<double>(e0.x) - mx;
+            const double ry = static_cast<double>(e0.y) - my;
+            const double t = (rx * ey - ry * ex) / denom;
+            const double u = (rx * in_y - ry * in_x) / denom;
+            if (t > 1e-7 && u >= -1e-7 && u <= 1.0 + 1e-7 && t < best_t)
+                best_t = t;
+        }
+        if (std::isfinite(best_t) && best_t > 1e-6) {
+            const ImVec2 probe(
+                static_cast<float>(mx + 0.5 * best_t * in_x),
+                static_cast<float>(my + 0.5 * best_t * in_y));
+            if (is_finite_pt(probe.x, probe.y) &&
+                !point_on_polygon_boundary(probe, outer, kBoundaryEpsSq)) {
+                return point_in_polygon_evenodd(probe, outer);
+            }
+        }
+    }
+    return point_in_polygon_evenodd(inner[0], outer);
+}
+
 std::vector<ImVec2> clean_contour_for_fill(const std::vector<ImVec2>& raw) {
     std::vector<ImVec2> pts;
     pts.reserve(raw.size());
-    constexpr float kDupSq = 1e-8f;
+    constexpr double kDupSq = 1e-10;
     for (const ImVec2& p : raw) {
         if (!is_finite_pt(p.x, p.y))
             continue;
-        if (pts.empty() || dist_sq(pts.back(), p) > kDupSq)
+        if (pts.empty() || dist_sq_d(pts.back(), p) > kDupSq)
             pts.push_back(p);
     }
-    while (pts.size() >= 2 && dist_sq(pts.front(), pts.back()) <= kDupSq)
+    while (pts.size() >= 2 && dist_sq_d(pts.front(), pts.back()) <= kDupSq)
         pts.pop_back();
     if (pts.size() < 3)
         return {};
 
-    // Remove consecutive collinear straight-through vertices.
+    // Remove consecutive duplicate vertices and strictly interior collinear vertices.
     bool changed = true;
     while (changed && pts.size() >= 3) {
         changed = false;
@@ -192,25 +294,35 @@ std::vector<ImVec2> clean_contour_for_fill(const std::vector<ImVec2>& raw) {
             const ImVec2& a = pts[(i + n - 1) % n];
             const ImVec2& b = pts[i];
             const ImVec2& c = pts[(i + 1) % n];
-            const ImVec2 ab = vec_sub(b, a);
-            const ImVec2 bc = vec_sub(c, b);
-            const float len_ab = std::sqrt(ab.x * ab.x + ab.y * ab.y);
-            const float len_bc = std::sqrt(bc.x * bc.x + bc.y * bc.y);
-            if (len_ab <= 1e-4f || len_bc <= 1e-4f) {
+            if (!next.empty() && dist_sq_d(next.back(), b) <= kDupSq) {
                 changed = true;
                 continue;
             }
-            const float cr = std::fabs(ab.x * bc.y - ab.y * bc.x);
-            const float dp = dot2(ab, bc);
-            if (cr <= 1e-5f * len_ab * len_bc && dp > 0.0f) {
+            const double abx = static_cast<double>(b.x) - static_cast<double>(a.x);
+            const double aby = static_cast<double>(b.y) - static_cast<double>(a.y);
+            const double bcx = static_cast<double>(c.x) - static_cast<double>(b.x);
+            const double bcy = static_cast<double>(c.y) - static_cast<double>(b.y);
+            const double len_ab = std::sqrt(abx * abx + aby * aby);
+            const double len_bc = std::sqrt(bcx * bcx + bcy * bcy);
+            const double cr = std::fabs(abx * bcy - aby * bcx);
+            const double dp = abx * bcx + aby * bcy;
+            if (len_ab > 0.0 && len_bc > 0.0 &&
+                cr <= 1e-6 * len_ab * len_bc && dp > 0.0) {
                 changed = true;
                 continue;
             }
             next.push_back(b);
         }
+        while (next.size() >= 2 && dist_sq_d(next.front(), next.back()) <= kDupSq) {
+            next.pop_back();
+            changed = true;
+        }
         pts.swap(next);
     }
-    if (pts.size() < 3 || std::fabs(signed_area_2(pts)) < 1e-6)
+    if (pts.size() < 3)
+        return {};
+    const double area2 = signed_area_2(pts);
+    if (!std::isfinite(area2) || std::fabs(area2) < 1e-12)
         return {};
     return pts;
 }
@@ -219,14 +331,26 @@ bool is_convex_cw(const std::vector<ImVec2>& poly) {
     const std::size_t n = poly.size();
     if (n < 3)
         return false;
+    double total_turn = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
         const ImVec2& a = poly[(i + n - 1) % n];
         const ImVec2& b = poly[i];
         const ImVec2& c = poly[(i + 1) % n];
-        if (cross2d(a, b, c) < -1e-6)
+        const double abx = static_cast<double>(b.x) - static_cast<double>(a.x);
+        const double aby = static_cast<double>(b.y) - static_cast<double>(a.y);
+        const double bcx = static_cast<double>(c.x) - static_cast<double>(b.x);
+        const double bcy = static_cast<double>(c.y) - static_cast<double>(b.y);
+        if ((abx == 0.0 && aby == 0.0) || (bcx == 0.0 && bcy == 0.0))
             return false;
+        const double cr = abx * bcy - aby * bcx;
+        if (cr < -1e-6)
+            return false;
+        const double dp = abx * bcx + aby * bcy;
+        if (cr <= 0.0 && dp < 0.0)
+            return false;
+        total_turn += std::atan2(cr, dp);
     }
-    return true;
+    return total_turn > 0.0 && std::fabs(std::fabs(total_turn) - kTwoPiD) < 0.05;
 }
 
 // Bridge a CCW hole contour into a CW outer contour using rightmost-vertex visibility.
@@ -262,15 +386,25 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
             if (a.y == m.y) {
                 const double ax = a.x;
                 const double bx = b.x;
-                if (ax >= static_cast<double>(m.x) - 1e-6 && ax < best_ix - 1e-6) {
-                    best_ix = ax;
-                    best_edge = i;
-                    hit_vertex = static_cast<int>(i);
-                }
-                if (bx >= static_cast<double>(m.x) - 1e-6 && bx < best_ix - 1e-6) {
-                    best_ix = bx;
-                    best_edge = i;
-                    hit_vertex = static_cast<int>(j);
+                const double mx = m.x;
+                if ((ax < mx - 1e-6 && bx > mx + 1e-6) ||
+                    (bx < mx - 1e-6 && ax > mx + 1e-6)) {
+                    if (mx < best_ix - 1e-6) {
+                        best_ix = mx;
+                        best_edge = i;
+                        hit_vertex = -1;
+                    }
+                } else {
+                    if (ax >= mx - 1e-6 && ax < best_ix - 1e-6) {
+                        best_ix = ax;
+                        best_edge = i;
+                        hit_vertex = static_cast<int>(i);
+                    }
+                    if (bx >= mx - 1e-6 && bx < best_ix - 1e-6) {
+                        best_ix = bx;
+                        best_edge = i;
+                        hit_vertex = static_cast<int>(j);
+                    }
                 }
             }
             continue;
@@ -310,16 +444,34 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
 
     auto choose_best_copy = [&](std::size_t idx) -> std::size_t {
         const ImVec2 target = outer[idx];
+        const ImVec2 probe = (dist_sq_d(target, m) <= 1e-10)
+            ? hole[(idx_m + 1) % n_hole]
+            : m;
         for (std::size_t k = 0; k < n_outer; ++k) {
-            if (dist_sq(outer[k], target) <= 1e-10f) {
+            if (dist_sq_d(outer[k], target) <= 1e-10) {
                 const ImVec2 vp = outer[(k + n_outer - 1) % n_outer];
                 const ImVec2 vn = outer[(k + 1) % n_outer];
-                if (is_in_interior_cone_cw(vp, outer[k], vn, m))
+                if (is_in_interior_cone_cw(vp, outer[k], vn, probe))
                     return k;
             }
         }
         return idx;
     };
+
+    // Direct splice when rightmost hole vertex M lies strictly inside an outer edge.
+    if (hit_vertex < 0 && std::fabs(best_ix - static_cast<double>(m.x)) <= 1e-6) {
+        std::vector<ImVec2> merged;
+        merged.reserve(n_outer + n_hole + 1);
+        for (std::size_t i = 0; i <= best_edge; ++i)
+            merged.push_back(outer[i]);
+        for (std::size_t k = 0; k < n_hole; ++k)
+            merged.push_back(hole[(idx_m + k) % n_hole]);
+        merged.push_back(hole[idx_m]);
+        for (std::size_t i = best_edge + 1; i < n_outer; ++i)
+            merged.push_back(outer[i]);
+        outer.swap(merged);
+        return true;
+    }
 
     std::size_t best_v = 0;
     if (hit_vertex >= 0) {
@@ -340,7 +492,7 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
             if (k == idx_p)
                 continue;
             const ImVec2 r = outer[k];
-            if (dist_sq(r, m) <= 1e-10f || dist_sq(r, p_cand) <= 1e-10f)
+            if (dist_sq_d(r, m) <= 1e-10 || dist_sq_d(r, p_cand) <= 1e-10)
                 continue;
             const ImVec2 rp = outer[(k + n_outer - 1) % n_outer];
             const ImVec2 rn = outer[(k + 1) % n_outer];
@@ -355,7 +507,7 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
             const double dx = std::max(1e-9, static_cast<double>(r.x) - m.x);
             const double dy = std::fabs(static_cast<double>(r.y) - m.y);
             const double tan_angle = dy / dx;
-            const double d2 = static_cast<double>(dist_sq(m, r));
+            const double d2 = dist_sq_d(m, r);
             if (!found_reflex || tan_angle < best_tan - 1e-9 ||
                 (std::fabs(tan_angle - best_tan) <= 1e-9 && d2 < best_d2)) {
                 found_reflex = true;
@@ -370,13 +522,22 @@ bool bridge_hole_into_outer(std::vector<ImVec2>& outer, const std::vector<ImVec2
     // 3. Splice hole into outer at (best_v, idx_m).
     std::vector<ImVec2> merged;
     merged.reserve(n_outer + n_hole + 2);
-    for (std::size_t i = 0; i <= best_v; ++i)
-        merged.push_back(outer[i]);
-    for (std::size_t k = 0; k < n_hole; ++k)
-        merged.push_back(hole[(idx_m + k) % n_hole]);
-    merged.push_back(hole[idx_m]);
-    for (std::size_t i = best_v; i < n_outer; ++i)
-        merged.push_back(outer[i]);
+    if (dist_sq_d(outer[best_v], m) <= 1e-10) {
+        for (std::size_t i = 0; i <= best_v; ++i)
+            merged.push_back(outer[i]);
+        for (std::size_t k = 1; k < n_hole; ++k)
+            merged.push_back(hole[(idx_m + k) % n_hole]);
+        for (std::size_t i = best_v; i < n_outer; ++i)
+            merged.push_back(outer[i]);
+    } else {
+        for (std::size_t i = 0; i <= best_v; ++i)
+            merged.push_back(outer[i]);
+        for (std::size_t k = 0; k < n_hole; ++k)
+            merged.push_back(hole[(idx_m + k) % n_hole]);
+        merged.push_back(hole[idx_m]);
+        for (std::size_t i = best_v; i < n_outer; ++i)
+            merged.push_back(outer[i]);
+    }
     outer.swap(merged);
     return true;
 }
@@ -439,17 +600,32 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         while (p != ia) {
             const ImVec2 pt = poly[p];
             if (pt.x >= min_x && pt.x <= max_x && pt.y >= min_y && pt.y <= max_y) {
-                const bool same_a = dist_sq(pt, a) <= 1e-10f;
-                const bool same_b = dist_sq(pt, b) <= 1e-10f;
-                const bool same_c = dist_sq(pt, c) <= 1e-10f;
-                if (same_b) {
+                const bool same_a = dist_sq_d(pt, a) <= 1e-10;
+                const bool same_b = dist_sq_d(pt, b) <= 1e-10;
+                const bool same_c = dist_sq_d(pt, c) <= 1e-10;
+                if (same_a) {
+                    const ImVec2 pp = poly[prev[p]];
+                    const ImVec2 pn = poly[next[p]];
+                    if ((cross2d(c, a, pp) > 1e-6 && cross2d(a, b, pp) > 1e-6) ||
+                        (cross2d(c, a, pn) > 1e-6 && cross2d(a, b, pn) > 1e-6)) {
+                        return false;
+                    }
+                } else if (same_b) {
                     const ImVec2 pp = poly[prev[p]];
                     const ImVec2 pn = poly[next[p]];
                     if ((cross2d(a, b, pp) > 1e-6 && cross2d(b, c, pp) > 1e-6) ||
-                        (cross2d(a, b, pn) > 1e-6 && cross2d(b, c, pn) > 1e-6)) {
+                        (cross2d(a, b, pn) > 1e-6 && cross2d(b, c, pn) > 1e-6) ||
+                        (dist_sq_d(pp, c) <= 1e-10 && dist_sq_d(pn, a) <= 1e-10)) {
                         return false;
                     }
-                } else if (!same_a && !same_c) {
+                } else if (same_c) {
+                    const ImVec2 pp = poly[prev[p]];
+                    const ImVec2 pn = poly[next[p]];
+                    if ((cross2d(b, c, pp) > 1e-6 && cross2d(c, a, pp) > 1e-6) ||
+                        (cross2d(b, c, pn) > 1e-6 && cross2d(c, a, pn) > 1e-6)) {
+                        return false;
+                    }
+                } else {
                     if (point_in_triangle_cw(pt, a, b, c, 1e-6))
                         return false;
                 }
@@ -466,8 +642,28 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
     const int max_steps = remaining * 3 + 16;
 
     while (remaining > 3) {
+        // Collapse zero-length duplicate edges and zero-area back-and-forth folds before ear checks.
+        bool collapsed_fold = false;
+        int iter = head;
+        for (int k = 0; k < remaining; ++k) {
+            const int ia = prev[iter];
+            const int ic = next[iter];
+            if (dist_sq_d(poly[ia], poly[ic]) <= 1e-10 ||
+                dist_sq_d(poly[ia], poly[iter]) <= 1e-10 ||
+                dist_sq_d(poly[iter], poly[ic]) <= 1e-10) {
+                const int nxt = next[iter];
+                remove_node(iter, head, remaining);
+                curr = nxt;
+                collapsed_fold = true;
+                break;
+            }
+            iter = next[iter];
+        }
+        if (collapsed_fold)
+            continue;
+
         bool clipped = false;
-        int iter = curr;
+        iter = curr;
         for (int k = 0; k < remaining; ++k) {
             if (is_valid_ear(iter)) {
                 const int ia = prev[iter];
@@ -497,9 +693,9 @@ void triangulate_simple_cw(const std::vector<ImVec2>& poly, std::vector<TriIndex
         for (int k = 0; k < remaining; ++k) {
             const int ia = prev[iter];
             const int ic = next[iter];
-            if (dist_sq(poly[ia], poly[ic]) <= 1e-10f ||
-                dist_sq(poly[ia], poly[iter]) <= 1e-10f ||
-                dist_sq(poly[iter], poly[ic]) <= 1e-10f ||
+            if (dist_sq_d(poly[ia], poly[ic]) <= 1e-10 ||
+                dist_sq_d(poly[ia], poly[iter]) <= 1e-10 ||
+                dist_sq_d(poly[iter], poly[ic]) <= 1e-10 ||
                 std::fabs(cross2d(poly[ia], poly[iter], poly[ic])) <= 1e-7) {
                 const int nxt = next[iter];
                 remove_node(iter, head, remaining);
@@ -605,34 +801,61 @@ std::uint32_t decode_utf8(const char*& p, const char* end) {
     return 0xFFFDu;
 }
 
-int compute_arc_steps(float screen_radius, float abs_delta) {
-    if (abs_delta <= 0.0f)
+inline ImWchar to_imgui_wchar(std::uint32_t cp) {
+    if constexpr (sizeof(ImWchar) == 2) {
+        if (cp > 0xFFFFu)
+            return static_cast<ImWchar>(0xFFFDu);
+    }
+    return static_cast<ImWchar>(cp);
+}
+
+int compute_arc_steps(double screen_radius, float abs_delta) {
+    if (!std::isfinite(abs_delta) || abs_delta <= 0.0f)
         return 1;
-    const float r = std::max(1.0f, screen_radius);
-    float max_step = kPi * 0.25f;
-    if (r > kFlatnessTolPx) {
-        const float cos_val = std::max(-1.0f, std::min(1.0f, 1.0f - kFlatnessTolPx / r));
-        const float dtheta = 2.0f * std::acos(cos_val);
-        if (std::isfinite(dtheta) && dtheta > 1e-4f)
+    const double abs_delta_d = static_cast<double>(abs_delta);
+    const int min_steps = std::max(1, static_cast<int>(std::ceil(abs_delta_d / kQuarterPiD)));
+    if (!std::isfinite(screen_radius))
+        return std::max(min_steps, 512);
+    const double r = std::max(1.0, screen_radius);
+    double max_step = kQuarterPiD;
+    if (r > static_cast<double>(kFlatnessTolPx)) {
+        const double ratio = static_cast<double>(kFlatnessTolPx) / r;
+        const double cos_val = std::max(-1.0, std::min(1.0, 1.0 - ratio));
+        double dtheta = 2.0 * std::acos(cos_val);
+        if (dtheta <= 0.0) {
+            // Preserve precision for extreme radii where 1.0 - ratio rounds to 1.0 in double.
+            const double half_sin = std::min(1.0, std::sqrt(0.5 * ratio));
+            dtheta = 4.0 * std::asin(half_sin);
+        }
+        if (std::isfinite(dtheta) && dtheta > 0.0)
             max_step = std::min(max_step, dtheta);
     }
-    const int min_steps = std::max(1, static_cast<int>(std::ceil(abs_delta / (kPi * 0.25f))));
-    const int steps = static_cast<int>(std::ceil(abs_delta / max_step));
+    const double steps_d = std::ceil(abs_delta_d / max_step);
+    const int steps = (std::isfinite(steps_d) && steps_d < 512.0) ? static_cast<int>(steps_d) : 512;
     return std::max(min_steps, std::min(512, steps));
 }
 
-int compute_round_steps(float radius, float abs_angle) {
-    if (abs_angle <= 1e-4f)
+int compute_round_steps(double radius, float abs_angle) {
+    if (!std::isfinite(abs_angle) || abs_angle <= 1e-4f)
         return 1;
-    const float r = std::max(1.0f, radius);
-    float max_step = kPi * 0.25f;
-    if (r > kFlatnessTolPx) {
-        const float cos_val = std::max(-1.0f, std::min(1.0f, 1.0f - kFlatnessTolPx / r));
-        const float dtheta = 2.0f * std::acos(cos_val);
-        if (std::isfinite(dtheta) && dtheta > 1e-4f)
+    if (!std::isfinite(radius))
+        return 64;
+    const double r = std::max(1.0, radius);
+    const double abs_angle_d = static_cast<double>(abs_angle);
+    double max_step = kQuarterPiD;
+    if (r > static_cast<double>(kFlatnessTolPx)) {
+        const double ratio = static_cast<double>(kFlatnessTolPx) / r;
+        const double cos_val = std::max(-1.0, std::min(1.0, 1.0 - ratio));
+        double dtheta = 2.0 * std::acos(cos_val);
+        if (dtheta <= 0.0) {
+            const double half_sin = std::min(1.0, std::sqrt(0.5 * ratio));
+            dtheta = 4.0 * std::asin(half_sin);
+        }
+        if (std::isfinite(dtheta) && dtheta > 0.0)
             max_step = std::min(max_step, dtheta);
     }
-    const int steps = static_cast<int>(std::ceil(abs_angle / max_step));
+    const double steps_d = std::ceil(abs_angle_d / max_step);
+    const int steps = (std::isfinite(steps_d) && steps_d < 64.0) ? static_cast<int>(steps_d) : 64;
     return std::max(2, std::min(64, steps));
 }
 
@@ -718,10 +941,15 @@ ImVec2 Affine2D::apply_inverse(float sx, float sy) const {
 }
 
 float Affine2D::scale_metric() const {
-    const float sum_sq = a * a + b * b + c * c + d * d;
-    if (!std::isfinite(sum_sq) || sum_sq <= 0.0f)
+    const double sum_sq =
+        static_cast<double>(a) * static_cast<double>(a) +
+        static_cast<double>(b) * static_cast<double>(b) +
+        static_cast<double>(c) * static_cast<double>(c) +
+        static_cast<double>(d) * static_cast<double>(d);
+    if (!std::isfinite(sum_sq) || sum_sq <= 0.0)
         return 0.0f;
-    return std::sqrt(0.5f * sum_sq);
+    const double m = std::sqrt(0.5 * sum_sq);
+    return std::isfinite(m) ? static_cast<float>(m) : 0.0f;
 }
 
 // ---- VectorSurface lifecycle ------------------------------------------------
@@ -1035,12 +1263,12 @@ bool VectorSurface::append_arc_into(
         }
     }
 
-    const float frob = std::sqrt(
-        current_transform_.a * current_transform_.a +
-        current_transform_.b * current_transform_.b +
-        current_transform_.c * current_transform_.c +
-        current_transform_.d * current_transform_.d);
-    const float screen_r = radius * std::max(1e-3f, frob);
+    const double frob = std::sqrt(
+        static_cast<double>(current_transform_.a) * current_transform_.a +
+        static_cast<double>(current_transform_.b) * current_transform_.b +
+        static_cast<double>(current_transform_.c) * current_transform_.c +
+        static_cast<double>(current_transform_.d) * current_transform_.d);
+    const double screen_r = static_cast<double>(radius) * std::max(1e-3, frob);
     const int steps = (delta == 0.0f) ? 0 : compute_arc_steps(screen_r, std::fabs(delta));
 
     const ImVec2 p_first = to_screen(cx + radius * std::cos(a0), cy + radius * std::sin(a0));
@@ -1169,10 +1397,17 @@ void VectorSurface::flush_batch() {
     }
     const std::size_t vtx_count = batch_verts_.size();
     const std::size_t idx_count = batch_indices_.size();
-    vertices_emitted_ += vtx_count;
-    triangles_emitted_ += idx_count / 3;
 
     if (dl_ != nullptr) {
+        const bool allow_vtx_offset = (dl_->Flags & ImDrawListFlags_AllowVtxOffset) != 0;
+        if constexpr (sizeof(ImDrawIdx) == 2) {
+            if (!allow_vtx_offset &&
+                static_cast<std::size_t>(dl_->_VtxCurrentIdx) + vtx_count > 65535u) {
+                batch_verts_.clear();
+                batch_indices_.clear();
+                return;
+            }
+        }
         dl_->PrimReserve(static_cast<int>(idx_count), static_cast<int>(vtx_count));
         const unsigned int base_idx = dl_->_VtxCurrentIdx;
         std::memcpy(dl_->_VtxWritePtr, batch_verts_.data(), vtx_count * sizeof(ImDrawVert));
@@ -1185,6 +1420,8 @@ void VectorSurface::flush_batch() {
         dl_->_VtxCurrentIdx += static_cast<unsigned int>(vtx_count);
     }
 
+    vertices_emitted_ += vtx_count;
+    triangles_emitted_ += idx_count / 3;
     batch_verts_.clear();
     batch_indices_.clear();
 }
@@ -1273,7 +1510,9 @@ bool VectorSurface::hit_test_fill(
         return false;
 
     const ImVec2 p = pointer_.screen_pos;
-    const float pad = std::max(0.0f, opts.hit_padding);
+    const float pad = (std::isfinite(opts.hit_padding) && opts.hit_padding > 0.0f)
+        ? opts.hit_padding
+        : 0.0f;
 
     float min_x = std::numeric_limits<float>::infinity();
     float min_y = std::numeric_limits<float>::infinity();
@@ -1282,6 +1521,8 @@ bool VectorSurface::hit_test_fill(
     bool has_pts = false;
     for (const Subpath& sub : paths) {
         for (const ImVec2& pt : sub.points) {
+            if (!is_finite_pt(pt.x, pt.y))
+                continue;
             min_x = std::min(min_x, pt.x);
             min_y = std::min(min_y, pt.y);
             max_x = std::max(max_x, pt.x);
@@ -1313,13 +1554,13 @@ bool VectorSurface::hit_test_fill(
         return true;
 
     if (pad > 0.0f) {
-        const float pad_sq = pad * pad;
+        const double pad_sq = static_cast<double>(pad) * static_cast<double>(pad);
         for (const Subpath& sub : paths) {
             const std::size_t n = sub.points.size();
             if (n < 2)
                 continue;
             for (std::size_t i = 0; i < n; ++i) {
-                if (point_segment_dist_sq(p, sub.points[i], sub.points[(i + 1) % n]) <= pad_sq)
+                if (point_segment_dist_sq_d(p, sub.points[i], sub.points[(i + 1) % n]) <= pad_sq)
                     return true;
             }
         }
@@ -1331,16 +1572,26 @@ bool VectorSurface::hit_test_stroke(
     const std::vector<Subpath>& paths,
     float geom_width,
     const StrokeOptions& opts) const {
-    if (!pointer_inside_clip_ || opts.id.empty() || paths.empty() || geom_width <= 0.0f)
+    if (!pointer_inside_clip_ || opts.id.empty() || paths.empty() ||
+        !std::isfinite(geom_width) || geom_width <= 0.0f) {
         return false;
+    }
 
     const ImVec2 p = pointer_.screen_pos;
     const float half_w = 0.5f * geom_width;
-    const float pad = std::max(0.0f, opts.hit_padding);
+    const float pad = (std::isfinite(opts.hit_padding) && opts.hit_padding > 0.0f)
+        ? opts.hit_padding
+        : 0.0f;
     const float r = half_w + pad;
-    const float r_sq = r * r;
-    const float miter_limit = std::max(1.0f, opts.miter_limit);
-    const float aabb_pad = r + ((opts.join == LineJoin::Miter) ? (miter_limit - 1.0f) * r : 0.0f);
+    const double r_sq = static_cast<double>(r) * static_cast<double>(r);
+    const double pad_sq = static_cast<double>(pad) * static_cast<double>(pad);
+    const float miter_limit = std::isfinite(opts.miter_limit)
+        ? std::max(1.0f, opts.miter_limit)
+        : 4.0f;
+    const double aabb_pad = static_cast<double>(r) +
+        ((opts.join == LineJoin::Miter)
+             ? (static_cast<double>(miter_limit) - 1.0) * static_cast<double>(r)
+             : 0.0);
 
     float min_x = std::numeric_limits<float>::infinity();
     float min_y = std::numeric_limits<float>::infinity();
@@ -1349,6 +1600,8 @@ bool VectorSurface::hit_test_stroke(
     bool has_pts = false;
     for (const Subpath& sub : paths) {
         for (const ImVec2& pt : sub.points) {
+            if (!is_finite_pt(pt.x, pt.y))
+                continue;
             min_x = std::min(min_x, pt.x);
             min_y = std::min(min_y, pt.y);
             max_x = std::max(max_x, pt.x);
@@ -1358,8 +1611,10 @@ bool VectorSurface::hit_test_stroke(
     }
     if (!has_pts)
         return false;
-    if (p.x < min_x - aabb_pad || p.x > max_x + aabb_pad ||
-        p.y < min_y - aabb_pad || p.y > max_y + aabb_pad) {
+    if (static_cast<double>(p.x) < static_cast<double>(min_x) - aabb_pad ||
+        static_cast<double>(p.x) > static_cast<double>(max_x) + aabb_pad ||
+        static_cast<double>(p.y) < static_cast<double>(min_y) - aabb_pad ||
+        static_cast<double>(p.y) > static_cast<double>(max_y) + aabb_pad) {
         return false;
     }
 
@@ -1369,20 +1624,21 @@ bool VectorSurface::hit_test_stroke(
         for (const ImVec2& pt : sub.points) {
             if (!is_finite_pt(pt.x, pt.y))
                 continue;
-            if (pts.empty() || dist_sq(pts.back(), pt) > 1e-8f)
+            if (pts.empty() || dist_sq_d(pts.back(), pt) > 1e-8)
                 pts.push_back(pt);
         }
-        if (sub.closed && pts.size() >= 2 && dist_sq(pts.front(), pts.back()) <= 1e-8f)
+        if (sub.closed && pts.size() >= 2 && dist_sq_d(pts.front(), pts.back()) <= 1e-8)
             pts.pop_back();
         const std::size_t n = pts.size();
         if (n == 0)
             continue;
 
         if (n == 1) {
-            if (opts.cap == LineCap::Round && dist_sq(p, pts[0]) <= r_sq)
+            if (opts.cap == LineCap::Round && dist_sq_d(p, pts[0]) <= r_sq)
                 return true;
             if (opts.cap == LineCap::Square &&
-                std::fabs(p.x - pts[0].x) <= r && std::fabs(p.y - pts[0].y) <= r) {
+                std::fabs(static_cast<double>(p.x) - pts[0].x) <= static_cast<double>(r) &&
+                std::fabs(static_cast<double>(p.y) - pts[0].y) <= static_cast<double>(r)) {
                 return true;
             }
             continue;
@@ -1391,30 +1647,36 @@ bool VectorSurface::hit_test_stroke(
         const std::size_t seg_count = sub.closed ? n : (n - 1);
         std::vector<ImVec2> seg_t(seg_count);
         std::vector<ImVec2> seg_n(seg_count);
-        std::vector<float> seg_len(seg_count);
         for (std::size_t i = 0; i < seg_count; ++i) {
             const ImVec2 a = pts[i];
             const ImVec2 b = pts[(i + 1) % n];
-            const ImVec2 d = vec_sub(b, a);
-            const float len = std::sqrt(d.x * d.x + d.y * d.y);
-            seg_len[i] = len;
-            seg_t[i] = (len > 1e-6f) ? ImVec2(d.x / len, d.y / len) : ImVec2(1.0f, 0.0f);
+            const double dx = static_cast<double>(b.x) - static_cast<double>(a.x);
+            const double dy = static_cast<double>(b.y) - static_cast<double>(a.y);
+            const double len_d = std::sqrt(dx * dx + dy * dy);
+            seg_t[i] = (len_d > 1e-9)
+                ? ImVec2(static_cast<float>(dx / len_d), static_cast<float>(dy / len_d))
+                : ImVec2(1.0f, 0.0f);
             seg_n[i] = ImVec2(-seg_t[i].y, seg_t[i].x);
 
             // Segment body rectangle test (flush with endpoints for exact Butt cap behavior).
-            const ImVec2 rel = vec_sub(p, a);
-            const float proj = dot2(rel, seg_t[i]);
-            const float perp = std::fabs(dot2(rel, seg_n[i]));
-            if (proj >= 0.0f && proj <= len && perp <= r)
+            const double rx = static_cast<double>(p.x) - static_cast<double>(a.x);
+            const double ry = static_cast<double>(p.y) - static_cast<double>(a.y);
+            const double proj = rx * seg_t[i].x + ry * seg_t[i].y;
+            const double perp = std::fabs(rx * seg_n[i].x + ry * seg_n[i].y);
+            if (proj >= 0.0 && proj <= len_d && perp <= static_cast<double>(r))
                 return true;
-            if (pad > 0.0f && !sub.closed) {
-                // Rounded-box distance from segment rectangle when hit_padding > 0.
-                const float clamped_proj = std::max(0.0f, std::min(len, proj));
-                const float clamped_perp = std::min(half_w, perp);
-                const float ex = proj - clamped_proj;
-                const float ey = perp - clamped_perp;
-                if (ex * ex + ey * ey <= pad * pad)
-                    return true;
+            if (pad > 0.0f && !sub.closed && opts.cap == LineCap::Butt) {
+                const bool at_start_end = (i == 0 && proj < 0.0);
+                const bool at_finish_end = (i + 1 == seg_count && proj > len_d);
+                if (at_start_end || at_finish_end) {
+                    // Rounded-box distance from open Butt cap endpoints when hit_padding > 0.
+                    const double clamped_proj = std::max(0.0, std::min(len_d, proj));
+                    const double clamped_perp = std::min(static_cast<double>(half_w), perp);
+                    const double ex = proj - clamped_proj;
+                    const double ey = perp - clamped_perp;
+                    if (ex * ex + ey * ey <= pad_sq)
+                        return true;
+                }
             }
         }
 
@@ -1422,27 +1684,33 @@ bool VectorSurface::hit_test_stroke(
         if (!sub.closed) {
             // Start cap at pts[0], outward tangent = -seg_t[0].
             if (opts.cap == LineCap::Round) {
-                if (dist_sq(p, pts[0]) <= r_sq)
+                if (dist_sq_d(p, pts[0]) <= r_sq)
                     return true;
             } else if (opts.cap == LineCap::Square) {
-                const ImVec2 rel = vec_sub(p, pts[0]);
-                const float proj = dot2(rel, seg_t[0]);
-                const float perp = std::fabs(dot2(rel, seg_n[0]));
-                if (proj >= -r && proj <= 0.0f && perp <= r)
+                const double rx = static_cast<double>(p.x) - static_cast<double>(pts[0].x);
+                const double ry = static_cast<double>(p.y) - static_cast<double>(pts[0].y);
+                const double proj = rx * seg_t[0].x + ry * seg_t[0].y;
+                const double perp = std::fabs(rx * seg_n[0].x + ry * seg_n[0].y);
+                if (proj >= -static_cast<double>(r) && proj <= 0.0 &&
+                    perp <= static_cast<double>(r)) {
                     return true;
+                }
             }
 
             // End cap at pts[n - 1], outward tangent = +seg_t[seg_count - 1].
             const std::size_t last = seg_count - 1;
             if (opts.cap == LineCap::Round) {
-                if (dist_sq(p, pts[n - 1]) <= r_sq)
+                if (dist_sq_d(p, pts[n - 1]) <= r_sq)
                     return true;
             } else if (opts.cap == LineCap::Square) {
-                const ImVec2 rel = vec_sub(p, pts[n - 1]);
-                const float proj = dot2(rel, seg_t[last]);
-                const float perp = std::fabs(dot2(rel, seg_n[last]));
-                if (proj >= 0.0f && proj <= r && perp <= r)
+                const double rx = static_cast<double>(p.x) - static_cast<double>(pts[n - 1].x);
+                const double ry = static_cast<double>(p.y) - static_cast<double>(pts[n - 1].y);
+                const double proj = rx * seg_t[last].x + ry * seg_t[last].y;
+                const double perp = std::fabs(rx * seg_n[last].x + ry * seg_n[last].y);
+                if (proj >= 0.0 && proj <= static_cast<double>(r) &&
+                    perp <= static_cast<double>(r)) {
                     return true;
+                }
             }
         }
 
@@ -1454,7 +1722,7 @@ bool VectorSurface::hit_test_stroke(
             const std::size_t next_seg = i % seg_count;
             const ImVec2 v = pts[i];
             if (opts.join == LineJoin::Round) {
-                if (dist_sq(p, v) <= r_sq)
+                if (dist_sq_d(p, v) <= r_sq)
                     return true;
                 continue;
             }
@@ -1483,6 +1751,12 @@ bool VectorSurface::hit_test_stroke(
             }
             if (point_in_triangle_unoriented(p, v, q0, q1))
                 return true;
+            if (pad > 0.0f) {
+                const ImVec2 b0 = vec_add(v, vec_mul(on0, half_w));
+                const ImVec2 b1 = vec_add(v, vec_mul(on1, half_w));
+                if (point_segment_dist_sq_d(p, b0, b1) <= pad_sq)
+                    return true;
+            }
         }
     }
     return false;
@@ -1494,6 +1768,15 @@ bool VectorSurface::emit_fill(
     const std::vector<Subpath>& paths,
     std::uint32_t rgba8,
     const FillOptions& opts) {
+    bool has_points = false;
+    for (const Subpath& sub : paths) {
+        if (!sub.points.empty()) {
+            has_points = true;
+            break;
+        }
+    }
+    if (!has_points)
+        return false;
     if (!consume_primitive())
         return false;
 
@@ -1501,7 +1784,7 @@ bool VectorSurface::emit_fill(
     if (hit)
         live_hit_id_ = opts.id;
 
-    if ((rgba8 & IM_COL32_A_MASK) == 0 || paths.empty())
+    if ((rgba8 & IM_COL32_A_MASK) == 0)
         return hit;
 
     struct ContourInfo {
@@ -1520,6 +1803,8 @@ bool VectorSurface::emit_fill(
         if (cleaned.size() < 3)
             continue;
         const double area2 = signed_area_2(cleaned);
+        if (!std::isfinite(area2) || std::fabs(area2) < 1e-12)
+            continue;
         ContourInfo ci;
         ci.pts = std::move(cleaned);
         ci.abs_area = std::fabs(area2);
@@ -1532,11 +1817,15 @@ bool VectorSurface::emit_fill(
     const std::size_t k = contours.size();
     std::vector<std::vector<std::size_t>> enclosing(k);
     for (std::size_t i = 0; i < k; ++i) {
-        const ImVec2 probe = contours[i].pts[0];
         for (std::size_t j = 0; j < k; ++j) {
-            if (i == j || contours[j].abs_area <= contours[i].abs_area)
+            if (i == j)
                 continue;
-            if (point_in_polygon_evenodd(probe, contours[j].pts))
+            const bool j_larger_or_earlier =
+                (contours[j].abs_area > contours[i].abs_area) ||
+                (contours[j].abs_area == contours[i].abs_area && j < i);
+            if (!j_larger_or_earlier)
+                continue;
+            if (contour_inside_contour(contours[i].pts, contours[j].pts))
                 enclosing[i].push_back(j);
         }
     }
@@ -1556,14 +1845,17 @@ bool VectorSurface::emit_fill(
         }
     }
 
-    // Attach each hole to its smallest enclosing OUTER contour.
+    // Attach each hole to its smallest enclosing OUTER contour (tie-break lowest index).
     for (std::size_t i = 0; i < k; ++i) {
         if (!contours[i].is_hole)
             continue;
         double best_area = std::numeric_limits<double>::infinity();
         int best_parent = -1;
         for (std::size_t p : enclosing[i]) {
-            if (contours[p].is_outer && contours[p].abs_area < best_area) {
+            if (contours[p].is_outer &&
+                (contours[p].abs_area < best_area ||
+                 (contours[p].abs_area == best_area &&
+                  (best_parent < 0 || static_cast<int>(p) < best_parent)))) {
                 best_area = contours[p].abs_area;
                 best_parent = static_cast<int>(p);
             }
@@ -1582,12 +1874,14 @@ bool VectorSurface::emit_fill(
         const std::size_t rn = ring.size();
         std::vector<ImVec2> edge_n(rn);
         for (std::size_t i = 0; i < rn; ++i) {
-            const ImVec2 d = vec_sub(ring[(i + 1) % rn], ring[i]);
-            const float len = std::sqrt(d.x * d.x + d.y * d.y);
-            if (len > 1e-6f) {
-                const float inv = 1.0f / len;
+            const ImVec2& a = ring[i];
+            const ImVec2& b = ring[(i + 1) % rn];
+            const double dx = static_cast<double>(b.x) - static_cast<double>(a.x);
+            const double dy = static_cast<double>(b.y) - static_cast<double>(a.y);
+            const double len = std::sqrt(dx * dx + dy * dy);
+            if (len > 1e-12) {
                 // Outward normal (t.y, -t.x) points outside CW outer and inside CCW hole.
-                edge_n[i] = ImVec2(d.y * inv, -d.x * inv);
+                edge_n[i] = ImVec2(static_cast<float>(dy / len), static_cast<float>(-dx / len));
             } else {
                 edge_n[i] = ImVec2(0.0f, 0.0f);
             }
@@ -1599,12 +1893,13 @@ bool VectorSurface::emit_fill(
             ImVec2 dm(0.5f * (n0.x + n1.x), 0.5f * (n0.y + n1.y));
             const float d2 = dm.x * dm.x + dm.y * dm.y;
             if (d2 > 1e-6f) {
-                const float scale_inv = std::min(4.0f, 1.0f / d2);
+                const float scale_inv = std::min(4.0f / std::sqrt(d2), 1.0f / d2);
                 dm = vec_mul(dm, scale_inv * aa);
             } else {
                 dm = vec_mul(n1, aa);
             }
-            outer_pts[i] = vec_add(ring[i], dm);
+            const ImVec2 candidate = vec_add(ring[i], dm);
+            outer_pts[i] = is_finite_pt(candidate.x, candidate.y) ? candidate : ring[i];
         }
         for (std::size_t i = 0; i < rn; ++i) {
             const std::size_t j = (i + 1) % rn;
@@ -1625,6 +1920,7 @@ bool VectorSurface::emit_fill(
         struct HoleItem {
             std::vector<ImVec2> ring;
             float max_x = -std::numeric_limits<float>::infinity();
+            float min_y = std::numeric_limits<float>::infinity();
         };
         std::vector<HoleItem> holes;
         for (std::size_t h = 0; h < k; ++h) {
@@ -1633,26 +1929,37 @@ bool VectorSurface::emit_fill(
                 hi.ring = contours[h].pts;
                 if (signed_area_2(hi.ring) > 0.0)
                     std::reverse(hi.ring.begin(), hi.ring.end());
-                for (const ImVec2& pt : hi.ring)
+                for (const ImVec2& pt : hi.ring) {
                     hi.max_x = std::max(hi.max_x, pt.x);
+                    hi.min_y = std::min(hi.min_y, pt.y);
+                }
                 holes.push_back(std::move(hi));
             }
         }
 
-        // Emit AA fringe along original un-bridged outer and hole contours.
-        if (aa > 0.0f) {
-            emit_contour_aa_fringe(outer_ring);
-            for (const HoleItem& hi : holes)
-                emit_contour_aa_fringe(hi.ring);
-        }
-
-        // Bridge holes from rightmost to leftmost into outer_ring.
+        // Bridge holes from rightmost to leftmost into outer_ring, skipping any failed bridge.
         std::sort(holes.begin(), holes.end(), [](const HoleItem& a, const HoleItem& b) {
-            return a.max_x > b.max_x;
+            if (a.max_x != b.max_x)
+                return a.max_x > b.max_x;
+            return a.min_y < b.min_y;
         });
         std::vector<ImVec2> merged = outer_ring;
-        for (const HoleItem& hi : holes)
-            bridge_hole_into_outer(merged, hi.ring);
+        std::vector<const HoleItem*> bridged_holes;
+        bridged_holes.reserve(holes.size());
+        for (const HoleItem& hi : holes) {
+            std::vector<ImVec2> candidate = merged;
+            if (bridge_hole_into_outer(candidate, hi.ring)) {
+                merged.swap(candidate);
+                bridged_holes.push_back(&hi);
+            }
+        }
+
+        // Emit AA fringe along original un-bridged outer and successfully bridged hole contours.
+        if (aa > 0.0f) {
+            emit_contour_aa_fringe(outer_ring);
+            for (const HoleItem* hi : bridged_holes)
+                emit_contour_aa_fringe(hi->ring);
+        }
 
         tris.clear();
         triangulate_simple_cw(merged, tris);
@@ -1671,14 +1978,24 @@ bool VectorSurface::emit_stroke(
     std::uint32_t rgba8,
     float width,
     const StrokeOptions& opts) {
-    if (!consume_primitive())
-        return false;
     if (!std::isfinite(width) || width <= 0.0f || paths.empty())
+        return false;
+    bool has_points = false;
+    for (const Subpath& sub : paths) {
+        if (!sub.points.empty()) {
+            has_points = true;
+            break;
+        }
+    }
+    if (!has_points)
         return false;
 
     const float scale_m = opts.screen_space_width ? 1.0f : current_transform_.scale_metric();
     const float eff_width = width * scale_m;
     if (!std::isfinite(eff_width) || eff_width <= 0.0f)
+        return false;
+
+    if (!consume_primitive())
         return false;
 
     ImU32 draw_col = static_cast<ImU32>(rgba8);
@@ -1699,7 +2016,9 @@ bool VectorSurface::emit_stroke(
     const float aa = opts.anti_aliased ? fringe_scale() : 0.0f;
     const float r_in = std::max(0.0f, half_w - 0.5f * aa);
     const float r_out = half_w + 0.5f * aa;
-    const float miter_limit = std::max(1.0f, opts.miter_limit);
+    const float miter_limit = std::isfinite(opts.miter_limit)
+        ? std::max(1.0f, opts.miter_limit)
+        : 4.0f;
     const ImU32 col_trans = color_transparent(draw_col);
     const ImVec2 uv = white_uv();
 
@@ -1764,10 +2083,10 @@ bool VectorSurface::emit_stroke(
         for (const ImVec2& pt : sub.points) {
             if (!is_finite_pt(pt.x, pt.y))
                 continue;
-            if (pts.empty() || dist_sq(pts.back(), pt) > 1e-8f)
+            if (pts.empty() || dist_sq_d(pts.back(), pt) > 1e-8)
                 pts.push_back(pt);
         }
-        if (sub.closed && pts.size() >= 2 && dist_sq(pts.front(), pts.back()) <= 1e-8f)
+        if (sub.closed && pts.size() >= 2 && dist_sq_d(pts.front(), pts.back()) <= 1e-8)
             pts.pop_back();
 
         const std::size_t n = pts.size();
@@ -1805,10 +2124,16 @@ bool VectorSurface::emit_stroke(
         std::vector<ImVec2> seg_n(seg_count);
         std::vector<float> seg_len(seg_count);
         for (std::size_t i = 0; i < seg_count; ++i) {
-            const ImVec2 d = vec_sub(pts[(i + 1) % n], pts[i]);
-            const float len = std::sqrt(d.x * d.x + d.y * d.y);
-            seg_len[i] = len;
-            seg_t[i] = (len > 1e-6f) ? ImVec2(d.x / len, d.y / len) : ImVec2(1.0f, 0.0f);
+            const ImVec2& a = pts[i];
+            const ImVec2& b = pts[(i + 1) % n];
+            const double dx = static_cast<double>(b.x) - static_cast<double>(a.x);
+            const double dy = static_cast<double>(b.y) - static_cast<double>(a.y);
+            const double len_d = std::sqrt(dx * dx + dy * dy);
+            seg_len[i] = static_cast<float>(
+                std::min(len_d, static_cast<double>(std::numeric_limits<float>::max())));
+            seg_t[i] = (len_d > 1e-9)
+                ? ImVec2(static_cast<float>(dx / len_d), static_cast<float>(dy / len_d))
+                : ImVec2(1.0f, 0.0f);
             seg_n[i] = ImVec2(-seg_t[i].y, seg_t[i].x);
         }
 
@@ -2254,12 +2579,12 @@ bool VectorSurface::ellipse_filled(
     const FillOptions& opts) {
     if (!is_finite_pt(cx, cy) || !is_finite_pt(rx, ry) || rx <= 0.0f || ry <= 0.0f)
         return false;
-    const float frob = std::sqrt(
-        current_transform_.a * current_transform_.a +
-        current_transform_.b * current_transform_.b +
-        current_transform_.c * current_transform_.c +
-        current_transform_.d * current_transform_.d);
-    const float screen_r = std::max(rx, ry) * std::max(1e-3f, frob);
+    const double frob = std::sqrt(
+        static_cast<double>(current_transform_.a) * current_transform_.a +
+        static_cast<double>(current_transform_.b) * current_transform_.b +
+        static_cast<double>(current_transform_.c) * current_transform_.c +
+        static_cast<double>(current_transform_.d) * current_transform_.d);
+    const double screen_r = static_cast<double>(std::max(rx, ry)) * std::max(1e-3, frob);
     const int steps = std::max(8, compute_arc_steps(screen_r, kTwoPi));
 
     scratch_subpaths_.clear();
@@ -2287,12 +2612,12 @@ bool VectorSurface::ellipse_stroked(
     const StrokeOptions& opts) {
     if (!is_finite_pt(cx, cy) || !is_finite_pt(rx, ry) || rx <= 0.0f || ry <= 0.0f)
         return false;
-    const float frob = std::sqrt(
-        current_transform_.a * current_transform_.a +
-        current_transform_.b * current_transform_.b +
-        current_transform_.c * current_transform_.c +
-        current_transform_.d * current_transform_.d);
-    const float screen_r = std::max(rx, ry) * std::max(1e-3f, frob);
+    const double frob = std::sqrt(
+        static_cast<double>(current_transform_.a) * current_transform_.a +
+        static_cast<double>(current_transform_.b) * current_transform_.b +
+        static_cast<double>(current_transform_.c) * current_transform_.c +
+        static_cast<double>(current_transform_.d) * current_transform_.d);
+    const double screen_r = static_cast<double>(std::max(rx, ry)) * std::max(1e-3, frob);
     const int steps = std::max(8, compute_arc_steps(screen_r, kTwoPi));
 
     scratch_subpaths_.clear();
@@ -2387,7 +2712,9 @@ void VectorSurface::resolve_font(
     if (!font && ImGui::GetCurrentContext() != nullptr)
         font = ImGui::GetFont();
 
-    float font_size = opts.font_size;
+    float font_size = (std::isfinite(opts.font_size) && opts.font_size > 0.0f)
+        ? opts.font_size
+        : 0.0f;
     if (font_size <= 0.0f && dl_ != nullptr && dl_->_Data != nullptr && dl_->_Data->FontSize > 0.0f)
         font_size = dl_->_Data->FontSize;
     if (font_size <= 0.0f && ImGui::GetCurrentContext() != nullptr && ImGui::GetFontSize() > 0.0f)
@@ -2429,7 +2756,7 @@ ImVec2 VectorSurface::measure_text(std::string_view text, const TextOptions& opt
         if (cp == '\r')
             continue;
         if (baked != nullptr) {
-            line_w += baked->GetCharAdvance(static_cast<ImWchar>(cp)) * scale;
+            line_w += baked->GetCharAdvance(to_imgui_wchar(cp)) * scale;
         } else {
             line_w += fallback_adv;
         }
@@ -2444,10 +2771,13 @@ bool VectorSurface::draw_text(
     std::string_view text,
     std::uint32_t rgba8,
     const TextOptions& opts) {
-    if (!consume_primitive())
-        return false;
     if (!is_finite_pt(x, y) || text.empty())
         return false;
+    if (!consume_primitive())
+        return false;
+
+    const float align_x = std::isfinite(opts.align_x) ? opts.align_x : 0.0f;
+    const float align_y = std::isfinite(opts.align_y) ? opts.align_y : 0.0f;
 
     ImFont* font = nullptr;
     float font_size = 13.0f;
@@ -2476,7 +2806,7 @@ bool VectorSurface::draw_text(
                 continue;
             if (baked != nullptr) {
                 // Pre-load glyph so atlas texture and UVs stay immutable during emission.
-                const ImFontGlyph* g = baked->FindGlyph(static_cast<ImWchar>(cp));
+                const ImFontGlyph* g = baked->FindGlyph(to_imgui_wchar(cp));
                 cur_line_w += (g != nullptr ? g->AdvanceX : baked->FallbackAdvanceX) * init_scale;
             } else {
                 cur_line_w += fallback_adv;
@@ -2487,15 +2817,17 @@ bool VectorSurface::draw_text(
     }
 
     const float total_h = static_cast<float>(line_widths.size()) * font_size;
-    const float lx0 = x - max_w * opts.align_x;
-    const float ly0 = y - total_h * opts.align_y;
+    const float lx0 = x - max_w * align_x;
+    const float ly0 = y - total_h * align_y;
 
     bool hit = false;
     if (pointer_inside_clip_ && !opts.id.empty()) {
         Affine2D inv;
         if (current_transform_.invert(&inv)) {
             const ImVec2 lp = inv.apply(pointer_.screen_pos.x, pointer_.screen_pos.y);
-            if (lp.x >= lx0 && lp.x <= lx0 + max_w && lp.y >= ly0 && lp.y <= ly0 + total_h) {
+            if (is_finite_pt(lp.x, lp.y) &&
+                lp.x >= lx0 && lp.x <= lx0 + max_w &&
+                lp.y >= ly0 && lp.y <= ly0 + total_h) {
                 live_hit_id_ = opts.id;
                 hit = true;
             }
@@ -2540,7 +2872,7 @@ bool VectorSurface::draw_text(
     const ImU32 col_untinted = col | ~IM_COL32_A_MASK;
 
     std::size_t line_idx = 0;
-    float pen_x = lx0 + (max_w - line_widths[0]) * opts.align_x;
+    float pen_x = lx0 + (max_w - line_widths[0]) * align_x;
     float pen_y = ly0;
 
     const char* p = text.data();
@@ -2549,14 +2881,14 @@ bool VectorSurface::draw_text(
         const std::uint32_t cp = decode_utf8(p, end);
         if (cp == '\n') {
             ++line_idx;
-            pen_x = lx0 + (max_w - line_widths[line_idx]) * opts.align_x;
+            pen_x = lx0 + (max_w - line_widths[line_idx]) * align_x;
             pen_y += font_size;
             continue;
         }
         if (cp == '\r')
             continue;
 
-        const ImFontGlyph* glyph = baked->FindGlyph(static_cast<ImWchar>(cp));
+        const ImFontGlyph* glyph = baked->FindGlyph(to_imgui_wchar(cp));
         if (!glyph)
             continue;
 
