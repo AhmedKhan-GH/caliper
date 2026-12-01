@@ -4,7 +4,7 @@ kind: concept
 
 # WebGPU and Renderers
 
-Caliper Web provides two renderers inside `<caliper-view>`: native Caliper views compiled to WebAssembly with WebGPU, and TypeScript views that draw with Canvas 2D. One page can mix both renderers across different views, while the header, gestures, linked selection, and DOM events stay identical.
+Caliper JS provides two renderers inside `<caliper-view>`: native Caliper views compiled to WebAssembly with WebGPU, and TypeScript views that draw with Canvas 2D. One page can mix both renderers across different views, while the header, gestures, linked selection, and DOM events stay identical.
 
 ```mermaid
 flowchart TD
@@ -19,7 +19,7 @@ flowchart TD
 
 ## Two Browser Renderers
 
-The WebAssembly module (`web/wasm/`) compiles Caliper's C++ live-view code, Dear ImGui, ImPlot, the scene core, and the graphics layer with Emscripten (`emdawnwebgpu`). Behind `HostRenderer`, `src/host/renderer/webgpu_renderer.cpp` and `src/host/renderer/webgpu_backend.cpp` draw through standard `webgpu.h`. These compiled views are the only WebGPU code in Caliper Web.
+The WebAssembly module (`web/wasm/`) compiles Caliper's C++ live-view code, Dear ImGui, ImPlot, the scene core, and the graphics layer with Emscripten (`emdawnwebgpu`). Behind `HostRenderer`, `src/host/renderer/webgpu_renderer.cpp` and `src/host/renderer/webgpu_backend.cpp` draw through standard `webgpu.h`. These compiled views are the only WebGPU code in Caliper JS.
 
 The TypeScript views inside `web/src/views/` draw heatmaps, images, point clouds, series, and histograms on HTML Canvas 2D. They contain no WebGPU code. Because the WebAssembly views share source code with Caliper App, they use the same fonts, color tokens, and plot layout. Those faces are IBM Plex Sans Condensed and Source Code Pro.
 
@@ -35,7 +35,7 @@ The TypeScript views inside `web/src/views/` draw heatmaps, images, point clouds
 
 `<caliper-view>` uses the TypeScript Canvas 2D views when `renderer="ts"` or when several series share one plate (such as `view="loss,val_loss"`). It also uses Canvas 2D when a caller sets a custom non-replay `source` property or when WebAssembly mount fails.
 
-Only the WebAssembly views draw `scene` views (Caliper Wire Protocol 3.2). When a browser lacks WebGPU or the server lacks the WebAssembly files, a `scene` plate displays a notice instead of a blank canvas.
+Only the WebAssembly views draw `scene` views (Caliper Protocol 3.2). When a browser lacks WebGPU or the server lacks the WebAssembly files, a `scene` plate displays a notice instead of a blank canvas.
 
 ## WebGPU Rendering Paths
 
@@ -53,7 +53,7 @@ The graphics layer reuses released power-of-two GPU buffers across snapshots and
 
 ## Package Bundles and Builds
 
-Caliper Web ships two sets of browser files under `python/caliper/_web/` (and `web/docs-embed/` for documentation replays):
+Caliper JS ships two sets of browser files under `python/caliper/_web/` (and `web/docs-embed/` for documentation replays):
 
 | File | Source | Purpose |
 |---|---|---|

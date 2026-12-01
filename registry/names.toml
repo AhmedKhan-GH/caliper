@@ -68,12 +68,12 @@ copies = [
     { file = "sdk/include/caliper/abi.h", pattern = '^#define CALIPER_DESCRIPTOR_SYMBOL "caliper_instrument_descriptor"$' },
 ]
 
-[products.embed]
-title = "Caliper Embed"
+[products.cpp]
+title = "Caliper C++"
 code_names = ["caliper/embed.h"]
-summary = "Shared C library (`caliper/embed.h`) that lets native programs run the instrument canvas in their own view."
-glossary = "Shared library behind `caliper/embed.h` that embeds the Caliper runtime inside another native program. It owns the canvas, renderer, and one LibTorch instance, and `caliper-embed` installs `libcaliper_embed.dylib` or `caliper_embed.dll`. See [Caliper Embed](../embed/index.md) and [Caliper Embed Reference](../embed/embedding-api.md)."
-source = "include/caliper/embed.h declares the C interface, and `cmake/CaliperEmbed.cmake` packages `caliper-embed`."
+summary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) for native programs; it is not released yet, and its view part is the shared C library (`caliper/embed.h`)."
+glossary = "C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) that streams from native programs and shows live views in them. It is not released yet. The view part is the shared library behind `caliper/embed.h`, which owns the canvas, renderer, and one LibTorch instance, and `caliper-embed` installs `libcaliper_embed.dylib` or `caliper_embed.dll`. See [Caliper C++ View Part](../embed/index.md) and [Caliper C++ View Part Reference](../embed/embedding-api.md)."
+source = "include/caliper/embed.h declares the C interface of the view part, and `cmake/CaliperEmbed.cmake` packages `caliper-embed`."
 status = "active"
 copies = [
     { file = "include/caliper/embed.h", pattern = '^ \* (?P<value>caliper/embed\.h) - the embed C ABI of libcaliper$' },
@@ -81,9 +81,18 @@ copies = [
 
 [products.web]
 title = "Caliper Web"
+code_names = []
+summary = "Caliper in the browser: the viewer that `caliper serve` opens, with nothing installed."
+glossary = "Caliper in the browser. It is the viewer page that `caliper serve` and `caliper.serve()` open, and the blueprint page that Caliper App serves, so nothing needs to be installed. It is built with Caliper JS. See [Caliper JS](../web/index.md) and [Hub Streams](../web/hub-streaming.md)."
+source = "python/caliper/_web/index.html is the viewer page that `caliper serve` serves, and `python/caliper/_web/blueprint.html` is the blueprint page."
+status = "active"
+copies = []
+
+[products.js]
+title = "Caliper JS"
 code_names = ["<caliper-view>"]
 summary = "Browser package (`web/`) with custom elements and WebAssembly views over WebGPU and Canvas 2D."
-glossary = "Browser package (`web/`) that provides the `caliper-view`, `caliper-controls`, and `caliper-replay` custom elements plus WebAssembly views over WebGPU and Canvas 2D. See [Caliper Web](../web/index.md) and [Caliper Web Elements](../web/browser-elements.md)."
+glossary = "Browser package (`web/`) that provides the `caliper-view`, `caliper-controls`, and `caliper-replay` custom elements plus WebAssembly views over WebGPU and Canvas 2D. See [Caliper JS](../web/index.md) and [Caliper JS Elements](../web/browser-elements.md)."
 source = "web/package.json and `web/src/element.ts` define the browser bundle and custom elements."
 status = "active"
 copies = [
@@ -114,10 +123,10 @@ copies = [
 ]
 
 [products.wire_protocol]
-title = "Caliper Wire Protocol"
+title = "Caliper Protocol"
 code_names = []
 summary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls."
-glossary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Wire Protocol](wire-protocol.md)."
+glossary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Protocol](wire-protocol.md)."
 source = "include/caliper/live_net.h defines the binary frame header, constants, and `/v3/stream` endpoint."
 status = "active"
 copies = [
@@ -244,7 +253,7 @@ separator = "-"
 pattern = '^--caliper-[a-z0-9]+(?:-[a-z0-9]+)*$'
 examples = ["--caliper-ground", "--caliper-bronze"]
 summary = "CSS custom properties start with `--caliper-` and join lowercase words with dashes."
-source = "web/src/element.ts exposes custom properties under the `--caliper-` prefix, and embedders style Caliper Web elements through them."
+source = "web/src/element.ts exposes custom properties under the `--caliper-` prefix, and embedders style Caliper JS elements through them."
 status = "active"
 copies = [
     { file = "web/src/element.ts", pattern = '--caliper-view-height' },
@@ -465,10 +474,10 @@ term = "Browser View"
 retired_on = "2026-11-28"
 case_sensitive = false
 allowed_paths = []
-summary = "Former name for the Caliper Web browser package."
-source = "Documentation uses `Caliper Web` for the browser elements and WebAssembly views."
+summary = "Former name for the Caliper JS browser package."
+source = "Documentation uses `Caliper JS` for the browser elements and WebAssembly views."
 status = "retired"
-replaced_by = "Caliper Web"
+replaced_by = "Caliper JS"
 copies = []
 
 [retired.the_host]
@@ -519,4 +528,26 @@ summary = "Former name for the Caliper API."
 source = "The code already used \"Caliper API\" and the product name now matches it."
 status = "retired"
 replaced_by = "Caliper API"
+copies = []
+
+[retired.caliper_embed]
+term = "Caliper Embed"
+retired_on = "2026-12-01"
+case_sensitive = true
+allowed_paths = []
+summary = "Former product title for the shared C library of Caliper C++."
+source = "The founder folded the library into Caliper C++, and the identifiers `caliper/embed.h`, `Caliper::Embed`, and `caliper_embed` stay valid."
+status = "retired"
+replaced_by = "Caliper C++"
+copies = []
+
+[retired.caliper_wire_protocol]
+term = "Caliper Wire Protocol"
+retired_on = "2026-12-01"
+case_sensitive = true
+allowed_paths = []
+summary = "Former product title for the Caliper Protocol."
+source = "The founder shortened the title. The format keeps its identifiers, version `3.2`, and the `/v3/stream` path."
+status = "retired"
+replaced_by = "Caliper Protocol"
 copies = []

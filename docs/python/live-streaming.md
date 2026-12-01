@@ -17,11 +17,11 @@ flowchart TB
     net -->|WebSocket| hub["Hub or Caliper Web"]
     shm -->|reads| viewer["Caliper App or Caliper Viewer"]
     viewer -.->|heartbeat| shm
-    viewer -->|apply| embed["Caliper Embed"]
+    viewer -->|apply| embed["Caliper C++ View Part"]
     render -->|apply| embed
 ```
 
-A snapshot travels from a view call to Caliper Embed through shared memory, an in-process render thread, or a loopback WebSocket stream.
+A snapshot travels from a view call to the Caliper C++ view part through shared memory, an in-process render thread, or a loopback WebSocket stream.
 
 ## Sessions and Viewers
 
@@ -39,7 +39,7 @@ When the script closes the session, it marks the session closed, unlinks its sha
 
 Caliper Python supports two transport families from the same view calls. A local live session writes tensors into shared memory for Caliper App or Caliper Viewer (`caliper-viewer`) on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
 
-In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. Caliper Web, a notebook widget, Caliper App, or Caliper Viewer connects directly to that script. When the script exits, that server closes.
+In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. Caliper JS, a notebook widget, Caliper App, or Caliper Viewer connects directly to that script. When the script exits, that server closes.
 
 In a hub setup, `caliper serve` runs as a separate process that outlives individual scripts. Multiple training scripts call `caliper.connect()` and stream as producers into the hub. Viewers connect to the hub, list live and ended runs, and switch sessions without reconnecting. [Network Streaming](network-streaming.md) explains the wire transport and hub relay in detail.
 
@@ -92,7 +92,7 @@ Caliper App or Caliper Viewer is the primary local mode. Because the viewer runs
 
 `caliper.window()` opens a window inside the training process without a second binary. A background render thread repaints at 60 Hz, but AppKit delivers mouse, keyboard, resize, and close events only on the main thread. When the training loop runs on the main thread, window input waits unless you run training on a worker thread with `caliper.run(train)`. A process holds at most one in-process window, and closing or crashing the script closes that window.
 
-`caliper.offscreen()` opens a synchronous offscreen canvas with no window. Every view call completes and renders before it returns a `ShowStats` object, which makes readback tests deterministic. Notebook widgets (`caliper.widget()`) and Caliper Web connect over `caliper.serve()` or a hub and update independently while Python executes.
+`caliper.offscreen()` opens a synchronous offscreen canvas with no window. Every view call completes and renders before it returns a `ShowStats` object, which makes readback tests deterministic. Notebook widgets (`caliper.widget()`) and Caliper JS connect over `caliper.serve()` or a hub and update independently while Python executes.
 
 ## Limits
 

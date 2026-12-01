@@ -6,7 +6,7 @@ A library piece defines a reusable unit of programmable graphics with one manife
 
 Place a new version 1 library piece inside `src/builder/programs/library/pieces/<name>/1/`. The folder holds `piece.toml` and up to three shader files: `common.wgsl`, `derive.wgsl`, and `draw.wgsl`. Shared WGSL modules live under `src/builder/programs/library/lib/`, which provides `camera`, `colormap`, `easing`, and `pick`.
 
-At configure time, `src/builder/programs/programs_text.cmake` runs `caliper_programs_text_source` with `CONFIGURE_DEPENDS` globs over `library/lib/` and `library/pieces/`. That function writes `caliper_programs_text.cpp`, which defines `draw_prelude()`, `lib_modules()`, `lib_module()`, and `library_files()`. Both the headless builder library and Caliper Web (`web/wasm/`) link that generated source, and every host reads one copy.
+At configure time, `src/builder/programs/programs_text.cmake` runs `caliper_programs_text_source` with `CONFIGURE_DEPENDS` globs over `library/lib/` and `library/pieces/`. That function writes `caliper_programs_text.cpp`, which defines `draw_prelude()`, `lib_modules()`, `lib_module()`, and `library_files()`. Both the headless builder library and Caliper JS (`web/wasm/`) link that generated source, and every host reads one copy.
 
 Follow these steps to add a standalone library piece:
 
@@ -22,7 +22,7 @@ Follow these steps to add a standalone library piece:
 
 Standalone pieces run through `[[program]]` bindings in a blueprint, while built-in scene entities use two deeper paths. Blueprint-entity overrides convert declarative `[[panel.entity]]` arrays inside a `scene` panel into scene batches and pick fields. To add a blueprint-entity override, add one array builder in `src/host/blueprint_runtime/blueprint_entities.cpp`.
 
-Scene-wired pieces carry live batches from Caliper Python over Caliper Wire Protocol (version 3.2) under capability `scene_pieces`. A new scene-wired piece requires coordinated edits across codecs, packers, inbox assembly, and draw writers:
+Scene-wired pieces carry live batches from Caliper Python over Caliper Protocol (version 3.2) under capability `scene_pieces`. A new scene-wired piece requires coordinated edits across codecs, packers, inbox assembly, and draw writers:
 
 1. Register part constants, section order, and checks in `include/caliper/live_net.h`, `src/host/net/wire_scene.cpp`, `python/caliper/_wire_scenes.py`, and `web/src/protocol/scenes.ts`.
 2. Add the pin, route rule, and host array packer in `python/caliper/_scene_pieces.py` (`PINS`, `route()`, `pack()`).

@@ -980,13 +980,13 @@ def render_markdown(parsed: dict) -> str:
         scripts_sentence,
         "See [Caliper Python Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
         "",
-        "**Caliper Web** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
+        "**Caliper JS** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
-        "**Caliper Embed** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
+        "**Caliper C++** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Caliper Web Elements](../web/browser-elements.md), [Program Embedding](../embed/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper JS Elements](../web/browser-elements.md), [Program Embedding](../embed/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
@@ -997,9 +997,9 @@ def render_markdown(parsed: dict) -> str:
         "| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
         "| Python Package | %s | %s (Python %s) | %s |"
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
-        "| Caliper Web | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
+        "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
-        "| Caliper Embed | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
+        "| Caliper C++ | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
         "",
         "### Python Package Extras",

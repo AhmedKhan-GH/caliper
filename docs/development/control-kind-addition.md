@@ -1,6 +1,6 @@
 # Control Kind Addition
 
-Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document. Track 2 covers live script parameters and control operations over Caliper Wire Protocol (versions 3.1 and 3.2).
+Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document. Track 2 covers live script parameters and control operations over Caliper Protocol (versions 3.1 and 3.2).
 
 ## Track 1 Blueprint Controls
 
@@ -14,7 +14,7 @@ Follow these steps to add a Track 1 `blueprint::ControlKind`:
 4. Update `src/builder/commands/command_table.cpp`, then regenerate `src/builder/commands/command_table.json` and `docs/reference/mcp-commands.md`.
 5. Update `src/builder/session/control_edit.cpp`, `src/builder/session/values.cpp`, and `src/builder/session/panel_data_viewer.cpp`.
 6. Implement native ImGui controls in `src/host/blueprint_runtime/blueprint_controls.cpp` and canvas controls in `web/src/blueprint/types.ts` and `web/src/blueprint/controls.ts`.
-7. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper Web assets in `python/caliper/_web/`.
+7. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper JS assets in `python/caliper/_web/`.
 
 Check two invariants on every Track 1 change. First, update both `ControlOptions::empty()` in `src/builder/include/caliper_builder/blueprint/control.h` and `ControlOptions::operator==` in `src/builder/blueprint/control.cpp` when you add an option field. That keeps blueprint diffs and undo equality exact. Second, keep default values synchronized across three places: `ValueStore::Impl::start_value()` (`src/builder/session/values.cpp`), `start_of()` (`src/host/blueprint_runtime/blueprint_controls.cpp`), and the fallback branch in `src/builder/session/panel_data_viewer.cpp`.
 
@@ -29,7 +29,7 @@ Follow these steps to add a Track 2 parameter type or `CONTROL` operation:
 3. Update `web/src/protocol/param-text.ts` and `web/src/protocol/messages.ts` if the change adds a value format.
 4. Update Caliper Python control modules: `python/caliper/_controls.py`, `_controls_blueprint.py`, `_controls_selection.py`, and `_controls_interventions.py`.
 5. Update Caliper App controls in `src/host/live/live_controls.cpp`, `src/host/builder/app_session.cpp`, and `src/builder/session/run_commands.cpp`.
-6. Update the Caliper Web `<caliper-controls>` element in `web/src/controls.ts` and `web/src/controls/run.ts`.
+6. Update the Caliper JS `<caliper-controls>` element in `web/src/controls.ts` and `web/src/controls/run.ts`.
 
 In `src/host/live/live_controls.cpp`, update both `draw_param()` and the item-width loop inside `draw_run_bar()`. If `draw_run_bar()` omits a parameter type, the bar falls back to `kFieldW` and miscalculates overflow into `+N more`.
 

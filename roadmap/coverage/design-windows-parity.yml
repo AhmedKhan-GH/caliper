@@ -4,7 +4,7 @@ kind: page
 source: design/windows-parity.md
 ref: main
 summary: The plan page design/windows-parity.md on main, covering the ten steps for Windows parity across
-  the instrument platform, Caliper Python, Winsock streaming and Caliper API, Caliper Web, Caliper Embed, caliper_gfx
+  the instrument platform, Caliper Python, Winsock streaming and Caliper API, Caliper JS, Caliper C++, caliper_gfx
   Vulkan backend, builder agents, scenes and recordings, and distribution.
 not_features:
 - Steps
@@ -34,7 +34,7 @@ entries:
   - EMB-07
   - PLT-05
 - heading: Where Windows Stands
-  item: Winsock net and Caliper Wire Protocol compile on Windows, while caliper serve, caliper build, --api, --url and
+  item: Winsock net and Caliper Protocol compile on Windows, while caliper serve, caliper build, --api, --url and
     live attachment are refused or skipped until their Windows steps land.
   ids:
   - PLT-06
@@ -82,7 +82,7 @@ entries:
   - AGT-01
   - REN-09
   - STR-15
-- heading: 5. Caliper Web and Notebooks
+- heading: 5. Caliper JS and Notebooks
   item: Cross-platform WebAssembly build script, Direct3D 12 parity tests in Chrome and Edge, and JupyterLab
     and VS Code widget checks on Windows.
   ids:
@@ -92,7 +92,7 @@ entries:
   - REN-12
   - STR-07
   - STR-10
-- heading: 6. Caliper Embed
+- heading: 6. Caliper C++ View Part
   item: Verify caliper-embed DLL and Win32 embed_host on Windows hardware, add WPF, WinForms and Qt examples,
     and decide WinUI 3 swapchain hosting.
   ids:
@@ -143,8 +143,8 @@ entries:
   - REN-27
   - REN-53
 - heading: Order
-  item: Baseline and instrument platform first, then Caliper Python, streaming and Caliper Web, early Win32 subprocess
-    helper for build and agents, Caliper Embed, caliper_gfx Vulkan backend, scenes and recordings, and packaging.
+  item: Baseline and instrument platform first, then Caliper Python, streaming and Caliper JS, early Win32 subprocess
+    helper for build and agents, the Caliper C++ view part, caliper_gfx Vulkan backend, scenes and recordings, and packaging.
   ids:
   - PLT-05
   - PLT-06

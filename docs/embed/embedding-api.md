@@ -1,12 +1,12 @@
-# Caliper Embed Reference
+# Caliper C++ View Part Reference
 
-Caliper Embed is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan), and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C interface sits in front of the library. Thus a host binary runs the instrument canvas inside a view it owns without linking ImGui, torch, or any renderer type.
+The Caliper C++ view part is the framework core. It holds the instrument loader, the service registry, the host-neutral services, `HostRenderer` (Metal or Vulkan), and the tensor bridge. Its code is the static library `libcaliper`. The `caliper-embed` package installs it as one shared library, `libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows. A small C interface sits in front of the library. Thus a host binary runs the instrument canvas inside a view it owns without linking ImGui, torch, or any renderer type.
 
 The `caliper` executable is the first embedder. The second is `examples/embed_host/`, an AppKit host with a Win32 counterpart and an offscreen mode, and this page mirrors it. A program outside this repository builds against the installed [`caliper-embed` package](#caliper-embed-package). Start with [Program Embedding](program-embedding.md), then see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
-This page describes the Caliper Embed interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
+This page describes the Caliper C++ view part interface, not Instrument ABI. Instruments link Caliper SDK (`caliper::sdk`) and use [Instrument ABI](../instruments/instrument-contract.md) (`caliper/abi.h`) and [C++ Sugar](../instruments/cpp-sugar.md). The header `caliper/embed.h` sits on a separate include root, so an instrument cannot `#include <caliper/embed.h>`. If both packages share one prefix, the header remains reachable as `<caliper-embed/caliper/embed.h>` through the `include/` root of Caliper SDK. Install the two packages into separate prefixes for full separation.
 
-Caliper Embed runs with Metal on Apple Silicon and with Vulkan and an `HWND` on Windows. `CALIPER_EMBED_API_VERSION` is 2, and the interface version is `2.0.0` (`CALIPER_EMBED_VERSION_MAJOR = 2`, `MINOR = 0`, `PATCH = 0`, as [Versions](#versions) explains).
+The Caliper C++ view part runs with Metal on Apple Silicon and with Vulkan and an `HWND` on Windows. `CALIPER_EMBED_API_VERSION` is 2, and the interface version is `2.0.0` (`CALIPER_EMBED_VERSION_MAJOR = 2`, `MINOR = 0`, `PATCH = 0`, as [Versions](#versions) explains).
 
 ## Core Calls
 
@@ -56,18 +56,18 @@ The modifier flags of `CaliperInputEvent.mods` are constants:
 
 ## Ownership
 
-Caliper Embed owns the instrument canvas end to end. The embedder supplies a native child view, and the core runs the ImGui context, `HostRenderer` and bridge inside it. The chrome of a host (docking, property grids, menus) wraps around those canvases and never paints instrument pixels.
+The Caliper C++ view part owns the instrument canvas end to end. The embedder supplies a native child view, and the core runs the ImGui context, `HostRenderer` and bridge inside it. The chrome of a host (docking, property grids, menus) wraps around those canvases and never paints instrument pixels.
 
 | Concern | Owner | Note |
 |---|---|---|
 | Process event loop | **Embedder** | `caliper_core_frame` does one frame and returns, with no polling and no vsync wait |
 | Native window / view handle | **Embedder** | `NSView*` / `HWND` passed to `attach_canvas` |
 | Input events | **Embedder** translates, core consumes | Your GLFW, AppKit or wx event becomes a `CaliperInputEvent`. No toolkit types cross. |
-| ImGui context (one per canvas) | **Caliper Embed** | The embedder never touches ImGui state |
-| `HostRenderer` + tensor bridge | **Caliper Embed** | The zero-copy claim travels with the core |
-| Instrument loader + service registry + services | **Caliper Embed** | The same registry that instruments see |
-| libtorch (one per process) | **Caliper Embed** | The embedder must NOT link its own torch, because the core owns the device and pack policy |
-| Crash containment | **Caliper Embed** | The core guard catches instrument faults and reports them through `crash_fn`. The embedder stays up. |
+| ImGui context (one per canvas) | **Caliper C++** | The embedder never touches ImGui state |
+| `HostRenderer` + tensor bridge | **Caliper C++** | The zero-copy claim travels with the core |
+| Instrument loader + service registry + services | **Caliper C++** | The same registry that instruments see |
+| libtorch (one per process) | **Caliper C++** | The embedder must NOT link its own torch, because the core owns the device and pack policy |
+| Crash containment | **Caliper C++** | The core guard catches instrument faults and reports them through `crash_fn`. The embedder stays up. |
 
 The signal handlers of the guard are installed once per process. They pass faults outside instrument calls on to the handlers installed before them, so the crash reporter of an embedder still sees its own crashes ([Trust Model](../instruments/trust-model.md#guarded-instrument-calls)).
 
@@ -184,7 +184,7 @@ Every view function except `caliper_core_colormap_lut` is **frame-thread only**.
 
 ### Typed Live Views
 
-The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the Caliper Wire Protocol `version 3.2` draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views draw through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count`, and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` defines the shared-memory session protocol, with the client and viewer C interface that feeds it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
+The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the Caliper Protocol `version 3.2` draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views draw through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count`, and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` defines the shared-memory session protocol, with the client and viewer C interface that feeds it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
 
 All typed live-view calls run on the frame thread, between frames and after `attach_canvas`. `caliper_core_shutdown` destroys the views.
 
@@ -294,7 +294,7 @@ The test `caliper_embed_install` (label `embed`) runs this whole path in a work 
 
 ## Torch-Free Build
 
-`libcaliper` (core, Metal renderer, Caliper Embed C interface) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process hosts Caliper Embed next to a **different** torch, such as the torch that a Python script imports beside the Caliper Python extension.
+`libcaliper` (core, Metal renderer, the Caliper C++ view part C interface) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process hosts the Caliper C++ view part next to a **different** torch, such as the torch that a Python script imports beside the Caliper Python extension.
 
 In a torch-free build the core carries no libtorch at all. The libtorch row of the [ownership table](#ownership) thus describes torch builds only, and the embedding process is free to load its own torch.
 

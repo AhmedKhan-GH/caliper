@@ -1025,7 +1025,7 @@ entries:
   ids:
   - SPC-07
 - file: sprint2/PR.md
-  item: Caliper Wire Protocol v3 and 3.1 with golden frames decoded by the Python, C++ and TypeScript codecs.
+  item: Caliper Protocol v3 and 3.1 with golden frames decoded by the Python, C++ and TypeScript codecs.
   ids:
   - STR-02
   - STR-03
@@ -1041,7 +1041,7 @@ entries:
   ids:
   - STR-08
 - file: sprint2/PR.md
-  item: 'Caliper Web: caliper-view and caliper-controls elements with WebAssembly views on WebGPU and
+  item: 'Caliper JS: caliper-view and caliper-controls elements with WebAssembly views on WebGPU and
     TypeScript views on Canvas 2D.'
   ids:
   - EMB-05
@@ -1063,7 +1063,7 @@ entries:
   - STR-07
 - file: sprint2/PR.md
   item: macOS 14 deployment target, WebAssembly views built in CI with a pinned Emscripten, and new workflows
-    for Caliper Web and docs builds.
+    for Caliper JS and docs builds.
   ids:
   - PLT-03
   - PLT-01
@@ -1093,7 +1093,7 @@ entries:
   - PLT-08
   - PLT-05
 - file: sprint2/PR.md
-  item: VS Code notebooks are unverified; the Caliper Web job had not passed on a hosted runner; the
+  item: VS Code notebooks are unverified; the Caliper JS job had not passed on a hosted runner; the
     wheel job had not run; two unexplained single test failures.
   reason: maintenance
 - file: sprint2/PR.md
@@ -1157,7 +1157,7 @@ entries:
   - HYG-03
 - file: codebase-hygiene/BRIEF.md
   item: Codebase hygiene brief, Release Tags and Changelog row, which deletes the leftover rebase backup
-    tags and adds version tags for Caliper App, Caliper SDK, Caliper Python and Caliper Embed, and a CHANGELOG.
+    tags and adds version tags for Caliper App, Caliper SDK, Caliper Python and Caliper C++, and a CHANGELOG.
   ids:
   - HYG-04
 - file: codebase-hygiene/BRIEF.md
