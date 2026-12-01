@@ -219,7 +219,7 @@ All side effects outside panel-local state go through `cmd.run(name, args?)`. Ea
 
 ### Option and Record Types
 
-The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes.
+The embedded `.d.luau` declarations define exact field names and types for every option table, data snapshot, and pointer input record (`src/host/ui_piece/ui_defs.h`). `piece.check` rejects unknown keys or mismatched field types before any panel frame executes. In `CanvasInput` and `ImageInput`, `down`, `clicked`, `double_clicked`, and `released` are `boolean` values for the left mouse button. The `buttons_down`, `buttons_clicked`, `buttons_double_clicked`, and `buttons_released` fields hold frozen `MouseButtons` tables for per-button checks across `left`, `right`, and `middle`.
 
 | Type Name | Fields |
 |---|---|
@@ -239,7 +239,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
 | `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
 | `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
-| `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: MouseButtons`, `clicked: MouseButtons`, `double_clicked: MouseButtons`, `released: MouseButtons`, `mods: ModKeys` |
+| `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys` |
 | `ImageInput` | All `CanvasInput` fields plus `tex_x: number?`, `tex_y: number?` |
 
 ### Example Instrument
