@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caliper Interfaces</title>
+<meta name="description" content="The ways to use Caliper across the desktop app, the browser, Python, C++, JavaScript, agents, tools, and the SDK.">
+<link rel="icon" href="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-32.png" sizes="32x32">
+<link rel="icon" href="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-180.png">
+<meta property="og:title" content="Caliper Interfaces">
+<meta property="og:description" content="The ways to use Caliper across the desktop app, the browser, Python, C++, JavaScript, agents, tools, and the SDK.">
+<meta property="og:image" content="https://AhmedKhan-GH.github.io/caliper/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+  @font-face { font-family: "Sternbild Display"; src: url("https://AhmedKhan-GH.github.io/organization/assets/fonts/SternbildDisplay-Regular.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "Plex Condensed"; src: url("../assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype"); font-display: swap; }
+  @font-face { font-family: "Source Code Pro"; src: url("../assets/fonts/SourceCodePro-Regular.ttf") format("truetype"); font-display: swap; }
+
+  /* The Sternbild palette, as in Caliper App (sternbild_theme.h). */
+  :root {
+    --caliper-night: #12110f;
+    --caliper-deep: #1c1b18;
+    --caliper-ground: #181715;
+    --caliper-plate: #272622;
+    --caliper-plate-hover: #312f2b;
+    --caliper-rule: #5a5751;
+    --caliper-rule-faint: #36342f;
+    --caliper-parchment: #f0e9db;
+    --caliper-secondary: #d0c9ba;
+    --caliper-faint: #a49d8f;
+    --caliper-bronze: #b38b59;
+    --caliper-bronze-hover: #c49b68;
+    --caliper-max: 1160px;
+    --caliper-display: "Sternbild Display", "Plex Condensed", sans-serif;
+    --caliper-text: "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif;
+    --caliper-mono: "Source Code Pro", ui-monospace, Menlo, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; height: 100%; }
+  body {
+    margin: 0;
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--caliper-ground);
+    color: var(--caliper-parchment);
+    font: 17px/1.65 var(--caliper-text);
+    -webkit-font-smoothing: antialiased;
+  }
+  main { flex: 1 0 auto; }
+  a { color: inherit; text-decoration: none; }
+  a:focus-visible { outline: 2px solid var(--caliper-bronze); outline-offset: 2px; border-radius: 0; }
+  img { display: block; max-width: 100%; height: auto; }
+  code { font-family: var(--caliper-mono); font-size: 0.92em; color: var(--caliper-parchment); }
+  .wrap { max-width: var(--caliper-max); margin: 0 auto; padding: 0 28px; }
+
+  /* Page Header */
+  header.page-head {
+    background: linear-gradient(180deg, var(--caliper-night) 0%, var(--caliper-ground) 100%);
+    padding: 72px 0 44px;
+  }
+  .eyebrow {
+    font: 13px/1 var(--caliper-text);
+    letter-spacing: .26em;
+    color: var(--caliper-bronze);
+    text-transform: uppercase;
+  }
+  .label { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+  .label::before { content: ""; width: 28px; height: 1px; background: var(--caliper-bronze); }
+  h1 {
+    font: clamp(32px, 4.4vw, 52px)/1.14 var(--caliper-text);
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    margin: 0 0 18px;
+    font-weight: normal;
+  }
+  .lede {
+    color: var(--caliper-secondary);
+    font-size: clamp(17px, 1.9vw, 20px);
+    max-width: 700px;
+    margin: 0;
+    overflow-wrap: break-word;
+  }
+
+  /* Catalog List */
+  section.catalog { padding: 0 0 96px; }
+  .entry-list {
+    border-top: 1px solid var(--caliper-rule-faint);
+  }
+  .entry-row {
+    scroll-margin-top: 84px;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr) auto;
+    gap: 12px 36px;
+    align-items: baseline;
+    padding: 22px 0;
+    border-bottom: 1px solid var(--caliper-rule-faint);
+  }
+  .entry-name {
+    margin: 0;
+    font: 15px/1.4 var(--caliper-text);
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    font-weight: normal;
+    color: var(--caliper-parchment);
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+  .entry-summary {
+    margin: 0;
+    font: 17px/1.6 var(--caliper-text);
+    color: var(--caliper-secondary);
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+  .entry-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 20px;
+    white-space: nowrap;
+  }
+  .entry-meta:empty { display: none; }
+  .entry-status {
+    font: 12px/1 var(--caliper-text);
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--caliper-bronze);
+  }
+  .entry-link {
+    font: 13px/1 var(--caliper-text);
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--caliper-parchment);
+    transition: color .15s;
+  }
+  .entry-link:hover, .entry-link:focus-visible { color: var(--caliper-bronze-hover); }
+  .empty-note { color: var(--caliper-faint); margin: 0; padding: 22px 0; }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--caliper-rule-faint);
+    background: var(--caliper-night);
+    padding: 44px 0 56px;
+    color: var(--caliper-faint);
+    font-size: 14px;
+  }
+  footer .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 28px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .house {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    color: var(--caliper-secondary);
+  }
+  .house img { height: 44px; width: auto; }
+  .house-url { font: 15px/1 var(--caliper-text); letter-spacing: .04em; color: var(--caliper-faint); }
+  .house:hover .house-url { color: var(--caliper-bronze-hover); }
+  footer .links {
+    display: flex;
+    gap: 22px;
+    flex-wrap: wrap;
+    font: 12px/1 var(--caliper-text);
+    letter-spacing: .18em;
+    text-transform: uppercase;
+  }
+  footer a:hover { color: var(--caliper-parchment); }
+
+  @media (max-width: 760px) {
+    .entry-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      padding: 18px 0;
+    }
+    .entry-meta {
+      justify-content: flex-start;
+      gap: 16px;
+      margin-top: 2px;
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+  }
+  @media (max-width: 520px) {
+    header.page-head { padding: 48px 0 28px; }
+    section.catalog { padding-bottom: 64px; }
+    .wrap { padding: 0 18px; }
+  }
+</style>
+<script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-bar.js"></script>
+<script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-product-header.js"></script>
+</head>
+<body>
+<sternbild-bar variant="product"><a href="https://AhmedKhan-GH.github.io/organization/">Sternbild</a></sternbild-bar>
+
+<sternbild-product-header name="Caliper" font="caliper" home="../" icon="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-web.svg">
+<!-- CALIPER_NAV_MENUS -->
+  <a href="../examples/">Examples</a>
+  <a href="https://AhmedKhan-GH.github.io/caliper/docs/">Docs</a>
+  <a href="https://github.com/AhmedKhan-GH/caliper" data-icon="github" aria-label="Source">Source</a>
+  <a href="../#download" data-style="outline">Download</a>
+  <span data-style="filled" role="link" aria-disabled="true" title="Opens soon">Contact Sales</span>
+</sternbild-product-header>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="label eyebrow">Interfaces</div>
+    <h1>Interfaces</h1>
+    <p class="lede"><!-- INTERFACES_INTRO --></p>
+  </div>
+</header>
+
+<main>
+  <section class="catalog" aria-label="Caliper Interfaces">
+    <div class="wrap">
+      <div class="entry-list">
+<!-- INTERFACES_ROWS -->
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="house" href="https://sternbild.org"><img src="https://AhmedKhan-GH.github.io/organization/assets/sternbild-lockup.svg" alt="Sternbild"><span class="house-url">sternbild.org</span></a>
+    <div class="links">
+      <a href="../">Home</a>
+      <a href="./">Interfaces</a>
+      <a href="../offerings/">Offerings</a>
+      <a href="../examples/">Examples</a>
+      <a href="../docs/">Docs</a>
+      <a href="https://github.com/AhmedKhan-GH/caliper">GitHub ↗</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

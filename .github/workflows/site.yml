@@ -2,9 +2,11 @@
 name: Site
 on:
   pull_request:
-    # The landing site, and the examples pages that site/build_examples.py builds from examples/ and registry/.
-    paths: ['site/**', 'examples/**', 'registry/**', 'scripts/registry_examples.py',
-            'scripts/check_site.py', 'scripts/smoke_site.py', 'scripts/test_site_examples.py',
+    # The landing site, and the generated pages that site/build_examples.py and site/build_lists.py build from examples/ and registry/.
+    paths: ['site/**', 'examples/**', 'registry/**', 'scripts/registry.py',
+            'scripts/registry_examples.py', 'scripts/registry_offerings.py',
+            'scripts/check_site.py', 'scripts/smoke_site.py',
+            'scripts/test_site_examples.py', 'scripts/test_site_lists.py',
             '.github/workflows/site.yml']
   workflow_dispatch:
 permissions:
@@ -24,10 +26,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      # The examples page is generated, so it is built before the reference check looks for it.
+      # The interfaces, offerings, and examples pages are generated, so build them before the reference check runs.
+      - run: python site/build_lists.py --check-index
       - run: python site/build_examples.py
       - run: python scripts/check_site.py
-      - run: python -m unittest scripts/test_site_examples.py
+      - run: python -m unittest scripts/test_site_examples.py scripts/test_site_lists.py
       # The runner image provides Google Chrome, so Playwright downloads no browser.
       - run: python -m pip install --quiet playwright==1.65.2
       - run: python scripts/smoke_site.py

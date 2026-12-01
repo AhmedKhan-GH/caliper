@@ -9,7 +9,7 @@ on:
             'candidates/**', 'pyproject.toml', '.gitmodules', 'third_party/*',
             'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
             'web/wasm/emscripten-version.txt', 'registry/**',
-            'scripts/registry.py', 'scripts/registry_examples.py',
+            'scripts/registry.py', 'scripts/registry_examples.py', 'scripts/registry_offerings.py',
             'scripts/generate_examples_docs.py', 'scripts/generate_packages_reference.py',
             '.github/workflows/pages.yml']
   workflow_dispatch:
@@ -61,12 +61,13 @@ jobs:
       # The design pages are checked, not published: they build into
       # build/design-site, which the Pages artifact below leaves out.
       - run: mkdocs build --strict -f design/mkdocs.yml
+      - run: python site/build_lists.py
       - run: python site/build_examples.py
-      # Assemble the Pages artifact: landing page at /, examples at /examples/, wiki at /docs/.
+      # Assemble the Pages artifact: landing page at /, interfaces at /interfaces/, offerings at /offerings/, examples at /examples/, wiki at /docs/.
       - run: |
           mkdir -p _pages
           cp -r site/. _pages/
-          rm -rf _pages/build_examples.py _pages/templates _pages/__pycache__
+          rm -rf _pages/build_examples.py _pages/build_lists.py _pages/templates _pages/__pycache__
           cp -r build/wiki-site _pages/docs
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

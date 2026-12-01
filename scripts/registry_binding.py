@@ -53,6 +53,10 @@ _REGISTRY_META: dict[str, tuple[str, str]] = {
         "Demo Catalog",
         "Built-in and external demos, pinned commits, Python features, licenses, and asset downloads.",
     ),
+    "offerings": (
+        "Offerings",
+        "Caliper offerings, summaries, availability status, order, and documentation paths.",
+    ),
 }
 
 _VIRTUAL_DOC_TARGETS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -63,6 +67,10 @@ _REGISTRY_CHANGE_RULES: dict[str, str] = {
     "examples": (
         "Edit `registry/examples.toml`. "
         "The MkDocs and Pages builds generate the docs and site pages."
+    ),
+    "offerings": (
+        "Edit `registry/offerings.toml`. "
+        "The Site and Pages builds generate the site page and header menu."
     ),
 }
 

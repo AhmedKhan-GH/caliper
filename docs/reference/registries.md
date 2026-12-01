@@ -48,6 +48,7 @@ Each row below links to the canonical source file on GitHub, lists its generated
 | Examples | [`registry/examples.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/examples.toml) | External example repositories, pinned commits, system requirements, run steps, and media paths. | [Examples](../examples/index.md) | Edit `registry/examples.toml`. The MkDocs and Pages builds generate the docs and site pages. |
 | Diagnostic and Refusal Codes | [`registry/codes.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/codes.toml) | Stable error, refusal, and diagnostic codes across commands, loaders, and pieces. | [Refusal Codes](refusal-codes.md) | Edit `registry/codes.toml`, then run `python scripts/registry.py --write`. |
 | Demo Catalog | [`registry/demos.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/demos.toml) | Built-in and external demos, pinned commits, Python features, licenses, and asset downloads. | None (verified in place) | Edit `registry/demos.toml`, then run `python scripts/registry.py --write`. |
+| Offerings | [`registry/offerings.toml`](https://github.com/AhmedKhan-GH/caliper/blob/main/registry/offerings.toml) | Caliper offerings, summaries, availability status, order, and documentation paths. | None (verified in place) | Edit `registry/offerings.toml`. The Site and Pages builds generate the site page and header menu. |
 
 ## Generated Reference Pages
 
