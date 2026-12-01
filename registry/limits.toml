@@ -6929,6 +6929,26 @@ copies = [
     { file = "web/src/blueprint/page.ts", pattern = 'Math\.min\(this\.period, (?P<value>\d+)\)' },
 ]
 
+[limit.demo_git_probe_timeout_ms]
+summary = "Maximum wait in milliseconds for local git revision probes in Demo Manager."
+source = "Matches the 10 s subprocess probe ceiling in `src/host/cli_setup.cpp` (`kProbeTimeoutMs`)."
+status = "active"
+class = "wait"
+value = 10000
+copies = [
+    { file = "src/host/cli_demo.cpp", pattern = 'constexpr int kGitProbeTimeoutMs = (?P<value>\d+);' },
+]
+
+[limit.demo_probe_output_cap_bytes]
+summary = "Maximum captured stdout byte count for local git revision probes in Demo Manager."
+source = "Matches the 256 KiB subprocess probe output ceiling in `src/host/cli_setup.cpp` (`kMaxProbeOutputBytes`)."
+status = "active"
+class = "input_safety"
+value = 262144
+copies = [
+    { file = "src/host/cli_demo.cpp", pattern = 'constexpr size_t kMaxProbeOutputBytes = 256u \* 1024u;' },
+]
+
 # ---------------------------------------------------------------------------
 # Retired Limits
 # ---------------------------------------------------------------------------
