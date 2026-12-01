@@ -98,6 +98,8 @@ public:
     // app's draw host gives it from the panels' picks; and the pick id of a
     // program, 0 when there is none.
     void set_selection(std::vector<caliper_draw::Selected> selection) { selection_ = std::move(selection); }
+    // Page-local step cursor for scrubbing kept resource versions without server writes.
+    void set_cursor(std::int64_t step, bool live);
     std::uint32_t pick_id_of(const std::string& program) const;
 
     static constexpr std::uint64_t kKeptBytesMax = caliper_builder::blueprint::piece_limits::kPublishedBytesMax;
@@ -124,6 +126,9 @@ private:
     std::uint32_t next_pick_ = 1u << 24;   // above the entities' ids, as the app's draw host gives them
     std::size_t errors_seen_ = 0;
     std::vector<caliper_draw::Selected> selection_;
+    std::int64_t cursor_step_ = -1;
+    bool cursor_live_ = true;
+    std::uint64_t cursor_moves_ = 0;
 };
 
 }  // namespace caliper_web

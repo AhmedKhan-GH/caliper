@@ -22,6 +22,7 @@
 //     onFrame,      // feed 'frames': (bytes, handle) => {}, outgoing wire v3 frames from the viewer
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
+//     onUiCursor,   // feed 'ui': (cursor, panel) => {}, local cursor updates emitted by a UI piece
 //     scene,        // feed 'page': the scene view's {space, up, units, labels, scale_bar, view_camera, views}
 //     assetQuery,   // a query such as '?token=<token>' for the module's two files, when their server needs one
 //   });
@@ -91,7 +92,7 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
-          onFrame, onUiState, onUiPick, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
+          onFrame, onUiState, onUiPick, onUiCursor, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
 
@@ -138,6 +139,17 @@ export async function mountCaliperViews(container, options = {}) {
     }
     onUiPick(parsed, panel);
   };
+  const emitUiCursor = (panel, cursorJson) => {
+    if (!onUiCursor || destroyed) return;
+    if (view && panel !== view) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cursorJson);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed === 'object') onUiCursor(parsed, panel);
+  };
   let module;
   try {
     module = await factory({
@@ -160,11 +172,13 @@ export async function mountCaliperViews(container, options = {}) {
       onFrame: emitFrame,
       ['onUiState']: emitUiState,
       ['onUiPick']: emitUiPick,
+      ['onUiCursor']: emitUiCursor,
       print: () => {},
       printErr: (t) => console.warn('[caliper-views]', t),
     });
     module['onUiState'] = emitUiState;
     module['onUiPick'] = emitUiPick;
+    module['onUiCursor'] = emitUiCursor;
   } catch (e) {
     canvas.remove();
     throw e;
@@ -268,6 +282,13 @@ export async function mountCaliperViews(container, options = {}) {
       module._free(p);
       return ok;
     },
+    // feed 'page': moves the page-local step cursor for scrubbing kept resource versions.
+    setCursor(step, live) {
+      if (destroyed || feed !== 'page') return false;
+      const n = Number(step);
+      if (!Number.isFinite(n)) return false;
+      return module._caliper_views_set_cursor(n, live ? 1 : 0) === 1;
+    },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
     feedFrame(bytes) {
       if (destroyed || feed !== 'frames' || !(bytes instanceof Uint8Array) || !bytes.length) return false;
@@ -304,6 +325,24 @@ export async function mountCaliperViews(container, options = {}) {
       const ptr = module.stringToNewUTF8(JSON.stringify(stateObj ?? {}));
       try {
         return module._caliper_views_feed_ui_state(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
+    },
+    // feed 'ui': cursor info ({step, first, latest, live, playing, speed, has_history, steps}).
+    feedUiCursor(cursorObj) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
+      const ptr = module.stringToNewUTF8(JSON.stringify(cursorObj ?? {}));
+      try {
+        if (typeof module._caliper_views_feed_ui_cursor === 'function') {
+          return module._caliper_views_feed_ui_cursor(ptr) === 1;
+        }
+        const wrap = module.stringToNewUTF8(JSON.stringify({ cursor: cursorObj ?? {} }));
+        try {
+          return module._caliper_views_feed_ui_data(wrap) === 1;
+        } finally {
+          module._free(wrap);
+        }
       } finally {
         module._free(ptr);
       }
