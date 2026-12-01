@@ -26,8 +26,8 @@ entries:
 - heading: Moving the Instruments Out
   item: examples/hello and examples/sine_scope stay because tutorials embed them and tests load them.
   reason: superseded
-- heading: Caliper SDK Distribution
-  item: Caliper SDK ships as a release asset beside Caliper App, and a separate Caliper SDK repository can wait until outside
+- heading: Caliper Instrument SDK Distribution
+  item: Caliper Instrument SDK ships as a release asset beside Caliper App, and a separate Caliper Instrument SDK repository can wait until outside
     contributors exist.
   ids:
   - COR-29

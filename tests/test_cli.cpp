@@ -559,7 +559,7 @@ TEST_CASE("cli: build finds the SDK prefix in its order") {
     CHECK(same(find_sdk_prefix(t.str("named").c_str(), exe_dir.string(), home.c_str()).prefix, t.path / "named"));
     SdkSearch wrong = find_sdk_prefix(t.str("empty").c_str(), exe_dir.string(), home.c_str());
     CHECK(wrong.prefix.empty());
-    CHECK(wrong.error.find("CALIPER_SDK_DIR is " + t.str("empty") + ", which holds no Caliper SDK") == 0);
+    CHECK(wrong.error.find("CALIPER_SDK_DIR is " + t.str("empty") + ", which holds no Caliper Instrument SDK") == 0);
     // No executable folder and no home: nothing to try.
     CHECK(find_sdk_prefix(nullptr, "", nullptr).tried.empty());
 }

@@ -26,7 +26,7 @@ The steps use macOS with Metal. Windows uses the same package with Vulkan
 ## Installation
 
 Build the core and install the `embed` component into a prefix of your choice.
-The prefix can match the Caliper SDK prefix or use a separate folder.
+The prefix can match the Caliper Instrument SDK prefix or use a separate folder.
 
 ```sh
 cmake --preset release
@@ -122,7 +122,7 @@ The core looks for instruments in `instruments_dir`, then in the folders of
 An instrument loads when its Instrument ABI epoch and UI-stack hash match the
 core, and the core provides the required services
 ([Compatibility and Epochs](../development/compatibility-and-epochs.md)). This
-holds for instruments built against Caliper SDK (`caliper-sdk`) from the same
+holds for instruments built against Caliper Instrument SDK (`caliper-sdk`) from the same
 core build.
 
 Without `data_dir`, the core keeps its stores in the app-data folder. This is

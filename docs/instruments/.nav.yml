@@ -11,7 +11,7 @@ nav:
   - Reference:
       - Instrument ABI: instrument-contract.md
       - Manifest: manifest.md
-      - Caliper SDK Package: sdk-package.md
+      - Caliper Instrument SDK Package: sdk-package.md
       - C++ Sugar: cpp-sugar.md
       - Tensor and Arrow Headers: tensor-and-arrow-headers.md
       - Adapters: adapters.md

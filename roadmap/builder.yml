@@ -179,7 +179,7 @@ features:
     title: Viz Components
     status: planned
     scope: supporting
-    summary: The caliper viz components add an annotation scene for geometry, color by value with a key, and a catalog tree, promoted from instrument code into Caliper SDK.
+    summary: The caliper viz components add an annotation scene for geometry, color by value with a key, and a catalog tree, promoted from instrument code into Caliper Instrument SDK.
     depends_on: []
     design: design/platform-candidates.md#candidates
     issue: null

@@ -35,7 +35,7 @@
             ]
           },
           "sdk": {
-            "description": "The Caliper SDK version, or null when it is not known.",
+            "description": "The Caliper Instrument SDK version, or null when it is not known.",
             "type": [
               "string",
               "null"
@@ -66,7 +66,7 @@
         ],
         "type": "object"
       },
-      "summary": "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing."
+      "summary": "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper Instrument SDK, libtorch and its interface libraries. It changes nothing."
     },
     {
       "agents": true,

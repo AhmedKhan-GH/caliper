@@ -7,7 +7,7 @@ These parts work through two main surfaces:
 1. **Caliper App** is the native desktop application, paired with **Caliper Web** through `caliper serve`, that displays live model runs and opens instruments.
 2. **Caliper Python** (`caliper`) is the package that user scripts import to send GPU and CPU tensors to the app without a training stall.
 
-A training script calls `caliper.show()`, `caliper.points()`, `caliper.series()`, `caliper.histogram()`, and `caliper.watch()` directly on model tensors. Each call captures a snapshot at a bounded rate while the script keeps full speed. This repository builds Caliper App `0.6.0`, Caliper SDK `0.3.0`, Instrument ABI epoch `4`, and Caliper Python `0.1.0`.
+A training script calls `caliper.show()`, `caliper.points()`, `caliper.series()`, `caliper.histogram()`, and `caliper.watch()` directly on model tensors. Each call captures a snapshot at a bounded rate while the script keeps full speed. This repository builds Caliper App `0.6.0`, Caliper Instrument SDK `0.3.0`, Instrument ABI epoch `4`, and Caliper Python `0.1.0`.
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
 
 ## Instruments
 
-An **Instrument** is the single concept for anything Caliper App opens. An instrument written in C++ builds against Caliper SDK (`caliper-sdk`), loads through Instrument ABI, and draws UI with ImGui and ImPlot. An instrument written as a TOML blueprint with `caliper_blueprint = 4` declares sources, panels, controls, and sandboxed WGSL pieces without native code.
+An **Instrument** is the single concept for anything Caliper App opens. An instrument written in C++ builds against Caliper Instrument SDK (`caliper-sdk`), loads through Instrument ABI, and draws UI with ImGui and ImPlot. An instrument written as a TOML blueprint with `caliper_blueprint = 4` declares sources, panels, controls, and sandboxed WGSL pieces without native code.
 
 Both forms open in the same workspace and attach to a live model run or inspect saved data. The builder assembles an instrument from live sources and panels by hand. Agents also create and edit instruments through the side chat, Caliper Agent (`caliper-agent`), Caliper MCP (`caliper-mcp`), and Caliper HTTP API.
 
@@ -45,7 +45,7 @@ Readers pick one path from the table below based on their goal. Every user insta
 | Display live runs or replays in a browser | [Caliper Web](web/index.md) | Custom elements, static replays, `caliper serve`, and WebGPU |
 | Embed the core in a native program | [Caliper Embed](embed/index.md) | Shared library, C interface, frame loop, and host services |
 | Run the full MNIST workflow | [MNIST](examples/mnist.md) | Desktop, browser, notebook, and agent intervention runs |
-| Build a C++ instrument | [Hello World](instruments/hello-world.md) | Minimal C++ instrument against Caliper SDK |
+| Build a C++ instrument | [Hello World](instruments/hello-world.md) | Minimal C++ instrument against Caliper Instrument SDK |
 | Train MNIST inside a C++ instrument | [MNIST Example](instruments/mnist-example.md) | LibTorch C++ instrument with live views and controls |
 | Read the C contract for instruments | [Instrument ABI](instruments/instrument-contract.md) | Lifecycle functions, manifest fields, and compatibility rules |
 
