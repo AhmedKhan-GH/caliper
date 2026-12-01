@@ -8,7 +8,7 @@ This example answers two concrete questions during a live run. First, how do fir
 
 The model, optimizer, schedule, and pixel normalization follow the official PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
 
-To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every 10 steps. Item `0` of that batch drives the `conv1.act` feature-map mosaic. A fixed orthonormal `(128, 3)` matrix projects `fc1` activations into 3-D coordinates for the `embedding` point cloud.
+To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes three script-side GPU program inputs: `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`), `live:probe.labels` (`[512]` `u32` class indices `0..9`), and `live:probe.logits` (`[512, 10]` `f32` `fc2` logits). Item `0` of that batch drives the `conv1.act` feature-map mosaic, and a fixed orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` when filter interventions are needed, and pass `--lr 0.1 --probe-every 2` when gradual early class separation across steps is needed.
 
 ## Recorded Run
 
