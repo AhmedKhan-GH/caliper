@@ -28,43 +28,10 @@ body { margin: 0; min-height: 100vh; color: var(--parchment); font: 17px/1.6 var
 a { color: inherit; text-decoration: none; }
 img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
-
-.cal-head { position: sticky; top: 0; z-index: 10; background: var(--ground); border-bottom: 1px solid var(--rule-faint); }
-.cal-head .wrap { height: 60px; padding: 0 32px; display: flex; align-items: center; gap: 56px; }
-.cal-brand { display: inline-flex; align-items: center; gap: 10px; }
-.cal-brand img { width: 32px; height: 32px; flex: none; }
-.cal-lockup { position: relative; display: inline-block; padding-top: 2px; }
-.cal-name { font: 20px/1 "Caliper Display", var(--display); font-kerning: normal; font-synthesis: none; text-transform: uppercase; color: var(--parchment); }   /* 14 px cap height */
-.cal-nav { display: flex; gap: 36px; font: 17px/1 var(--text); color: var(--secondary); }
-.cal-nav a { transition: color .15s; }
-.cal-source { display: inline-flex; align-items: center; gap: 9px; }
-.cal-source .gh { flex: none; }
-.cal-nav a:hover, .cal-nav a:focus-visible { color: var(--parchment); }
-.cal-cta { margin-left: auto; display: inline-flex; align-items: center; height: 30px; padding: 0 14px; background: var(--bronze); color: var(--deep); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
-.cal-cta:hover { background: var(--bronze-hover); }
-.cal-cta.is-disabled { background: var(--bronze); color: var(--deep); opacity: .5; cursor: not-allowed; user-select: none; }
-.cal-cta.is-disabled:hover { background: var(--bronze); }
-.cal-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.cal-actions .cal-cta { margin-left: 0; }
-.cal-demo { display: inline-flex; align-items: center; height: 30px; padding: 0 14px; border: 1px solid var(--bronze); color: var(--parchment); font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; white-space: nowrap; }
-.cal-demo.is-disabled { opacity: .5; cursor: not-allowed; user-select: none; }
-.cal-nav .cal-demo { display: none; }
-
-@media (min-width: 761px) and (max-width: 1000px) {
-  .cal-head .wrap { gap: 36px; }
-  .cal-nav { gap: 28px; }
-}
-@media (max-width: 760px) {
-  .cal-head .wrap { height: auto; flex-wrap: wrap; gap: 0; padding: 10px 16px 0; }
-  .cal-cta { padding: 0 12px; }
-  .cal-nav { order: 3; flex-basis: 100%; margin-top: 10px; height: 40px; align-items: center; gap: 28px; border-top: 1px solid var(--rule-faint); font-size: 16px; }
-  .cal-actions .cal-demo { display: none; }
-  .cal-nav .cal-demo { display: inline-flex; margin-left: auto; padding: 0 12px; }
-}
 </style>
-<link rel="stylesheet" href="landing.css?v=202612011000">
+<link rel="stylesheet" href="landing.css?v=202612020100">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
-<link rel="stylesheet" href="player.css?v=202612012200">
+<link rel="stylesheet" href="player.css?v=202612020100">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -79,33 +46,23 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="attribution.js?v=202611302300"></script>
 <script type="module" src="player.js?v=202612012000"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
+<script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
 
-<header class="cal-head">
-  <div class="wrap">
-    <a class="cal-brand" href="./">
-      <img src="https://ahmedkhan-gh.github.io/organization/assets/caliper-icon-minerals-web.svg" width="32" height="32" alt="">
-      <span class="cal-lockup"><span class="cal-name">Caliper</span></span>
-    </a>
-    <nav class="cal-nav" aria-label="Caliper">
-      <a href="examples/">Examples</a>
-      <a href="https://ahmedkhan-gh.github.io/caliper/docs/">Docs</a>
-      <a class="cal-source" href="https://github.com/AhmedKhan-GH/caliper" aria-label="Source"><svg class="gh" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Source</span></a>
-      <a class="cal-demo" href="#download">Download</a>
-    </nav>
-    <div class="pl-ctl" role="group" aria-label="Demo player">
-      <button type="button" class="pl-btn" data-player-play data-state="play" aria-label="Play the demo" aria-pressed="false"><svg class="i-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5h2.6v9H2.5zM6.9 1.5h2.6v9H6.9z" fill="currentColor"/></svg></button>
-      <button type="button" class="pl-btn" data-player-reset aria-label="Restart the demo from the top"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2a4 4 0 1 1-3.46 2H1.2L3.2 1.6 5.2 4H3.7A2.8 2.8 0 1 0 6 3.2V2z" fill="currentColor"/></svg></button>
-    </div>
-    <div class="cal-actions">
-      <a class="cal-demo" href="#download">Download</a>
-      <span class="cal-cta is-disabled" role="link" aria-disabled="true" title="Opens soon">Contact Sales</span>
-    </div>
+<sternbild-product-header class="cal-head" name="Caliper" font="caliper" home="./" icon="https://ahmedkhan-gh.github.io/organization/assets/caliper-icon-minerals-web.svg">
+  <a href="examples/">Examples</a>
+  <a href="https://ahmedkhan-gh.github.io/caliper/docs/">Docs</a>
+  <a href="https://github.com/AhmedKhan-GH/caliper" data-icon="github" aria-label="Source">Source</a>
+  <div class="pl-ctl" slot="controls" role="group" aria-label="Demo player">
+    <button type="button" class="pl-btn" data-player-play data-state="play" aria-label="Play the demo" aria-pressed="false"><svg class="i-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5h2.6v9H2.5zM6.9 1.5h2.6v9H6.9z" fill="currentColor"/></svg></button>
+    <button type="button" class="pl-btn" data-player-reset aria-label="Restart the demo from the top"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2a4 4 0 1 1-3.46 2H1.2L3.2 1.6 5.2 4H3.7A2.8 2.8 0 1 0 6 3.2V2z" fill="currentColor"/></svg></button>
   </div>
-  <div class="pl-line" data-player-line role="group" aria-label="Demo progress"><div class="pl-fill"></div><div class="pl-marks"></div></div>
-</header>
+  <a href="#download" data-style="outline">Download</a>
+  <span data-style="filled" role="link" aria-disabled="true" title="Opens soon">Contact Sales</span>
+  <div class="pl-line" slot="line" data-player-line role="group" aria-label="Demo progress"><div class="pl-fill"></div><div class="pl-marks"></div></div>
+</sternbild-product-header>
 <div class="ocean" aria-hidden="true"><canvas class="ocean-canvas"></canvas></div>
 <main>
   <section class="hero" id="top" data-ocean="hero">
