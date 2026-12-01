@@ -1023,3 +1023,226 @@ TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps a
     CHECK(ui_false["params"]["invert"] == 0.0);
     CHECK(sc_false[0]["params"]["size"] == 0.0);
 }
+
+TEST_CASE("viewer_ui_piece selects ui program after draw program and panel.data emits programs on ui panels with draw") {
+    const std::string pts_hash = library_hash();
+
+    sp::Piece ui_only;
+    ui_only.name = "overlay_ui";
+    ui_only.version = 1;
+    ui_only.ui = sp::Ui{4.0};
+    ui_only.files["ui.luau"] =
+        "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"overlay\")\nend\nreturn { draw = draw }\n";
+    const std::string ui_only_hash = programs::piece_hash(ui_only);
+
+    // 1. Direct Blueprint fixture: [draw]-only program precedes [ui]-only program on the same ui panel.
+    sp::Blueprint mixed;
+    mixed.version = 4;
+    sp::Panel dash;
+    dash.id = "dash";
+    dash.primitive = sp::Primitive::ui;
+    mixed.panels.push_back(dash);
+    mixed.pieces.push_back(ui_only);
+
+    sp::Program draw_first;
+    draw_first.id = "dots_on_ui";
+    draw_first.piece = sp::PieceRef{"points", 1, pts_hash, sp::PieceFrom::library};
+    draw_first.panel = "dash";
+    draw_first.bind["positions"] = "live:emb.act";
+    draw_first.params["size"] = 4.0;
+    mixed.programs.push_back(draw_first);
+
+    sp::Program ui_second;
+    ui_second.id = "dash_ui";
+    ui_second.piece = sp::PieceRef{"overlay_ui", 1, ui_only_hash, sp::PieceFrom::inline_piece};
+    ui_second.panel = "dash";
+    mixed.programs.push_back(ui_second);
+
+    StepHistory hist;
+    hist.configure(mixed);
+    hist.append_resource("dots_on_ui", "points", 0, {}, version(7, 3));
+
+    ViewerInputs vin;
+    vin.library = &PieceLibrary::builtin();
+    vin.history = &hist;
+
+    std::string ui_digest;
+    const json ui_sel = viewer_ui_piece(mixed, "dash", vin, &ui_digest);
+    REQUIRE(ui_sel.is_object());
+    CHECK(ui_sel["id"] == "dash_ui");
+    CHECK(ui_sel["state"] == "ready");
+    CHECK(ui_sel["source"] == ui_only.files["ui.luau"]);
+    CHECK(ui_digest.size() == 16);
+
+    // viewer_programs on a ui panel returns only draw programs and skips [ui]-only pieces.
+    std::string prog_digest;
+    const json progs = viewer_programs(mixed, "dash", vin, &prog_digest);
+    REQUIRE(progs.size() == 1);
+    CHECK(progs[0]["id"] == "dots_on_ui");
+    CHECK(progs[0]["state"] == "ready");
+    CHECK(progs[0]["instance"]["panel"] == "dash");
+    CHECK(progs[0]["instance"]["manifest"].is_object());
+    CHECK_FALSE(progs[0]["instance"]["draw"].get<std::string>().empty());
+    CHECK(progs[0]["params"]["size"] == 4.0);
+    REQUIRE(progs[0]["resources"].size() == 1);
+    CHECK(progs[0]["resources"][0]["resource"] == "points");
+    CHECK(progs[0]["resources"][0]["step"] == 7);
+    CHECK(prog_digest.size() == 16);
+
+    // Even when the later [ui] program has a bad hash, viewer_ui_piece selects it and reports hash_mismatch.
+    sp::Blueprint bad_ui_hash = mixed;
+    bad_ui_hash.programs[1].piece->hash = "sha256:" + std::string(64, '0');
+    const json bad_ui_res = viewer_ui_piece(bad_ui_hash, "dash", vin, nullptr);
+    CHECK(bad_ui_res["id"] == "dash_ui");
+    CHECK(bad_ui_res["state"] == "refused");
+    CHECK(bad_ui_res["error"]["code"] == programs::kPieceHashMismatch);
+
+    // Fallback when no matching program has [ui]: returns first matching program's refusal.
+    sp::Blueprint draw_only_on_ui = mixed;
+    draw_only_on_ui.programs.pop_back();
+    const json fallback = viewer_ui_piece(draw_only_on_ui, "dash", vin, nullptr);
+    CHECK(fallback["id"] == "dots_on_ui");
+    CHECK(fallback["state"] == "refused");
+    CHECK(fallback["error"]["code"] == programs::kPieceBadManifest);
+
+    // Pure [ui] blueprint yields empty viewer_programs on the ui panel.
+    sp::Blueprint pure_bp = mixed;
+    pure_bp.programs.erase(pure_bp.programs.begin());
+    CHECK(viewer_programs(pure_bp, "dash", vin, nullptr).empty());
+
+    // 2. Full Session panel.data: pure [ui] panel omits "programs", hybrid [ui]+[draw] ui panel includes both.
+    sp::Piece hybrid;
+    hybrid.name = "hybrid_ui_draw";
+    hybrid.version = 1;
+    sp::PieceParam hp;
+    hp.name = "gain";
+    hp.default_value = 1.0;
+    hybrid.params.push_back(hp);
+    sp::Resource hres;
+    hres.id = "points";
+    hres.kind = sp::ResourceKind::buffer;
+    hres.layout.element = "f32";
+    hres.count = 8;
+    hybrid.resources.push_back(hres);
+    sp::DerivePass hd;
+    hd.entry = "run";
+    hd.writes = {"points"};
+    hybrid.derive = sp::Derive{};
+    hybrid.derive->passes.push_back(hd);
+    hybrid.files["derive.wgsl"] =
+        "@compute @workgroup_size(1) fn run(@builtin(global_invocation_id) id: vec3<u32>) {\n"
+        "    points[0] = params.gain;\n"
+        "}\n";
+    sp::DrawPass hdraw;
+    hdraw.kind = sp::PassKind::render;
+    hdraw.fragment = "frag";
+    hybrid.draw = sp::Draw{};
+    hybrid.draw->camera = sp::CameraMode::none;
+    hybrid.draw->passes.push_back(hdraw);
+    hybrid.files["draw.wgsl"] =
+        "@fragment fn frag(_in: CaliperFullscreen) -> @location(0) vec4<f32> {\n"
+        "    return vec4<f32>(points[0] * params.gain, 0.0, 0.0, 1.0);\n"
+        "}\n";
+    hybrid.ui = sp::Ui{4.0};
+    hybrid.files["ui.luau"] =
+        "--!strict\nlocal function draw(_ctx: UiContext): ()\n    ui.text(\"hybrid\")\nend\nreturn { draw = draw }\n";
+    const std::string hybrid_hash = programs::piece_hash(hybrid);
+
+    sp::Blueprint ses_bp;
+    ses_bp.version = 4;
+    sp::StateVar gain_var;
+    gain_var.id = "gain";
+    gain_var.type = sp::StateType::number;
+    gain_var.default_value = 1.5;
+    ses_bp.states.push_back(gain_var);
+
+    sp::Panel pure_panel;
+    pure_panel.id = "pure_ui";
+    pure_panel.primitive = sp::Primitive::ui;
+    ses_bp.panels.push_back(pure_panel);
+
+    sp::Panel hybrid_panel;
+    hybrid_panel.id = "hybrid_ui";
+    hybrid_panel.primitive = sp::Primitive::ui;
+    ses_bp.panels.push_back(hybrid_panel);
+
+    ses_bp.pieces.push_back(ui_only);
+    ses_bp.pieces.push_back(hybrid);
+
+    sp::Program pure_prog;
+    pure_prog.id = "pure_prog";
+    pure_prog.piece = sp::PieceRef{"overlay_ui", 1, ui_only_hash, sp::PieceFrom::inline_piece};
+    pure_prog.panel = "pure_ui";
+    ses_bp.programs.push_back(pure_prog);
+
+    sp::Reference gain_ref;
+    gain_ref.kind = sp::Reference::Kind::state;
+    gain_ref.target = "gain";
+    sp::Program hybrid_prog;
+    hybrid_prog.id = "hybrid_prog";
+    hybrid_prog.piece = sp::PieceRef{"hybrid_ui_draw", 1, hybrid_hash, sp::PieceFrom::inline_piece};
+    hybrid_prog.panel = "hybrid_ui";
+    hybrid_prog.params["gain"] = gain_ref;
+    ses_bp.programs.push_back(hybrid_prog);
+
+    const std::string ws = fresh_dir("ui-panel-draw-programs") + "/workspace";
+    std::unique_ptr<Session> ses = open_session(ws);
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(ses_bp)}});
+
+    // Pure [ui] panel omits "programs".
+    const json pure_data = ok(*ses, "panel.data", {{"panel", "pure_ui"}}, CommandOrigin::viewer);
+    CHECK(pure_data["primitive"] == "ui");
+    CHECK(pure_data["error"].is_null());
+    REQUIRE(pure_data["data"].is_object());
+    CHECK(pure_data["data"]["ui_piece"]["state"] == "ready");
+    CHECK_FALSE(pure_data["data"].contains("programs"));
+
+    // Hybrid [ui]+[draw] panel includes both "ui_piece" and "programs" with WGSL, manifest, params, and resources.
+    ResourceVersion pts_v1;
+    pts_v1.step = 12;
+    pts_v1.count = 2;
+    pts_v1.stride = 4;
+    auto bytes_v1 = std::make_shared<std::vector<std::uint8_t>>(8, 0);
+    const float f0 = 0.5f;
+    const float f1 = 1.0f;
+    std::memcpy(bytes_v1->data(), &f0, 4);
+    std::memcpy(bytes_v1->data() + 4, &f1, 4);
+    pts_v1.bytes = std::move(bytes_v1);
+    ses->history().append_resource("hybrid_prog", "points", 0, {{"", "f32", 0}}, pts_v1);
+
+    const json h0 = ok(*ses, "panel.data", {{"panel", "hybrid_ui"}}, CommandOrigin::viewer);
+    CHECK(h0["primitive"] == "ui");
+    CHECK(h0["error"].is_null());
+    REQUIRE(h0["data"].is_object());
+    CHECK(h0["data"]["ui_piece"]["id"] == "hybrid_prog");
+    CHECK(h0["data"]["ui_piece"]["state"] == "ready");
+    CHECK(h0["data"]["ui_piece"]["source"] == hybrid.files["ui.luau"]);
+    REQUIRE(h0["data"].contains("programs"));
+    REQUIRE(h0["data"]["programs"].is_array());
+    REQUIRE(h0["data"]["programs"].size() == 1);
+    const json& hp0 = h0["data"]["programs"][0];
+    CHECK(hp0["id"] == "hybrid_prog");
+    CHECK(hp0["state"] == "ready");
+    CHECK(hp0["instance"]["panel"] == "hybrid_ui");
+    CHECK(hp0["instance"]["manifest"].is_object());
+    CHECK(hp0["instance"]["draw"].get<std::string>().find("fn frag") != std::string::npos);
+    CHECK(hp0["instance"]["derive"].get<std::string>().find("fn run") != std::string::npos);
+    CHECK(hp0["params"]["gain"].get<double>() == doctest::Approx(1.5));
+    REQUIRE(hp0["resources"].size() == 1);
+    CHECK(hp0["resources"][0]["resource"] == "points");
+    CHECK(hp0["resources"][0]["step"] == 12);
+    CHECK_FALSE(hp0["resources"][0]["base64"].get<std::string>().empty());
+
+    // Same version returns unchanged; state.set invalidates version and updates both states and programs.params.
+    const json h_same =
+        ok(*ses, "panel.data", {{"panel", "hybrid_ui"}, {"known", h0["version"]}}, CommandOrigin::viewer);
+    CHECK(h_same["unchanged"] == true);
+
+    ok(*ses, "state.set", {{"id", "gain"}, {"value", 2.75}});
+    const json h1 = ok(*ses, "panel.data", {{"panel", "hybrid_ui"}, {"known", h0["version"]}}, CommandOrigin::viewer);
+    CHECK(h1["unchanged"] == false);
+    CHECK(h1["version"] != h0["version"]);
+    CHECK(h1["data"]["states"]["gain"].get<double>() == doctest::Approx(2.75));
+    CHECK(h1["data"]["programs"][0]["params"]["gain"].get<double>() == doctest::Approx(2.75));
+}

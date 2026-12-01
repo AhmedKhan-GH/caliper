@@ -1,0 +1,138 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Draw"
+description = "Draw a digit and inspect how each layer of the MNIST network responds live."
+
+[[source]]
+id = "eval_input"
+catalog = "live:eval.input"
+
+[[source]]
+id = "eval_conv1"
+catalog = "live:eval.conv1.act"
+
+[[source]]
+id = "eval_conv2"
+catalog = "live:eval.conv2.act"
+
+[[source]]
+id = "eval_pool1"
+catalog = "live:eval.dropout1.act"
+
+[[source]]
+id = "eval_fc1_pre"
+catalog = "live:eval.fc1.act"
+
+[[source]]
+id = "eval_fc1"
+catalog = "live:eval.dropout2.act"
+
+[[source]]
+id = "eval_fc2"
+catalog = "live:eval.fc2.act"
+
+[[source]]
+id = "eval_probs"
+catalog = "live:eval.probs"
+
+[[source]]
+id = "conv1_filters"
+catalog = "live:conv1.filters"
+
+[[state]]
+id = "selected_layer"
+title = "Selected Layer"
+type = "text"
+default = "conv1"
+choices = ["conv1", "conv2", "pool1"]
+
+[[state]]
+id = "selected_channel"
+title = "Selected Channel"
+type = "integer"
+default = 0
+min = 0.0
+max = 63.0
+
+[[state]]
+id = "act_mode"
+title = "Activation Mode"
+type = "text"
+default = "relu"
+choices = ["relu", "signed"]
+
+[[state]]
+id = "sort_mode"
+title = "Channel Order"
+type = "text"
+default = "index"
+choices = ["index", "energy"]
+
+[[state]]
+id = "colormap"
+title = "Colormap"
+type = "text"
+default = "magma"
+choices = ["magma", "viridis", "inferno", "greys"]
+
+[[state]]
+id = "stamp_digit"
+title = "Digit Stamp"
+type = "integer"
+default = -1
+min = -1.0
+max = 9.0
+
+[[panel]]
+id = "draw_pad"
+primitive = "ui"
+title = "Digit Canvas"
+bind = { eval_input = "eval_input", eval_probs = "eval_probs" }
+
+[[panel]]
+id = "conv_layers"
+primitive = "ui"
+title = "Convolutional Layers"
+bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_probs = "eval_probs" }
+
+[[panel]]
+id = "pool_inspector"
+primitive = "ui"
+title = "MaxPool & Channel Detail"
+bind = { conv1_filters = "conv1_filters", eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+
+[[panel]]
+id = "dense_layers"
+primitive = "ui"
+title = "Dense Layers & Profile"
+bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_fc1", eval_fc1_pre = "eval_fc1_pre", eval_fc2 = "eval_fc2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+
+[[program]]
+id = "draw_pad_ui"
+title = "Digit Canvas"
+piece = { from = "workspace", hash = "sha256:0f9e354b2a3eec1268ad2f88936878cfd26e27fd0221f3cd28b5c95d8089da00", name = "digit_draw_pad", version = 1 }
+panel = "draw_pad"
+
+[[program]]
+id = "conv_layers_ui"
+title = "Convolutional Layers"
+piece = { from = "workspace", hash = "sha256:872a24d00e38456990b9035a4952a86305f446a2ceb1b17d2e727c51f26b07a5", name = "conv_layer_maps", version = 1 }
+panel = "conv_layers"
+
+[[program]]
+id = "pool_inspector_ui"
+title = "MaxPool & Channel Detail"
+piece = { from = "workspace", hash = "sha256:955f8e16a247e7268115fb0880ac98814aa2c267f819bf3d529c54b02c1b74f0", name = "pool_and_channel_detail", version = 1 }
+panel = "pool_inspector"
+
+[[program]]
+id = "dense_layers_ui"
+title = "Dense Layers & Profile"
+piece = { from = "workspace", hash = "sha256:d987bde1eb2b11309251836e396630506725d0a63760e374438813f1be35464b", name = "dense_layer_response", version = 1 }
+panel = "dense_layers"
+
+[layout]
+split = "horizontal"
+shares = [26.0, 74.0]
+children = [{ panel = "draw_pad", min = [30, 28] }, { split = "vertical", shares = [54.0, 46.0], children = [{ panel = "conv_layers", min = [60, 18] }, { split = "horizontal", shares = [50.0, 50.0], children = [{ panel = "pool_inspector", min = [32, 16] }, { panel = "dense_layers", min = [32, 16] }] }] }]

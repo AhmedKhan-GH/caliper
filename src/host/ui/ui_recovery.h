@@ -47,11 +47,31 @@ namespace caliper_host {
 
 class UiCheckpoint {
 public:
+    using SceneAbortFn = void (*)(void* user);
+
+    // Tracks whether a UI piece currently has an open scene.begin() block so
+    // recover() can merge its ImDrawListSplitter and pop its clip rect before
+    // unwinding ImGui windows.
+    static void set_active_scene(
+        bool open,
+        SceneAbortFn abort_fn = nullptr,
+        void* user = nullptr) {
+        ActiveSceneState& st = active_scene_state();
+        st.in_scene = open;
+        st.abort_fn = open ? abort_fn : nullptr;
+        st.user = open ? user : nullptr;
+    }
+
+    static bool in_scene() {
+        return active_scene_state().in_scene;
+    }
+
     // The current stack sizes. Outside an ImGui frame (an instrument launched
     // before the first frame) there is nothing to unwind and the checkpoint
     // is empty: recover() then does nothing.
     static UiCheckpoint store() {
         UiCheckpoint cp;
+        cp.in_scene_ = active_scene_state().in_scene;
         ImGuiContext* g = ImGui::GetCurrentContext();
         if (!g || !g->WithinFrameScope || !g->CurrentWindow) return cp;
         cp.valid_ = true;
@@ -76,6 +96,21 @@ public:
         ImGuiContext* g = valid_ ? ImGui::GetCurrentContext() : nullptr;
         if (!g || !g->WithinFrameScope) return 0;
         Report report;
+
+        // Open scene blocks first: merge ImDrawListSplitter and pop clip rect
+        // on the live window draw list before ImGui unwinds child windows.
+        if (!in_scene_) {
+            ActiveSceneState& st = active_scene_state();
+            if (st.in_scene) {
+                const SceneAbortFn fn = st.abort_fn;
+                void* const user = st.user;
+                st.in_scene = false;
+                st.abort_fn = nullptr;
+                st.user = nullptr;
+                if (fn) fn(user);
+                report.add("UI scene: missing scene.finish()");
+            }
+        }
 
         // Plots first: their state lives in the plot contexts, not on ImGui's
         // stacks, and resetting it touches neither ImGui nor the windows the
@@ -234,7 +269,19 @@ private:
         pop(colormaps, at.colormaps, pop_colormap, "PopColormap()");
     }
 
+    struct ActiveSceneState {
+        bool in_scene = false;
+        SceneAbortFn abort_fn = nullptr;
+        void* user = nullptr;
+    };
+
+    static ActiveSceneState& active_scene_state() {
+        thread_local ActiveSceneState state;
+        return state;
+    }
+
     bool valid_ = false;
+    bool in_scene_ = false;
     ImGuiErrorRecoveryState imgui_;
     int combo_depth_ = 0;
     bool drag_source_ = false;

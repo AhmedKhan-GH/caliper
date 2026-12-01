@@ -20,6 +20,11 @@
 
 #include "export_service.h"
 
+#if defined(__APPLE__)
+#include "gfx/metal_backend.h"
+#include "gfx/shaders/generated/programs_metal.h"
+#endif
+
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -178,6 +183,12 @@ int main(int argc, char** argv) {
         session = std::move(opened.session);
         source = std::make_unique<SessionPanelSource>(*session);
     }
+    caliper_builder::ValueStore local_values;
+    caliper_builder::StepHistory local_history;
+    if (!session) {
+        local_values.reset(parsed.blueprint);
+        local_history.configure(parsed.blueprint);
+    }
 
     std::string why;
     std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, text_scale, &why);
@@ -203,6 +214,27 @@ int main(int argc, char** argv) {
         canvas->with_context([&] {
             runtime = std::make_unique<BlueprintRuntime>(canvas->textures());
             runtime->set_source(source.get());
+            runtime->set_instrument_state(
+                session ? &session->values() : &local_values,
+                session ? &session->history() : &local_history);
+#if defined(__APPLE__)
+            if (canvas->native_device() && canvas->native_queue()) {
+                runtime->set_scene_layer([dev = canvas->native_device(), q = canvas->native_queue()](
+                                             std::unique_ptr<caliper_gfx::Backend>* owned,
+                                             caliper_gfx::Backend** gfx,
+                                             const caliper_gfx::ProgramDesc** programs,
+                                             std::string* err) {
+                    *owned = caliper_gfx::make_metal_backend(dev, q);
+                    if (!*owned) {
+                        if (err) *err = "no Metal backend";
+                        return false;
+                    }
+                    *gfx = owned->get();
+                    *programs = caliper_gfx::shaders::kMetalPrograms;
+                    return true;
+                });
+            }
+#endif
             runtime->set_blueprint(parsed.blueprint);
             runtime->tabs() = tabs;
         });

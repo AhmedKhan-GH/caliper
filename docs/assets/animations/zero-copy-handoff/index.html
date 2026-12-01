@@ -3,135 +3,551 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=1600, height=900" />
-    <title>Zero-Copy Handoff</title>
+    <title>Zero-Copy Metal Frame Trace</title>
     <style>
       @font-face {
         font-family: "IBM Plex Sans Condensed";
         src: url("assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype");
         font-weight: 400;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "IBM Plex Mono";
+        src: url("assets/fonts/IBMPlexMono-Regular.woff2") format("woff2");
+        font-weight: 400;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "IBM Plex Mono";
+        src: url("assets/fonts/IBMPlexMono-Medium.woff2") format("woff2");
+        font-weight: 500;
+        font-style: normal;
       }
       :root {
-        --ground: #12110f;
-        --panel: #181715;
-        --ink: #e8e0d0;
+        --deep: #12110f;
+        --ground: #181715;
+        --plate: #201f1c;
+        --plate-hover: #2a2925;
+        --rule: #4b4945;
+        --rule-faint: #2c2b28;
+        --parchment: #e8e0d0;
+        --secondary: #c1baaa;
+        --faint: #8f897c;
         --bronze: #b38b59;
+        --bronze-hi: #d2ab78;
+        --teal: #3ca99c;
+        --teal-hi: #5cc7b9;
       }
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body { width: 1600px; height: 900px; overflow: hidden; background: var(--ground); }
       #root { position: absolute; inset: 0; background: var(--ground); }
-      svg { position: absolute; inset: 0; font-family: "IBM Plex Sans Condensed"; font-variant-numeric: tabular-nums; }
-      text { fill: var(--ink); }
-      .dim { fill: rgba(232, 224, 208, 0.56); }
-      .rule { stroke: rgba(232, 224, 208, 0.2); stroke-width: 1; fill: none; shape-rendering: crispEdges; }
-      .hot { stroke: var(--bronze); stroke-width: 2; }
+      svg {
+        position: absolute;
+        inset: 0;
+        font-family: "IBM Plex Sans Condensed", sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Plate containers */
+      .plate { fill: var(--deep); stroke: var(--rule-faint); stroke-width: 1; }
+      .rulefaint { stroke: var(--rule-faint); stroke-width: 1; }
+
+      /* Plate 1: Apple Silicon package & DRAM pages */
+      .pkg { fill: none; stroke: var(--rule); stroke-width: 1; }
+      .die { fill: #1c1b18; stroke: var(--rule); stroke-width: 1; }
+      .blk { fill: var(--plate); stroke: var(--rule); stroke-width: 1; }
+      .blk-recessed { fill: #171614; stroke: #33312d; stroke-width: 1; }
+      .blk.hot { stroke: var(--bronze); stroke-width: 1.2; }
+      .blk.hot-frame { stroke: var(--teal); stroke-width: 1.2; }
+      .hw-active .blk { stroke: var(--bronze-hi); fill: #262420; }
+      .hw-active .blk.hot { stroke: var(--bronze-hi); fill: #262420; stroke-width: 1.6; }
+      .core { fill: #2e2d29; }
+      .hw-active .cpu-core { fill: rgba(232, 224, 208, 0.24); }
+      .core.on { fill: rgba(179, 139, 89, 0.42); }
+      .hw-active .gpu-core { fill: rgba(210, 171, 120, 0.58); }
+      .mem { fill: #1f1e1b; stroke: var(--rule); stroke-width: 1; }
+      .memdie { fill: var(--plate-hover); }
+      .bus { stroke: var(--rule); stroke-width: 1; }
+      .zoom { fill: none; stroke: var(--rule); stroke-dasharray: 2 4; stroke-width: 1; }
+      .zoomframe { fill: #151412; stroke: var(--rule); stroke-width: 1; }
+      .page { fill: var(--plate-hover); }
+      .page.tensor { fill: var(--bronze); }
+      .page.texture { fill: rgba(179, 139, 89, 0.50); }
+      .page.frame { fill: var(--teal); }
+      .page.commands { fill: var(--parchment); }
+      .pg-pulse .page.tensor { fill: var(--bronze-hi); }
+      .pg-pulse .page.texture { fill: rgba(210, 171, 120, 0.78); }
+      .pg-pulse .page.frame { fill: var(--teal-hi); }
+      .pg-pulse .page.commands { fill: #f5efe2; }
+      .bracket { fill: none; stroke: var(--faint); stroke-width: 1; }
+      .leader { stroke: var(--rule); stroke-width: 1; }
+
+      /* Typography */
+      .k { font-size: 11px; letter-spacing: 0.20em; fill: var(--faint); }
+      .t { font-size: 12px; letter-spacing: 0.14em; fill: var(--parchment); }
+      .t.dim-t { fill: var(--faint); }
+      .n { font-size: 12px; fill: var(--secondary); }
+      .v { font-size: 18px; fill: var(--parchment); }
+      .v.tensor { fill: #c9a273; }
+      .v.texture-warm { fill: #d6cbb5; }
+      .v-sub { font-size: 12.5px; fill: var(--faint); font-family: "IBM Plex Mono", monospace; }
+
+      /* Plate 2: Control bar */
+      .tb-btn { fill: var(--plate); stroke: var(--rule); stroke-width: 1; }
+      .tb-icon { fill: var(--parchment); }
+      .scrub-track { fill: var(--plate-hover); }
+      .scrub-fill { fill: var(--bronze); }
+      .scrub-thumb { fill: var(--bronze-hi); stroke: var(--deep); stroke-width: 1.5; }
+      .clock { font-family: "IBM Plex Mono", monospace; font-size: 13.5px; font-weight: 500; fill: var(--parchment); }
+      .speed-pill { fill: var(--plate); stroke: var(--rule-faint); stroke-width: 1; }
+      .speed-txt { font-family: "IBM Plex Mono", monospace; font-size: 11px; fill: var(--secondary); }
+      .tb-note { font-size: 12.5px; fill: var(--faint); }
+
+      /* Plate 2: Frame trace grid, bands, lanes */
+      .grid { stroke: var(--rule-faint); stroke-width: 1; }
+      .tick {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        fill: var(--faint);
+        paint-order: stroke;
+        stroke: var(--deep);
+        stroke-width: 4px;
+        stroke-linejoin: round;
+      }
+      .band { fill: rgba(232, 224, 208, 0.035); stroke: var(--rule); stroke-dasharray: 2 3; stroke-width: 1; }
+      .band-l { font-family: "IBM Plex Mono", monospace; font-size: 11px; fill: var(--faint); }
+      .vsync-dim { stroke: rgba(60, 169, 156, 0.45); stroke-dasharray: 3 4; stroke-width: 1; }
+      .vsync { stroke: var(--teal); stroke-dasharray: 3 4; stroke-width: 1; }
+      .vsync-l { font-size: 10.5px; letter-spacing: 0.14em; fill: var(--teal); }
+      .lane-name { font-size: 11.5px; letter-spacing: 0.16em; fill: var(--parchment); }
+      .lane-sub { font-size: 12.5px; fill: var(--faint); }
+      .track { fill: #1a1916; }
+
+      /* Spans */
+      .k-torch rect { fill: #34322d; }
+      .k-torch.k-minor rect { fill: #292723; }
+      .k-torch.on rect { fill: #5a564c; }
+      .k-caliper rect { fill: rgba(179, 139, 89, 0.28); stroke: rgba(179, 139, 89, 0.78); stroke-width: 1; }
+      .k-caliper.k-signal rect { fill: rgba(179, 139, 89, 0.72); stroke: var(--bronze-hi); stroke-width: 1; }
+      .k-caliper.on rect { fill: var(--bronze); stroke: var(--bronze-hi); stroke-width: 1.2; }
+      .k-wait rect { stroke: var(--rule); stroke-width: 1; }
+      .k-wait.on rect { stroke: var(--parchment); stroke-width: 1.2; }
+      .hatch { stroke: var(--rule); stroke-width: 2; }
+      .k-screen rect { fill: rgba(60, 169, 156, 0.13); stroke: rgba(60, 169, 156, 0.48); stroke-width: 1; }
+      .k-screen.on rect { fill: rgba(60, 169, 156, 0.22); stroke: var(--teal); stroke-width: 1; }
+      .seglab { font-size: 12px; fill: var(--secondary); }
+      .k-wait .seglab { paint-order: stroke; stroke: #1a1916; stroke-width: 4px; stroke-linejoin: round; }
+      .on .seglab { fill: var(--parchment); }
+      .k-caliper.on .seglab { fill: var(--deep); }
+
+      /* Causal arrows */
+      .flow path { fill: none; stroke: var(--parchment); stroke-width: 1.25; opacity: 0.24; }
+      .flow.fired path { opacity: 1; }
+      .flow-unmeasured .present-path { stroke: var(--teal); stroke-dasharray: 4 4; opacity: 0.30; }
+      .flow-unmeasured.fired .present-path { opacity: 0.92; }
+      .tip { fill: var(--parchment); }
+      .tip-teal { fill: var(--teal); }
+      .al-unmeasured {
+        font-size: 11.5px;
+        fill: var(--faint);
+        paint-order: stroke;
+        stroke: var(--deep);
+        stroke-width: 4px;
+        stroke-linejoin: round;
+      }
+      .flow-unmeasured.fired .al-unmeasured { fill: var(--teal-hi); }
+
+      /* Live lane readouts */
+      .now-l, .now-c {
+        paint-order: stroke;
+        stroke: var(--deep);
+        stroke-width: 6px;
+        stroke-linejoin: round;
+      }
+      .now-l .lbl { font-size: 13px; fill: var(--parchment); }
+      .now-l .lbl.idle { fill: var(--faint); }
+      .now-l .where { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; fill: var(--faint); }
+      .now-c { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; fill: var(--secondary); }
+
+      /* Playhead */
+      .playhead line { stroke: var(--bronze); stroke-width: 1.5; }
+      .playhead path { fill: var(--bronze); }
     </style>
   </head>
   <body>
-    <div id="root" data-composition-id="main" data-no-timeline data-start="0" data-duration="9.98" data-width="1600" data-height="900">
+    <div id="root" data-composition-id="main" data-no-timeline data-start="0" data-duration="18.0" data-width="1600" data-height="900">
       <svg id="figure" viewBox="0 0 1600 900" width="1600" height="900">
-        <rect x="0" y="0" width="1600" height="900" fill="#12110f"/>
-        <text x="64" y="74" font-size="44" text-anchor="start">Zero-Copy Handoff</text>
-        <text class="dim" x="64" y="116" font-size="26" text-anchor="start">fc1.weight · 128 × 9216 float32 on MPS</text>
-        <text class="dim" x="1536" y="74" font-size="26" text-anchor="end">Apple M5 Max</text>
-        <rect id="box0" class="rule" x="64.5" y="146.5" width="349" height="175" fill="#181715"/>
-        <text x="84" y="188" font-size="30" text-anchor="start">1 Training Step</text>
-        <text class="dim" x="84" y="220" font-size="23" text-anchor="start">GPU · torch&#x27;s queue</text>
-        <text class="dim" x="84" y="250" font-size="23" text-anchor="start">record.py:128</text>
-        <text id="val0" x="84" y="298" font-size="40" text-anchor="start" fill-opacity="0">1.68 ms</text>
-        <rect id="box1" class="rule" x="438.5" y="146.5" width="349" height="175" fill="#181715"/>
-        <text x="458" y="188" font-size="30" text-anchor="start">2 Handoff</text>
-        <text class="dim" x="458" y="220" font-size="23" text-anchor="start">CPU · DLPack and view call</text>
-        <text class="dim" x="458" y="250" font-size="23" text-anchor="start">embed_views.cpp:419</text>
-        <text id="val1" x="458" y="298" font-size="40" text-anchor="start" fill-opacity="0">22.2 µs</text>
-        <rect id="box2" class="rule" x="812.5" y="146.5" width="349" height="175" fill="#181715"/>
-        <text x="832" y="188" font-size="30" text-anchor="start">3 Colormap Pass</text>
-        <text class="dim" x="832" y="220" font-size="23" text-anchor="start">GPU · Caliper&#x27;s queue</text>
-        <text class="dim" x="832" y="250" font-size="23" text-anchor="start">metal_renderer.mm:918</text>
-        <text id="val2" x="832" y="298" font-size="40" text-anchor="start" fill-opacity="0">9.6 µs</text>
-        <rect id="box3" class="rule" x="1186.5" y="146.5" width="349" height="175" fill="#181715"/>
-        <text x="1206" y="188" font-size="30" text-anchor="start">4 Frame Draw</text>
-        <text class="dim" x="1206" y="220" font-size="23" text-anchor="start">GPU · Caliper&#x27;s queue</text>
-        <text class="dim" x="1206" y="250" font-size="23" text-anchor="start">metal_renderer.mm:255</text>
-        <text id="val3" x="1206" y="298" font-size="40" text-anchor="start" fill-opacity="0">27.0 µs</text>
-        <rect class="rule" x="64.5" y="360.5" width="1097" height="47" fill="#181715"/>
-        <text x="84" y="392" font-size="24" text-anchor="start">MTLBuffer · 4,718,592 bytes in unified memory</text>
-        <rect class="rule" x="812.5" y="448.5" width="723" height="127" fill="#181715"/>
-        <clipPath id="texclip"><rect id="texwipe" x="812" y="448" width="0" height="128"/></clipPath>
-        <image href="assets/texture-crop.png" x="812" y="448" width="724" height="128" preserveAspectRatio="xMinYMin slice" clip-path="url(#texclip)" style="image-rendering: pixelated"/>
-        <text class="dim" x="812" y="604" font-size="23" text-anchor="start">MTLTexture readback · 9216 × 128 · columns 0 to 723 at 1:1</text>
-        <line id="link0" class="rule" x1="239.5" y1="322" x2="239.5" y2="360"/>
-        <text class="dim" x="251" y="349.0" font-size="23" text-anchor="start">writes</text>
-        <line id="link1" class="rule" x1="613.5" y1="322" x2="613.5" y2="360"/>
-        <text class="dim" x="625" y="349.0" font-size="23" text-anchor="start">handle only</text>
-        <line id="link2" class="rule" x1="987.5" y1="322" x2="987.5" y2="360"/>
-        <text class="dim" x="999" y="349.0" font-size="23" text-anchor="start">reads</text>
-        <line id="link3" class="rule" x1="987.5" y1="408" x2="987.5" y2="448"/>
-        <text class="dim" x="999" y="436.0" font-size="23" text-anchor="start">writes</text>
-        <line id="link4" class="rule" x1="1361.5" y1="322" x2="1361.5" y2="448"/>
-        <text class="dim" x="1373" y="393.0" font-size="23" text-anchor="start">samples</text>
-        <text class="dim" x="64" y="472" font-size="24" text-anchor="start">Copies</text>
-        <text x="64" y="536" font-size="60" text-anchor="start">0</text>
-        <text class="dim" x="324" y="472" font-size="24" text-anchor="start">Bytes Copied</text>
-        <text x="324" y="536" font-size="60" text-anchor="start">0</text>
-        <text class="dim" x="64" y="572" font-size="23" text-anchor="start">Renderer copy counters, 400 frames</text>
-        <text x="64" y="652" font-size="26" text-anchor="start">Time per Stage · median of 400 frames</text>
-        <text class="dim" x="1536" y="652" font-size="23" text-anchor="end">95th percentile</text>
-        <text x="64" y="700" font-size="24" text-anchor="start">Training Step</text>
-        <rect id="bar0" x="290" y="683" width="0" height="18" fill="#b38b59"/>
-        <text id="barv0" x="1143.1" y="700" font-size="24" text-anchor="start" fill-opacity="0">1.68 ms</text>
-        <text id="barp0" class="dim" x="1536" y="700" font-size="23" text-anchor="end" fill-opacity="0">1.78 ms</text>
-        <text x="64" y="732" font-size="24" text-anchor="start">Handoff</text>
-        <rect id="bar1" x="290" y="715" width="0" height="18" fill="#b38b59"/>
-        <text id="barv1" x="313.1" y="732" font-size="24" text-anchor="start" fill-opacity="0">22.2 µs</text>
-        <text id="barp1" class="dim" x="1536" y="732" font-size="23" text-anchor="end" fill-opacity="0">50.1 µs</text>
-        <text x="64" y="764" font-size="24" text-anchor="start">Colormap Pass</text>
-        <rect id="bar2" x="290" y="747" width="0" height="18" fill="#b38b59"/>
-        <text id="barv2" x="306.8" y="764" font-size="24" text-anchor="start" fill-opacity="0">9.6 µs</text>
-        <text id="barp2" class="dim" x="1536" y="764" font-size="23" text-anchor="end" fill-opacity="0">9.8 µs</text>
-        <text x="64" y="796" font-size="24" text-anchor="start">Frame Draw</text>
-        <rect id="bar3" x="290" y="779" width="0" height="18" fill="#b38b59"/>
-        <text id="barv3" x="315.5" y="796" font-size="24" text-anchor="start" fill-opacity="0">27.0 µs</text>
-        <text id="barp3" class="dim" x="1536" y="796" font-size="23" text-anchor="end" fill-opacity="0">28.5 µs</text>
-        <line class="rule" x1="290" y1="808.5" x2="1290" y2="808.5"/>
-        <line class="rule" x1="290.5" y1="803" x2="290.5" y2="814"/>
-        <text class="dim" x="290.0" y="835" font-size="23" text-anchor="middle">0</text>
-        <line class="rule" x1="540.5" y1="803" x2="540.5" y2="814"/>
-        <text class="dim" x="540.0" y="835" font-size="23" text-anchor="middle">0.5</text>
-        <line class="rule" x1="790.5" y1="803" x2="790.5" y2="814"/>
-        <text class="dim" x="790.0" y="835" font-size="23" text-anchor="middle">1</text>
-        <line class="rule" x1="1040.5" y1="803" x2="1040.5" y2="814"/>
-        <text class="dim" x="1040.0" y="835" font-size="23" text-anchor="middle">1.5</text>
-        <line class="rule" x1="1290.5" y1="803" x2="1290.5" y2="814"/>
-        <text class="dim" x="1290.0" y="835" font-size="23" text-anchor="middle">2 ms</text>
-        <text class="dim" x="64" y="884" font-size="23" text-anchor="start">Recorded 2026-12-01 · macOS 27.0.1 · PyTorch 2.15.0 · commit ca9d23d9d · load 5.8 · view path compute-imported</text>
+        <defs>
+          <pattern id="wait-metal" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="6" class="hatch"/>
+          </pattern>
+          <marker id="arrow-metal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1 L10,5 L0,9 Z" class="tip"/>
+          </marker>
+          <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,1 L10,5 L0,9 Z" class="tip-teal"/>
+          </marker>
+        </defs>
+        <rect x="0" y="0" width="1600" height="900" fill="#181715"/>
+        <rect x="28" y="14" width="1544" height="346" rx="8" class="plate"/>
+        <rect x="46" y="24" width="910" height="274" rx="10" class="pkg"/>
+        <text x="64" y="42" class="k">APPLE SILICON PACKAGE</text>
+        <text x="938" y="42" class="k" text-anchor="end">APPLE M5 MAX</text>
+        <rect x="64" y="52" width="564" height="234" rx="4" class="die"/>
+        <text x="80" y="69" class="k">SOC</text>
+        <g id="hw-cpu">
+        <rect x="80" y="76" width="236" height="74" rx="3" class="blk"/>
+        <text x="94" y="92" class="t">CPU</text>
+        <rect x="94" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="129" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="164" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="199" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="234" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="269" y="98" width="26" height="9" rx="1.5" class="core cpu-core"/>
+        <rect x="94" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="129" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="164" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="199" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="234" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="269" y="110" width="26" height="9" rx="1.5" class="core cpu-core"/>
+        <rect x="94" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="129" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="164" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="199" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="234" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/><rect x="269" y="122" width="26" height="9" rx="1.5" class="core cpu-core"/>
+        <text x="94" y="144" class="n">encodes command buffers</text>
+        </g>
+        <rect x="80" y="156" width="236" height="28" rx="3" class="blk-recessed"/>
+        <text x="94" y="174" class="t dim-t">NEURAL ENGINE</text>
+        <g id="hw-display">
+        <rect x="80" y="190" width="236" height="40" rx="3" class="blk hot-frame"/>
+        <text x="94" y="206" class="t">DISPLAY ENGINE</text>
+        <text x="94" y="222" class="n">scans the frame out</text>
+        </g>
+        <g id="hw-gpu">
+        <rect x="330" y="76" width="282" height="154" rx="3" class="blk hot"/>
+        <text x="344" y="92" class="t">GPU</text>
+        <rect x="344" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="98.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="113.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="129.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="144.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="160.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="175.5" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <rect x="344" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="381" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="418" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="455" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="492" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="529" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/><rect x="566" y="191.0" width="29" height="11.5" rx="1.5" class="core on gpu-core"/>
+        <text x="344" y="222" class="n">torch&#x27;s kernels, Caliper&#x27;s pass</text>
+        </g>
+        <rect x="80" y="236" width="532" height="20" rx="3" class="blk"/>
+        <text x="346" y="250" class="t" text-anchor="middle">SYSTEM LEVEL CACHE</text>
+        <rect x="80" y="260" width="532" height="20" rx="3" class="blk-recessed"/>
+        <text x="346" y="274" class="t dim-t" text-anchor="middle">MEMORY CONTROLLERS</text>
+        <rect x="672" y="52" width="266" height="112" rx="4" class="mem"/><text x="805" y="70" class="t" text-anchor="middle">LPDDR</text><rect x="690" y="77" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="98" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="119" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="140" width="230" height="15" rx="2" class="memdie"/>
+        <rect x="672" y="174" width="266" height="112" rx="4" class="mem"/><text x="805" y="192" class="t" text-anchor="middle">LPDDR</text><rect x="690" y="199" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="220" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="241" width="230" height="15" rx="2" class="memdie"/><rect x="690" y="262" width="230" height="15" rx="2" class="memdie"/>
+        <line x1="628" y1="96" x2="672" y2="96" class="bus"/><line x1="628" y1="102" x2="672" y2="102" class="bus"/><line x1="628" y1="108" x2="672" y2="108" class="bus"/><line x1="628" y1="114" x2="672" y2="114" class="bus"/><line x1="628" y1="120" x2="672" y2="120" class="bus"/>
+        <line x1="628" y1="218" x2="672" y2="218" class="bus"/><line x1="628" y1="224" x2="672" y2="224" class="bus"/><line x1="628" y1="230" x2="672" y2="230" class="bus"/><line x1="628" y1="236" x2="672" y2="236" class="bus"/><line x1="628" y1="242" x2="672" y2="242" class="bus"/>
+        <text x="990" y="42" class="k">DRAM PAGES</text>
+        <path d="M 938 174 L 988 52 M 938 286 L 988 296" class="zoom"/>
+        <rect x="988" y="50" width="566" height="248" rx="4" class="zoomframe"/>
+        <rect x="1002.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="62.0" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="118.0" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="174.0" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="185.2" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="218.8" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="230.0" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="241.2" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1062.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="263.6" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <rect x="1002.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1022.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1042.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1062.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1082.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1102.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1122.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/><rect x="1142.0" y="274.8" width="17.0" height="9.0" rx="1.5" class="page"/>
+        <g id="pg-tensor"><rect x="1002.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1022.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1042.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1062.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1082.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1102.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1122.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1142.0" y="73.2" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1002.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1022.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1042.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1062.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1082.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1102.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1122.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1142.0" y="84.4" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1002.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1022.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1042.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1062.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1082.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1102.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1122.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1142.0" y="95.6" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1002.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1022.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1042.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1062.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1082.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1102.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1122.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/><rect x="1142.0" y="106.8" width="17.0" height="9.0" rx="1.5" class="page tensor"/></g>
+        <path d="M 1168.0 74.7 L 1174.0 74.7 L 1174.0 114.3 L 1168.0 114.3" class="bracket"/><line x1="1174.0" y1="94.5" x2="1188.0" y2="94.5" class="leader"/><text x="1196.0" y="78.0" class="t">TENSOR</text><text x="1196.0" y="92.0" class="n">fc1.weight MTLBuffer, 4.50 MiB</text><text x="1196.0" y="105.0" class="n">written by torch&#x27;s kernels</text><text x="1196.0" y="118.0" class="n">read by Caliper&#x27;s pass</text>
+        <g id="pg-texture"><rect x="1002.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1022.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1042.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1062.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1082.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1102.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1122.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1142.0" y="129.2" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1002.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1022.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1042.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1062.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1082.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1102.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1122.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1142.0" y="140.4" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1002.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1022.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1042.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1062.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1082.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1102.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1122.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1142.0" y="151.6" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1002.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1022.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1042.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1062.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1082.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1102.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1122.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/><rect x="1142.0" y="162.8" width="17.0" height="9.0" rx="1.5" class="page texture"/></g>
+        <path d="M 1168.0 130.7 L 1174.0 130.7 L 1174.0 170.3 L 1168.0 170.3" class="bracket"/><line x1="1174.0" y1="150.5" x2="1188.0" y2="150.5" class="leader"/><text x="1196.0" y="136.0" class="t">TEXTURE</text><text x="1196.0" y="150.0" class="n">MTLTexture, 4.50 MiB</text><text x="1196.0" y="163.0" class="n">written by Caliper&#x27;s pass</text><text x="1196.0" y="176.0" class="n">sampled by ImGui&#x27;s draw</text>
+        <g id="pg-frame"><rect x="1002.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1022.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1042.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1062.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1082.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1102.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1122.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1142.0" y="196.4" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1002.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1022.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1042.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1062.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1082.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1102.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1122.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/><rect x="1142.0" y="207.6" width="17.0" height="9.0" rx="1.5" class="page frame"/></g>
+        <path d="M 1168.0 197.9 L 1174.0 197.9 L 1174.0 215.1 L 1168.0 215.1" class="bracket"/><line x1="1174.0" y1="206.5" x2="1188.0" y2="206.5" class="leader"/><text x="1196.0" y="194.0" class="t">FRAME</text><text x="1196.0" y="208.0" class="n">CAMetalDrawable, 0.98 MiB</text><text x="1196.0" y="221.0" class="n">written by ImGui&#x27;s draw</text><text x="1196.0" y="234.0" class="n">read by the display engine</text>
+        <g id="pg-commands"><rect x="1002.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page commands"/><rect x="1022.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page commands"/><rect x="1042.0" y="252.4" width="17.0" height="9.0" rx="1.5" class="page commands"/></g>
+        <path d="M 1168.0 253.9 L 1174.0 253.9 L 1174.0 259.9 L 1168.0 259.9" class="bracket"/><line x1="1174.0" y1="256.9" x2="1188.0" y2="256.9" class="leader"/><text x="1196.0" y="258.0" class="t">COMMANDS</text><text x="1196.0" y="272.0" class="n">written by the CPU</text>
+        <line x1="46" y1="306" x2="1554" y2="306" class="rulefaint"/>
+        <text x="46.0" y="324" class="k">EXAMPLE</text>
+        <text x="46.0" y="346" class="v plain">fc1.weight · 128 × 9216 f32</text>
+        <line x1="347.6" y1="313" x2="347.6" y2="351" class="rulefaint"/>
+        <text x="363.6" y="324" class="k">GPU READS</text>
+        <text x="363.6" y="346" class="v tensor">4.50 MiB<tspan class="v-sub" dx="8">(4,718,592 B)</tspan></text>
+        <line x1="649.2" y1="313" x2="649.2" y2="351" class="rulefaint"/>
+        <text x="665.2" y="324" class="k">GPU WRITES</text>
+        <text x="665.2" y="346" class="v texture-warm">4.50 MiB<tspan class="v-sub" dx="8">(4,718,592 B)</tspan></text>
+        <line x1="950.8" y1="313" x2="950.8" y2="351" class="rulefaint"/>
+        <text x="966.8" y="324" class="k">COPIES</text>
+        <text x="966.8" y="346" class="v plain">0<tspan class="v-sub" dx="8">(200 frames)</tspan></text>
+        <line x1="1252.4" y1="313" x2="1252.4" y2="351" class="rulefaint"/>
+        <text x="1268.4" y="324" class="k">CPU TOUCHES</text>
+        <text x="1268.4" y="346" class="v plain">0 bytes</text>
+        <rect x="28" y="370" width="1544" height="516" rx="8" class="plate"/>
+        <text x="48" y="400" class="k">FRAME TRACE · 60 HZ</text>
+        <rect x="216" y="382" width="28" height="26" rx="4" class="tb-btn"/>
+        <rect x="225.5" y="389.5" width="3" height="11" rx="0.5" class="tb-icon"/>
+        <rect x="231.5" y="389.5" width="3" height="11" rx="0.5" class="tb-icon"/>
+        <rect x="260" y="393" width="440" height="4" rx="2" class="scrub-track"/>
+        <rect id="scrub-fill" x="260" y="393" width="0" height="4" rx="2" class="scrub-fill"/>
+        <circle id="scrub-thumb" cx="260" cy="395" r="6" class="scrub-thumb"/>
+        <text id="clock" x="716" y="400" class="clock">0.00 ms</text>
+        <rect x="794" y="383" width="244" height="24" rx="4" class="speed-pill"/>
+        <text x="916" y="399" class="speed-txt" text-anchor="middle">1/471× speed · ×34 in handoff bands</text>
+        <text x="1548" y="400" class="tb-note" text-anchor="end">Measured on Apple M5 Max · PyTorch 2.15.0 · 0 copies</text>
+        <rect x="377.17" y="444.0" width="229.28" height="416.0" class="band"/>
+        <text x="382.17" y="426.0" class="band-l">×34</text>
+        <rect x="618.25" y="444.0" width="229.27" height="416.0" class="band"/>
+        <text x="623.25" y="426.0" class="band-l">×34</text>
+        <line x1="260.00" y1="444.0" x2="260.00" y2="860.0" class="grid"/>
+        <line x1="344.29" y1="444.0" x2="344.29" y2="860.0" class="grid"/>
+        <line x1="405.83" y1="444.0" x2="405.83" y2="860.0" class="grid"/>
+        <line x1="477.48" y1="444.0" x2="477.48" y2="860.0" class="grid"/>
+        <line x1="549.13" y1="444.0" x2="549.13" y2="860.0" class="grid"/>
+        <line x1="661.24" y1="444.0" x2="661.24" y2="860.0" class="grid"/>
+        <line x1="732.88" y1="444.0" x2="732.88" y2="860.0" class="grid"/>
+        <line x1="804.53" y1="444.0" x2="804.53" y2="860.0" class="grid"/>
+        <line x1="957.95" y1="444.0" x2="957.95" y2="860.0" class="grid"/>
+        <line x1="1042.24" y1="444.0" x2="1042.24" y2="860.0" class="grid"/>
+        <line x1="1126.53" y1="444.0" x2="1126.53" y2="860.0" class="grid"/>
+        <line x1="1210.83" y1="444.0" x2="1210.83" y2="860.0" class="grid"/>
+        <line x1="1295.12" y1="444.0" x2="1295.12" y2="860.0" class="grid"/>
+        <line x1="1379.41" y1="444.0" x2="1379.41" y2="860.0" class="grid"/>
+        <line x1="1463.71" y1="444.0" x2="1463.71" y2="860.0" class="grid"/>
+        <line x1="1548.00" y1="444.0" x2="1548.00" y2="860.0" class="grid"/>
+        <line x1="260.00" y1="418.0" x2="260.00" y2="860.0" class="vsync-dim"/>
+        <line x1="1407.51" y1="418.0" x2="1407.51" y2="860.0" class="vsync"/>
+        <text x="1401.51" y="426.0" class="vsync-l" text-anchor="end">VSYNC (unmeasured · display asleep)</text>
+        <text x="48" y="465.0" class="lane-name">TRAINING THREAD</text>
+        <text x="48" y="481.0" class="lane-sub">CPU · Python, torch on MPS</text>
+        <rect x="260.0" y="456.0" width="1288.0" height="22.0" rx="3" class="track"/>
+        <text x="48" y="547.0" class="lane-name">FRAME THREAD</text>
+        <text x="48" y="563.0" class="lane-sub">CPU · Caliper C++</text>
+        <rect x="260.0" y="538.0" width="1288.0" height="22.0" rx="3" class="track"/>
+        <text x="48" y="629.0" class="lane-name">TORCH&#x27;S QUEUE</text>
+        <text x="48" y="645.0" class="lane-sub">GPU · MTLCommandQueue</text>
+        <rect x="260.0" y="620.0" width="1288.0" height="22.0" rx="3" class="track"/>
+        <text x="48" y="711.0" class="lane-name">CALIPER&#x27;S QUEUE</text>
+        <text x="48" y="727.0" class="lane-sub">GPU · MTLCommandQueue</text>
+        <rect x="260.0" y="702.0" width="1288.0" height="22.0" rx="3" class="track"/>
+        <text x="48" y="793.0" class="lane-name">DISPLAY</text>
+        <text x="48" y="809.0" class="lane-sub">scan-out (display asleep)</text>
+        <rect x="260.0" y="784.0" width="1288.0" height="22.0" rx="3" class="track"/>
+        <g id="flow-0" class="flow"><path d="M 485.50 558.0 L 606.51 622.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-1" class="flow"><path d="M 509.29 558.0 L 653.64 622.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-2" class="flow"><path d="M 517.60 558.0 L 517.60 704.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-3" class="flow"><path d="M 653.64 640.0 L 778.17 704.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-4" class="flow"><path d="M 572.05 558.0 L 798.09 704.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-5" class="flow"><path d="M 881.71 622.0 L 887.98 476.0" marker-end="url(#arrow-metal)"/></g>
+        <g id="flow-6" class="flow flow-unmeasured"><path d="M 812.13 722.0 L 1407.51 786.0" class="present-path" marker-end="url(#arrow-teal)"/><text x="1117.8" y="750.0" class="al-unmeasured" text-anchor="middle">present (unmeasured)</text></g>
+        <g id="seg-0" class="seg k-wait"><rect x="260.00" y="458.5" width="2.77" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-1" class="seg k-torch"><rect x="278.15" y="458.5" width="6.22" height="17.0" rx="2.5"/></g>
+        <g id="seg-2" class="seg k-torch"><rect x="284.37" y="458.5" width="10.86" height="17.0" rx="2.5"/></g>
+        <g id="seg-3" class="seg k-torch"><rect x="295.23" y="458.5" width="5.96" height="17.0" rx="2.5"/></g>
+        <g id="seg-4" class="seg k-wait"><rect x="301.19" y="458.5" width="56.37" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-5" class="seg k-torch"><rect x="371.53" y="458.5" width="91.90" height="17.0" rx="2.5"/><text x="377.53" y="471.0" class="seglab">forward</text></g>
+        <g id="seg-6" class="seg k-torch"><rect x="463.43" y="458.5" width="149.76" height="17.0" rx="2.5"/><text x="469.43" y="471.0" class="seglab">backward</text></g>
+        <g id="seg-7" class="seg k-torch"><rect x="613.19" y="458.5" width="42.74" height="17.0" rx="2.5"/><text x="619.19" y="471.0" class="seglab">step</text></g>
+        <g id="seg-8" class="seg k-wait"><rect x="655.93" y="458.5" width="232.05" height="17.0" rx="2.5" fill="url(#wait-metal)"/><text x="661.93" y="471.0" class="seglab">waits: loss</text></g>
+        <g id="seg-9" class="seg k-torch"><rect x="902.83" y="458.5" width="5.96" height="17.0" rx="2.5"/></g>
+        <g id="seg-10" class="seg k-torch"><rect x="908.79" y="458.5" width="9.86" height="17.0" rx="2.5"/></g>
+        <g id="seg-11" class="seg k-torch"><rect x="918.65" y="458.5" width="5.59" height="17.0" rx="2.5"/></g>
+        <g id="seg-12" class="seg k-wait"><rect x="924.24" y="458.5" width="56.16" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-13" class="seg k-torch"><rect x="995.15" y="458.5" width="5.90" height="17.0" rx="2.5"/></g>
+        <g id="seg-14" class="seg k-torch"><rect x="1001.05" y="458.5" width="10.15" height="17.0" rx="2.5"/></g>
+        <g id="seg-15" class="seg k-torch"><rect x="1011.20" y="458.5" width="5.88" height="17.0" rx="2.5"/></g>
+        <g id="seg-16" class="seg k-wait"><rect x="1017.08" y="458.5" width="53.61" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-17" class="seg k-torch"><rect x="1085.61" y="458.5" width="6.01" height="17.0" rx="2.5"/></g>
+        <g id="seg-18" class="seg k-torch"><rect x="1091.62" y="458.5" width="9.79" height="17.0" rx="2.5"/></g>
+        <g id="seg-19" class="seg k-torch"><rect x="1101.41" y="458.5" width="5.76" height="17.0" rx="2.5"/></g>
+        <g id="seg-20" class="seg k-wait"><rect x="1107.17" y="458.5" width="57.47" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-21" class="seg k-torch"><rect x="1179.28" y="458.5" width="6.73" height="17.0" rx="2.5"/></g>
+        <g id="seg-22" class="seg k-torch"><rect x="1186.01" y="458.5" width="10.47" height="17.0" rx="2.5"/></g>
+        <g id="seg-23" class="seg k-torch"><rect x="1196.48" y="458.5" width="5.95" height="17.0" rx="2.5"/></g>
+        <g id="seg-24" class="seg k-wait"><rect x="1202.43" y="458.5" width="54.37" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-25" class="seg k-torch"><rect x="1272.26" y="458.5" width="5.89" height="17.0" rx="2.5"/></g>
+        <g id="seg-26" class="seg k-torch"><rect x="1278.15" y="458.5" width="9.65" height="17.0" rx="2.5"/></g>
+        <g id="seg-27" class="seg k-torch"><rect x="1287.80" y="458.5" width="5.53" height="17.0" rx="2.5"/></g>
+        <g id="seg-28" class="seg k-wait"><rect x="1293.33" y="458.5" width="58.08" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-29" class="seg k-torch"><rect x="1366.78" y="458.5" width="6.21" height="17.0" rx="2.5"/></g>
+        <g id="seg-30" class="seg k-torch"><rect x="1372.99" y="458.5" width="9.80" height="17.0" rx="2.5"/></g>
+        <g id="seg-31" class="seg k-torch"><rect x="1382.79" y="458.5" width="5.59" height="17.0" rx="2.5"/></g>
+        <g id="seg-32" class="seg k-wait"><rect x="1388.38" y="458.5" width="54.06" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-33" class="seg k-torch"><rect x="1457.49" y="458.5" width="6.17" height="17.0" rx="2.5"/></g>
+        <g id="seg-34" class="seg k-torch"><rect x="1463.66" y="458.5" width="9.90" height="17.0" rx="2.5"/></g>
+        <g id="seg-35" class="seg k-torch"><rect x="1473.56" y="458.5" width="5.86" height="17.0" rx="2.5"/></g>
+        <g id="seg-36" class="seg k-wait"><rect x="1479.42" y="458.5" width="54.12" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-37" class="seg k-caliper"><rect x="405.83" y="540.5" width="72.65" height="17.0" rx="2.5"/><text x="411.83" y="553.0" class="seglab">tensor</text></g>
+        <g id="seg-38" class="seg k-caliper"><rect x="478.77" y="540.5" width="11.75" height="17.0" rx="2.5"/></g>
+        <g id="seg-39" class="seg k-caliper"><rect x="490.80" y="540.5" width="17.63" height="17.0" rx="2.5"/></g>
+        <g id="seg-40" class="seg k-caliper"><rect x="508.43" y="540.5" width="2.86" height="17.0" rx="2.5"/></g>
+        <g id="seg-41" class="seg k-caliper"><rect x="511.29" y="540.5" width="13.19" height="17.0" rx="2.5"/></g>
+        <g id="seg-42" class="seg k-caliper"><rect x="524.76" y="540.5" width="27.66" height="17.0" rx="2.5"/></g>
+        <g id="seg-43" class="seg k-caliper"><rect x="552.42" y="540.5" width="11.04" height="17.0" rx="2.5"/></g>
+        <g id="seg-44" class="seg k-caliper"><rect x="563.46" y="540.5" width="13.90" height="17.0" rx="2.5"/></g>
+        <g id="seg-45" class="seg k-caliper"><rect x="1526.20" y="540.5" width="2.72" height="17.0" rx="2.5"/></g>
+        <g id="seg-46" class="seg k-caliper"><rect x="1528.93" y="540.5" width="5.12" height="17.0" rx="2.5"/></g>
+        <g id="seg-47" class="seg k-caliper"><rect x="1534.07" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-48" class="seg k-caliper"><rect x="1534.63" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-49" class="seg k-caliper"><rect x="1534.72" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-50" class="seg k-caliper"><rect x="1535.04" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-51" class="seg k-caliper"><rect x="1535.86" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-52" class="seg k-caliper"><rect x="1536.23" y="540.5" width="1.20" height="17.0" rx="2.5"/></g>
+        <g id="seg-53" class="seg k-torch k-minor"><rect x="268.50" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-54" class="seg k-torch k-minor"><rect x="275.49" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-55" class="seg k-torch k-minor"><rect x="279.05" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-56" class="seg k-torch"><rect x="304.92" y="622.5" width="46.15" height="17.0" rx="2.5"/></g>
+        <g id="seg-57" class="seg k-torch k-minor"><rect x="351.09" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-58" class="seg k-torch k-minor"><rect x="362.50" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-59" class="seg k-torch k-minor"><rect x="368.91" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-60" class="seg k-torch k-minor"><rect x="372.38" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-61" class="seg k-torch"><rect x="606.51" y="622.5" width="10.34" height="17.0" rx="2.5"/></g>
+        <g id="seg-62" class="seg k-caliper k-signal"><rect x="653.64" y="622.5" width="4.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-63" class="seg k-torch"><rect x="792.64" y="622.5" width="89.07" height="17.0" rx="2.5"/><text x="798.64" y="635.0" class="seglab">torch&#x27;s kernels</text></g>
+        <g id="seg-64" class="seg k-torch k-minor"><rect x="881.73" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-65" class="seg k-torch k-minor"><rect x="892.73" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-66" class="seg k-torch k-minor"><rect x="900.06" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-67" class="seg k-torch k-minor"><rect x="903.68" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-68" class="seg k-torch"><rect x="927.99" y="622.5" width="46.10" height="17.0" rx="2.5"/></g>
+        <g id="seg-69" class="seg k-torch k-minor"><rect x="974.11" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-70" class="seg k-torch k-minor"><rect x="985.45" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-71" class="seg k-torch k-minor"><rect x="992.50" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-72" class="seg k-torch k-minor"><rect x="995.99" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-73" class="seg k-torch"><rect x="1020.70" y="622.5" width="46.21" height="17.0" rx="2.5"/></g>
+        <g id="seg-74" class="seg k-torch k-minor"><rect x="1066.93" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-75" class="seg k-torch k-minor"><rect x="1075.79" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-76" class="seg k-torch k-minor"><rect x="1082.95" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-77" class="seg k-torch k-minor"><rect x="1086.58" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-78" class="seg k-torch"><rect x="1110.87" y="622.5" width="46.11" height="17.0" rx="2.5"/></g>
+        <g id="seg-79" class="seg k-torch k-minor"><rect x="1156.99" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-80" class="seg k-torch k-minor"><rect x="1169.55" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-81" class="seg k-torch k-minor"><rect x="1176.50" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-82" class="seg k-torch k-minor"><rect x="1180.20" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-83" class="seg k-torch"><rect x="1206.09" y="622.5" width="46.05" height="17.0" rx="2.5"/></g>
+        <g id="seg-84" class="seg k-torch k-minor"><rect x="1252.16" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-85" class="seg k-torch k-minor"><rect x="1261.85" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-86" class="seg k-torch k-minor"><rect x="1269.46" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-87" class="seg k-torch k-minor"><rect x="1273.00" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-88" class="seg k-torch"><rect x="1297.07" y="622.5" width="46.15" height="17.0" rx="2.5"/></g>
+        <g id="seg-89" class="seg k-torch k-minor"><rect x="1343.24" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-90" class="seg k-torch k-minor"><rect x="1356.24" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-91" class="seg k-torch k-minor"><rect x="1363.95" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-92" class="seg k-torch k-minor"><rect x="1367.59" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-93" class="seg k-torch"><rect x="1392.12" y="622.5" width="46.07" height="17.0" rx="2.5"/></g>
+        <g id="seg-94" class="seg k-torch k-minor"><rect x="1438.20" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-95" class="seg k-torch k-minor"><rect x="1447.53" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-96" class="seg k-torch k-minor"><rect x="1454.82" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-97" class="seg k-torch k-minor"><rect x="1458.45" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-98" class="seg k-torch"><rect x="1483.11" y="622.5" width="46.19" height="17.0" rx="2.5"/></g>
+        <g id="seg-99" class="seg k-torch k-minor"><rect x="1529.32" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-100" class="seg k-torch k-minor"><rect x="1534.40" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-101" class="seg k-torch k-minor"><rect x="1534.70" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-102" class="seg k-caliper k-signal"><rect x="1535.02" y="622.5" width="4.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-103" class="seg k-torch k-minor"><rect x="1538.82" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-104" class="seg k-torch k-minor"><rect x="1546.50" y="622.5" width="1.50" height="17.0" rx="2.5"/></g>
+        <g id="seg-105" class="seg k-wait"><rect x="517.60" y="704.5" width="260.57" height="17.0" rx="2.5" fill="url(#wait-metal)"/><text x="523.60" y="717.0" class="seglab">waits for 89</text></g>
+        <g id="seg-106" class="seg k-caliper"><rect x="778.17" y="704.5" width="13.90" height="17.0" rx="2.5"/></g>
+        <g id="seg-107" class="seg k-caliper"><rect x="798.09" y="704.5" width="14.04" height="17.0" rx="2.5"/></g>
+        <g id="seg-108" class="seg k-wait"><rect x="1534.91" y="704.5" width="3.74" height="17.0" rx="2.5" fill="url(#wait-metal)"/></g>
+        <g id="seg-109" class="seg k-caliper"><rect x="1538.65" y="704.5" width="2.60" height="17.0" rx="2.5"/></g>
+        <g id="seg-110" class="seg k-caliper"><rect x="1539.39" y="704.5" width="2.60" height="17.0" rx="2.5"/></g>
+        <g id="seg-111" class="seg k-screen"><rect x="260.00" y="786.5" width="1288.00" height="17.0" rx="2.5"/><text x="266.00" y="799.0" class="seglab">display asleep (unmeasured)</text></g>
+        <text x="260.0" y="494.0" class="now-l"><tspan id="lane-lbl-0" class="lbl idle">idle</tspan><tspan id="lane-where-0" class="where" dx="12"></tspan></text>
+        <text id="lane-code-0" x="260.0" y="511.0" class="now-c"></text>
+        <text x="260.0" y="576.0" class="now-l"><tspan id="lane-lbl-1" class="lbl idle">idle</tspan><tspan id="lane-where-1" class="where" dx="12"></tspan></text>
+        <text id="lane-code-1" x="260.0" y="593.0" class="now-c"></text>
+        <text x="260.0" y="658.0" class="now-l"><tspan id="lane-lbl-2" class="lbl idle">idle</tspan><tspan id="lane-where-2" class="where" dx="12"></tspan></text>
+        <text id="lane-code-2" x="260.0" y="675.0" class="now-c"></text>
+        <text x="260.0" y="740.0" class="now-l"><tspan id="lane-lbl-3" class="lbl idle">idle</tspan><tspan id="lane-where-3" class="where" dx="12"></tspan></text>
+        <text id="lane-code-3" x="260.0" y="757.0" class="now-c"></text>
+        <text x="260.0" y="822.0" class="now-l"><tspan id="lane-lbl-4" class="lbl idle">idle</tspan><tspan id="lane-where-4" class="where" dx="12"></tspan></text>
+        <text id="lane-code-4" x="260.0" y="839.0" class="now-c"></text>
+        <g id="playhead" class="playhead" transform="translate(260.00 0)"><line x1="0" y1="426.0" x2="0" y2="860.0"/><path d="M -5 422.0 L 5 422.0 L 0 429.0 Z"/></g>
+        <text x="260.00" y="439.0" class="tick" text-anchor="middle">0</text><text x="344.29" y="439.0" class="tick" text-anchor="middle">2</text><text x="405.83" y="439.0" class="tick" text-anchor="middle">2.80</text><text x="477.48" y="439.0" class="tick" text-anchor="middle">2.85</text><text x="549.13" y="439.0" class="tick" text-anchor="middle">2.90</text><text x="661.24" y="439.0" class="tick" text-anchor="middle">3.25</text><text x="732.88" y="439.0" class="tick" text-anchor="middle">3.30</text><text x="804.53" y="439.0" class="tick" text-anchor="middle">3.35</text><text x="957.95" y="439.0" class="tick" text-anchor="middle">6</text><text x="1042.24" y="439.0" class="tick" text-anchor="middle">8</text><text x="1126.53" y="439.0" class="tick" text-anchor="middle">10</text><text x="1210.83" y="439.0" class="tick" text-anchor="middle">12</text><text x="1295.12" y="439.0" class="tick" text-anchor="middle">14</text><text x="1379.41" y="439.0" class="tick" text-anchor="middle">16</text><text x="1463.71" y="439.0" class="tick" text-anchor="middle">18</text><text x="1542.00" y="439.0" class="tick" text-anchor="end">20 ms</text>
       </svg>
     </div>
     <script>
-      const DATA = {"starts":[0.6,2.982208327110857,4.148874993777524,5.3155416604441905],"grow":[1.6822083271108568,0.06666666666666667,0.06666666666666667,0.06666666666666667],"widths":[841.1041635554284,11.125,4.812492989003658,13.520853593945503],"holdEnd":9.082208327110857,"texW":724,"linkStage":[0,1,2,2,3]};
-
-      const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-      const ramp = (t, a, d) => (d <= 0 ? (t >= a ? 1 : 0) : clamp((t - a) / d, 0, 1));
-      const ease = (x) => 1 - Math.pow(1 - x, 3);
+      const DATA = {"T":20.0,"U":30.56,"X0":260.0,"X1":1548.0,"lead":0.6,"sweep":14.4,"scrubberX":260.0,"scrubberW":440.0,"bands":[[2.78,2.94,34],[3.22,3.38,34]],"segs":[{"i":0,"l":0,"a":0.0,"b":0.0658,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 636 blocks until GPU finishes: loss.item() = 0.1245 (65.8 µs)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":1,"l":0,"a":0.4307,"b":0.5782,"k":"torch","sub":"","rk":"train_forward","lbl":"step 637 forward: torch queues the kernels (148 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":2,"l":0,"a":0.5782,"b":0.8359,"k":"torch","sub":"","rk":"train_backward","lbl":"step 637 backward: torch queues the kernels (258 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":3,"l":0,"a":0.8359,"b":0.9774,"k":"torch","sub":"","rk":"train_step","lbl":"step 637 optimizer step: Adadelta updates weights (142 µs)","where":"record.py:1803","code":"opt.step()"},{"i":4,"l":0,"a":0.9774,"b":2.3147,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 637 blocks until GPU finishes: loss.item() = 0.0328 (1.34 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":5,"l":0,"a":2.6462,"b":2.8402,"k":"torch","sub":"","rk":"train_forward","lbl":"step 638 forward: torch queues the kernels (194 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":6,"l":0,"a":2.8402,"b":3.1001,"k":"torch","sub":"","rk":"train_backward","lbl":"step 638 backward: torch queues the kernels (260 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":7,"l":0,"a":3.1001,"b":3.2463,"k":"torch","sub":"","rk":"train_step","lbl":"step 638 optimizer step: Adadelta updates weights (146 µs)","where":"record.py:1803","code":"opt.step()"},{"i":8,"l":0,"a":3.2463,"b":4.3399,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 638 blocks until GPU finishes: loss.item() = 0.1143 (1.09 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":9,"l":0,"a":4.6923,"b":4.8336,"k":"torch","sub":"","rk":"train_forward","lbl":"step 639 forward: torch queues the kernels (141 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":10,"l":0,"a":4.8336,"b":5.0675,"k":"torch","sub":"","rk":"train_backward","lbl":"step 639 backward: torch queues the kernels (234 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":11,"l":0,"a":5.0675,"b":5.2003,"k":"torch","sub":"","rk":"train_step","lbl":"step 639 optimizer step: Adadelta updates weights (133 µs)","where":"record.py:1803","code":"opt.step()"},{"i":12,"l":0,"a":5.2003,"b":6.5328,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 639 blocks until GPU finishes: loss.item() = 0.1873 (1.33 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":13,"l":0,"a":6.8826,"b":7.0226,"k":"torch","sub":"","rk":"train_forward","lbl":"step 640 forward: torch queues the kernels (140 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":14,"l":0,"a":7.0226,"b":7.2636,"k":"torch","sub":"","rk":"train_backward","lbl":"step 640 backward: torch queues the kernels (241 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":15,"l":0,"a":7.2636,"b":7.403,"k":"torch","sub":"","rk":"train_step","lbl":"step 640 optimizer step: Adadelta updates weights (139 µs)","where":"record.py:1803","code":"opt.step()"},{"i":16,"l":0,"a":7.403,"b":8.675,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 640 blocks until GPU finishes: loss.item() = 0.0405 (1.27 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":17,"l":0,"a":9.029,"b":9.1715,"k":"torch","sub":"","rk":"train_forward","lbl":"step 641 forward: torch queues the kernels (143 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":18,"l":0,"a":9.1715,"b":9.404,"k":"torch","sub":"","rk":"train_backward","lbl":"step 641 backward: torch queues the kernels (232 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":19,"l":0,"a":9.404,"b":9.5406,"k":"torch","sub":"","rk":"train_step","lbl":"step 641 optimizer step: Adadelta updates weights (137 µs)","where":"record.py:1803","code":"opt.step()"},{"i":20,"l":0,"a":9.5406,"b":10.9041,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 641 blocks until GPU finishes: loss.item() = 0.1893 (1.36 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":21,"l":0,"a":11.2515,"b":11.4112,"k":"torch","sub":"","rk":"train_forward","lbl":"step 642 forward: torch queues the kernels (160 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":22,"l":0,"a":11.4112,"b":11.6597,"k":"torch","sub":"","rk":"train_backward","lbl":"step 642 backward: torch queues the kernels (249 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":23,"l":0,"a":11.6597,"b":11.8008,"k":"torch","sub":"","rk":"train_step","lbl":"step 642 optimizer step: Adadelta updates weights (141 µs)","where":"record.py:1803","code":"opt.step()"},{"i":24,"l":0,"a":11.8008,"b":13.0908,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 642 blocks until GPU finishes: loss.item() = 0.0385 (1.29 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":25,"l":0,"a":13.4575,"b":13.5973,"k":"torch","sub":"","rk":"train_forward","lbl":"step 643 forward: torch queues the kernels (140 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":26,"l":0,"a":13.5973,"b":13.8263,"k":"torch","sub":"","rk":"train_backward","lbl":"step 643 backward: torch queues the kernels (229 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":27,"l":0,"a":13.8263,"b":13.9576,"k":"torch","sub":"","rk":"train_step","lbl":"step 643 optimizer step: Adadelta updates weights (131 µs)","where":"record.py:1803","code":"opt.step()"},{"i":28,"l":0,"a":13.9576,"b":15.3355,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 643 blocks until GPU finishes: loss.item() = 0.0891 (1.38 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":29,"l":0,"a":15.7002,"b":15.8476,"k":"torch","sub":"","rk":"train_forward","lbl":"step 644 forward: torch queues the kernels (147 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":30,"l":0,"a":15.8476,"b":16.0802,"k":"torch","sub":"","rk":"train_backward","lbl":"step 644 backward: torch queues the kernels (233 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":31,"l":0,"a":16.0802,"b":16.2127,"k":"torch","sub":"","rk":"train_step","lbl":"step 644 optimizer step: Adadelta updates weights (133 µs)","where":"record.py:1803","code":"opt.step()"},{"i":32,"l":0,"a":16.2127,"b":17.4955,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 644 blocks until GPU finishes: loss.item() = 0.0257 (1.28 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":33,"l":0,"a":17.8526,"b":17.9988,"k":"torch","sub":"","rk":"train_forward","lbl":"step 645 forward: torch queues the kernels (146 µs)","where":"record.py:1789","code":"output = model(data)"},{"i":34,"l":0,"a":17.9988,"b":18.2338,"k":"torch","sub":"","rk":"train_backward","lbl":"step 645 backward: torch queues the kernels (235 µs)","where":"record.py:1797","code":"loss.backward()"},{"i":35,"l":0,"a":18.2338,"b":18.3728,"k":"torch","sub":"","rk":"train_step","lbl":"step 645 optimizer step: Adadelta updates weights (139 µs)","where":"record.py:1803","code":"opt.step()"},{"i":36,"l":0,"a":18.3728,"b":19.6568,"k":"wait","sub":"","rk":"train_wait_loss","lbl":"step 645 blocks until GPU finishes: loss.item() = 0.1211 (1.28 ms)","where":"record.py:1810","code":"loss_val = float(loss.item())"},{"i":37,"l":1,"a":2.8,"b":2.8507,"k":"caliper","sub":"","rk":"handoff_tensor","lbl":"DLPack export: MPS storage MTLBuffer into CaliperTensor (50.7 µs)","where":"torch.hpp:154","code":"out.data = t.storage().mutable_data();   // the MTLBuffer bridge pointer"},{"i":38,"l":1,"a":2.8509,"b":2.8591,"k":"caliper","sub":"","rk":"handoff_commit","lbl":"mps_commit_and_get_queue: commit torch's pending kernels and take its queue (8.2 µs)","where":"torch.hpp:89","code":"torch::mps::commit();   // enqueue-not-drain, atomic with the peek"},{"i":39,"l":1,"a":2.8593,"b":2.8716,"k":"caliper","sub":"","rk":"view_import","lbl":"caliper_core_view_tensor: cached MTLBuffer import lookup and LUT setup (12.3 µs)","where":"embed_views.cpp:419","code":"alloc = bridge->import_allocation(src.data, window,"},{"i":40,"l":1,"a":2.8716,"b":2.8736,"k":"caliper","sub":"","rk":"view_order","lbl":"order_after_producer: signal v=89 on torch's queue, wait v=89 on Caliper's queue (2.0 µs)","where":"metal_renderer.mm:873","code":"[sig encodeSignalEvent:ev value:v];"},{"i":41,"l":1,"a":2.8736,"b":2.8828,"k":"caliper","sub":"","rk":"view_encode","lbl":"colormap_compute_from: encode cmap_f32 and commit without CPU wait (9.2 µs)","where":"metal_renderer.mm:918","code":"[enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];"},{"i":42,"l":1,"a":2.883,"b":2.9023,"k":"caliper","sub":"","rk":"frame_new_frame","lbl":"canvas_new_frame: nextDrawable and frame command buffer (19.3 µs)","where":"metal_renderer.mm:231","code":"canvas_drawable_ = [canvas_layer_ nextDrawable];   // may be nil under load"},{"i":43,"l":1,"a":2.9023,"b":2.91,"k":"caliper","sub":"","rk":"frame_view_ui","lbl":"views_draw: ImGui::Image places fc1.weight texture (7.7 µs)","where":"embed_views.cpp:308","code":"ImGui::Image((ImTextureID)v.tex, sz);"},{"i":44,"l":1,"a":2.91,"b":2.9197,"k":"caliper","sub":"","rk":"frame_render","lbl":"canvas_render: ImGui_ImplMetal_RenderDrawData, presentDrawable, commit (9.7 µs)","where":"metal_renderer.mm:255","code":"ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),"},{"i":45,"l":1,"a":19.4827,"b":19.5473,"k":"caliper","sub":"","rk":"handoff_tensor","lbl":"DLPack export: MPS storage MTLBuffer into CaliperTensor (64.6 µs)","where":"torch.hpp:154","code":"out.data = t.storage().mutable_data();   // the MTLBuffer bridge pointer"},{"i":46,"l":1,"a":19.5475,"b":19.669,"k":"caliper","sub":"","rk":"handoff_commit","lbl":"mps_commit_and_get_queue: commit torch's pending kernels and take its queue (122 µs)","where":"torch.hpp:89","code":"torch::mps::commit();   // enqueue-not-drain, atomic with the peek"},{"i":47,"l":1,"a":19.6695,"b":19.6827,"k":"caliper","sub":"","rk":"view_import","lbl":"caliper_core_view_tensor: cached MTLBuffer import lookup and LUT setup (13.2 µs)","where":"embed_views.cpp:419","code":"alloc = bridge->import_allocation(src.data, window,"},{"i":48,"l":1,"a":19.6827,"b":19.6849,"k":"caliper","sub":"","rk":"view_order","lbl":"order_after_producer: signal v=90 on torch's queue, wait v=90 on Caliper's queue (2.2 µs)","where":"metal_renderer.mm:873","code":"[sig encodeSignalEvent:ev value:v];"},{"i":49,"l":1,"a":19.6849,"b":19.6923,"k":"caliper","sub":"","rk":"view_encode","lbl":"colormap_compute_from: encode cmap_f32 and commit without CPU wait (7.4 µs)","where":"metal_renderer.mm:918","code":"[enc dispatchThreadgroups:groups threadsPerThreadgroup:tg];"},{"i":50,"l":1,"a":19.6926,"b":19.712,"k":"caliper","sub":"","rk":"frame_new_frame","lbl":"canvas_new_frame: nextDrawable and frame command buffer (19.4 µs)","where":"metal_renderer.mm:231","code":"canvas_drawable_ = [canvas_layer_ nextDrawable];   // may be nil under load"},{"i":51,"l":1,"a":19.712,"b":19.7208,"k":"caliper","sub":"","rk":"frame_view_ui","lbl":"views_draw: ImGui::Image places fc1.weight texture (8.8 µs)","where":"embed_views.cpp:308","code":"ImGui::Image((ImTextureID)v.tex, sz);"},{"i":52,"l":1,"a":19.7208,"b":19.7311,"k":"caliper","sub":"","rk":"frame_render","lbl":"canvas_render: ImGui_ImplMetal_RenderDrawData, presentDrawable, commit (10.3 µs)","where":"metal_renderer.mm:255","code":"ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),"},{"i":53,"l":2,"a":0.2017,"b":0.2045,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.8 µs)","where":"","code":""},{"i":54,"l":2,"a":0.3676,"b":0.3698,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":55,"l":2,"a":0.452,"b":0.452,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":56,"l":2,"a":1.0657,"b":2.1608,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.10 ms)","where":"","code":""},{"i":57,"l":2,"a":2.1613,"b":2.1634,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.1 µs)","where":"","code":""},{"i":58,"l":2,"a":2.4319,"b":2.4347,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.8 µs)","where":"","code":""},{"i":59,"l":2,"a":2.584,"b":2.5862,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":60,"l":2,"a":2.6663,"b":2.6663,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":61,"l":2,"a":2.9415,"b":3.1868,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels committed before handoff (245 µs)","where":"","code":""},{"i":62,"l":2,"a":3.2447,"b":3.2447,"k":"caliper","sub":"signal","rk":"gpu_signal","lbl":"signal v=89: fires on torch's queue once prior committed kernels finish (point event)","where":"metal_renderer.mm:873","code":"[sig encodeSignalEvent:ev value:v];"},{"i":63,"l":2,"a":3.3417,"b":4.1912,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (850 µs)","where":"","code":""},{"i":64,"l":2,"a":4.1917,"b":4.194,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.3 µs)","where":"","code":""},{"i":65,"l":2,"a":4.4527,"b":4.4557,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (3.0 µs)","where":"","code":""},{"i":66,"l":2,"a":4.6264,"b":4.6288,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.4 µs)","where":"","code":""},{"i":67,"l":2,"a":4.7123,"b":4.7123,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":68,"l":2,"a":5.2891,"b":6.3829,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.09 ms)","where":"","code":""},{"i":69,"l":2,"a":6.3834,"b":6.3855,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.1 µs)","where":"","code":""},{"i":70,"l":2,"a":6.6525,"b":6.6554,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.9 µs)","where":"","code":""},{"i":71,"l":2,"a":6.8199,"b":6.8222,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.3 µs)","where":"","code":""},{"i":72,"l":2,"a":6.9027,"b":6.9027,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":73,"l":2,"a":7.4888,"b":8.5854,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.10 ms)","where":"","code":""},{"i":74,"l":2,"a":8.5858,"b":8.588,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":75,"l":2,"a":8.7959,"b":8.799,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (3.1 µs)","where":"","code":""},{"i":76,"l":2,"a":8.9658,"b":8.9683,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.5 µs)","where":"","code":""},{"i":77,"l":2,"a":9.052,"b":9.0521,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":78,"l":2,"a":9.6283,"b":10.7223,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.09 ms)","where":"","code":""},{"i":79,"l":2,"a":10.7227,"b":10.7247,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.0 µs)","where":"","code":""},{"i":80,"l":2,"a":11.0207,"b":11.0235,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.8 µs)","where":"","code":""},{"i":81,"l":2,"a":11.1855,"b":11.188,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.5 µs)","where":"","code":""},{"i":82,"l":2,"a":11.2733,"b":11.2733,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":83,"l":2,"a":11.8877,"b":12.9803,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.09 ms)","where":"","code":""},{"i":84,"l":2,"a":12.9807,"b":12.9829,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":85,"l":2,"a":13.2107,"b":13.2136,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.9 µs)","where":"","code":""},{"i":86,"l":2,"a":13.3911,"b":13.3935,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.4 µs)","where":"","code":""},{"i":87,"l":2,"a":13.4752,"b":13.4752,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":88,"l":2,"a":14.0463,"b":15.1413,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.09 ms)","where":"","code":""},{"i":89,"l":2,"a":15.1418,"b":15.1438,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.0 µs)","where":"","code":""},{"i":90,"l":2,"a":15.4502,"b":15.4532,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (3.0 µs)","where":"","code":""},{"i":91,"l":2,"a":15.633,"b":15.6353,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.3 µs)","where":"","code":""},{"i":92,"l":2,"a":15.7195,"b":15.7195,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":93,"l":2,"a":16.3014,"b":17.3945,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.09 ms)","where":"","code":""},{"i":94,"l":2,"a":17.3949,"b":17.3971,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":95,"l":2,"a":17.6162,"b":17.6192,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (3.0 µs)","where":"","code":""},{"i":96,"l":2,"a":17.7891,"b":17.7913,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.2 µs)","where":"","code":""},{"i":97,"l":2,"a":17.8752,"b":17.8752,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":98,"l":2,"a":18.4603,"b":19.5564,"k":"torch","sub":"kernels","rk":"gpu_torch","lbl":"torch's MPS kernels executing on torch's MTLCommandQueue (1.10 ms)","where":"","code":""},{"i":99,"l":2,"a":19.5568,"b":19.5588,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.0 µs)","where":"","code":""},{"i":100,"l":2,"a":19.6772,"b":19.6773,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch's MPS kernels committed before handoff (point event)","where":"","code":""},{"i":101,"l":2,"a":19.6844,"b":19.6845,"k":"torch","sub":"event","rk":"gpu_torch","lbl":"torch.mps.Event timing marker on torch's MTLCommandQueue (point event)","where":"","code":""},{"i":102,"l":2,"a":19.6921,"b":19.6922,"k":"caliper","sub":"signal","rk":"gpu_signal","lbl":"signal v=90: fires on torch's queue once prior committed kernels finish (point event)","where":"metal_renderer.mm:873","code":"[sig encodeSignalEvent:ev value:v];"},{"i":103,"l":2,"a":19.7823,"b":19.7857,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (3.4 µs)","where":"","code":""},{"i":104,"l":2,"a":19.9897,"b":19.992,"k":"torch","sub":"transfer","rk":"gpu_torch","lbl":"torch MPS buffer copy (batch upload or loss readback) (2.3 µs)","where":"","code":""},{"i":105,"l":3,"a":2.878,"b":3.3316,"k":"wait","sub":"","rk":"gpu_wait_event","lbl":"colormap command buffer waits on GPU for MTLSharedEvent v=89 (454 µs)","where":"metal_renderer.mm:875","code":"[cb encodeWaitForEvent:ev value:v];"},{"i":106,"l":3,"a":3.3316,"b":3.3413,"k":"caliper","sub":"","rk":"gpu_cmap","lbl":"cmap_f32 compute pass reads MTLBuffer in place and writes RGBA8 MTLTexture (9.7 µs)","where":"metal_renderer.mm:73","code":"kernel void cmap_f32(device const float*  src  [[buffer(0)]],"},{"i":107,"l":3,"a":3.3455,"b":3.3553,"k":"caliper","sub":"","rk":"gpu_imgui_draw","lbl":"ImGui render pass samples MTLTexture into CAMetalDrawable (9.8 µs)","where":"metal_renderer.mm:255","code":"ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),"},{"i":108,"l":3,"a":19.6893,"b":19.7781,"k":"wait","sub":"","rk":"gpu_wait_event","lbl":"colormap command buffer waits on GPU for MTLSharedEvent v=90 (88.8 µs)","where":"metal_renderer.mm:875","code":"[cb encodeWaitForEvent:ev value:v];"},{"i":109,"l":3,"a":19.7781,"b":19.7883,"k":"caliper","sub":"","rk":"gpu_cmap","lbl":"cmap_f32 compute pass reads MTLBuffer in place and writes RGBA8 MTLTexture (10.2 µs)","where":"metal_renderer.mm:73","code":"kernel void cmap_f32(device const float*  src  [[buffer(0)]],"},{"i":110,"l":3,"a":19.7956,"b":19.8055,"k":"caliper","sub":"","rk":"gpu_imgui_draw","lbl":"ImGui render pass samples MTLTexture into CAMetalDrawable (9.9 µs)","where":"metal_renderer.mm:255","code":"ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),"},{"i":111,"l":4,"a":0.0,"b":20.0,"k":"screen","sub":"","rk":"display_prev","lbl":"display asleep during capture — scan-out unmeasured","where":"","code":"MTLDrawable.presentedTime unavailable while host display sleeps"}],"arrows":[2.8556,2.8722,2.878,3.2447,2.916,4.1912,3.3553]};
       const el = (id) => document.getElementById(id);
-      const fmt = (n) => n.toLocaleString("en-US");
+      const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
-      function renderAt(t) {
-        const back = 1 - ramp(t, DATA.holdEnd, 0.4);          // everything returns to the first frame
-        DATA.starts.forEach((s, i) => {
-          const g = DATA.grow[i];
-          const on = t >= s && t < (DATA.starts[i + 1] ?? DATA.holdEnd);
-          el("box" + i).setAttribute("class", on ? "rule hot" : "rule");
-          el("bar" + i).setAttribute("width", (DATA.widths[i] * ramp(t, s, g) * back).toFixed(2));
-          const shown = (ramp(t, s + g, 0.25) * back).toFixed(3);
-          for (const id of ["val", "barv", "barp"]) el(id + i).setAttribute("fill-opacity", shown);
-        });
-        DATA.linkStage.forEach((i, j) => {
-          const on = t >= DATA.starts[i] && t < (DATA.starts[i + 1] ?? DATA.holdEnd);
-          el("link" + j).setAttribute("class", on ? "rule hot" : "rule");
-        });
-        // The colormap pass writes the texture: its readback appears from the left while that stage runs.
-        const w = DATA.texW * ease(ramp(t, DATA.starts[2], 0.35)) * back;
-        el("texwipe").setAttribute("width", w.toFixed(2));
+      const uOf = (t) =>
+        t + DATA.bands.reduce((v, [a, b, k]) => v + (k - 1) * Math.max(0, Math.min(t, b) - a), 0);
+
+      const ts = [0, ...DATA.bands.flatMap(([a, b]) => [a, b]), DATA.T];
+      const us = ts.map(uOf);
+      const U = us[us.length - 1];
+
+      const tOf = (v) => {
+        let i = 0;
+        while (i < us.length - 2 && v > us[i + 1]) i++;
+        return ts[i] + ((v - us[i]) * (ts[i + 1] - ts[i])) / (us[i + 1] - us[i]);
+      };
+
+      const xOf = (ms) => DATA.X0 + ((DATA.X1 - DATA.X0) * uOf(ms)) / U;
+
+      const segEls = DATA.segs.map((s) => el("seg-" + s.i));
+      const flowEls = DATA.arrows.map((_, j) => el("flow-" + j));
+      const playhead = el("playhead");
+      const clock = el("clock");
+      const scrubFill = el("scrub-fill");
+      const scrubThumb = el("scrub-thumb");
+      const hwCpu = el("hw-cpu");
+      const hwGpu = el("hw-gpu");
+      const pgTensor = el("pg-tensor");
+      const pgTexture = el("pg-texture");
+      const pgFrame = el("pg-frame");
+      const pgCommands = el("pg-commands");
+      const laneReadouts = [0, 1, 2, 3, 4].map((i) => ({
+        lbl: el("lane-lbl-" + i),
+        where: el("lane-where-" + i),
+        code: el("lane-code-" + i),
+      }));
+
+      function renderAt(videoSec) {
+        const prog = clamp((videoSec - DATA.lead) / DATA.sweep, 0, 1);
+        const v = prog * U;
+        const ms = tOf(v);
+        const px = xOf(ms);
+
+        playhead.setAttribute("transform", `translate(${px.toFixed(2)} 0)`);
+        clock.textContent = ms.toFixed(2) + " ms";
+        const sw = DATA.scrubberW * prog;
+        scrubFill.setAttribute("width", sw.toFixed(2));
+        scrubThumb.setAttribute("cx", (DATA.scrubberX + sw).toFixed(2));
+
+        const activeIdx = [-1, -1, -1, -1, -1];
+        for (let idx = 0; idx < DATA.segs.length; idx++) {
+          const s = DATA.segs[idx];
+          let on = false;
+          if (s.sub === "signal") {
+            // Instantaneous hardware signal (GPUStartTime == GPUEndTime): light over its 5 us marker window
+            on = s.a <= ms && ms <= s.a + 0.005;
+          } else if (s.l === 4 && ms >= DATA.T) {
+            on = true;
+          } else {
+            on = s.a <= ms && ms < s.b;
+          }
+          segEls[idx].classList.toggle("on", on);
+          if (on) activeIdx[s.l] = idx;
+        }
+
+        for (let j = 0; j < DATA.arrows.length; j++) {
+          flowEls[j].classList.toggle("fired", ms >= DATA.arrows[j]);
+        }
+
+        for (let l = 0; l < 5; l++) {
+          const idx = activeIdx[l];
+          const s = idx >= 0 ? DATA.segs[idx] : null;
+          const r = laneReadouts[l];
+          r.lbl.textContent = s ? s.lbl : "idle";
+          r.lbl.classList.toggle("idle", !s);
+          r.where.textContent = s ? s.where : "";
+          r.code.textContent = s ? s.code : "";
+        }
+
+        // Subtle synchronized Plate 1 hardware & DRAM page emphasis
+        const s0 = activeIdx[0] >= 0 ? DATA.segs[activeIdx[0]] : null;
+        const s1 = activeIdx[1] >= 0 ? DATA.segs[activeIdx[1]] : null;
+        const s2 = activeIdx[2] >= 0 ? DATA.segs[activeIdx[2]] : null;
+        const s3 = activeIdx[3] >= 0 ? DATA.segs[activeIdx[3]] : null;
+
+        const cpuActive = Boolean((s0 && s0.k === "torch") || s1);
+        const gpuActive = Boolean((s2 && s2.sub === "kernels") || (s3 && s3.k === "caliper"));
+        hwCpu.classList.toggle("hw-active", cpuActive);
+        hwGpu.classList.toggle("hw-active", gpuActive);
+
+        const tensorHot = Boolean((s2 && s2.sub === "kernels") || (s3 && s3.rk === "gpu_cmap"));
+        const textureHot = Boolean(s3 && (s3.rk === "gpu_cmap" || s3.rk === "gpu_imgui_draw"));
+        const frameHot = Boolean(s3 && s3.rk === "gpu_imgui_draw");
+        const cmdHot = Boolean(s1);
+        pgTensor.classList.toggle("pg-pulse", tensorHot);
+        pgTexture.classList.toggle("pg-pulse", textureHot);
+        pgFrame.classList.toggle("pg-pulse", frameHot);
+        pgCommands.classList.toggle("pg-pulse", cmdHot);
       }
 
       window.addEventListener("hf-seek", (e) => renderAt(e.detail.time));

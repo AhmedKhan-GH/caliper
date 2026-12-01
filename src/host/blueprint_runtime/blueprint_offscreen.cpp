@@ -221,6 +221,15 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
     host.blueprint = &s;
     view.blueprint_panel = panel;
     view.instruments = &host;
+    std::unique_ptr<OffscreenUiSession> ui_session;
+    if (panel->primitive == blueprint::Primitive::ui) {
+        ui_session = std::make_unique<OffscreenUiSession>(
+            s, panel->id, view.data.ui, values_, history_,
+            canvas_->native_device(), canvas_->native_queue());
+        view.ui = [&ui_session](const ImRect& content, const BlueprintLook& look) {
+            return ui_session->draw(content, look);
+        };
+    }
     std::vector<uint8_t> rgba;
     const bool drawn = canvas_->render(
         3,
@@ -229,7 +238,11 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
             draw_panel_overlays(*panel, f.content, canvas_->look(), host);
         },
         &rgba, &why);
-    canvas_->with_context([&] { canvas_->textures().release(view.texture); });
+    canvas_->with_context([&] {
+        view.ui = nullptr;
+        ui_session.reset();
+        canvas_->textures().release(view.texture);
+    });
     if (!drawn) {
         out.error = "The panel could not be drawn: " + why + ".";
         return out;

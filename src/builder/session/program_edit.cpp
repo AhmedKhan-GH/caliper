@@ -162,9 +162,10 @@ Error scene_panel(const blueprint::Blueprint& s, const std::string& panel, const
 }
 
 // The panel a piece instance targets: a scene panel (draw half) or a ui panel
-// (ui script). A ui panel hosts at most one program.
-Error piece_panel(const blueprint::Blueprint& s, const std::string& program_id, const std::string& panel, const char* code,
-                  const std::string& where) {
+// (at most one ui script plus any number of draw programs, checked once pieces
+// are resolved in complete_instance / check_instance).
+Error piece_panel(const blueprint::Blueprint& s, const std::string& /*program_id*/, const std::string& panel,
+                  const char* code, const std::string& where) {
     const blueprint::Panel* p = s.find_panel(panel);
     if (!p)
         return fail(code, "The blueprint has no panel " + panel + "; name a scene or ui panel of the open blueprint.", where);
@@ -173,16 +174,6 @@ Error piece_panel(const blueprint::Blueprint& s, const std::string& program_id, 
                     "The panel " + panel + " is a " + blueprint::to_string(p->primitive) +
                         " panel; name a scene or ui panel.",
                     where);
-    if (p->primitive == blueprint::Primitive::ui) {
-        for (const blueprint::Program& existing : s.programs) {
-            if (existing.id == program_id) continue;
-            if (existing.panel && *existing.panel == panel)
-                return fail(code,
-                            "The ui panel " + panel + " already has the program " + existing.id +
-                                "; a ui panel hosts at most one program.",
-                            where);
-        }
-    }
     return {};
 }
 

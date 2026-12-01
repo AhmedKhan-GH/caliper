@@ -226,9 +226,16 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
         const CursorState cur = in.history->cursor();
         if (!cur.live) step = cur.step;
     }
+    const blueprint::Panel* panel = blueprint.find_panel(panel_id);
+    const bool is_ui_panel = panel && panel->primitive == blueprint::Primitive::ui;
     for (const blueprint::Program& p : blueprint.programs) {
         if (!p.piece || p.panel.value_or("") != panel_id) continue;
         const blueprint::PieceRef& ref = *p.piece;
+        if (is_ui_panel && in.library) {
+            const FoundPiece probe =
+                find_piece(*in.library, in.workspace, blueprint, ref.from, ref.name, ref.version);
+            if (!probe.error && probe.piece.ui && !probe.piece.draw) continue;
+        }
         json item = {{"id", p.id},
                      {"title", p.title ? json(*p.title) : json(nullptr)},
                      {"piece", {{"name", ref.name}, {"version", ref.version}, {"from", blueprint::piece_from_name(ref.from)}}},
@@ -383,12 +390,20 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
         *digest = d;
     };
     const blueprint::Program* prog = nullptr;
+    const blueprint::Program* first_match = nullptr;
     for (const blueprint::Program& p : blueprint.programs) {
-        if (p.piece && p.panel.value_or("") == panel_id) {
-            prog = &p;
-            break;
+        if (!p.piece || p.panel.value_or("") != panel_id) continue;
+        if (!first_match) first_match = &p;
+        if (in.library) {
+            const FoundPiece probe =
+                find_piece(*in.library, in.workspace, blueprint, p.piece->from, p.piece->name, p.piece->version);
+            if (!probe.error && probe.piece.ui) {
+                prog = &p;
+                break;
+            }
         }
     }
+    if (!prog) prog = first_match;
     if (!prog) {
         mix(&h, "ui.none");
         finish_digest();
