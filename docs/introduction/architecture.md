@@ -14,7 +14,7 @@ flowchart TB
     sdk -->|Implemented by| host
     ui -->|Contexts owned by| host
     subgraph host["Caliper App Host"]
-        exe["caliper Executable"] -->|Links| embed["Caliper Embed"]
+        exe["caliper Executable"] -->|Links| embed["Caliper C++ View Part"]
     end
 ```
 
@@ -28,7 +28,7 @@ Caliper SDK is the `caliper-sdk` package for instruments written in C++. It hold
 
 The UI stack is a set of pinned libraries: ImGui, ImPlot, ImPlot3D, and ImGuiFileDialog. Caliper SDK ships them as sources, and instruments match the binary layout of Caliper App.
 
-Caliper App consists of the `caliper` executable and Caliper Embed, which builds as static `libcaliper` and shared `caliper_embed`. It owns the window, frame loop, `HostRenderer`, instrument loader, blueprint runtime, and WGSL draw runtime. It also provides the service implementations, crash guard, and frame watchdog.
+Caliper App consists of the `caliper` executable and the Caliper C++ view part, which builds as static `libcaliper` and shared `caliper_embed`. It owns the window, frame loop, `HostRenderer`, instrument loader, blueprint runtime, and WGSL draw runtime. It also provides the service implementations, crash guard, and frame watchdog.
 
 ## Dependency Rule
 
@@ -48,13 +48,13 @@ The frame thread performs no I/O: no file access, no network call, no SQL query,
 
 Work that lasts more than 5 ms moves to a background thread. A `caliper.jobs.v1` job runs work that a user watches or cancels, while an instrument thread keeps internal state. A table that an instrument rebuilds several times each second for live display belongs in a DuckDB `TEMP` table. The persistent store holds data that a user saves on purpose and reads back. The frame watchdog in Caliper App flags any instrument that stalls the frame loop ([Trust Model](../instruments/trust-model.md)).
 
-## Caliper Embed
+## Caliper C++ View Part
 
-Caliper Embed is Caliper App without the window, built as static `libcaliper` and packaged as shared `caliper_embed`. It holds the instrument loader, service registry, services, `HostRenderer`, tensor bridge, and live views behind a C interface. Thus another native program can operate the instrument canvas inside its own view. The `caliper` executable is the first embedder.
+The Caliper C++ view part is Caliper App without the window, built as static `libcaliper` and packaged as shared `caliper_embed`. It holds the instrument loader, service registry, services, `HostRenderer`, tensor bridge, and live views behind a C interface. Thus another native program can operate the instrument canvas inside its own view. The `caliper` executable is the first embedder.
 
 The embedder supplies a native view and input events, and `libcaliper` owns the instrument canvas end to end. The ImGui context, renderer, and tensor bridge all operate inside it. The embedder chrome wraps around the canvas and never paints instrument pixels. One canvas owner keeps Instrument ABI identical in every host.
 
-An external program embeds the core through the `caliper-embed` package. [Caliper Embed Reference](../embed/embedding-api.md) gives the package layout and include roots, and [Program Embedding](../embed/program-embedding.md) builds an embedder against the package. `caliper_core_create` refuses a second live core in the same process, and external embedders avoid duplicate ML runtimes in one process.
+An external program embeds the core through the `caliper-embed` package. [Caliper C++ View Part Reference](../embed/embedding-api.md) gives the package layout and include roots, and [Program Embedding](../embed/program-embedding.md) builds an embedder against the package. `caliper_core_create` refuses a second live core in the same process, and external embedders avoid duplicate ML runtimes in one process.
 
 ## Design Decisions
 

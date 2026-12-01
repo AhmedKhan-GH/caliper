@@ -2,9 +2,9 @@
 kind: procedure
 ---
 
-# Caliper Web Quickstart
+# Caliper JS Quickstart
 
-This guide starts a live Python stream on loopback. It serves Caliper Web assets and draws a heatmap and scalar curve in a browser. Complete [Installation](../introduction/installation.md) first so Python can import `caliper` and `numpy`.
+This guide starts a live Python stream on loopback. It serves Caliper JS assets and draws a heatmap and scalar curve in a browser. Complete [Installation](../introduction/installation.md) first so Python can import `caliper` and `numpy`.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ python3 -c "from caliper import _assets; _assets.check_assets(); print(_assets.a
 python3 scripts/fetch_wasm.py
 ```
 
-Without the WebAssembly files, Caliper Web draws heatmaps, images, point clouds, series, and histograms with Canvas 2D. [WebGPU and Renderers](webgpu-and-renderers.md) explains the build and selection rules.
+Without the WebAssembly files, Caliper JS draws heatmaps, images, point clouds, series, and histograms with Canvas 2D. [WebGPU and Renderers](webgpu-and-renderers.md) explains the build and selection rules.
 
 ## Live Stream Startup
 
@@ -106,11 +106,11 @@ You can place the same live views inside your own HTML page. Save the file below
 
 Serve `custom.html` from a local HTTP server on `127.0.0.1`, such as `python3 -m http.server 8000 --bind 127.0.0.1`. Then open `http://127.0.0.1:8000/custom.html`. Do not open `custom.html` over `file://`, because browsers enable WebGPU only on `https://` or loopback `http://`.
 
-All three elements share the same `src` URL, so Caliper Web opens one WebSocket connection for the page.
+All three elements share the same `src` URL, so Caliper JS opens one WebSocket connection for the page.
 
 ## Next Steps
 
 - Read [Live View Pages](live-page-embed.md) for DOM events, linked selection, data-view pickers, and CORS rules.
 - Read [Recording Replay](recording-replay.md) to embed static `.calrec` recordings with `<caliper-replay>`.
 - Read [Hub Streams](hub-streaming.md) to stream several scripts through one persistent `caliper serve` process.
-- Read [Caliper Web Elements](browser-elements.md) for the complete attribute, method, and event reference.
+- Read [Caliper JS Elements](browser-elements.md) for the complete attribute, method, and event reference.

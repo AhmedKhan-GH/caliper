@@ -4,7 +4,7 @@ kind: reference
 
 # Run Control Messages
 
-This page defines the [Caliper Wire Protocol](wire-protocol.md) version 3.1 messages and rules that a viewer uses to control an active script.
+This page defines the [Caliper Protocol](wire-protocol.md) version 3.1 messages and rules that a viewer uses to control an active script.
 
 ## Controls
 
@@ -151,7 +151,7 @@ A producer or a hub answers a CONTROL from a peer that did not announce `control
 
 ## Interventions
 
-An intervention changes a module of the model at a step boundary while the run trains. It belongs to the 3.2 draft and its capability `interventions` ([Caliper Wire Protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). The script announces the capability only under `caliper.watch(model, optimizer)`, and a viewer or a hub sends the op `intervene` and the key `interventions` only to a peer that announced it. A hub answers an `intervene` to a producer without the capability with CONTROL_REPLY error `unsupported`.
+An intervention changes a module of the model at a step boundary while the run trains. It belongs to the 3.2 draft and its capability `interventions` ([Caliper Protocol 3.2](wire-protocol-3-2.md#gpu-programs-and-interventions)). The script announces the capability only under `caliper.watch(model, optimizer)`, and a viewer or a hub sends the op `intervene` and the key `interventions` only to a peer that announced it. A hub answers an `intervene` to a producer without the capability with CONTROL_REPLY error `unsupported`.
 
 CONTROLS then carries the key `interventions`, an object with two arrays:
 

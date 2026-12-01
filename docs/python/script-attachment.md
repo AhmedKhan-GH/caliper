@@ -94,7 +94,7 @@ emb_w = caliper.widget("embedding", "points", height=280)
 VBox([caliper.controls(), loss_w, HBox([filters_w, emb_w])])
 ```
 
-If no server runs yet, `caliper.widget()` or `caliper.controls()` starts `caliper.serve()` automatically. Open the printed URL in a Caliper Web tab at the same time. Call `caliper.session(script_name="mnist_notebook")` to attach Caliper App to the same kernel as well.
+If no server runs yet, `caliper.widget()` or `caliper.controls()` starts `caliper.serve()` automatically. Open the printed URL in a Caliper JS tab at the same time. Call `caliper.session(script_name="mnist_notebook")` to attach Caliper App to the same kernel as well.
 
 Read interactive selections or request a different data view from Python using widget traits:
 
@@ -121,4 +121,4 @@ In Caliper App, `esc Home` keeps the session attached while you inspect blueprin
 | `Attach` button disabled | Row state is `viewed by <pid>`, `closing`, or `protocol vN` | Check state meanings in [Caliper Viewer](viewer.md#session-list) |
 | `widget.selection` stays empty during training | Jupyter syncs widget traits only between cells | Wait for cell completion or read `ItemSpace.selection` |
 
-Shared-memory attachment works only on macOS with Metal, on the local host, for the same user, with one viewer per session ([Live Sessions](live-streaming.md#limits)). Notebook widgets and Caliper Web connect to `127.0.0.1`, so the browser must run on the same host as the kernel.
+Shared-memory attachment works only on macOS with Metal, on the local host, for the same user, with one viewer per session ([Live Sessions](live-streaming.md#limits)). Notebook widgets and Caliper JS connect to `127.0.0.1`, so the browser must run on the same host as the kernel.

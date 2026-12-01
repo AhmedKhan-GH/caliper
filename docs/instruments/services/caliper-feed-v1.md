@@ -1,7 +1,7 @@
 # caliper.feed.v1
 
 Service id `caliper.feed.v1` streams live telemetry from the machine that runs Caliper App.
-The app owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The app offers a pull-based read surface. Any thread can call it, and it never blocks. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. Caliper Embed callers reach the same surface through `caliper_core_get_service`.
+The app owns the telemetry providers and buffers their samples in a ring buffer for each channel. Each sample has a timestamp and a sequence number. The app offers a pull-based read surface. Any thread can call it, and it never blocks. Instruments copy samples into their own tensors on their job threads, so data still flows from tensors to pixels. The Caliper C++ view part callers reach the same surface through `caliper_core_get_service`.
 
 The caller holds its own cursor. Thus the service needs no callbacks across Instrument ABI and keeps no state in the app for each reader.
 

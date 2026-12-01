@@ -14,11 +14,12 @@ Each Caliper surface uses one title in documentation and one or more tokens in c
 | Caliper Python | `import caliper` | Python package (`caliper`) that publishes GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. |
 | Caliper SDK | `caliper-sdk` | C++ package (`caliper-sdk`) that provides Instrument ABI headers, C++ sugar, UI-stack sources, and CMake helpers. |
 | Instrument ABI | — | Frozen C contract inside Caliper SDK that connects library instruments to Caliper App across compiler boundaries. |
-| Caliper Embed | `caliper/embed.h` | Shared C library (`caliper/embed.h`) that lets native programs run the instrument canvas in their own view. |
-| Caliper Web | `<caliper-view>` | Browser package (`web/`) with custom elements and WebAssembly views over WebGPU and Canvas 2D. |
+| Caliper C++ | `caliper/embed.h` | C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) for native programs; it is not released yet, and its view part is the shared C library (`caliper/embed.h`). |
+| Caliper Web | — | Caliper in the browser: the viewer that `caliper serve` opens, with nothing installed. |
+| Caliper JS | `<caliper-view>` | Browser package (`web/`) with custom elements and WebAssembly views over WebGPU and Canvas 2D. |
 | Caliper MCP | `caliper-mcp` | Server (`caliper-mcp`) for the Model Context Protocol that exposes Caliper App commands to external agents. |
 | Caliper API | `/v0/…` | Loopback HTTP interface (`/v0/...`) to Caliper App for instrument launch, data streams, and view inspection. |
-| Caliper Wire Protocol | — | WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls. |
+| Caliper Protocol | — | WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls. |
 | Caliper Viewer | `caliper-viewer` | Standalone viewer window (`caliper-viewer`) that attaches to a live session in a separate process. |
 | Caliper Agent | `caliper-agent`, `caliper.agent` | Agent executable (`caliper-agent`) that powers inline widget sessions and runs in the side chat of Caliper App. |
 
@@ -75,8 +76,10 @@ New documentation and user text must not use a retired name. Use the replacement
 | `applet` | `instrument` | 2026-11-28 | `src/builder/blueprint/tests/test_codec.cpp`, `src/builder/blueprint/tests/test_schema.cpp` | Former name for an instrument before the unified library and blueprint contract. |
 | `spec` | `blueprint` | 2026-11-28 | `python/caliper/_controls_interventions.py`, `python/caliper/interp/_hosted_service.py`, `src/builder/commands/command_table.cpp`, `src/builder/commands/command_table.json` | Former name for a blueprint document. |
 | `Caliper LIB` | `Caliper Python` | 2026-11-28 | — | Former name for the Caliper Python package. |
-| `Browser View` | `Caliper Web` | 2026-11-28 | — | Former name for the Caliper Web browser package. |
+| `Browser View` | `Caliper JS` | 2026-11-28 | — | Former name for the Caliper JS browser package. |
 | `the host` | `Caliper App` | 2026-11-28 | — | Informal phrase that replaces `Caliper App` in prose. |
 | `dev.caliper.` | `ai.caliperapp.` | 2026-11-28 | `tests/test_loader.cpp`, `tests/test_manifest.cpp` | Former reverse-domain prefix for instrument identifiers before `ai.caliperapp.`. |
 | `Caliper Instrument SDK` | `Caliper SDK` | 2026-12-01 | — | Former name for the Caliper SDK. |
 | `Caliper HTTP API` | `Caliper API` | 2026-12-01 | — | Former name for the Caliper API. |
+| `Caliper Embed` | `Caliper C++` | 2026-12-01 | — | Former product title for the shared C library of Caliper C++. |
+| `Caliper Wire Protocol` | `Caliper Protocol` | 2026-12-01 | — | Former product title for the Caliper Protocol. |

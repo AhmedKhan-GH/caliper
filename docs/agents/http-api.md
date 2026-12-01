@@ -1,6 +1,6 @@
 # Caliper API
 
-Caliper API is the HTTP interface to Caliper App. It lists instruments, launches an instrument, accepts data streams over [Caliper Wire Protocol](../reference/wire-protocol.md), and returns captures of the frame the app draws. It also runs command layer operations for blueprints, loaders, and sources with undo, journaling, and approvals, and it serves Caliper Web for blueprint-based instruments. The HTTP interface listens on `127.0.0.1` only, and tokens protect every request. It stays off unless the app starts with `--api` or the [side chat or Open in browser starts it](#app-startup).
+Caliper API is the HTTP interface to Caliper App. It lists instruments, launches an instrument, accepts data streams over [Caliper Protocol](../reference/wire-protocol.md), and returns captures of the frame the app draws. It also runs command layer operations for blueprints, loaders, and sources with undo, journaling, and approvals, and it serves Caliper Web for blueprint-based instruments. The HTTP interface listens on `127.0.0.1` only, and tokens protect every request. It stays off unless the app starts with `--api` or the [side chat or Open in browser starts it](#app-startup).
 
 Frame capture works in the app window on Metal and in windowless mode, `caliper shot --api`. Command endpoints exist in the app, `caliper dev`, and `caliper shot` when built with `CALIPER_WITH_BUILDER`. A build without the builder answers 404 on them, and `caliper-mcp` reads that as an app without a command layer. The Windows build refuses `--api`, as [Caliper CLI](../reference/cli.md#windows-limits) describes.
 
@@ -10,7 +10,7 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 | `GET /v0/instruments` | Instruments that the app lists, matching `caliper list` |
 | `POST /v0/instruments/{id}/launch` | Opens that instrument page |
 | `GET /v0/capture.png` | Frame that the app draws, as a PNG |
-| `GET /v3/stream` | WebSocket for Caliper Wire Protocol, with the app as hub, at the protocol path |
+| `GET /v3/stream` | WebSocket for Caliper Protocol, with the app as hub, at the protocol path |
 | `GET /v0/stream` | Same WebSocket under the HTTP interface prefix |
 | `GET /v0/commands` | Command layer descriptor table |
 | `POST /v0/commands/{name}` | Runs one command with JSON body arguments and returns its result |
@@ -172,7 +172,7 @@ A capture answers 504 if no frame draws within 5 seconds.
 
 ### Wire Protocol Stream
 
-`GET /v3/stream` is the primary WebSocket endpoint for [Caliper Wire Protocol](../reference/wire-protocol.md), and `api.json` advertises it in `stream_url`. `GET /v0/stream` is its `/v0/` alias on Caliper API with identical checks. Both paths run the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port with the app in the hub role. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
+`GET /v3/stream` is the primary WebSocket endpoint for [Caliper Protocol](../reference/wire-protocol.md), and `api.json` advertises it in `stream_url`. `GET /v0/stream` is its `/v0/` alias on Caliper API with identical checks. Both paths run the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port with the app in the hub role. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
 
 Because the stream uses the protocol path, every wire client attaches unchanged: `NetSource` in the app, `caliper-viewer --url`, the attach pane link field, and `<caliper-view>`. Clients pass the token in the URL query. Your session token, the token in `api.json`, and an agent token open the stream, while the viewer token cannot.
 
@@ -258,13 +258,13 @@ An id must have 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, and
 
 ### `GET /v0/blueprint`
 
-Serves the Caliper Web page for blueprint-based instruments. This single HTML page renders a saved instrument of the open workspace with the layout and appearance of the app blueprint page. It reads the token and instrument workspace id from `/v0/blueprint?token=<token>&instrument=<id>`. Without `instrument`, it lists saved instruments as links under `Instruments`. The response sets a `Content-Security-Policy` locked to its own origin with WebAssembly execution (`'self' 'unsafe-inline' 'wasm-unsafe-eval'`) and `Referrer-Policy: no-referrer`, thus the token never leaks.
+Serves the Caliper JS page for blueprint-based instruments. This single HTML page renders a saved instrument of the open workspace with the layout and appearance of the app blueprint page. It reads the token and instrument workspace id from `/v0/blueprint?token=<token>&instrument=<id>`. Without `instrument`, it lists saved instruments as links under `Instruments`. The response sets a `Content-Security-Policy` locked to its own origin with WebAssembly execution (`'self' 'unsafe-inline' 'wasm-unsafe-eval'`) and `Referrer-Policy: no-referrer`, thus the token never leaks.
 
 The page matches the layout rules of [Blueprint Format](../builder/blueprint-format.md). A layout leaf that names a control takes one 30 px row in a vertical split while other children share the rest. Split `shares` and leaf `min` values match the app. The page labels each series line and legend from `panel.data` and colors lines with the app color key and palette order. The web build generates that palette from C++ constants into `web/src/render/palette.gen.ts`, thus no second list exists.
 
 Each control displays its current state as a disabled widget. Origin `viewer` cannot run `control.set`, `state.set`, `cursor.*`, `intervene.*`, or `run.*`, because those commands modify app state or act on a run. Hover text explains why: `The browser viewer only reads: use the app to change this control.` or `No script is attached.` Readouts show their text, and no control hides.
 
-The page renders scene panel programs with the WebAssembly views of Caliper Web, one module instance per scene panel. The page feeds the module without a stream, thus the viewer token still opens no stream. Each instance validates the pin hash over the files, manifest, imports, and WebGPU compile (`program.browser_refused`). The app serves the three module files beside the page with the session token or viewer token in the query:
+The page renders scene panel programs with the WebAssembly views of Caliper JS, one module instance per scene panel. The page feeds the module without a stream, thus the viewer token still opens no stream. Each instance validates the pin hash over the files, manifest, imports, and WebGPU compile (`program.browser_refused`). The app serves the three module files beside the page with the session token or viewer token in the query:
 
 - `GET /v0/blueprint/caliper-views-loader.js`
 - `GET /v0/blueprint/caliper-views.js`

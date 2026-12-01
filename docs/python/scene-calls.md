@@ -14,10 +14,10 @@ entity paths such as `"world/cloud"`, each holding batches of points, lines,
 arrows, boxes, a mesh or an image, or a pinhole camera, and each placed by an
 entity transform. Scenes travel on the network route only, over
 `caliper.serve()` or a hub, through
-[Caliper Wire Protocol 3.2](../reference/wire-protocol-3-2.md). With only the live session or
+[Caliper Protocol 3.2](../reference/wire-protocol-3-2.md). With only the live session or
 the in-process window open, the first scene call warns once and scene calls
 do nothing there. Caliper App, Caliper Viewer (`caliper-viewer`),
-notebook widgets, and Caliper Web draw a scene on the GPU
+notebook widgets, and Caliper JS draw a scene on the GPU
 ([Caliper Viewer](viewer.md#scene-windows)). In a browser it needs WebGPU and Caliper's WebAssembly views, and
 without them the scene's plate shows a notice in its place. The scene view
 draws points, lines (segments and strips), and meshes so far. For the other

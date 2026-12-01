@@ -1,6 +1,6 @@
-# Caliper Wire Protocol 3.2
+# Caliper Protocol 3.2
 
-This page specifies the built parts of Caliper Wire Protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots from the two senders of `caliper.serve()` ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Wire Protocol](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
+This page specifies the built parts of Caliper Protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots from the two senders of `caliper.serve()` ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Protocol](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
 
 !!! note "Status"
     A draft. The minor version 2, the capabilities, the kinds 6 to 8, the message types `0x0070` to `0x0074`, `0x0078` to `0x007B` and `0x0080` to `0x0082`, the dtype 6 and the error codes are proposals that the owners of the protocol have not confirmed, so they may still be renumbered. They are one line each in a separate block at the end of `include/caliper/live_net.h` and of each codec. Senders keep writing minor 1 in their frames until 3.2 is confirmed; a peer decides by a capability, never by the minor version. Every 3.1 message keeps its meaning and its encoding.
@@ -22,7 +22,7 @@ This page specifies the built parts of Caliper Wire Protocol version 3.2. Produc
 | Text parameters | The capability `text_params` and parameter type `text` up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 UTF-8 bytes without NUL) across all three codecs (`web/src/protocol/param-text.ts`, `src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`) |
 | Interpretation RPC | The capability `interpretation`, `CONTROL` op `interpret`, and `CONTROL_REPLY` with `queued` and deferred `ok` (`result` up to 262,144 bytes) or `error` across all three codecs, `RunConnection`, `Hub`, and `InterpretationService` |
 | Colormaps | All 16 live wire colormaps (`0` to `15`), generated from `scripts/shared_colors.json` |
-| Viewers | Caliper App, Caliper Viewer, and Caliper Web announce `scenes` and draw every part except encoded images with one scene view. They also apply SCENE_TRANSFORMS and SCENE_CLASSES. The TypeScript client announces `scenes` and hands scenes from `<caliper-view>` and the browser page to the WebAssembly views |
+| Viewers | Caliper App, Caliper Viewer, and Caliper JS announce `scenes` and draw every part except encoded images with one scene view. They also apply SCENE_TRANSFORMS and SCENE_CLASSES. The TypeScript client announces `scenes` and hands scenes from `<caliper-view>` and the browser page to the WebAssembly views |
 
 Both senders of `caliper.serve()` and Caliper App support timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)). To a peer that announces `timelines`, each sender declares `step` and `time` and stamps each SNAPSHOT with the step at that view call. The app announces `timelines` and stores the step of the newest snapshot of each live view. Other senders, series timelines, text logs, bar charts in Caliper Python and viewers, split updates, and server recordings exist only in the codecs. Non-default scene data views and scene events are not built yet. [Versioning](#versioning) states how a receiver handles each case.
 
@@ -563,7 +563,7 @@ Two capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without addin
 
 ## Wire Colormaps
 
-Caliper Wire Protocol supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)). Indices `0` through `7` are `viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, and `turbo`. Indices `8` through `15` are `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, and `berlin`.
+Caliper Protocol supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)). Indices `0` through `7` are `viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, and `turbo`. Indices `8` through `15` are `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, and `berlin`.
 
 ## Golden Frames
 
