@@ -326,13 +326,21 @@ local function draw(ctx: UiContext): ()
 
     ui.row(function(): ()
         local box, inp = canvas.reserve("pad", 220, 96)
-        if inp.clicked.left or (inp.active and inp.down.left and (inp.dx ~= 0 or inp.dy ~= 0)) then
+        if not table.isfrozen(inp.buttons_clicked) or not table.isfrozen(inp.buttons_down) or
+           not table.isfrozen(inp.buttons_double_clicked) or not table.isfrozen(inp.buttons_released) then
+            error("CanvasInput buttons_* tables must be readonly")
+        end
+        if inp.buttons_clicked.left ~= inp.clicked or inp.buttons_down.left ~= inp.down or
+           inp.buttons_double_clicked.left ~= inp.double_clicked or inp.buttons_released.left ~= inp.released then
+            error("CanvasInput primary booleans diverged from buttons_*.left")
+        end
+        if inp.clicked or (inp.active and inp.down and (inp.dx ~= 0 or inp.dy ~= 0)) then
             pad_x = math.clamp(math.floor(inp.x + 0.5), 0, 220)
             pad_y = math.clamp(math.floor(inp.y + 0.5), 0, 96)
             state.set("pad_x", pad_x)
             state.set("pad_y", pad_y)
         end
-        if inp.clicked.left then
+        if inp.clicked then
             pad_clicks = pad_clicks + 1
             pad_shift = inp.mods.shift
             state.set("pad_clicks", pad_clicks)
@@ -366,7 +374,15 @@ local function draw(ctx: UiContext): ()
             })
             local tx = img_inp.tex_x
             local ty = img_inp.tex_y
-            if img_inp.clicked.left and tx ~= nil and ty ~= nil then
+            if not table.isfrozen(img_inp.buttons_clicked) or not table.isfrozen(img_inp.buttons_down) or
+               not table.isfrozen(img_inp.buttons_double_clicked) or not table.isfrozen(img_inp.buttons_released) then
+                error("ImageInput buttons_* tables must be readonly")
+            end
+            if img_inp.buttons_clicked.left ~= img_inp.clicked or img_inp.buttons_down.left ~= img_inp.down or
+               img_inp.buttons_double_clicked.left ~= img_inp.double_clicked or img_inp.buttons_released.left ~= img_inp.released then
+                error("ImageInput primary booleans diverged from buttons_*.left")
+            end
+            if img_inp.clicked and tx ~= nil and ty ~= nil then
                 selected_tex = ty * 28 + tx
                 state.set("selected_tex", selected_tex)
             end

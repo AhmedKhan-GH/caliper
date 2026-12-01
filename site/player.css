@@ -1,0 +1,77 @@
+/* The demo player: play, pause and reset in the header, and the progress line with its markers on the header's
+   bottom edge. Then the Download section. The header keeps its height, so the pinned demos stay where they are. */
+.pl-ctl { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+.cal-head .pl-ctl ~ .cal-actions { margin-left: 0; }
+.pl-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0;
+          border: 1px solid var(--rule); background: transparent; color: var(--parchment); cursor: pointer; transition: border-color .15s, color .15s; }
+.pl-btn:hover, .pl-btn:focus-visible { border-color: var(--bronze); color: var(--bronze-hover); outline: none; }
+.pl-btn svg { width: 12px; height: 12px; }
+.pl-btn .i-pause { display: none; }
+.pl-btn[data-state="pause"] .i-play { display: none; }
+.pl-btn[data-state="pause"] .i-pause { display: block; }
+.pl-now { min-width: 0; max-width: 180px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+          font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--secondary); }
+
+.pl-line { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: rgba(75, 73, 69, .55); cursor: pointer; }
+.pl-line::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
+.pl-fill { position: absolute; inset: 0; background: var(--bronze); transform: scaleX(0); transform-origin: 0 50%; }
+.pl-marks { position: absolute; inset: 0; }
+.pl-mark { position: absolute; top: 50%; width: 17px; height: 17px; margin: -8.5px 0 0 -8.5px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.pl-mark::before { content: ""; position: absolute; left: 8px; top: 3px; width: 1px; height: 11px; background: var(--parchment); opacity: .75; }
+.pl-mark.is-past::before { background: #12110f; opacity: .9; }
+.pl-mark:focus-visible { outline: none; }
+.pl-tip { position: absolute; top: 20px; left: 50%; padding: 6px 9px; transform: translateX(-50%); background: #181715; border: 1px solid var(--rule);
+          font: 11px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; color: var(--parchment);
+          opacity: 0; pointer-events: none; transition: opacity .12s; }
+.pl-mark.is-start .pl-tip { left: 0; transform: none; }
+.pl-mark.is-end .pl-tip { left: auto; right: 0; transform: none; }
+.pl-mark:hover .pl-tip, .pl-mark:focus-visible .pl-tip { opacity: 1; }
+
+button.btn { border: 0; cursor: pointer; }
+button.btn-outline { border: 1px solid var(--bronze); }
+.hero-actions .btn svg { width: 11px; height: 11px; flex: none; }
+
+@media (min-width: 761px) and (max-width: 1100px) {
+  .pl-now { display: none; }
+}
+/* On a phone the header has no room, so play and reset float at the lower right, clear of the panels' captions. */
+@media (max-width: 760px) {
+  .pl-ctl { position: fixed; right: 12px; bottom: 12px; z-index: 20; gap: 6px; margin: 0; padding: 6px; background: rgba(24, 23, 21, .94); border: 1px solid var(--rule); }
+  .cal-head .pl-ctl ~ .cal-actions { margin-left: auto; }
+  .pl-btn { width: 38px; height: 38px; }
+  .pl-now { display: none; }
+}
+
+/* The narrowest phones fit the nav row by showing Source as its icon. A stray pixel of overflow no longer scrolls the
+   page sideways; clip, unlike hidden, keeps the sticky demos working. */
+html { overflow-x: clip; }
+@media (max-width: 400px) {
+  .cal-nav { gap: 16px; }
+  .cal-source { gap: 0; font-size: 0; }
+}
+
+/* Download: the published release, its files and the install command. */
+.download { padding: 112px 0 0; }
+.dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
+.dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(24, 23, 21, .9); border: 1px solid var(--rule-faint); }
+.dl-card h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
+.dl-card p { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
+.dl-card .dl-file { font: 12.5px/1.45 "Plex Mono", ui-monospace, monospace; color: var(--faint); overflow-wrap: anywhere; }
+.dl-card .dl-note { font-size: 13.5px; color: var(--faint); }
+.dl-card .dl-note a, .dl-more a { color: var(--bronze); border-bottom: 1px solid rgba(179, 139, 89, .4); transition: color .15s, border-color .15s; }
+.dl-card .dl-note a:hover, .dl-more a:hover { color: var(--bronze-hover); border-color: var(--bronze-hover); }
+.dl-card .btn { align-self: flex-start; margin-top: auto; }
+.dl-cmd { display: flex; align-items: stretch; margin-top: auto; border: 1px solid var(--rule); background: #12110f; min-width: 0; }
+.dl-cmd code { flex: 1; min-width: 0; padding: 11px 12px; font: 12.5px/1.5 "Plex Mono", ui-monospace, monospace; color: var(--parchment); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl-copy { flex: none; padding: 0 14px; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--parchment);
+           font: 12px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; cursor: pointer; transition: color .15s; }
+.dl-copy:hover, .dl-copy:focus-visible { color: var(--bronze-hover); outline: none; }
+.dl-more { margin: 24px 0 0; font: 400 14px/1.7 var(--text); color: var(--secondary); }
+@media (max-width: 1000px) {
+  .dl-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .download { padding-top: 80px; }
+  .dl-card { padding: 20px; }
+}

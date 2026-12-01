@@ -338,7 +338,7 @@ panel = "mnist_ctrl"
 [[program]]
 id = "digit_samples_ui"
 title = "MNIST Probe Digits UI"
-piece = { from = "workspace", hash = "sha256:49f2459bd09dd392d86821061f3cfedee7a4a094498cd76f2fc4e92de51a20e3", name = "mnist_probe_digits", version = 1 }
+piece = { from = "workspace", hash = "sha256:3de733bad723024d59224ea84781b201b278476c06eaee4c6776e014a3f04b66", name = "mnist_probe_digits", version = 1 }
 panel = "digit_samples"
 
 [layout]
