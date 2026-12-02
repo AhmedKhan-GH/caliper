@@ -349,8 +349,8 @@ downloads = []
             self.assertIn("Digits &amp; &quot;Live&quot;", card_first)
             self.assertIn("Summary with &lt;tags&gt; &amp; &#x27;quotes&#x27;.", card_first)
             self.assertIn("Bundled with Caliper App in examples/digits", card_first)
-            self.assertIn("Caliper Python feature: examples", card_first)
-            self.assertIn("Caliper Python feature: torch", card_first)
+            self.assertIn("Caliper Py feature: examples", card_first)
+            self.assertIn("Caliper Py feature: torch", card_first)
             self.assertIn("Download: Digits Dataset, about 67 MB (MIT)", card_first)
             self.assertIn("Download: Weights Pack, about 1.5 GB (Apache-2.0)", card_first)
 

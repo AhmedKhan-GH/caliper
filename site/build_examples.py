@@ -160,7 +160,7 @@ def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
     poster_src = "../" + str(demo["site_poster"]).removeprefix("site/")
     loading = "eager" if index == 1 else "lazy"
     reqs = [f"Bundled with Caliper App in {demo['bundled_path']}"]
-    reqs += [f"Caliper Python feature: {feature}" for feature in demo.get("python_features", [])]
+    reqs += [f"Caliper Py feature: {feature}" for feature in demo.get("python_features", [])]
     reqs += [
         f"Download: {dl['title']}, about {_approximate_size(int(dl['approximate_bytes']))} ({dl['license']})"
         for dl in demo.get("downloads", [])
