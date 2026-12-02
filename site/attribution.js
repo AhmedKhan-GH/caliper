@@ -11,7 +11,7 @@ const section = document.querySelector('[data-attrib-scroll]');
 
 if (gsap && section) {
   const DATA_URL = new URL('assets/attribution/', document.baseURI);
-  const VIEW_URL = './attribution-view.js?v=202611300735';
+  const VIEW_URL = './attribution-view.js?v=202612021800';
   const FINETUNE_DATA_URL = new URL('assets/finetune/', document.baseURI);
   const DEFAULT_WORDS = ['a', 'coral', 'reef', 'underwater', 'photograph', 'soft', 'light'];
 

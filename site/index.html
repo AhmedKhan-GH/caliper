@@ -29,7 +29,7 @@ a { color: inherit; text-decoration: none; }
 img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
-<link rel="stylesheet" href="site.css?v=202612021500">
+<link rel="stylesheet" href="site.css?v=202612021800">
 <link rel="stylesheet" href="landing.css?v=202612022100">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
 <link rel="stylesheet" href="player.css?v=202612022010">
@@ -48,7 +48,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="player.js?v=202612022000"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
-<script src="site.js?v=202612021500" defer></script>
+<script src="site.js?v=202612021800" defer></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
@@ -391,17 +391,17 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
         </article>
         <article class="feat">
           <h3>GPU Programs</h3>
-          <p>Agents write WGSL compute, vertex and fragment shaders that run in a sandbox over live model tensors, in Caliper App and Caliper Web.</p>
+          <p>Agents write sandboxed WGSL compute programs that run on the GPU over live model tensors and produce scene geometry, image pixels, or derived tensors.</p>
           <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/gpu-programs/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Steering and Intervention</h3>
-          <p>Caliper clamps, scales, adds, ablates and patches activations while a TransformerLens model runs.</p>
+          <p>Caliper clamps features, patches activations, and runs attribution traces while a TransformerLens or ReplacementModel session runs.</p>
           <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/interpretation/">Docs →</a>
         </article>
         <article class="feat">
-          <h3>Hosted Runs</h3>
-          <p>You start, fork and stop a model run from Caliper App or over Caliper MCP. A fork starts from a checkpoint with changed parameters.</p>
+          <h3>Managed Runs</h3>
+          <p>You start, fork, and stop local model runs from Caliper App or over Caliper MCP. A fork starts from a checkpoint with changed parameters.</p>
           <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/managed-runs/">Docs →</a>
         </article>
         <article class="feat">
@@ -422,7 +422,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <span class="ex-body">
             <span class="ex-kind">Built in</span>
             <span class="ex-title">MNIST</span>
-            <span class="ex-text">MNIST training in Caliper App, with the 3-D fc1 embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram.</span>
+            <span class="ex-text">Caliper App shows MNIST training live, with the 3-D fc1 embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram.</span>
           </span>
         </a>
         <a class="ex-card" href="examples/#example-circuit-trace">
