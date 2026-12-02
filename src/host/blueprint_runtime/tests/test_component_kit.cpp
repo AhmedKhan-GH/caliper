@@ -84,12 +84,6 @@ TEST_CASE("component kit: panel and control naming covers every primitive and co
 
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::slider) == "control_slider");
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::button) == "control_button");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::range) == "control_range");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::toggle) == "control_toggle");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::picker) == "control_picker");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::text) == "control_text");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::segmented) == "control_segmented");
-    CHECK(caliper_host::control_component_name(blueprint::ControlKind::readout) == "control_readout");
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::transport) == "control_transport");
 }
 

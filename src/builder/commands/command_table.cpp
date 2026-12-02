@@ -266,34 +266,25 @@ const std::pair<const char*, const char*> kFragments[] = {
                               "children": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$use": "id"}, "description": "Panel ids, control ids and node ids, in order: 2 to 64 for a split, 1 to 64 for tabs; each node is used once."}}}}}})json"},
 
     // Controls (design/instruments.md, Control Table).
-    {"control_bind", R"json({"type": "string", "minLength": 5, "maxLength": 320, "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor|intervene:.{1,255})$",
-      "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, cursor for the time cursor, or intervene:<point> for an intervention point that intervene.points lists. A slider or text binds param:, value or state:; a range, a picker and a segmented group bind value or state:; a button binds action: or run:pause; a toggle binds intervene:<point>, param:<name>, value or state:; a transport binds cursor. run.state lists the names of parameters and actions."})json"},
+    {"control_bind", R"json({"type": "string", "minLength": 5, "maxLength": 320, "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor)$",
+      "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, or cursor for the time cursor. A slider binds param:, value or state:; a button binds action: or run:pause; a transport binds cursor. run.state lists the names of parameters and actions."})json"},
 
     {"control_options", R"json({
       "type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "min": {"$use": "reference", "type": ["number", "object"], "description": "slider and range: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent."},
-        "max": {"$use": "reference", "type": ["number", "object"], "description": "slider and range: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent."},
-        "step": {"type": "number", "minimum": 0, "description": "slider and range: the step between values, above 0; continuous when absent."},
+        "min": {"$use": "reference", "type": ["number", "object"], "description": "slider: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent."},
+        "max": {"$use": "reference", "type": ["number", "object"], "description": "slider: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent."},
+        "step": {"type": "number", "minimum": 0, "description": "slider: the step between values, above 0; continuous when absent."},
         "log": {"type": "boolean", "description": "slider: a log scale, which needs min above 0; with param:, the parameter's own scale when absent."},
-        "value": {"description": "slider bound to value: the number it starts with, min when absent; range: [lo, hi]; toggle: a boolean; picker, text and segmented: the value or the list of values it starts with."},
-        "choices": {"type": "array", "minItems": 1, "maxItems": 1024, "items": {"description": "A value, or a table with value, label and key."}, "description": "picker and segmented: the choices, from 1 to 1024 for a picker and 2 to 16 for a segmented group."},
-        "choices_from": {"type": "string", "minLength": 3, "maxLength": 320, "description": "picker: <source>.<column>, the column whose distinct values are the choices, at most 1024."},
-        "multiple": {"type": "boolean", "description": "segmented: whether any number of buttons are on and the value is a list; false when absent."},
-        "placeholder": {"type": "string", "maxLength": 256, "description": "text: the hint that shows while the field is empty."},
-        "max_length": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Text byte limit. A param binding permits at most 4096 UTF-8 bytes. Value and state bindings permit at most 1024."},
-        "min_span": {"type": "number", "minimum": 0, "description": "range: the least distance between lo and hi."},
-        "follow": {"type": "boolean", "description": "range: whether the range moves with its upper bound while its upper end equals it; false when absent."},
+        "value": {"type": "number", "description": "slider bound to value: the number it starts with, min when absent."},
         "speed": {"type": "number", "minimum": 0.1, "maximum": 1000, "description": "transport: the play speed at open, in steps per second; 10 when absent."},
-        "keys": {"type": "boolean", "description": "transport: whether Space, the arrow keys, Home and End control the cursor; true when absent."},
-        "format": {"type": "string", "maxLength": 1024, "description": "readout: the text to show, written in the format language with {name} places."},
-        "fields": {"description": "readout: a JSON object that gives each name of the format a reference."}}})json"},
+        "keys": {"type": "boolean", "description": "transport: whether Space, the arrow keys, Home and End control the cursor; true when absent."}}})json"},
 
     {"control", R"json({
       "type": "object", "additionalProperties": false, "required": ["id", "kind", "title", "bind", "options"],
       "properties": {
         "id": {"$use": "id", "description": "The control's id."},
-        "kind": {"type": "string", "enum": ["slider", "button", "range", "toggle", "picker", "text", "segmented", "readout", "transport"], "description": "What the control is."},
+        "kind": {"type": "string", "enum": ["slider", "button", "transport"], "description": "What the control is."},
         "title": {"type": ["string", "null"], "description": "The control's title, or null when it has none."},
         "closable": {"type": "boolean", "description": "Whether the person or a command can close or remove the control; true when absent."},
         "bind": {"type": "string", "description": "The control's target, such as param:lr."},
@@ -1428,18 +1419,17 @@ const Row kRows[] = {
 
     // control (design/instruments.md)
     {"control.create", true, false, true,
-     "Adds a control to the open blueprint: a slider, a button or a toggle that the person and you can use. bind names its "
+     "Adds a control to the open blueprint: a slider, a button or a transport that the person and you can use. bind names its "
      "one target: param:<name> for a parameter of the running script, action:<name> for an action of it, run:pause "
-     "for pausing and resuming the run, value for a value the blueprint holds, or intervene:<point> for an intervention "
-     "point, which a toggle ablates while it is on. run.state lists the parameters and actions, and intervene.points "
-     "the points. "
+     "for pausing and resuming the run, value for a value the blueprint holds, state:<id> for a state variable, or cursor "
+     "for the time cursor. run.state lists the parameters and actions. "
      "A control is a leaf of the layout, like a panel: place puts it next to a panel or control, and without place it "
      "goes under the whole layout. Undo removes it. The result holds the change as a diff; with dry_run true the "
      "change is only checked and not applied.",
-     R"json({"type": "object", "additionalProperties": false, "required": ["id", "kind"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["id", "kind", "bind"],
       "properties": {
         "id": {"$use": "id", "description": "The new control's id; panels and controls share one set of ids."},
-        "kind": {"type": "string", "enum": ["slider", "button", "range", "toggle", "picker", "text", "segmented", "readout", "transport"], "description": "slider sets a number in a range; button acts once when pressed; toggle is on or off, and ablates intervene:<point> or sets a boolean param:<name>. range sets [lo, hi]; picker chooses one value from choices or choices_from; text sets a text; segmented is a row of 2 to 16 buttons, one on or, with multiple, any number; readout shows bound text and binds nothing; transport binds cursor and draws the step controls."},
+        "kind": {"type": "string", "enum": ["slider", "button", "transport"], "description": "slider sets a number in a range; button acts once when pressed; transport binds cursor and draws the step controls."},
         "title": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The control's label; the id when absent."},
         "closable": {"type": "boolean", "description": "Whether the control can be closed or removed; true when absent."},
         "bind": {"$use": "control_bind"},
@@ -1469,7 +1459,7 @@ const Row kRows[] = {
         "patch": {"type": "object", "additionalProperties": false, "required": [],
                   "description": "The keys to change; null removes one.",
                   "properties": {
-                    "kind": {"type": "string", "enum": ["slider", "button", "range", "toggle", "picker", "text", "segmented", "readout", "transport"], "description": "What the control is."},
+                    "kind": {"type": "string", "enum": ["slider", "button", "transport"], "description": "What the control is."},
                     "title": {"type": ["string", "null"], "minLength": 1, "maxLength": 256, "description": "The control's label."},
                     "closable": {"type": ["boolean", "null"], "description": "Whether the control can be closed or removed; null restores the default (true)."},
                     "bind": {"$use": "control_bind"},
@@ -1594,11 +1584,11 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["id", "value"],
       "properties": {
         "id": {"$use": "id", "description": "The control's id in the open blueprint."},
-        "value": {"description": "The new value, a JSON value of the control's kind: a number, a boolean, a text, [lo, hi] for a range or a list for a group with multiple."}}})json",
+        "value": {"description": "The new numeric value for a slider control."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["value"],
       "properties": {
         "value": {"description": "The value that the control holds now."}}})json",
-     R"json({"id": "measure", "value": "mean"})json"},
+     R"json({"id": "gain", "value": 1.5})json"},
     {"selection.set", false, false, true,
      "Makes a pick in a panel: the entity and the item at index, a program that draws in the panel and the item "
      "of its item map, or clear to remove the selection. It makes the "

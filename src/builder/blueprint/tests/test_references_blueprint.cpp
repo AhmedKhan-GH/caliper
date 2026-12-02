@@ -65,18 +65,14 @@ std::string two_choices(const std::string& k1, const std::string& k2) {
 
 }  // namespace
 
-// A full instrument with a state, a ranged follow control and every new control kind passes.
+// A full instrument with states and the three active control kinds passes.
 TEST_CASE("references blueprint: a valid instrument has no error") {
     const std::string body =
         std::string(kToken) + kMeasure + slice_source("{ state = \"token\" }") +
         "[[panel]]\nid = \"h\"\nprimitive = \"heatmap\"\nbind = { values = \"s\" }\n" +
-        control("window", "range", "value",
-                "min = { state = \"cursor\", field = \"first\" }, max = { state = \"cursor\", field = \"latest\" }, "
-                "value = [0, 2048], min_span = 16, follow = true") +
-        control("measure", "segmented", "state:measure", two_choices("n", "m")) +
-        control("pick", "picker", "value", "choices = [\"a\", \"b\"], value = \"a\"") +
-        control("name", "text", "value", "placeholder = \"Name\", max_length = 32") +
-        control("flag", "toggle", "value", "value = true");
+        control("tok", "slider", "state:token", "min = 0, max = 63, step = 1") +
+        control("pause", "button", "run:pause") +
+        control("transport", "transport", "cursor", "speed = 10, keys = true");
     auto r = check(body);
     CHECK_MESSAGE(r.ok(), dump(r.diagnostics));
 }
@@ -118,7 +114,6 @@ TEST_CASE("references blueprint: state declarations") {
 // Controls that write a state variable must match its type, and each control kind checks its own options.
 TEST_CASE("references blueprint: control codes") {
     const std::string states = std::string(kToken) + kMeasure;
-    const std::string two = two_choices("n", "m");
 
     // A slider cannot write a text state.
     const std::string slider = states + control("k", "slider", "state:measure", "min = 0, max = 1");
@@ -140,43 +135,16 @@ TEST_CASE("references blueprint: control codes") {
     auto value = check(states + control("k", "slider", "state:token", "min = 0, max = 63, value = 3"));
     CHECK_MESSAGE(has(value.diagnostics, "blueprint.control_mismatch", "control[0].options.value"), dump(value.diagnostics));
 
-    // A segmented group has 2 to 16 choices.
-    auto one = check(states + control("k", "segmented", "state:measure", "choices = [\"norm\"]"));
-    CHECK_MESSAGE(has(one.diagnostics, "blueprint.out_of_range", "control[0].options.choices"), dump(one.diagnostics));
-    std::string seventeen = "choices = [";
-    for (int i = 0; i < 17; ++i) seventeen += std::string(i ? ", " : "") + "\"c" + std::to_string(i) + "\"";
-    auto many = check(control("k", "segmented", "value", seventeen + "]"));
-    CHECK_MESSAGE(has(many.diagnostics, "blueprint.out_of_range", "control[0].options.choices"), dump(many.diagnostics));
-
-    // Shortcut keys.
-    auto dup = check(control("g1", "segmented", "value", two) + control("g2", "segmented", "value", two));
-    CHECK_MESSAGE(has(dup.diagnostics, "blueprint.duplicate_shortcut"), dump(dup.diagnostics));
-    for (const char* key : {"f", "shift+u"}) {
-        CAPTURE(key);
-        auto r = check(control("g", "segmented", "value", two_choices(key, "m")));
-        CHECK_MESSAGE(has(r.diagnostics, "blueprint.reserved_shortcut", "control[0].options.choices[0].key"), dump(r.diagnostics));
+    // Retired control kinds and removed options are rejected.
+    for (const char* retired : {"range", "toggle", "picker", "text", "segmented", "readout"}) {
+        CAPTURE(retired);
+        auto r = check(control("k", retired, "value"));
+        CHECK_MESSAGE(has(r.diagnostics, "blueprint.unknown_control_kind", "control[0].kind"), dump(r.diagnostics));
     }
-    for (const char* key : {"ctrl+a", "ab"}) {
-        CAPTURE(key);
-        auto r = check(control("g", "segmented", "value", two_choices(key, "m")));
-        CHECK_MESSAGE(has(r.diagnostics, "blueprint.bad_value", "control[0].options.choices[0].key"), dump(r.diagnostics));
-    }
-    auto picker_key = check(control("p", "picker", "value", "choices = [{ value = \"a\", key = \"a\" }, \"b\"]"));
-    CHECK_MESSAGE(has(picker_key.diagnostics, "blueprint.control_mismatch"), dump(picker_key.diagnostics));
-
-    auto no_choices = check(control("p", "picker", "value"));
-    CHECK_MESSAGE(has(no_choices.diagnostics, "blueprint.missing_key", "control[0].options.choices"), dump(no_choices.diagnostics));
-
-    // Range options.
-    auto no_max = check(control("r", "range", "value", "min = 0"));
-    CHECK_MESSAGE(has(no_max.diagnostics, "blueprint.missing_key", "control[0].options.max"), dump(no_max.diagnostics));
     auto span = check(control("s", "slider", "value", "min = 0, max = 9, min_span = 2"));
-    CHECK_MESSAGE(has(span.diagnostics, "blueprint.control_mismatch", "control[0].options.min_span"), dump(span.diagnostics));
-    auto backwards = check(control("r", "range", "value", "min = 0, max = 9, value = [5, 1]"));
-    CHECK_MESSAGE(has(backwards.diagnostics, "blueprint.bad_value", "control[0].options.value"), dump(backwards.diagnostics));
-
-    auto multiple = check(states + control("k", "segmented", "state:measure", two + ", multiple = true"));
-    CHECK_MESSAGE(has(multiple.diagnostics, "blueprint.control_mismatch", "control[0].options.multiple"), dump(multiple.diagnostics));
+    CHECK_MESSAGE(has(span.diagnostics, "blueprint.unknown_option", "control[0].options.min_span"), dump(span.diagnostics));
+    auto tr_min = check(control("tr", "transport", "cursor", "min = 0"));
+    CHECK_MESSAGE(has(tr_min.diagnostics, "blueprint.control_mismatch", "control[0].options.min"), dump(tr_min.diagnostics));
 }
 
 // The option select of a scene panel names a state variable and a pick field that fits it.
@@ -251,20 +219,20 @@ TEST_CASE("references blueprint: reference codes") {
 
 // A cycle from a control's options back to its own value is an error, with or without a state in between.
 TEST_CASE("references blueprint: reference cycles") {
-    auto self = check(control("window", "range", "value",
-                              "min = { control = \"window\", field = \"lo\" }, max = 10"));
+    auto self = check(control("gain", "slider", "value",
+                              "min = { control = \"gain\" }, max = 10"));
     CHECK_MESSAGE(has(self.diagnostics, "blueprint.reference_cycle", "control[0].options"), dump(self.diagnostics));
 
-    auto through_state = check(state("w", "range", "min = 0\nmax = 10") +
-                               control("win", "range", "state:w", "max = { state = \"w\", field = \"hi\" }"));
+    auto through_state = check(state("w", "number", "min = 0\nmax = 10") +
+                               control("win", "slider", "state:w", "max = { state = \"w\" }"));
     CHECK_MESSAGE(has(through_state.diagnostics, "blueprint.reference_cycle"), dump(through_state.diagnostics));
 }
 
 // References in the options and the slots of a panel are applied, and checked against their place.
 TEST_CASE("references blueprint: panel references are checked against their place") {
     const std::string heat = "[[panel]]\nid = \"h\"\nprimitive = \"heatmap\"\nbind = { values = \"s\" }\n";
-    auto range = check(control("k", "range", "value", "min = 0, max = 9, value = [1, 2]") + slice_source("0") + heat +
-                       "options = { range = { control = \"k\" } }\n");
+    auto range = check(state("span", "range", "min = 0\nmax = 9\ndefault = [1, 2]") + slice_source("0") + heat +
+                       "options = { range = { state = \"span\" } }\n");
     CHECK_MESSAGE(range.ok(), dump(range.diagnostics));
     CHECK_FALSE(has(range.diagnostics, "blueprint.not_built"));
     auto number = check(control("k", "slider", "value", "min = 0, max = 9") + slice_source("0") + heat +
@@ -320,12 +288,4 @@ TEST_CASE("references blueprint: an annotation point reads the x, y and z fields
                              "[[source]]\nid = \"v\"\ncatalog = \"live:loss\"\n";
     auto r = check(body);
     CHECK_FALSE(has(r.diagnostics, "blueprint.unknown_field"));
-}
-
-TEST_CASE("blueprint text parameter bounds retain the state text limit") {
-    CHECK_FALSE(check(control("prompt", "text", "param:prompt", "value = \"a\\u0000b\"")).ok());
-    CHECK(check(control("prompt", "text", "param:prompt", "max_length = 4096")).ok());
-    CHECK_FALSE(check(control("prompt", "text", "param:prompt", "max_length = 4097")).ok());
-    CHECK(check(control("note", "text", "value", "max_length = 1024")).ok());
-    CHECK_FALSE(check(control("note", "text", "value", "max_length = 1025")).ok());
 }

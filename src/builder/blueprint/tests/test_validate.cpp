@@ -543,14 +543,14 @@ TEST_CASE("the instruments fixture is valid, and a scene the script does not sen
 }
 
 TEST_CASE("the control error codes") {
-    // blueprint.unknown_control_kind is the parser's.
-    CHECK(has(check_v2(control("k", "knob", "value")).diagnostics, "blueprint.unknown_control_kind", "control[0].kind"));
-    // Every kind is drawn, so none gives blueprint.unsupported_control any more.
-    for (const char* kind : {"range", "picker", "text", "segmented", "transport", "readout"}) {
+    // blueprint.unknown_control_kind is the parser's; retired kinds are rejected.
+    for (const char* kind : {"knob", "range", "toggle", "picker", "text", "segmented", "readout"}) {
         CAPTURE(kind);
-        CHECK_FALSE(has(check_v2(control("k", kind, "value")).diagnostics, "blueprint.unsupported_control",
-                        "control[0].kind"));
+        CHECK(has(check_v2(control("k", kind, "value")).diagnostics, "blueprint.unknown_control_kind",
+                  "control[0].kind"));
     }
+    CHECK_FALSE(has(check_v2(control("k", "transport", "cursor")).diagnostics, "blueprint.unsupported_control",
+                    "control[0].kind"));
     CHECK(has(check_v2(control("k", "slider", "action:save")).diagnostics, "blueprint.control_mismatch",
               "control[0].bind"));
     CHECK(has(check_v2(control("k", "slider", "run:pause")).diagnostics, "blueprint.control_mismatch",

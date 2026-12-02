@@ -318,7 +318,6 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `blueprint_max_state_choices` | `1024` | None | Maximum allowed choices declared on one blueprint state variable. | Blueprint state bound in src/builder/include/caliper_builder/blueprint/state.h. |
 | `blueprint_max_state_list_items` | `256` | None | Maximum items stored in one list-typed blueprint state variable. | Blueprint state bound in src/builder/include/caliper_builder/blueprint/state.h. |
 | `blueprint_slider_abs_max` | `1000000000000000` | None | Maximum absolute numeric magnitude allowed for blueprint slider bounds and values. | Prevents ImGui slider range overflow and int64 conversion failure across validate.cpp and blueprint_controls.cpp. |
-| `blueprint_segmented_max_choices` | `16` | None | Maximum options allowed in a blueprint segmented control. | Control validation bound in src/builder/blueprint/validate_controls.cpp. |
 | `blueprint_bound_text_max_chars` | `1024` | None | Maximum template and formatted output character count for bound text panels. | Bound text formatter caps in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_fields` | `16` | None | Maximum bound fields referenced inside one bound text format string. | Bound text formatter cap in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_precision` | `20` | None | Maximum decimal precision digits allowed in a bound text format specifier. | Bound text formatter cap in src/builder/text/bound_text.cpp. |

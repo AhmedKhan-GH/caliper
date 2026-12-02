@@ -348,7 +348,7 @@ test('the MNIST dashboard fills the window over its row of controls', () => {
   const s: Blueprint = {
     caliper_blueprint: 4, instrument: { title: 'MNIST Probe Dashboard' },
     panel: ['digits', 'samples', 'class_scores', 'acc_curve', 'loss_curve'].map((id) => ({ id, primitive: 'series' as const })),
-    control: [{ id: 'ablate', kind: 'toggle', bind: 'intervene:conv1#3' }],
+    control: [{ id: 'ablate', kind: 'button', bind: 'action:ablate' }],
     layout: { split: 'vertical', children: [
       { split: 'horizontal', ratio: 0.5, children: [
         { split: 'vertical', ratio: 0.45, children: ['digits', { split: 'vertical', ratio: 0.62, children: ['class_scores',

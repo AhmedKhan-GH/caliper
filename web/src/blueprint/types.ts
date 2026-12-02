@@ -16,7 +16,7 @@ export interface SplitNode { split: 'horizontal' | 'vertical'; ratio?: number; s
 export interface TabsNode { tabs: LayoutNode[]; title?: string }
 
 /** The kinds of control (design/instruments.md, Control Table). */
-export type ControlKind = 'slider' | 'button' | 'range' | 'toggle' | 'picker' | 'text' | 'segmented' | 'readout' | 'transport';
+export type ControlKind = 'slider' | 'button' | 'transport';
 
 export interface BlueprintControl {
   id: string;

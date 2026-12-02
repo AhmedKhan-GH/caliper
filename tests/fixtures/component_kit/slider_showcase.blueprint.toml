@@ -78,11 +78,10 @@ title = "Weight Decay"
 bind = "param:weight_decay"
 options = { min = 0.0, max = 0.1 }
 
-[[control]]
+[[panel]]
 id = "state_readout"
-kind = "readout"
+primitive = "text"
 title = "Live State"
-bind = ""
 options = { format = "Gain {gain:.2f}  |  Layer {layer:d}  |  LR {lr:.5f}  |  Smooth {smooth:.2f}", fields = { gain = { state = "gain" }, layer = { state = "layer" }, lr = { state = "learning_rate" }, smooth = { state = "smoothing" } } }
 
 [[panel]]

@@ -37,8 +37,8 @@ id = "terrain"
 from = "act"
   [[source.transform]]
   op = "window"
-  start = { control = "window", field = "lo" }
-  stop = { control = "window", field = "hi" }
+  start = { state = "span", field = "lo" }
+  stop = { state = "span", field = "hi" }
   [[source.transform]]
   op = "surface"
   max_cells = 32768
@@ -120,7 +120,7 @@ options = { axes = true, box = [3.0, 1.0, 0.8], exclude = ["debug/**"], legend =
   id = "window"
   kind = "band"
   axis = "x"
-  range = { control = "window" }
+  range = { state = "span" }
   text = "Window"
   [[panel.annotation]]
   id = "picked"
@@ -151,7 +151,7 @@ options = { colormap = { state = "palette" }, legend = true, range = { state = "
 id = "loss-plot"
 primitive = "series"
 bind = { x = "loss.step", y = ["loss.loss"] }
-options = { legend = false, x_range = { control = "window" }, y_range = [0.0, 1.0] }
+options = { legend = false, x_range = { state = "span" }, y_range = [0.0, 1.0] }
 
 [[panel]]
 id = "picture"
@@ -166,52 +166,16 @@ bind = { value = "loss.loss" }
 options = { fields = { loss = "loss.loss", step = { field = "step", state = "cursor" } }, format = "Step {step:d} Loss {loss:.3f}" }
 
 [[control]]
-id = "window"
-kind = "range"
-title = "Steps"
-bind = "value"
-options = { follow = true, max = { field = "latest", state = "cursor" }, min = { field = "first", state = "cursor" }, min_span = 16.0, value = [0, 2048] }
-
-[[control]]
 id = "stop"
 kind = "slider"
 bind = "state:token"
-options = { max = { control = "window", field = "hi" }, min = 0.0, step = 1.0, value = 4.0 }
+options = { max = { field = "hi", state = "span" }, min = 0.0, step = 1.0, value = 4.0 }
 
 [[control]]
-id = "measure"
-kind = "segmented"
-bind = "state:measure"
-options = { choices = [{ key = "n", label = "Norm", value = "norm" }, { key = "m", label = "Mean", value = "mean" }], multiple = false, value = "norm" }
-
-[[control]]
-id = "pick"
-kind = "picker"
-bind = "value"
-options = { choices = ["a", "b"], value = "a" }
-
-[[control]]
-id = "pick-column"
-kind = "picker"
-bind = "value"
-options = { choices_from = "loss.step" }
-
-[[control]]
-id = "name"
-kind = "text"
-bind = "state:measure"
-options = { max_length = 32, placeholder = "Measure" }
-
-[[control]]
-id = "flag"
-kind = "toggle"
-bind = "value"
-options = { value = true }
-
-[[control]]
-id = "now"
-kind = "readout"
-options = { fields = { loss = "loss.loss", step = { field = "step", state = "cursor" }, token = { state = "token" } }, format = "Step {step:,d}  Loss {loss:.3f}  Token {token:d}" }
+id = "pause"
+kind = "button"
+title = "Pause"
+bind = "run:pause"
 
 [[control]]
 id = "transport"
@@ -229,7 +193,7 @@ params = { gain = { control = "stop" }, level = 0.5 }
 [layout]
 split = "vertical"
 shares = [6.0, 3.0, 1.0]
-children = [{ split = "horizontal", shares = [3.0, 2.0], children = [{ panel = "world", min = [48, 20] }, "detail"] }, "loss-plot", { split = "horizontal", children = ["window", "measure", "transport", "now"] }]
+children = [{ split = "horizontal", shares = [3.0, 2.0], children = [{ panel = "world", min = [48, 20] }, "detail"] }, "loss-plot", { split = "horizontal", children = ["stop", "pause", "transport"] }]
 )toml";
 
 cs::ParseResult parse(const std::string& text) { return cs::parse_toml(text); }
@@ -248,8 +212,8 @@ TEST_CASE("a version 4 document with every interactive key reads into the expect
     const cs::Transform& window = s.sources[1].transforms[0];
     CHECK(window.op == cs::TransformOp::window);
     CHECK_FALSE(window.start.has_value());
-    CHECK(window.references.at("start").kind == cs::Reference::Kind::control);
-    CHECK(window.references.at("start").target == "window");
+    CHECK(window.references.at("start").kind == cs::Reference::Kind::state);
+    CHECK(window.references.at("start").target == "span");
     CHECK(window.references.at("start").field == std::optional<std::string>("lo"));
     CHECK(window.references.at("stop").field == std::optional<std::string>("hi"));
     const cs::Transform& surface = s.sources[1].transforms[1];
@@ -307,7 +271,7 @@ TEST_CASE("a version 4 document with every interactive key reads into the expect
     CHECK(world.entities[1].pose->scale == std::array<double, 3>{1, 1, 2});
     REQUIRE(world.annotations.size() == 4);
     CHECK(world.annotations[0].kind == cs::AnnotationKind::band);
-    CHECK(world.annotations[0].range == json{{"control", "window"}});
+    CHECK(world.annotations[0].range == json{{"state", "span"}});
     REQUIRE(world.annotations[0].text.has_value());
     CHECK(world.annotations[0].text->format == "Window");
     CHECK(world.annotations[1].emphasis == std::optional<std::string>("muted"));
@@ -328,7 +292,7 @@ TEST_CASE("a version 4 document with every interactive key reads into the expect
     CHECK(detail.options.set_names() == std::vector<std::string>{"colormap", "legend", "range", "select"});
     const cs::Panel& plot = s.panels[2];
     CHECK_FALSE(plot.options.x_range.has_value());
-    CHECK(plot.options.references.at("x_range").target == "window");
+    CHECK(plot.options.references.at("x_range").target == "span");
     CHECK(plot.options.y_range == std::optional<std::array<double, 2>>(std::array<double, 2>{0.0, 1.0}));
     CHECK(plot.options.legend == json(false));
     CHECK(s.panels[3].options.scene.scale_bar == std::optional<bool>(true));
@@ -338,42 +302,19 @@ TEST_CASE("a version 4 document with every interactive key reads into the expect
     CHECK(std::get<std::string>(text.options.bound_text->fields.at("loss")) == "loss.loss");
     CHECK(std::get<cs::Reference>(text.options.bound_text->fields.at("step")).field == std::optional<std::string>("step"));
 
-    REQUIRE(s.controls.size() == 9);
-    const cs::Control& range = s.controls[0];
-    CHECK(range.kind == cs::ControlKind::range);
-    CHECK_FALSE(range.options.min.has_value());
-    CHECK(range.options.references.at("min").field == std::optional<std::string>("first"));
-    CHECK(range.options.references.at("max").field == std::optional<std::string>("latest"));
-    CHECK(range.options.value_other == json::array({0, 2048}));
-    CHECK_FALSE(range.options.value.has_value());
-    CHECK(range.options.min_span == std::optional<double>(16.0));
-    CHECK(range.options.follow == std::optional<bool>(true));
-    const cs::Control& slider = s.controls[1];
+    REQUIRE(s.controls.size() == 3);
+    const cs::Control& slider = s.controls[0];
+    CHECK(slider.kind == cs::ControlKind::slider);
     CHECK(slider.options.value == std::optional<double>(4.0));
     CHECK(slider.options.min == std::optional<double>(0.0));
-    CHECK(slider.options.references.at("max").target == "window");
+    CHECK(slider.options.references.at("max").target == "span");
     CHECK(cs::parse_control_target(slider.bind) ==
           std::optional<cs::ControlTarget>(cs::ControlTarget{cs::ControlTarget::Kind::state, "token"}));
-    const cs::Control& segmented = s.controls[2];
-    CHECK(segmented.kind == cs::ControlKind::segmented);
-    REQUIRE(segmented.options.choices.size() == 2);
-    CHECK(segmented.options.choices[0].table);
-    CHECK(segmented.options.choices[0].value == json("norm"));
-    CHECK(segmented.options.choices[0].label == std::optional<std::string>("Norm"));
-    CHECK(segmented.options.choices[0].key == std::optional<std::string>("n"));
-    CHECK(segmented.options.multiple == std::optional<bool>(false));
-    CHECK(segmented.options.value_other == json("norm"));
-    CHECK_FALSE(s.controls[3].options.choices[0].table);
-    CHECK(s.controls[4].options.choices_from == std::optional<std::string>("loss.step"));
-    CHECK(s.controls[5].options.placeholder == std::optional<std::string>("Measure"));
-    CHECK(s.controls[5].options.max_length == std::optional<std::int64_t>(32));
-    CHECK(s.controls[6].options.value_other == json(true));
-    const cs::Control& readout = s.controls[7];
-    CHECK(readout.kind == cs::ControlKind::readout);
-    CHECK(readout.bind.empty());
-    REQUIRE(readout.options.bound_text.has_value());
-    CHECK(readout.options.bound_text->fields.size() == 3);
-    const cs::Control& transport = s.controls[8];
+    const cs::Control& button = s.controls[1];
+    CHECK(button.kind == cs::ControlKind::button);
+    CHECK(cs::parse_control_target(button.bind) ==
+          std::optional<cs::ControlTarget>(cs::ControlTarget{cs::ControlTarget::Kind::run_pause, ""}));
+    const cs::Control& transport = s.controls[2];
     CHECK(transport.kind == cs::ControlKind::transport);
     CHECK(cs::parse_control_target(transport.bind) ==
           std::optional<cs::ControlTarget>(cs::ControlTarget{cs::ControlTarget::Kind::cursor, ""}));
@@ -430,11 +371,11 @@ TEST_CASE("the document with every interactive key round trips through canonical
 
     // The JSON form of the interactive keys.
     CHECK(j.at("state").size() == 5);
-    CHECK(j.at("source")[1].at("transform")[0].at("start") == (json{{"control", "window"}, {"field", "lo"}}));
+    CHECK(j.at("source")[1].at("transform")[0].at("start") == (json{{"state", "span"}, {"field", "lo"}}));
     CHECK(j.at("panel")[0].at("entity").size() == 2);
     CHECK(j.at("panel")[0].at("annotation").size() == 4);
     CHECK(j.at("panel")[1].at("bind").at("values") == json{{"state", "measure"}});
-    CHECK(j.at("control")[7].count("bind") == 0);
+    CHECK(j.at("control").size() == 3);
     CHECK(j.at("layout").at("children")[0].at("children")[0] ==
           (json{{"panel", "world"}, {"min", json::array({48, 20})}}));
     CHECK(j.at("program")[0].at("output") == (json{{"kind", "tensor"}, {"shape", json::array({16})}}));
@@ -511,9 +452,9 @@ TEST_CASE("a table that looks like a reference but is not one gives blueprint.ba
     auto control = parse(head + "[[control]]\nid = \"c\"\nkind = \"slider\"\nbind = \"value\"\n"
                                 "options = { min = { control = true } }\n");
     CHECK(has(control.diagnostics, "blueprint.bad_reference", "control[0].options.min"));
-    auto fields = parse(head + "[[control]]\nid = \"c\"\nkind = \"readout\"\n"
+    auto fields = parse(head + "[[panel]]\nid = \"t\"\nprimitive = \"text\"\n"
                                "options = { format = \"{a}\", fields = { a = { state = 1 } } }\n");
-    CHECK(has(fields.diagnostics, "blueprint.bad_reference", "control[0].options.fields.a"));
+    CHECK(has(fields.diagnostics, "blueprint.bad_reference", "panel[0].options.fields.a"));
 }
 
 TEST_CASE("the types of the interactive keys are checked") {
@@ -548,11 +489,8 @@ TEST_CASE("the types of the interactive keys are checked") {
     CHECK(has(diagnostics("[[panel]]\nid = \"p\"\nprimitive = \"series\"\n  [[panel.annotation]]\n  id = \"n\"\n"
                           "  kind = \"label\"\n  size = 3\n"),
               "blueprint.unknown_key", "panel[0].annotation[0].size"));
-    CHECK(has(diagnostics("[[control]]\nid = \"c\"\nkind = \"picker\"\nbind = \"value\"\noptions = { choices = [] }\n"),
-              "blueprint.bad_value", "control[0].options.choices"));
-    CHECK(has(diagnostics("[[control]]\nid = \"c\"\nkind = \"picker\"\nbind = \"value\"\n"
-                          "options = { choices = [{ label = \"A\" }] }\n"),
-              "blueprint.missing_key", "control[0].options.choices[0].value"));
+    CHECK(has(diagnostics("[[control]]\nid = \"c\"\nkind = \"picker\"\nbind = \"value\"\n"),
+              "blueprint.unknown_control_kind", "control[0].kind"));
     CHECK(has(diagnostics("[[control]]\nid = \"c\"\nkind = \"transport\"\nbind = \"cursor\"\n"
                           "options = { speed = \"fast\" }\n"),
               "blueprint.wrong_type", "control[0].options.speed"));

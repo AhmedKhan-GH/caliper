@@ -2,7 +2,7 @@
 // and control that the MNIST dashboard tests build), against the mock of the app: the
 // layout fills the window over the row of its control (the native layout's control rows),
 // the chart's eight lines take the app's palette in the app's order under their sources'
-// names with a legend, and the toggle shows the run's state, disabled, with the reason on
+// names with a legend, and the button shows the run's state, disabled, with the reason on
 // a hover.
 
 import { test, expect } from '@playwright/test';
@@ -36,7 +36,7 @@ export const MNIST_DASHBOARD: Json = {
     { id: 'class_scores', primitive: 'series', title: 'Probe Log-Probability by Digit',
       bind: { x: 'digit_0.step', y: LINES.map((l) => `${l}.value`) }, options: { x_label: 'Step', y_label: 'Mean Log-Prob', legend: true } },
   ],
-  control: [{ id: 'ablate', kind: 'toggle', title: 'Ablate Filter conv1#3', bind: 'intervene:conv1#3', options: { value: false } }],
+  control: [{ id: 'ablate', kind: 'button', title: 'Ablate Filter conv1#3', bind: 'action:ablate' }],
   layout: { split: 'vertical', children: [
     { split: 'horizontal', ratio: 0.5, children: [
       { split: 'vertical', ratio: 0.45, children: ['digits', { split: 'vertical', ratio: 0.62, children: ['class_scores',
@@ -59,8 +59,8 @@ export function mnistDashboardData(): Record<string, Json> {
     digits: ready('digits', 'scene', { scene: null, programs: [] }),
     samples: ready('samples', 'scene', { scene: null, programs: [] }),
     ablate: { panel: 'ablate', primitive: 'control', version: 'c1', unchanged: false, error: null, state: null, bounds: [],
-      data: { id: 'ablate', kind: 'toggle', title: 'Ablate Filter conv1#3', bind: 'intervene:conv1#3', value: true,
-        text: 'ablate conv1#3  · since step 45', enabled: false,
+      data: { id: 'ablate', kind: 'button', title: 'Ablate Filter conv1#3', bind: 'action:ablate', value: null,
+        text: 'Ablate Filter conv1#3', enabled: false,
         why: 'Caliper Web only reads: use Caliper App to change this control.' } },
   };
 }
@@ -81,7 +81,7 @@ async function open(page: import('@playwright/test').Page): Promise<MockApp & { 
   return { ...app, state: await page.evaluate(() => (window as any).caliperBlueprint.debugState()) };
 }
 
-test('the MNIST dashboard fills the window over its control row, and the toggle shows the run state, disabled', async ({ page }) => {
+test('the MNIST dashboard fills the window over its control row, and the button shows the run state, disabled', async ({ page }) => {
   const { state, requests } = await open(page);
   const area = await page.evaluate(() => {
     const r = document.getElementById('area')!.getBoundingClientRect();
@@ -89,7 +89,7 @@ test('the MNIST dashboard fills the window over its control row, and the toggle 
   });
   const ctl = state.controls[0];
   expect(ctl.id).toBe('ablate');
-  expect(ctl.kind).toBe('toggle');
+  expect(ctl.kind).toBe('button');
   // One control row (two lines of the 15 px face) at the bottom; the panels take everything above it.
   expect(ctl.rect).toEqual({ x: 0, y: area.h - 30, w: area.w, h: 30 });
   const samples = state.panels.find((p: Json) => p.id === 'samples');
@@ -99,21 +99,10 @@ test('the MNIST dashboard fills the window over its control row, and the toggle 
   // The lower half is the panels' ground, not the rule colour of an empty share.
   expect(near(await pixel(page, area.w * 0.75, area.h * 0.7), [24, 23, 21])).toBe(true);
   expect(near(await pixel(page, area.w * 0.75, ctl.rect.y + 3), [24, 23, 21])).toBe(true);
-  // The toggle's state, as the run gives it, and disabled: a faint knob on the right of a plate track.
-  expect(ctl.value).toBe(true);
+  // The button's state, disabled: plate frame over the control row.
   expect(ctl.enabled).toBe(false);
-  expect(ctl.text).toContain('ablate conv1#3');
+  expect(ctl.text).toContain('Ablate Filter conv1#3');
   expect(ctl.why).toContain('only reads');
-  // The switch's knob is drawn in the faint colour of a disabled widget.
-  const knob = await page.evaluate(([y]) => {
-    const c = document.getElementById('canvas') as HTMLCanvasElement, d = window.devicePixelRatio || 1;
-    const g = c.getContext('2d')!.getImageData(0, Math.round(y * d), c.width, 1).data;
-    const faint = [143, 137, 124];
-    const xs: number[] = [];
-    for (let x = 0; x < c.width; x++) if ([0, 1, 2].every((k) => Math.abs(g[x * 4 + k] - faint[k]) <= 6)) xs.push(x / d);
-    return xs;
-  }, [ctl.rect.y + 15]);
-  expect(knob.length).toBeGreaterThan(0);
   // A hover over the control says why the viewer cannot change it.
   await page.mouse.move(400, area.top + ctl.rect.y + 15);
   await expect.poll(() => page.evaluate(() => document.getElementById('canvas')!.title)).toContain('only reads');

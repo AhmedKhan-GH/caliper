@@ -56,13 +56,10 @@ bool pick_writes(char field, StateType type) {
 std::vector<StateType> kind_writes(ControlKind kind) {
     switch (kind) {
         case ControlKind::slider: return {StateType::number, StateType::integer};
-        case ControlKind::range: return {StateType::range};
-        case ControlKind::toggle: return {StateType::boolean};
-        case ControlKind::picker: return {StateType::text, StateType::integer};
-        case ControlKind::text: return {StateType::text};
-        case ControlKind::segmented: return {StateType::text, StateType::integer, StateType::list};
-        default: return {};
+        case ControlKind::button:
+        case ControlKind::transport: return {};
     }
+    return {};
 }
 
 std::string type_list(const std::vector<StateType>& types) {
@@ -246,7 +243,7 @@ void validate_states(const AdditionsCheck& c) {
                          "A " + std::string(control_kind_name(ctl.kind)) + " writes a " + type_list(types) +
                              ", and the state " + quote(s->id) + " is a " + state_type_name(s->type) + ".",
                          path + ".bind");
-        if (ctl.options.value || !ctl.options.value_other.is_null())
+        if (ctl.options.value)
             c.sink.error(caliper_codes::kBlueprintControlMismatch,
                          "A control bound to a state starts at the state's value; set the state's default instead "
                          "of the option value.",

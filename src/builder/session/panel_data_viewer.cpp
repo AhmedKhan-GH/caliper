@@ -14,7 +14,6 @@
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/state.h>
-#include <caliper_builder/text/bound_text.h>
 #include "names_gen.h"
 
 #include <algorithm>
@@ -549,23 +548,10 @@ json control_data_result(const blueprint::Blueprint& blueprint, const blueprint:
     // run or on the app's values, and the viewer origin only reads.
     d["why"] = std::string(caliper_names::kProductWebTitle) + " only reads: use " +
                std::string(caliper_names::kProductAppTitle) + " to change this control.";
-    if (t && (t->kind == T::intervene || t->kind == T::param || t->kind == T::action || t->kind == T::run_pause)) {
+    if (t && (t->kind == T::param || t->kind == T::action || t->kind == T::run_pause)) {
         if (!run || !st.attached) d["why"] = "No script is attached.";
     }
-    if (t && t->kind == T::intervene) {
-        bool on = false;
-        std::string text = "ablate " + t->name;
-        if (run && st.attached)
-            for (const Intervention& i : run->interventions())
-                if (i.point == t->name && i.op == "ablate" && i.state != "ended") {
-                    on = true;
-                    if (i.state == "active" && i.since_step) text += "  \xC2\xB7 since step " + std::to_string(*i.since_step);
-                    else text += "  \xC2\xB7 at the next step";
-                    break;
-                }
-        d["value"] = on;
-        d["text"] = text;
-    } else if (t && t->kind == T::param) {
+    if (t && t->kind == T::param) {
         for (const RunParam& p : st.params)
             if (p.name == t->name) d["value"] = p.pending.is_null() ? p.value : p.pending;
         d["text"] = t->name;
@@ -576,51 +562,17 @@ json control_data_result(const blueprint::Blueprint& blueprint, const blueprint:
             const CursorState cur = in.history->cursor();
             d["value"] = {{"step", cur.step}, {"first", cur.first}, {"latest", cur.latest}, {"live", cur.live}};
         }
-    } else if (c.kind == blueprint::ControlKind::readout) {
-        if (c.options.bound_text) {
-            const blueprint::BoundText& bt = *c.options.bound_text;
-            std::vector<std::string> names;
-            std::map<std::string, json> values;
-            for (const auto& [name, field] : bt.fields) {
-                names.push_back(name);
-                values[name] = std::holds_alternative<blueprint::Reference>(field)
-                                   ? read_reference(std::get<blueprint::Reference>(field), in, &blueprint, &st)
-                                   : json(std::get<std::string>(field));
-            }
-            text::ParsedText parsed;
-            const Error e = text::parse_bound_text(bt.format, names, &parsed);
-            d["text"] = e ? bt.format : text::format_bound_text(parsed, values);
-        }
-        if (run && (c.bind == "param:output.status" || c.id == "trace_status")) {
-            const json prog = run->progress_state();
-            if (prog.is_object()) {
-                d["progress"] = prog;
-                const std::string live = format_progress_status(prog);
-                if (!live.empty()) d["text"] = live;
-            }
-        }
-        d["why"] = "";
     } else {
         // A control bound to `value` or to a state: the session's value, else its start.
         json v = in.values ? in.values->control_value(c.id) : json();
         if (v.is_null() && t && t->kind == T::state)
             for (const blueprint::StateVar& s : blueprint.states)
                 if (s.id == t->name) v = blueprint::state_initial_value(s);
-        if (v.is_null()) v = c.options.value ? json(*c.options.value) : c.options.value_other;
-        if (v.is_null() && c.kind == blueprint::ControlKind::toggle) v = false;
-        if (v.is_null() && (c.kind == blueprint::ControlKind::picker || c.kind == blueprint::ControlKind::segmented) &&
-            !c.options.choices.empty())
-            v = c.options.choices.front().value;
+        if (v.is_null() && c.options.value) v = *c.options.value;
         d["value"] = v;
     }
     if (c.options.min) d["min"] = *c.options.min;
     if (c.options.max) d["max"] = *c.options.max;
-    if (!c.options.choices.empty()) {
-        json choices = json::array();
-        for (const blueprint::Choice& ch : c.options.choices)
-            choices.push_back({{"value", ch.value}, {"label", ch.label ? json(*ch.label) : json(nullptr)}});
-        d["choices"] = std::move(choices);
-    }
     return {{"panel", c.id},
             {"primitive", "control"},
             {"version", version},

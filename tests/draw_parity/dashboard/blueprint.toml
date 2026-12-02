@@ -118,10 +118,9 @@ options = { legend = true, x_label = "Step", y_label = "Accuracy" }
 
 [[control]]
 id = "ablate"
-kind = "toggle"
+kind = "button"
 title = "Ablate Filter conv1#3"
-bind = "intervene:conv1#3"
-options = { value = false }
+bind = "action:ablate"
 
 [[program]]
 id = "digit_bars"

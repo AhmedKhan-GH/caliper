@@ -303,9 +303,9 @@ primitive = "histogram"
 bind = { values = "s1" }
 
 [[control]]
-id = "win"
-kind = "range"
-bind = "state:w"
+id = "tok"
+kind = "slider"
+bind = "state:token"
 )");
     DependencyIndex index;
     index.rebuild(sp);
@@ -318,16 +318,16 @@ bind = "state:w"
         return std::find(list.begin(), list.end(), path) != list.end();
     };
     CHECK(holds(paths(InputKey::Kind::state, "token"), "source[0].transform[0]"));
-    CHECK(holds(paths(InputKey::Kind::state, "w"), "control[0]"));
+    CHECK(holds(paths(InputKey::Kind::state, "token"), "control[0]"));
     CHECK(holds(paths(InputKey::Kind::source, "s1"), "panel[0].bind.values"));
     CHECK(index.cycles().empty());
 
     const blueprint::Blueprint self = parse(R"(
 [[control]]
-id = "window"
-kind = "range"
+id = "gain"
+kind = "slider"
 bind = "value"
-options = { min = { control = "window", field = "lo" }, max = 10 }
+options = { min = { control = "gain" }, max = 10 }
 )");
     DependencyIndex cyclic;
     cyclic.rebuild(self);

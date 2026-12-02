@@ -10,25 +10,10 @@
 //              session's values.
 //   button     bound to action:<name>, it queues the action; bound to
 //              run:pause, it pauses a run that runs and resumes a paused one.
-//   toggle     bound to intervene:<point>, on it ablates that point of the
-//              attached model and off it clears the point's interventions
-//              (design/gpu-programs.md, Toggle Control); bound to param:<name>
-//              of a boolean parameter, it sets the parameter. It shows the
-//              script's state, and the person's last click until the script
-//              shows it or for a few seconds. Bound to `value` or to a state,
-//              it holds a boolean.
-//   range      two grabs on one track, [lo, hi], between bounds that may read
-//              references; with `follow` the session moves it with its upper
-//              bound.
-//   picker     a menu of its choices.
-//   text       a field that applies its text on Return or when it loses focus.
-//   segmented  a row of 2 to 16 square buttons, the ones that are on in the
-//              accent colour; a choice's key shows in its tooltip.
-//   readout    a bound text whose fields read references.
+//   transport  bound to cursor, it controls the time cursor.
 // A widget bound to the script is disabled, with the reason as its tooltip,
 // when no script is attached, when the connection takes no control or when
-// the script has no such parameter, action or intervention point, or takes no
-// interventions.
+// the script has no such parameter or action.
 //
 // The widget sends through RunControl directly with the origin of the person
 // (design/instruments.md, Open Points): the change is the person's own, the
@@ -47,9 +32,7 @@
 #include "blueprint_runtime/component_kit.h"
 
 #include <caliper_builder/blueprint/state.h>
-#include <caliper_builder/text/bound_text.h>
 
-#include "blueprint_runtime/blueprint_annotations.h"
 #include "scene/label_layout.h"   // fit_with_ellipsis
 
 #include <algorithm>
@@ -97,15 +80,6 @@ struct Held {
 };
 std::map<std::string, Held>& held_values() {
     static std::map<std::string, Held> m;
-    return m;
-}
-// A toggle's state the person set that the script has not shown yet.
-struct HeldToggle {
-    bool on = false;
-    std::chrono::steady_clock::time_point at;
-};
-std::map<std::string, HeldToggle>& held_toggles() {
-    static std::map<std::string, HeldToggle> m;
     return m;
 }
 constexpr std::chrono::seconds kHoldFor{5};
@@ -167,10 +141,6 @@ std::map<std::string, json>& drag_starts() {
     return m;
 }
 
-bool holds_value(const blueprint::ControlTarget& t) {
-    return t.kind == blueprint::ControlTarget::Kind::value || t.kind == blueprint::ControlTarget::Kind::state;
-}
-
 // The state variable a control binds, from the blueprint shown.
 const blueprint::StateVar* bound_state(const BlueprintLiveHost& host, const blueprint::Control& c) {
     const auto t = blueprint::parse_control_target(c.bind);
@@ -212,21 +182,12 @@ json start_of(const BlueprintLiveHost& host, const blueprint::Control& c) {
     if (const blueprint::StateVar* s = bound_state(host, c)) return blueprint::state_initial_value(*s);
     const blueprint::ControlOptions& o = c.options;
     if (o.value) return *o.value;
-    if (!o.value_other.is_null()) return o.value_other;
     switch (c.kind) {
         case blueprint::ControlKind::slider: return bound_of(host, c, "min").value_or(0.0);
-        case blueprint::ControlKind::range: {
-            const double lo = bound_of(host, c, "min").value_or(0.0);
-            return json::array({lo, bound_of(host, c, "max").value_or(lo)});
-        }
-        case blueprint::ControlKind::toggle: return false;
-        case blueprint::ControlKind::text: return "";
-        case blueprint::ControlKind::picker:
-        case blueprint::ControlKind::segmented:
-            if (o.multiple && *o.multiple) return json::array();
-            return o.choices.empty() ? json() : o.choices.front().value;
-        default: return nullptr;
+        case blueprint::ControlKind::button:
+        case blueprint::ControlKind::transport: return nullptr;
     }
+    return nullptr;
 }
 
 // The value a control bound to `value` or to a state shows now.
@@ -261,16 +222,6 @@ bool write(BlueprintLiveHost& host, const blueprint::Control& c, const json& v, 
     own_json()[key] = v;
     if (end) push_control_event(host, c, v);
     return true;
-}
-
-std::string choice_text(const blueprint::Choice& ch) {
-    if (ch.label) return *ch.label;
-    return ch.value.is_string() ? ch.value.get<std::string>() : ch.value.dump();
-}
-
-bool same_json(const json& a, const json& b) {
-    if (a.is_number() && b.is_number()) return a.get<double>() == b.get<double>();
-    return a == b;
 }
 
 struct Style {
@@ -516,522 +467,6 @@ bool draw_button(const blueprint::Control& c, const blueprint::ControlTarget& t,
     return true;
 }
 
-// The intervention of a toggle's point that the script holds and has not
-// ended, or null.
-const cb::Intervention* find_intervention(const std::vector<cb::Intervention>& ivs, const std::string& point) {
-    for (const auto& i : ivs)
-        if (i.point == point && i.op == "ablate" && i.state != "ended") return &i;
-    return nullptr;
-}
-
-bool draw_toggle(const blueprint::Control& c, const blueprint::ControlTarget& t, const Row& row, const BlueprintLook& look,
-                 BlueprintLiveHost& host) {
-    const cb::RunState st = host.run ? host.run->state() : cb::RunState{};
-    std::string why = why_disabled(host, st);
-    bool script_on = false;
-    std::string text;
-    if (t.kind == blueprint::ControlTarget::Kind::intervene) {
-        std::vector<cb::Intervention> ivs;
-        if (why.empty() && !host.run->interventions_supported())
-            why = "The script " + st.script + " takes no interventions; it announces them under caliper.watch(model, "
-                  "optimizer).";
-        if (why.empty()) {
-            const auto points = host.run->intervention_points();
-            bool known = points.empty();   // before the script lists them, it decides
-            for (const auto& p : points) known = known || p.point == t.name;
-            if (!known) why = "The model has no point " + t.name + ".";
-            ivs = host.run->interventions();
-        }
-        const cb::Intervention* iv = find_intervention(ivs, t.name);
-        script_on = iv != nullptr;
-        text = "ablate " + t.name;
-        if (iv && iv->state == "active" && iv->since_step)
-            text += "  \xC2\xB7 since step " + std::to_string(*iv->since_step);   // ·
-        else if (iv)
-            text += "  \xC2\xB7 at the next step";
-    } else if (t.kind == blueprint::ControlTarget::Kind::param) {
-        const cb::RunParam* p = st.attached ? find_param(st, t.name) : nullptr;
-        if (why.empty() && !p) why = "The script " + st.script + " has no parameter " + t.name + ".";
-        if (why.empty() && p->type != "boolean") why = "A toggle binds a boolean parameter; " + t.name + " is not one.";
-        if (p) {
-            const nlohmann::json& v = p->pending.is_boolean() ? p->pending : p->value;
-            script_on = v.is_boolean() && v.get<bool>();
-        }
-        text = t.name;
-    } else {
-        why = "A toggle binds intervene:<point> or param:<name> of a boolean parameter.";
-    }
-    // The person's click shows until the script shows it, or for a few seconds.
-    const std::string key = key_of(c);
-    const auto now = std::chrono::steady_clock::now();
-    bool on = script_on;
-    if (const auto it = held_toggles().find(key); it != held_toggles().end()) {
-        if (it->second.on == script_on || now - it->second.at > kHoldFor)
-            held_toggles().erase(it);
-        else
-            on = it->second.on;
-    }
-    const bool disabled = !why.empty();
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    ImGui::BeginDisabled(disabled);
-    const bool pressed = ImGui::InvisibleButton("###toggle", row.widget.GetSize());
-    const bool hovered = ImGui::IsItemHovered();
-    ImGui::EndDisabled();
-    disabled_tooltip(why);
-    // The switch: a track with a knob at its left (off) or right (on), then the text.
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float h = std::round(ImGui::GetFrameHeight() * 0.7f);
-    const float w = std::round(h * 1.8f);
-    const ImVec2 a(row.widget.Min.x, std::round(row.widget.GetCenter().y - h * 0.5f));
-    const ImVec2 b(a.x + w, a.y + h);
-    const ImU32 track = disabled ? look.plate : on ? look.accent : hovered ? look.plate_hover : look.plate;
-    dl->AddRectFilled(a, b, track, h * 0.5f);
-    dl->AddRect(a, b, look.rule_faint, h * 0.5f);
-    const float r = h * 0.5f - 2.0f;
-    dl->AddCircleFilled(ImVec2(on ? b.x - h * 0.5f : a.x + h * 0.5f, a.y + h * 0.5f), r,
-                        disabled ? look.faint : look.text);
-    const float tx = b.x + std::round(6.0f * look.text_scale);
-    const std::string shown = fit_row_text(text, std::max(0.0f, row.widget.Max.x - tx));
-    dl->PushClipRect(ImVec2(tx, row.widget.Min.y), row.widget.Max, true);
-    dl->AddText(ImVec2(tx, row.widget.GetCenter().y - ImGui::GetTextLineHeight() * 0.5f),
-                disabled ? look.faint : look.secondary, shown.c_str());
-    dl->PopClipRect();
-    cut_text_tooltip(text, shown, ImRect(ImVec2(tx, row.widget.Min.y), row.widget.Max));
-    if (!pressed || disabled) return false;
-    const bool want = !on;
-    cb::Error e;
-    if (t.kind == blueprint::ControlTarget::Kind::intervene) {
-        if (want) {
-            cb::Intervention i;
-            i.point = t.name;
-            i.op = "ablate";
-            e = host.run->intervene_set(i);
-        } else {
-            e = host.run->intervene_clear(t.name);
-        }
-    } else {
-        e = host.run->set_param(t.name, want);
-    }
-    if (e) return false;
-    held_toggles()[key] = HeldToggle{want, now};
-    push_control_event(host, c, want);
-    return true;
-}
-
-// ---- the kinds that hold a value (design/instrument-interface.md, Control Kinds) ----
-
-// A toggle bound to `value` or to a state: the switch of draw_toggle() over a
-// boolean that the session holds.
-bool draw_value_toggle(const blueprint::Control& c, const Row& row, const BlueprintLook& look, BlueprintLiveHost& host) {
-    const json now = current(host, c);
-    const bool on = now.is_boolean() && now.get<bool>();
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    const bool pressed = ImGui::InvisibleButton("###toggle", row.widget.GetSize());
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float h = std::round(ImGui::GetFrameHeight() * 0.7f);
-    const float w = std::round(h * 1.8f);
-    const ImVec2 a(row.widget.Min.x, std::round(row.widget.GetCenter().y - h * 0.5f));
-    const ImVec2 b(a.x + w, a.y + h);
-    dl->AddRectFilled(a, b, on ? look.accent : hovered ? look.plate_hover : look.plate, h * 0.5f);
-    dl->AddRect(a, b, look.rule_faint, h * 0.5f);
-    dl->AddCircleFilled(ImVec2(on ? b.x - h * 0.5f : a.x + h * 0.5f, a.y + h * 0.5f), h * 0.5f - 2.0f, look.text);
-    const float tx = b.x + std::round(6.0f * look.text_scale);
-    dl->AddText(ImVec2(tx, row.widget.GetCenter().y - ImGui::GetTextLineHeight() * 0.5f), look.secondary,
-                on ? "on" : "off");
-    if (!pressed) return false;
-    return write(host, c, !on, true);
-}
-
-// The x of `v` on the track [x0, x1] for the bounds [lo, hi].
-float track_x(double v, double lo, double hi, float x0, float x1) {
-    const double t = hi > lo ? std::clamp((v - lo) / (hi - lo), 0.0, 1.0) : 0.0;
-    return x0 + static_cast<float>(t) * (x1 - x0);
-}
-
-std::string number_label(double v) {
-    char buf[64];
-    if (std::fabs(v - std::round(v)) < 1e-9 && std::fabs(v) < 1e15) std::snprintf(buf, sizeof buf, "%.0f", v);
-    else std::snprintf(buf, sizeof buf, "%.4g", v);
-    return buf;
-}
-
-// Which part of a range the drag holds: the low grab, the high grab or the
-// span between them, by window and control.
-std::map<std::string, int>& range_grips() {
-    static std::map<std::string, int> m;
-    return m;
-}
-
-// A range: a track between its bounds, the span [lo, hi] in the accent
-// colour with a grab at each end, and the two numbers over it. A drag moves
-// the nearer grab, or the whole span when it starts between the grabs; the
-// value snaps to `step` and keeps at least `min_span`.
-bool draw_range(const blueprint::Control& c, const Row& row, const BlueprintLook& look, BlueprintLiveHost& host) {
-    const std::optional<double> mn = bound_of(host, c, "min"), mx = bound_of(host, c, "max");
-    const std::string key = key_of(c);
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    const bool disabled = !mn || !mx;
-    ImGui::BeginDisabled(disabled);
-    ImGui::InvisibleButton("###range", row.widget.GetSize());
-    const bool active = ImGui::IsItemActive(), activated = ImGui::IsItemActivated();
-    const bool released = ImGui::IsItemDeactivated();
-    ImGui::EndDisabled();
-    disabled_tooltip(disabled ? "The range has no bounds yet: its min or max reads a value that is not there." : "");
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImRect& r = row.widget;
-    dl->AddRectFilled(r.Min, r.Max, look.plate);
-    dl->AddRect(r.Min, r.Max, look.rule_faint);
-    if (disabled) {
-        dl->AddText(ImVec2(r.Min.x + 6.0f, r.GetCenter().y - ImGui::GetTextLineHeight() * 0.5f), look.faint, "no bounds");
-        return false;
-    }
-    const double lo_b = std::min(*mn, *mx), hi_b = std::max(*mn, *mx);
-    json now = current(host, c);
-    double lo = lo_b, hi = hi_b;
-    if (now.is_array() && now.size() == 2 && now[0].is_number() && now[1].is_number()) {
-        lo = std::clamp(now[0].get<double>(), lo_b, hi_b);
-        hi = std::clamp(now[1].get<double>(), lo_b, hi_b);
-    }
-    const float grab = std::max(4.0f, std::round(4.0f * look.text_scale));
-    // The numbers [lo, hi] stand at the right of the track, as a slider's value does.
-    const std::string lo_text = number_label(lo_b), hi_text = number_label(hi_b);
-    const std::string& longer = lo_text.size() > hi_text.size() ? lo_text : hi_text;
-    const std::string widest = longer + " \xE2\x80\x93 " + longer;
-    const float label_w = ImGui::CalcTextSize(widest.c_str()).x + 2.0f * std::round(6.0f * look.text_scale);
-    const float x0 = r.Min.x + grab, x1 = std::max(x0 + 1.0f, r.Max.x - grab - std::min(label_w, r.GetWidth() * 0.45f));
-    bool changed = false;
-    if (active) {
-        const float mx_pos = ImGui::GetIO().MousePos.x;
-        const double at = lo_b + (hi_b - lo_b) * std::clamp((mx_pos - x0) / std::max(1.0f, x1 - x0), 0.0f, 1.0f);
-        if (activated) {
-            const float xl = track_x(lo, lo_b, hi_b, x0, x1), xh = track_x(hi, lo_b, hi_b, x0, x1);
-            range_grips()[key] = mx_pos > xl + grab && mx_pos < xh - grab ? 2
-                                 : std::fabs(mx_pos - xl) <= std::fabs(mx_pos - xh) ? 0
-                                                                                    : 1;
-            drag_starts().erase(key);
-            range_grips()[key + "#at"] = 0;
-        }
-        const int grip = range_grips()[key];
-        double nlo = lo, nhi = hi;
-        if (grip == 0) nlo = std::min(at, hi);
-        else if (grip == 1) nhi = std::max(at, lo);
-        else {
-            const double span = hi - lo;
-            const double d = ImGui::GetIO().MouseDelta.x / std::max(1.0f, x1 - x0) * (hi_b - lo_b);
-            nlo = std::clamp(lo + d, lo_b, hi_b - span);
-            nhi = nlo + span;
-        }
-        if (c.options.step && *c.options.step > 0) {
-            nlo = lo_b + std::round((nlo - lo_b) / *c.options.step) * *c.options.step;
-            nhi = lo_b + std::round((nhi - lo_b) / *c.options.step) * *c.options.step;
-        }
-        if (std::fabs(nlo - lo) > 1e-12 || std::fabs(nhi - hi) > 1e-12) {
-            changed = write(host, c, json::array({nlo, nhi}), false);
-            now = current(host, c);
-            if (now.is_array() && now.size() == 2) lo = now[0].get<double>(), hi = now[1].get<double>();
-        }
-    }
-    if (released && drag_starts().count(key)) write(host, c, current(host, c), true);
-    // The track, the span and the grabs.
-    const float cy = r.GetCenter().y;
-    const float th = std::max(2.0f, std::round(3.0f * look.text_scale));
-    dl->AddRectFilled(ImVec2(x0, cy - th * 0.5f), ImVec2(x1, cy + th * 0.5f), look.rule_faint);
-    const float xl = track_x(lo, lo_b, hi_b, x0, x1), xh = track_x(hi, lo_b, hi_b, x0, x1);
-    dl->AddRectFilled(ImVec2(xl, cy - th), ImVec2(xh, cy + th), look.accent);
-    for (float x : {xl, xh})
-        dl->AddRectFilled(ImVec2(x - grab * 0.5f, r.Min.y + 3.0f), ImVec2(x + grab * 0.5f, r.Max.y - 3.0f),
-                          active ? look.line : look.accent);
-    const std::string text = number_label(lo) + " \xE2\x80\x93 " + number_label(hi);   // –
-    const float right = r.Max.x - std::round(6.0f * look.text_scale);
-    const std::string shown = fit_row_text(text, std::max(0.0f, right - (x1 + grab)));
-    const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
-    dl->PushClipRect(ImVec2(x1 + grab, r.Min.y), r.Max, true);
-    dl->AddText(ImVec2(right - ts.x, cy - ts.y * 0.5f), look.text, shown.c_str());
-    dl->PopClipRect();
-    cut_text_tooltip(text, shown, ImRect(ImVec2(x1 + grab, r.Min.y), r.Max));
-    return changed;
-}
-
-// A picker: a menu of its choices, the chosen one shown.
-bool draw_picker(const blueprint::Control& c, const Row& row, BlueprintLiveHost& host) {
-    const json now = current(host, c);
-    std::string shown = now.is_null() ? std::string("\xE2\x80\x94") : now.is_string() ? now.get<std::string>() : now.dump();
-    for (const auto& ch : c.options.choices)
-        if (same_json(ch.value, now)) shown = choice_text(ch);
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    ImGui::SetNextItemWidth(row.widget.GetWidth());
-    bool changed = false;
-    if (ImGui::BeginCombo("##picker", shown.c_str())) {
-        for (std::size_t i = 0; i < c.options.choices.size(); ++i) {
-            const blueprint::Choice& ch = c.options.choices[i];
-            ImGui::PushID(static_cast<int>(i));
-            const bool on = same_json(ch.value, now);
-            if (ImGui::Selectable(choice_text(ch).c_str(), on) && !on) changed = write(host, c, ch.value, true);
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    return changed;
-}
-
-struct TextEdit {
-    std::string text;
-    std::optional<std::string> submitted;
-    std::string refusal;
-    cb::RunControl* run = nullptr;
-    cb::ValueStore* values = nullptr;
-    std::string session;
-    unsigned epoch = 0;
-    bool retained = false;
-};
-
-using TextEdits = std::map<std::string, TextEdit>;
-
-void destroy_text_edits(ImGuiContext*, ImGuiContextHook* hook) {
-    IM_DELETE(static_cast<TextEdits*>(hook->UserData));
-    hook->UserData = nullptr;
-}
-
-// The context hook owns its drafts. A static context owner can outlive
-// function-static storage, so shutdown must not access a static registry.
-TextEdits& text_edits() {
-    ImGuiContext* context = ImGui::GetCurrentContext();
-    for (const auto& hook : context->Hooks)
-        if (hook.Type == ImGuiContextHookType_Shutdown && hook.Callback == destroy_text_edits)
-            return *static_cast<TextEdits*>(hook.UserData);
-
-    ImGuiContextHook hook;
-    hook.Type = ImGuiContextHookType_Shutdown;
-    hook.Callback = destroy_text_edits;
-    hook.UserData = IM_NEW(TextEdits)();
-    ImGui::AddContextHook(context, &hook);
-    return *static_cast<TextEdits*>(hook.UserData);
-}
-
-// A text field: the person's edit applies on Return or when the field loses
-// focus. Parameter edits over max_length are refused without truncation.
-bool draw_text_field(const blueprint::Control& c, const Row& row, BlueprintLiveHost& host) {
-    const std::string key = key_of(c);
-    const auto target = blueprint::parse_control_target(c.bind);
-    const bool script = target && target->kind == blueprint::ControlTarget::Kind::param;
-    const cb::RunState state = script && host.run ? host.run->state() : cb::RunState{};
-    const auto* param = script ? find_param(state, target->name) : nullptr;
-    std::string why = script ? why_disabled(host, state) : std::string();
-    if (script && why.empty() && (!param || param->type != "text")) why = "The script has no text parameter with this name.";
-    const json now = param ? (param->pending.is_null() ? param->value : param->pending) : current(host, c);
-    const std::size_t requested_limit = c.options.max_length
-                                  ? static_cast<std::size_t>(std::max<std::int64_t>(*c.options.max_length, 0))
-                                  : (script ? blueprint::limits::kParamTextBytes : blueprint::limits::kStateTextBytes);
-    const std::size_t limit = script ? std::min(requested_limit, blueprint::limits::kParamTextBytes) : requested_limit;
-    // Keep the full parameter draft. Fixed value and state buffers retain their limits.
-    auto& edits = text_edits();
-    auto it = edits.find(key);
-    const std::string session = script && host.run ? host.run->control_session() : std::string();
-    unsigned epoch = 0;
-    if (it != edits.end() && script && (!state.attached || it->second.run != host.run ||
-        it->second.values != host.values || it->second.session != session)) {
-        epoch = it->second.epoch + 1;
-        edits.erase(it);
-        it = edits.end();
-    }
-    if (it == edits.end()) {
-        std::string start = now.is_string() ? now.get<std::string>() : std::string();
-        if (!script && start.size() > limit) {
-            auto end = limit;
-            while (end && (static_cast<unsigned char>(start[end]) & 0xc0) == 0x80) --end;
-            start.resize(end);
-        }
-        if (!script) start.resize(limit + 1, '\0');
-        it = edits.emplace(key, TextEdit{std::move(start), {}, {}, host.run, host.values, session, epoch}).first;
-    }
-    TextEdit& edit = it->second;
-    if (script && !edit.retained) edit.text = now.is_string() ? now.get<std::string>() : std::string();
-    if (script && host.run) {
-        const auto error = host.run->param_error(target->name);
-        if (!error.empty()) {
-            edit.refusal = error;
-            edit.submitted.reset();
-        }
-    }
-    std::string& buf = edit.text;
-    const bool invalid = script && buf.size() > limit;
-    const std::string refusal = invalid ? "Text exceeds " + std::to_string(limit) + " bytes. The draft was retained."
-                                        : edit.refusal;
-    const float notice_width = !refusal.empty() ? std::min(row.widget.GetWidth() * 0.6f,
-        ImGui::CalcTextSize(refusal.c_str()).x + ImGui::GetStyle().ItemSpacing.x) : 0.0f;
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    ImGui::SetNextItemWidth(row.widget.GetWidth() - notice_width);
-    const std::string hint = c.options.placeholder.value_or("");
-    ImGui::PushID(static_cast<int>(edit.epoch));
-    ImGui::BeginDisabled(!why.empty());
-    auto resize = [](ImGuiInputTextCallbackData* data) {
-        auto* text = static_cast<std::string*>(data->UserData);
-        text->resize(static_cast<std::size_t>(data->BufTextLen));
-        data->Buf = text->data();
-        return 0;
-    };
-    const bool enter = script
-        ? ImGui::InputTextWithHint("##text", hint.c_str(), buf.data(), buf.capacity() + 1,
-            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize, resize, &buf)
-        : ImGui::InputTextWithHint("##text", hint.c_str(), buf.data(), buf.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-    if (script && buf.size() > limit && ImGui::IsItemHovered())
-        ImGui::SetTooltip("Text accepts at most %zu UTF-8 bytes. The value was not sent.", limit);
-    const bool done = enter || ImGui::IsItemDeactivatedAfterEdit();
-    const bool editing = ImGui::IsItemActive();
-    ImGui::EndDisabled();
-    disabled_tooltip(why);
-    bool changed = false;
-    if (done && why.empty()) {
-        const std::string value(buf.c_str());
-        if (script) {
-            if (value.size() <= limit && (value != now || !edit.refusal.empty()) && edit.submitted != value) {
-                const cb::Error error = host.run->set_param(target->name, value);
-                edit.refusal = error ? (error.message.empty() ? error.code : error.message) : std::string();
-                if (!error) {
-                    edit.submitted = value;
-                    changed = true;
-                    push_control_event(host, c, value);
-                }
-            }
-        } else changed = write(host, c, value, true);
-    }
-    ImGui::PopID();
-    if (!refusal.empty()) {
-        const auto shown = fit_row_text(refusal, notice_width - ImGui::GetStyle().ItemSpacing.x);
-        ImGui::GetWindowDrawList()->AddText(ImVec2(row.widget.Max.x - notice_width,
-            row.widget.Min.y + ImGui::GetStyle().FramePadding.y), ImGui::GetColorU32(ImGuiCol_Text), shown.c_str());
-        cut_text_tooltip(refusal, shown, ImRect(ImVec2(row.widget.Max.x - notice_width, row.widget.Min.y), row.widget.Max));
-    }
-    if (script) {
-        edit.retained = editing || buf.size() > limit || !edit.refusal.empty() || buf != now;
-        if (!edit.retained) edit.submitted.reset();
-    } else if (!editing) edits.erase(key);
-    return changed;
-}
-
-// A segmented group: one square button for each choice, the ones that are on
-// in the accent colour. Without `multiple` a click chooses one; with it a
-// click turns its choice on or off.
-bool draw_segmented(const blueprint::Control& c, const Row& row, const BlueprintLook& look, BlueprintLiveHost& host) {
-    const json now = current(host, c);
-    const bool multiple = c.options.multiple && *c.options.multiple;
-    const std::size_t n = c.options.choices.size();
-    if (n == 0) return false;
-    const float w = row.widget.GetWidth() / static_cast<float>(n);
-    bool changed = false;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    for (std::size_t i = 0; i < n; ++i) {
-        const blueprint::Choice& ch = c.options.choices[i];
-        bool on = false;
-        if (multiple && now.is_array()) {
-            for (const auto& v : now) on = on || same_json(v, ch.value);
-        } else {
-            on = same_json(now, ch.value);
-        }
-        const ImVec2 a(std::round(row.widget.Min.x + w * static_cast<float>(i)), row.widget.Min.y);
-        const ImVec2 b(std::round(row.widget.Min.x + w * static_cast<float>(i + 1)), row.widget.Max.y);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::PushID(static_cast<int>(i));
-        const bool pressed = ImGui::InvisibleButton("###segment", ImVec2(std::max(1.0f, b.x - a.x), b.y - a.y));
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        // A label wider than its segment ends in an ellipsis, and a hover
-        // shows it whole above the choice's shortcut.
-        const std::string label = choice_text(ch);
-        const std::string shown = fit_row_text(label, std::max(0.0f, b.x - a.x - 4.0f));
-        if (hovered && ch.key) {
-            std::string k = *ch.key;
-            const bool shift = k.rfind("shift+", 0) == 0;
-            if (shift) k = k.substr(6);
-            for (char& ch2 : k) ch2 = static_cast<char>(std::toupper(static_cast<unsigned char>(ch2)));
-            if (shown != label)
-                ImGui::SetTooltip("%s\nShortcut: %s%s", label.c_str(), shift ? "Shift+" : "", k.c_str());
-            else
-                ImGui::SetTooltip("Shortcut: %s%s", shift ? "Shift+" : "", k.c_str());
-        } else if (hovered && shown != label) {
-            ImGui::SetTooltip("%s", label.c_str());
-        }
-        dl->AddRectFilled(a, b, on ? look.accent : hovered ? look.plate_hover : look.plate);
-        dl->AddRect(a, b, look.rule_faint);
-        const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
-        dl->PushClipRect(a, b, true);
-        dl->AddText(ImVec2(std::round((a.x + b.x - ts.x) * 0.5f), std::round((a.y + b.y - ts.y) * 0.5f)),
-                    on ? look.ground : look.secondary, shown.c_str());
-        dl->PopClipRect();
-        if (!pressed) continue;
-        if (!multiple) {
-            if (!on) changed = write(host, c, ch.value, true) || changed;
-            continue;
-        }
-        json list = json::array();
-        for (const auto& other : c.options.choices) {
-            bool keep = false;
-            if (now.is_array())
-                for (const auto& v : now) keep = keep || same_json(v, other.value);
-            if (&other == &ch) keep = !on;
-            if (keep) list.push_back(other.value);
-        }
-        changed = write(host, c, list, true) || changed;
-    }
-    return changed;
-}
-
-// A readout: its bound text, with each field read from its reference or, for
-// a field that names a source, from the source's kept value at the cursor
-// (blueprint_annotations.h). A format that does not parse shows as written, in the
-// faint colour, with the reason as its tooltip.
-void draw_readout(const blueprint::Control& c, const Row& row, const BlueprintLook& look, const BlueprintLiveHost& host) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float ty = row.widget.GetCenter().y - ImGui::GetTextLineHeight() * 0.5f;
-    if (host.run && (c.bind == "param:output.status" || c.id == "trace_status")) {
-        const json prog = host.run->progress_state();
-        if (prog.is_object()) {
-            const std::string st = prog.value("state", std::string());
-            const std::string live = cb::format_progress_status(prog);
-            if (!live.empty()) {
-                const bool is_error = st == "error";
-                const float r = std::max(3.0f, std::round(3.5f * look.text_scale));
-                const float dx = row.widget.Min.x + r + 1.0f;
-                const float dy = row.widget.GetCenter().y;
-                dl->AddCircleFilled(ImVec2(dx, dy), r, is_error ? sternbild::col::status_error : look.accent);
-                const float tx = row.widget.Min.x + r * 2.0f + std::round(7.0f * look.text_scale);
-                const float avail = std::max(0.0f, row.widget.Max.x - tx);
-                const std::string shown = fit_row_text(live, avail);
-                ImGui::SetCursorScreenPos(row.widget.Min);
-                ImGui::InvisibleButton("###readout", row.widget.GetSize());
-                if (ImGui::IsItemHovered() && shown != live) ImGui::SetTooltip("%s", live.c_str());
-                dl->PushClipRect(row.widget.Min, row.widget.Max, true);
-                dl->AddText(ImVec2(tx, ty), is_error ? sternbild::col::error_text : look.text, shown.c_str());
-                dl->PopClipRect();
-                return;
-            }
-        }
-    }
-    if (!c.options.bound_text) {
-        dl->AddText(ImVec2(row.widget.Min.x, ty), look.faint, "\xE2\x80\x94");
-        return;
-    }
-    const blueprint::BoundText& bt = *c.options.bound_text;
-    std::vector<std::string> names;
-    for (const auto& [name, field] : bt.fields) names.push_back(name);
-    const std::map<std::string, json> values = blueprint_bound_text_values(bt, host);
-    caliper_builder::text::ParsedText parsed;
-    const cb::Error e = caliper_builder::text::parse_bound_text(bt.format, names, &parsed);
-    const std::string text = e ? bt.format : caliper_builder::text::format_bound_text(parsed, values);
-    // A text wider than the row ends in an ellipsis, and a hover shows it whole.
-    const std::string shown = fit_row_text(text, row.widget.GetWidth());
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    ImGui::InvisibleButton("###readout", row.widget.GetSize());
-    if (ImGui::IsItemHovered()) {
-        if (e) ImGui::SetTooltip("%s", e.message.c_str());
-        else if (shown != text) ImGui::SetTooltip("%s", text.c_str());
-    }
-    dl->PushClipRect(row.widget.Min, row.widget.Max, true);
-    dl->AddText(ImVec2(row.widget.Min.x, ty), e ? look.faint : look.text, shown.c_str());
-    dl->PopClipRect();
-}
-
 }  // namespace
 
 std::string blueprint_button_label(const caliper_builder::blueprint::Control& control, const caliper_builder::RunState& state) {
@@ -1067,25 +502,8 @@ bool draw_blueprint_control(const caliper_builder::blueprint::Control& control, 
             if (!button) draw_title(row, title, look);
             if (button) {
                 changed = draw_button(control, t, row, host);
-            } else if (control.kind == blueprint::ControlKind::toggle) {
-                changed = holds_value(t) ? draw_value_toggle(control, row, look, host) : draw_toggle(control, t, row, look, host);
-            } else if (control.kind == blueprint::ControlKind::range) {
-                changed = draw_range(control, row, look, host);
-            } else if (control.kind == blueprint::ControlKind::picker) {
-                changed = draw_picker(control, row, host);
-            } else if (control.kind == blueprint::ControlKind::text) {
-                changed = draw_text_field(control, row, host);
-            } else if (control.kind == blueprint::ControlKind::segmented) {
-                changed = draw_segmented(control, row, look, host);
-            } else if (control.kind == blueprint::ControlKind::readout) {
-                draw_readout(control, row, look, host);
             } else if (control.kind == blueprint::ControlKind::transport) {
                 changed = draw_transport_control(control, row.widget, look, host);   // blueprint_transport.h
-            } else {
-                ImGui::GetWindowDrawList()->AddText(row.widget.Min, look.faint,
-                                                    (std::string(blueprint::control_kind_name(control.kind)) +
-                                                     " is not built yet")
-                                                        .c_str());
             }
         }
     }

@@ -321,8 +321,7 @@ test('a waiting panel renders its progress overlay, live status and error state'
       { id: 'graph', primitive: 'text', title: 'Attribution Graph', options: { text: 'The trace is not available.' } },
     ],
     control: [
-      { id: 'trace_status', kind: 'readout', title: 'Status', bind: 'param:output.status',
-        options: { format: '{status:s}', fields: { status: { control: 'trace_status' } } } },
+      { id: 'trace_status', kind: 'button', title: 'Pause', bind: 'run:pause' },
     ],
     layout: { split: 'vertical', children: ['trace_status', 'graph'] },
   };
@@ -343,8 +342,8 @@ test('a waiting panel renders its progress overlay, live status and error state'
     graph: ready('graph', 'text', { value: null }),
     trace_status: {
       panel: 'trace_status', primitive: 'control', version: 'v1', unchanged: false, error: null, state: null, bounds: [],
-      data: { id: 'trace_status', kind: 'readout', title: 'Status', bind: 'param:output.status', value: null,
-              text: 'Attribution batches (10/20)  ·  3.5s', enabled: false, why: '', progress: progActive },
+      data: { id: 'trace_status', kind: 'button', title: 'Pause', bind: 'run:pause', value: null,
+              text: 'Pause', enabled: false, why: '', progress: progActive },
     },
   };
   const mock = app({ prog: blueprint }, { prog: data });

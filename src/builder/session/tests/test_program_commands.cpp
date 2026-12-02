@@ -348,14 +348,17 @@ TEST_CASE("programs: in a foreign blueprint an unreviewed source waits for a rev
     CHECK(err(*s, "blueprint.set_text", {{"text", text}}) == "blueprint.provenance_locked");
 }
 
-TEST_CASE("programs: a toggle bound to an intervention point enters the blueprint") {
-    auto s = scene_session("toggle_blueprint");
+TEST_CASE("programs: a button control enters the blueprint and retired toggle is refused") {
+    auto s = scene_session("button_blueprint");
     std::string text = blueprint::to_toml(s->open_blueprint()->blueprint);
-    text += "\n[[control]]\nid = \"ablate\"\nkind = \"toggle\"\ntitle = \"Ablate head 3\"\nbind = \"intervene:blocks.0.attn#3\"\n";
+    const std::string retired =
+        text + "\n[[control]]\nid = \"ablate\"\nkind = \"toggle\"\ntitle = \"Ablate head 3\"\nbind = \"intervene:blocks.0.attn#3\"\n";
+    CHECK(err(*s, "blueprint.set_text", {{"text", retired}}) == "blueprint.unknown_control_kind");
+    text += "\n[[control]]\nid = \"pause\"\nkind = \"button\"\ntitle = \"Pause\"\nbind = \"run:pause\"\n";
     ok(*s, "blueprint.set_text", {{"text", text}});
     REQUIRE(s->open_blueprint()->blueprint.controls.size() == 1);
-    CHECK(s->open_blueprint()->blueprint.controls[0].kind == blueprint::ControlKind::toggle);
-    CHECK(s->open_blueprint()->blueprint.controls[0].bind == "intervene:blocks.0.attn#3");
+    CHECK(s->open_blueprint()->blueprint.controls[0].kind == blueprint::ControlKind::button);
+    CHECK(s->open_blueprint()->blueprint.controls[0].bind == "run:pause");
 }
 
 // ---- the operator steps in the app (chain_hooks.h, operator_steps.cpp)

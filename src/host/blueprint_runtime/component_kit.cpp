@@ -35,12 +35,6 @@ std::string_view control_component_name(blueprint::ControlKind kind) {
     switch (kind) {
         case blueprint::ControlKind::slider: return "control_slider";
         case blueprint::ControlKind::button: return "control_button";
-        case blueprint::ControlKind::range: return "control_range";
-        case blueprint::ControlKind::toggle: return "control_toggle";
-        case blueprint::ControlKind::picker: return "control_picker";
-        case blueprint::ControlKind::text: return "control_text";
-        case blueprint::ControlKind::segmented: return "control_segmented";
-        case blueprint::ControlKind::readout: return "control_readout";
         case blueprint::ControlKind::transport: return "control_transport";
     }
     return "";

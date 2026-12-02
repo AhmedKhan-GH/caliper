@@ -226,34 +226,27 @@ TEST_CASE("documents the schema refuses are refused by the library too") {
 
 // ---- interactive, scene, control, program and layout-lock schema checks -------
 
-TEST_CASE("the text control schema accepts parameter bindings at the byte limit") {
-    const auto document = [](const char* bind, int limit) {
-        return json{{"caliper_blueprint", 4},
-                    {"control", json::array({{{"id", "prompt"}, {"kind", "text"}, {"bind", bind},
-                        {"options", {{"max_length", limit}}}}})}};
-    };
-    auto prompt = document("param:prompt", 4096);
-    std::string value;
-    for (int i = 0; i < 2048; ++i) value += "\xc3\xa9";
-    REQUIRE(value.size() == 4096);
-    prompt["control"][0]["options"]["value"] = value;
-    REQUIRE(library_accepts(prompt));
-    const auto parsed = cs::from_json(prompt);
-    REQUIRE(parsed.ok());
-    for (const auto& doc : {prompt, cs::to_json(parsed.blueprint), document("value", 1024)}) {
+TEST_CASE("the control schema accepts slider, button and transport and refuses removed control kinds") {
+    for (const json& doc : {
+             json{{"caliper_blueprint", 4},
+                  {"control", json::array({{{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"},
+                      {"options", {{"min", 0.0001}, {"max", 0.1}, {"log", true}}}}})}},
+             json{{"caliper_blueprint", 4},
+                  {"control", json::array({{{"id", "pause"}, {"kind", "button"}, {"bind", "run:pause"}}})}},
+             json{{"caliper_blueprint", 4},
+                  {"control", json::array({{{"id", "time"}, {"kind", "transport"}, {"bind", "cursor"},
+                      {"options", {{"speed", 20}, {"keys", true}}}}})}},
+         }) {
         CHECK(library_accepts(doc));
         const auto errors = checker().errors(doc);
         CHECK_MESSAGE(errors.empty(), join_errors(errors));
         keep(doc, true);
     }
-    // The runtime validator enforces byte limits for each binding target.
-    CHECK_FALSE(library_accepts(document("param:prompt", 4097)));
-    CHECK_FALSE(library_accepts(document("value", 1025)));
-    prompt["control"][0]["options"]["value"] = value + "\xc3\xa9";
-    CHECK_FALSE(library_accepts(prompt));
-    for (const char* bind : {"param:", "action:save", "intervene:head"}) {
-        CHECK_FALSE(checker().passes(document(bind, 4096)));
-        CHECK_FALSE(library_accepts(document(bind, 4096)));
+    for (const char* removed : {"range", "toggle", "picker", "text", "segmented", "readout"}) {
+        const json bad = {{"caliper_blueprint", 4},
+                          {"control", json::array({{{"id", "c"}, {"kind", removed}, {"bind", "value"}}})}};
+        CHECK_FALSE(checker().passes(bad));
+        CHECK_FALSE(library_accepts(bad));
     }
 }
 
@@ -359,8 +352,8 @@ TEST_CASE("the schema takes programs and provenance, and refuses what the librar
         doc(R"("program": [{"id": "p", "wgsl": "x", "inputs": [{"var": "v", "source": "w"}], "output": )" + geometry + "}]"),
         doc(R"("provenance": {"from": "x"})"),
         doc(R"("provenance": {"foreign": true, "reviewed": [{"target": "program:p", "sha256": "abc"}]})"),
-        doc(R"("control": [{"id": "k", "kind": "toggle", "bind": "action:save"}])"),
-        doc(R"("control": [{"id": "k", "kind": "toggle", "bind": "intervene:blocks.0", "options": {"min": 0}}])"),
+        doc(R"("control": [{"id": "k", "kind": "toggle", "bind": "value"}])"),
+        doc(R"("control": [{"id": "k", "kind": "button", "bind": "run:pause", "options": {"min": 0}}])"),
     };
     for (const json& d : refused) {
         CAPTURE(d.dump());
@@ -372,7 +365,7 @@ TEST_CASE("the schema takes programs and provenance, and refuses what the librar
         doc(program(R"({"kind": "pixels", "width": 4, "height": 4})", R"(, "limits": {"every": 5, "memory_mb": 8})")),
         doc(R"("provenance": {"foreign": true, "from": "a download", "reviewed": [{"target": "program:p", "sha256": ")" +
             std::string(64, 'f') + R"("}]})"),
-        doc(R"("control": [{"id": "k", "kind": "toggle", "bind": "intervene:blocks.0.attn#3"}])"),
+        doc(R"("control": [{"id": "k", "kind": "transport", "bind": "cursor"}])"),
     };
     for (const json& d : accepted) {
         CAPTURE(d.dump());

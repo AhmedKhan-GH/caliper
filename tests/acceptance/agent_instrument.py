@@ -559,10 +559,9 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     initial_point = f"conv1#{CANDIDATE_FILTERS[0]}"
     s.call("control_create", {
         "id": "ablate_filter",
-        "kind": "toggle",
-        "title": "First-Layer Filter",
-        "bind": f"intervene:{initial_point}",
-        "options": {"value": False},
+        "kind": "button",
+        "title": "Pause Run",
+        "bind": "run:pause",
     })
     s.call("control_create", {
         "id": "page_slider",
@@ -640,11 +639,6 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     after_step = None
     for idx in CANDIDATE_FILTERS:
         pt = f"conv1#{idx}"
-        if pt != initial_point:
-            s.call("control_patch", {
-                "id": "ablate_filter",
-                "patch": {"title": "First-Layer Filter", "bind": f"intervene:{pt}"},
-            })
         s.call("intervene_set", {"point": pt, "op": "ablate"})
         # Step 1 activates the hook at checkpoint and publishes ablated probe.logits at end of step 1;
         # next pass executes confusion and misclassified_grid on the ablated probe.logits.

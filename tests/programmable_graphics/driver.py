@@ -342,8 +342,8 @@ def steps(r):
         "options": {"x_label": "Step", "y_label": "Accuracy", "legend": True},
     })
     r.call("control_create", {
-        "id": "ablate", "kind": "toggle", "title": "Ablate fc1",
-        "bind": "intervene:fc1", "options": {"value": False},
+        "id": "ablate", "kind": "button", "title": "Pause Run",
+        "bind": "run:pause",
     })
     r.call("layout_set", {"layout": {"root": "page", "nodes": [
         {"id": "page", "split": "vertical", "children": ["main", "ablate"], "ratio": None},
