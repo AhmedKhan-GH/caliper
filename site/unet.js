@@ -700,6 +700,8 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   function resize() {
     W = view.clientWidth; H = view.clientHeight;
     if (!W || !H) return false;
+    // On a wide screen the stage column is zoomed (site.css), so the canvas shows larger than its CSS size.
+    renderer.setPixelRatio(Math.min(3, DPR * (view.currentCSSZoom || 1)));
     renderer.setSize(W, H, false);
     U.uRes.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
     camera.aspect = W / H;
@@ -986,7 +988,7 @@ function mountScroll(section) {
     }
   }, { rootMargin: '50% 0px' }).observe(section);
   new ResizeObserver(() => { view.resize(); force(); }).observe(viewEl);
-  window.addEventListener('resize', force, { passive: true });
+  window.addEventListener('resize', () => { view.resize(); force(); }, { passive: true });
   reduced.addEventListener('change', snap);
   document.fonts.ready.then(() => { view.resize(); force(); });
   snap();

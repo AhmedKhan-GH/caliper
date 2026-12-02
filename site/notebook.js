@@ -1026,7 +1026,7 @@ function mountNotebook(section) {
     const row = input.querySelector('.cl-c');
     const mark = input.querySelector('.cl-d');
     const padL = row ? parseFloat(getComputedStyle(row).paddingLeft) || 0 : 0;
-    const markW = mark ? mark.getBoundingClientRect().width : 0;
+    const markW = mark ? mark.offsetWidth : 0;
     const avail = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - padL - markW - 2;
     if (avail > 0 && codeChars * 0.6 * base > avail) {
       const fs = Math.max(7.5, Math.floor((avail / (codeChars * 0.6)) * 10) / 10);

@@ -1,4 +1,4 @@
-/* Styles that every Caliper page shares: the sizing system, the page column and the footer.
+/* Styles that every Caliper page shares: the sizing system and the page column.
 
    Sizing system. Every size on the site is designed at 1440 px wide. Above that width three factors grow from 1
    with the window, so a large screen shows the same composition at a larger size, not a small island in the middle.
@@ -36,27 +36,3 @@ sternbild-product-header { zoom: var(--s-text); }
    --s-text, and the maximum width grows the content to 1040 px x --s-wide on screen. */
 .inner, .wrap { zoom: var(--s-text); width: 100%; max-width: calc(1040px * var(--s-wide) / var(--s-text) + 64px); margin: 0 auto; padding: 0 32px; }
 @media (max-width: 760px) { .inner, .wrap { padding: 0 16px; } }
-
-/* Footer: the Caliper name, three columns of links, and the Sternbild house line. Colors are the Sternbild palette. */
-.site-foot { padding: 56px 0 40px; border-top: 1px solid #2c2b28; color: #8f897c; }
-.foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); gap: 40px 32px; }
-.foot-brand { display: inline-flex; align-items: center; gap: 12px; color: #e8e0d0; }
-.foot-brand img { width: 28px; height: 28px; flex: none; }
-.foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", "Sternbild Display", sans-serif; font-kerning: normal; font-feature-settings: "kern" 1; font-synthesis: none; text-transform: uppercase; }
-.foot-note { max-width: 34ch; margin: 18px 0 0; font: 400 14px/1.55 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; color: #a49d8f; }
-.foot-col { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; min-width: 0; font: 400 15px/1.3 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; }
-.foot-head { margin: 0 0 4px; font: 400 12px/1 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .18em; text-transform: uppercase; color: #b38b59; }
-.foot-col a { color: #c1baaa; transition: color .15s; }
-.foot-col a:hover, .foot-col a:focus-visible, .foot-house:hover { color: #e8e0d0; }
-.foot-base { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 32px; margin-top: 48px; padding-top: 24px; border-top: 1px solid #2c2b28; font: 400 13px/1.4 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; }
-.foot-house { display: inline-flex; align-items: center; gap: 14px; color: #8f897c; transition: color .15s; }
-.foot-house img { display: block; width: auto; height: 26px; }
-@media (max-width: 900px) {
-  .foot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .foot-about { grid-column: 1 / -1; }
-}
-@media (max-width: 560px) {
-  .site-foot { padding: 44px 0 32px; }
-  .foot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 24px; }
-}
-@media (prefers-reduced-motion: reduce) { .foot-col a, .foot-house { transition: none; } }

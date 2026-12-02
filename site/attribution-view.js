@@ -1110,9 +1110,12 @@ export function createAttributionView(host, data, { interactive = true, onReques
     lastKey = '';
   }
 
+  // On a wide screen the stage column is zoomed (site.css), so the canvas shows larger than its CSS size.
+  const pixelRatio = () => Math.min(3, Math.min(window.devicePixelRatio || 1, 2) * (host.currentCSSZoom || 1));
+
   function resize() {
     if (disposed) return false;
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    DPR = pixelRatio();
     renderer.setPixelRatio(DPR);
     lineUniforms.uDpr.value = DPR;
 
@@ -1168,7 +1171,7 @@ export function createAttributionView(host, data, { interactive = true, onReques
 
   function render() {
     if (disposed || lost) return false;
-    const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const curDpr = pixelRatio();
     if (!W || !H || host.clientWidth !== W || host.clientHeight !== H || curDpr !== DPR) {
       if (!resize()) return false;
     }

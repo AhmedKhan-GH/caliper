@@ -28,11 +28,10 @@ body { background: transparent; }
 .ocean-canvas { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity .2s ease; }
 .ocean.is-live .ocean-canvas { opacity: 1; }
 
-/* Page content. Wrappers inside main and footer use .inner so no rule reaches the header .wrap. */
-.inner { width: 100%; max-width: 1104px; margin: 0 auto; padding: 0 32px; }
+/* Page content sits in .inner, the page column of site.css. */
 
 /* Hero: one centered block, slightly above the middle of the first screen. */
-.hero { display: flex; align-items: center; min-height: calc(100svh - 114px); padding: 48px 0 7svh; text-align: center; }
+.hero { display: flex; align-items: center; min-height: calc(100svh - 53px - var(--head-h)); padding: 48px 0 7svh; text-align: center; }
 .hero .inner { display: flex; flex-direction: column; align-items: center; }
 /* The hero keeps its desktop line breaks at every width. Each line stays whole, and the type shrinks with the page:
    the longest heading line is 11.9em wide and the longest subtitle line 32.4em, so these sizes keep both inside the gutters.
@@ -60,8 +59,9 @@ body { background: transparent; }
 .btn-solid.is-disabled, .btn-solid.is-disabled:hover { background: #665137; color: #151412; }
 .btn-outline.is-disabled, .btn-outline.is-disabled:hover { border-color: #665137; color: #807c73; background: rgba(24, 23, 21, .5); }
 
-/* Shared 1040 px stage column and section heading slot for the pinned demos. */
-.stage-col { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; min-height: 0; }
+/* Shared 1040 px stage column and section heading slot for the pinned demos. Above 1440 px the column and
+   everything in it grow as a unit with --s-demo (site.css), so a demo fills a large screen as it fills a laptop. */
+.stage-col { display: flex; flex-direction: column; width: 100%; max-width: 1040px; height: 100%; min-height: 0; zoom: var(--s-demo); }
 .demo-head { flex: none; }
 .demo-head .demo-index { margin-bottom: 10px; }
 .demo-head .demo-title { margin-bottom: 18px; }
@@ -70,8 +70,8 @@ body { background: transparent; }
 
 /* U-Net section: a sticky stage pinned for 400vh of scroll, rising over the editor exit hold
    and holding one stage height at the end for the notebook to rise over it. */
-.unet { --unet-top: 61px; position: relative; z-index: 2; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); pointer-events: none; }
-.unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; pointer-events: none; }
+.unet { --unet-top: var(--head-h); position: relative; z-index: 2; height: calc(2 * (100svh - var(--unet-top)) + 400vh); margin-top: calc(var(--unet-top) - 100svh); pointer-events: none; }
+.unet-stage { position: sticky; top: var(--unet-top); height: calc(100svh - var(--unet-top)); display: flex; align-items: flex-start; justify-content: center; padding: calc(22px * var(--s-demo)) 32px calc(24px * var(--s-demo)); pointer-events: none; }
 .unet-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); pointer-events: auto; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
 .unet-head { flex: none; display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; background: #201f1b; border-bottom: 1px solid #8d836a; font: 12px/1 var(--text); white-space: nowrap; }
 .unet-title { flex: none; color: #8f8672; letter-spacing: .16em; text-transform: uppercase; }
@@ -95,7 +95,6 @@ body { background: transparent; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--parchment); }
 
 @media (max-width: 760px) {
-  .inner { padding: 0 16px; }
   .demo-head { padding: 0 16px; }
   .demo-head .demo-index { margin-bottom: 8px; }
   .unet { --unet-top: 93px; }
@@ -123,10 +122,10 @@ body { background: transparent; }
 }
 
 /* Python integration: a staged editor window, scrubbed by scroll (editor.js). The markup is the final state. */
-.editor { --editor-top: 61px; position: relative; z-index: 1; height: calc(2 * (100svh - var(--editor-top)) + 300vh); }
+.editor { --editor-top: var(--head-h); position: relative; z-index: 1; height: calc(2 * (100svh - var(--editor-top)) + 300vh); }
 /* The frame scales up a little as it enters, past the viewport edge on a phone; clip, unlike hidden, keeps the stage sticky. */
 .editor { overflow-x: clip; }
-.editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; }
+.editor-stage { position: sticky; top: var(--editor-top); height: calc(100svh - var(--editor-top)); display: flex; align-items: flex-start; justify-content: center; padding: calc(22px * var(--s-demo)) 32px calc(24px * var(--s-demo)); }
 .editor-frame { flex: 1; min-height: 0; display: flex; width: 100%; transform-origin: 50% 0%; will-change: transform, opacity, filter; }
 .editor-window { --fs: clamp(11.5px, calc(8.5px + .556vh), 13.5px); --lh: calc(var(--fs) * 1.6); display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; user-select: none; -webkit-user-select: none; }
 .ed-label { color: #8f8672; font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; }
@@ -197,8 +196,8 @@ body { background: transparent; }
 
 /* Notebook stage: a staged notebook window, scrubbed by scroll (notebook.js), rising over the
    U-Net exit hold and holding one stage height at the end for Native Workspace to rise over it. */
-.notebook { --nb-top: 61px; position: relative; z-index: 3; height: calc(2 * (100svh - var(--nb-top)) + 360vh); margin-top: calc(var(--nb-top) - 100svh); pointer-events: none; }
-.nb-stage { position: sticky; top: var(--nb-top); height: calc(100svh - var(--nb-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; pointer-events: none; }
+.notebook { --nb-top: var(--head-h); position: relative; z-index: 3; height: calc(2 * (100svh - var(--nb-top)) + 360vh); margin-top: calc(var(--nb-top) - 100svh); pointer-events: none; }
+.nb-stage { position: sticky; top: var(--nb-top); height: calc(100svh - var(--nb-top)); display: flex; align-items: flex-start; justify-content: center; padding: calc(22px * var(--s-demo)) 32px calc(24px * var(--s-demo)); pointer-events: none; }
 .nb-panel { --fs: clamp(11px, calc(8.2px + .5vh), 12.5px); --lh: calc(var(--fs) * 1.52); display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; pointer-events: auto; transform-origin: 50% 0%; will-change: transform, opacity, filter; user-select: none; -webkit-user-select: none; }
 .nb-bar { flex: none; display: flex; align-items: center; height: 30px; padding-right: 12px; background: #1d1c19; border-bottom: 1px solid #2c2b28; gap: 12px; }
 .nb-tabs { display: flex; align-items: flex-end; height: 100%; }
@@ -278,9 +277,9 @@ body { background: transparent; }
 /* Native Workspace: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js and finetune.js).
    The Agent runs its tool log while the Image sits at the side, Word Attribution replaces Image in place and grows
    into the main area, and the same window then transitions in place into the Fine-Tune and Fork training layout. */
-.attrib { --attrib-top: 61px; position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 1240vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
-.at-head-pin { position: sticky; top: var(--attrib-top); z-index: 2; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; opacity: 0; pointer-events: none; }
-.at-stage { position: sticky; top: var(--attrib-top); z-index: 1; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; overflow-x: clip; pointer-events: none; }
+.attrib { --attrib-top: var(--head-h); position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 1240vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
+.at-head-pin { position: sticky; top: var(--attrib-top); z-index: 2; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: calc(22px * var(--s-demo)) 32px calc(24px * var(--s-demo)); opacity: 0; pointer-events: none; }
+.at-stage { position: sticky; top: var(--attrib-top); z-index: 1; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: calc(22px * var(--s-demo)) 32px calc(24px * var(--s-demo)); overflow-x: clip; pointer-events: none; }
 .at-stack { position: relative; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; }
 .at-appwrap { position: absolute; top: 0; left: 50%; width: 1040px; height: calc(100% / var(--at-fit, 1)); transform: translate3d(-50%, 0, 0) scale(var(--at-fit, 1)); transform-origin: 50% 0; }   /* --at-fit: attribution.js */
 .at-win { display: flex; flex-direction: column; overflow: hidden; background: #181715; border: 1px solid #393836; box-shadow: 0 -12px 36px rgba(0, 0, 0, .5), 0 18px 48px rgba(0, 0, 0, .35); font: 12px/1 var(--text); color: #c1baaa; pointer-events: auto; user-select: none; -webkit-user-select: none; }

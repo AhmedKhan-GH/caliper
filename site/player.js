@@ -19,7 +19,8 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 // Fast-to-slow ease-out cubic for progress bar seeking.
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 const maxScroll = () => Math.max(1, root.scrollHeight - innerHeight);
-const headH = () => (head ? head.offsetHeight : 0);
+// The header is zoomed on a wide screen (site.css), so its height is measured on screen.
+const headH = () => (head ? head.getBoundingClientRect().height : 0);
 const docTop = (el) => el.getBoundingClientRect().top + scrollY;
 const clampY = (y) => Math.min(maxScroll(), Math.max(0, y));
 
