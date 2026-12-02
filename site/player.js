@@ -317,7 +317,15 @@ addEventListener('keydown', (e) => {
 });
 
 if (playBtn) playBtn.addEventListener('click', () => setPlaying(!playing));
-if (resetBtn) resetBtn.addEventListener('click', () => { setPlaying(false); seek(0); });
+// Restart jumps straight to the top instead of gliding back up through every animation, and keeps playing if the
+// demo was playing.
+if (resetBtn) resetBtn.addEventListener('click', () => {
+  const wasPlaying = playing;
+  cancelSeek();
+  setPlaying(false);
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (wasPlaying) setPlaying(true);
+});
 if (heroBtn) heroBtn.addEventListener('click', () => setPlaying(true));
 if (line) {
   line.addEventListener('click', (e) => {
