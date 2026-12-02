@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate site/interfaces/index.html, site/offerings/index.html, and site/index.html nav menus."""
+"""Generate site/interfaces/index.html, site/offerings/index.html, site/contact/index.html, and site/index.html nav menus."""
 
 from __future__ import annotations
 
@@ -35,9 +35,11 @@ DEFAULT_INTERFACES_TEMPLATE_REL = pathlib.Path("site") / "templates" / "interfac
 DEFAULT_OFFERINGS_TEMPLATE_REL = pathlib.Path("site") / "templates" / "offerings.html"
 DEFAULT_INTERFACES_OUTPUT_REL = pathlib.Path("site") / "interfaces" / "index.html"
 DEFAULT_OFFERINGS_OUTPUT_REL = pathlib.Path("site") / "offerings" / "index.html"
+DEFAULT_CONTACT_OUTPUT_REL = pathlib.Path("site") / "contact" / "index.html"
+DEFAULT_CONTACT_TEMPLATE_REL = pathlib.Path("site") / "templates" / "contact.html"
 DEFAULT_INDEX_REL = pathlib.Path("site") / "index.html"
 
-VALID_PAGES: frozenset[str] = frozenset({"home", "interfaces", "offerings", "examples"})
+VALID_PAGES: frozenset[str] = frozenset({"home", "interfaces", "offerings", "examples", "contact"})
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 
 
@@ -197,7 +199,7 @@ def render_nav_menus(
     elif page == "offerings":
         iface_prefix, iface_all, iface_current = "../interfaces/#", "../interfaces/", False
         off_prefix, off_all, off_current = "#", "./", True
-    else:  # examples
+    else:  # examples and contact
         iface_prefix, iface_all, iface_current = "../interfaces/#", "../interfaces/", False
         off_prefix, off_all, off_current = "../offerings/#", "../offerings/", False
 
@@ -326,6 +328,18 @@ def render_offerings_page(
     return rendered.replace(OFFERINGS_ROWS_PLACEHOLDER, rows_html, 1)
 
 
+def render_contact_page(
+    template_html: str,
+    interfaces_entries: Sequence[Mapping[str, Any]],
+    offerings_entries: Sequence[Mapping[str, Any]],
+    example_menu: Sequence[Mapping[str, str]],
+) -> str:
+    """Render the complete site/contact/index.html document."""
+    _require_placeholder(template_html, NAV_MENUS_PLACEHOLDER)
+    nav_html = render_nav_menus(interfaces_entries, offerings_entries, example_menu, page="contact")
+    return template_html.replace(NAV_MENUS_PLACEHOLDER, nav_html, 1)
+
+
 def replace_index_nav_block(
     existing: str,
     rendered_nav: str,
@@ -445,6 +459,20 @@ def build_lists(
         iface_out.write_text(rendered_interfaces, encoding="utf-8", newline="\n")
         off_out.parent.mkdir(parents=True, exist_ok=True)
         off_out.write_text(rendered_offerings, encoding="utf-8", newline="\n")
+        contact_tpl = _resolve_template_path(root_path, None, DEFAULT_CONTACT_TEMPLATE_REL)
+        if contact_tpl.is_file():
+            contact_out = root_path / DEFAULT_CONTACT_OUTPUT_REL
+            contact_out.parent.mkdir(parents=True, exist_ok=True)
+            contact_out.write_text(
+                render_contact_page(
+                    contact_tpl.read_text(encoding="utf-8"),
+                    interfaces_data["entries"],
+                    offerings_data["entries"],
+                    example_menu,
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
 
     index_explicit = index is not None
     index_path = pathlib.Path(index) if index is not None else root_path / DEFAULT_INDEX_REL
