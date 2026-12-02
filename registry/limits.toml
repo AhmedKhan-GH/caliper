@@ -3466,6 +3466,36 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAreaDepthMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_source_texture_side_max]
+summary = "Maximum width or height in texels for a source-bound GPU texture in ui.image, canvas.image, or plot.heatmap."
+source = "WebGPU default maxTextureDimension2D (8,192), matching CALIPER_NET_RESOURCE_SIDE_MAX in include/caliper/live_net.h."
+status = "active"
+class = "input_safety"
+value = 8192
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSourceTextureSideMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_source_texture_texels_max]
+summary = "Maximum total texels in one source-bound GPU texture for ui.image, canvas.image, or plot.heatmap."
+source = "Matches piece_limits::kPublishedTextureTexelsMax (4,096 by 4,096, 16,777,216 texels, 64 MiB RGBA8) in src/builder/include/caliper_builder/blueprint/piece.h."
+status = "active"
+class = "input_safety"
+value = 16777216
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSourceTextureTexelsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_source_scene_points_max]
+summary = "Maximum rows in one source-bound scene.points or scene.lines batch."
+source = "Matches points@1 and lines@1 GPU storage buffer capacity (4,194,304 items, 128 MiB WebGPU storage limit) in src/host/scene/scene.h."
+status = "active"
+class = "input_safety"
+value = 4194304
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSourceScenePointsMax = (?P<value>\d+);' },
+]
+
 [limit.piece_ui_vector_primitives_max]
 summary = "Maximum 2-D vector surface draw primitives emitted during one UI piece frame."
 source = "Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches."
