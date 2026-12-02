@@ -25,6 +25,8 @@ extra:
   # The header logo and the product name open the Caliper site. "Documentation" at the top of the sidebar opens
   # the docs home (docs-theme/hooks/header_links.py).
   homepage: https://ahmedkhan-gh.github.io/caliper/
+extra_css:
+  - stylesheets/caliper-aqua.css
 # The navigation follows the folders under docs/; a .nav.yml in a folder sets its order.
 # The sternbild plugin supplies the theme, brand icon, contents tree, and the roadmap and candidate pages.
 hooks:
