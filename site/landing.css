@@ -94,6 +94,36 @@ body { background: transparent; }
 .foot-nav a { transition: color .15s; }
 .foot-nav a:hover, .foot-nav a:focus-visible { color: var(--parchment); }
 
+/* Capabilities and Examples, between the demos and Download: cards on the same plates as the download cards. */
+.features, .showcase { padding: 112px 0 0; }
+.sec-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
+.feat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.feat, .ex-card { min-width: 0; background: rgba(27, 31, 30, .88); border: 1px solid rgba(150, 205, 205, .22); box-shadow: 0 0 36px rgba(60, 200, 210, .07); }
+.feat { display: flex; flex-direction: column; gap: 12px; padding: 24px; }
+.feat h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
+.feat p { flex: 1; margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
+.feat-link, .sec-more a { align-self: flex-start; font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); transition: color .15s; }
+.feat-link:hover, .feat-link:focus-visible, .sec-more a:hover, .sec-more a:focus-visible { color: var(--bronze-hover); }
+.ex-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.ex-card { display: flex; flex-direction: column; transition: border-color .15s; }
+.ex-card:hover, .ex-card:focus-visible { border-color: var(--bronze); }
+/* Both screenshots show at 16:10 from their top left corner, where each window starts. */
+.ex-card img { width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: cover; object-position: 0 0; border-bottom: 1px solid rgba(150, 205, 205, .16); }
+.ex-body { display: flex; flex-direction: column; gap: 8px; padding: 20px 24px 24px; }
+.ex-kind { font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
+.ex-title { font: 400 20px/1.2 var(--text); color: var(--parchment); }
+.ex-text { font: 400 15px/1.5 var(--text); color: var(--secondary); }
+.sec-more { margin: 24px 0 0; }
+@media (max-width: 1000px) {
+  .feat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .features, .showcase { padding-top: 80px; }
+  .feat-grid, .ex-grid { grid-template-columns: minmax(0, 1fr); }
+  .feat, .ex-body { padding: 20px; }
+}
+@media (prefers-reduced-motion: reduce) { .feat-link, .sec-more a, .ex-card { transition: none; } }
+
 @media (max-width: 760px) {
   .demo-head { padding: 0 16px; }
   .demo-head .demo-index { margin-bottom: 8px; }

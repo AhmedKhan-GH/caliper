@@ -374,6 +374,70 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     </div>
   </section>
 
+  <section class="features" id="capabilities" aria-labelledby="capabilities-title">
+    <div class="inner">
+      <h2 class="start-title" id="capabilities-title">Capabilities</h2>
+      <p class="sec-lead">These parts of Caliper are complete on the roadmap. Each one links to its documentation.</p>
+      <div class="feat-grid">
+        <article class="feat">
+          <h3>Live GPU Views</h3>
+          <p>Caliper draws MPS and CUDA tensors from GPU memory while the model runs. On its Metal and Vulkan paths, the tensor bytes do not copy through the CPU.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/python/zero-copy-tensors/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Agent-Built Instruments</h3>
+          <p>You ask a question in the side chat, and an agent builds live panels and controls on the running model.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>GPU Programs</h3>
+          <p>Agents write WGSL compute, vertex and fragment shaders that run in a sandbox over live model tensors, in Caliper App and Caliper Web.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/gpu-programs/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Steering and Intervention</h3>
+          <p>Caliper clamps, scales, adds, ablates and patches activations while a TransformerLens model runs.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/interpretation/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Hosted Runs</h3>
+          <p>You start, fork and stop a model run from Caliper App or over Caliper MCP. A fork starts from a checkpoint with changed parameters.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/agents/managed-runs/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Linked Views</h3>
+          <p>UI pieces update GPU views in the same frame in Caliper App, as in the Grand Tour of the MNIST demo.</p>
+          <a class="feat-link" href="https://ahmedkhan-gh.github.io/caliper/docs/examples/mnist/">Docs →</a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="showcase" id="examples" aria-labelledby="examples-title">
+    <div class="inner">
+      <h2 class="start-title" id="examples-title">Examples</h2>
+      <div class="ex-grid">
+        <a class="ex-card" href="https://ahmedkhan-gh.github.io/caliper/docs/examples/mnist/">
+          <img src="assets/mnist-instrument.jpg" width="1600" height="1000" alt="Caliper App during MNIST training: a 3-D embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram" loading="lazy" decoding="async">
+          <span class="ex-body">
+            <span class="ex-kind">Built in</span>
+            <span class="ex-title">MNIST</span>
+            <span class="ex-text">MNIST training in Caliper App, with the 3-D fc1 embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram.</span>
+          </span>
+        </a>
+        <a class="ex-card" href="examples/#example-circuit-trace">
+          <img src="assets/examples/circuit-trace.jpg" width="2400" height="1172" alt="Circuit Trace in Caliper App: the attribution graph for the Dallas prompt, the output probabilities with Austin first, feature clamp controls and feature examples" loading="lazy" decoding="async">
+          <span class="ex-body">
+            <span class="ex-kind">External example</span>
+            <span class="ex-title">Circuit Trace</span>
+            <span class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</span>
+          </span>
+        </a>
+      </div>
+      <p class="sec-more"><a href="examples/">All examples →</a></p>
+    </div>
+  </section>
+
   <section class="download" id="download" data-ocean="start" aria-labelledby="download-title">
     <div class="inner">
       <p class="demo-index">Version 0.1.0</p>
