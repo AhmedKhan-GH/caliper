@@ -162,9 +162,17 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     for (const auto& c : table["commands"]) CHECK(names.count(command_tool_name(c["name"].get<std::string>())) == 1);
     CHECK(names.count("history_undo") == 0);
 
-    const json resources = child.request("resources", "resources/list", json::object())["result"];
     std::set<std::string> uris;
-    for (const auto& r : resources["resources"]) uris.insert(r["uri"].get<std::string>());
+    json cursor;
+    for (int page_i = 0; page_i < 10; ++page_i) {
+        json req = json::object();
+        if (!cursor.is_null()) req["cursor"] = cursor;
+        const json resources =
+            child.request("resources-" + std::to_string(page_i), "resources/list", req)["result"];
+        for (const auto& r : resources["resources"]) uris.insert(r["uri"].get<std::string>());
+        if (!resources.contains("nextCursor")) break;
+        cursor = resources["nextCursor"];
+    }
     CHECK(uris.count("caliper://docs/instruments/manifest.md") == 1);
     CHECK(uris.count("caliper://docs/reference/cli.md") == 1);
     CHECK(uris.count("caliper://commands/command_table.json") == 1);
