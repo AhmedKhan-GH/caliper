@@ -109,7 +109,7 @@ copies = [
     { file = "docs/development/setup-and-build.md", pattern = 'Resolves LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+) for instruments' },
     { file = "docs/development/setup-and-build.md", pattern = 'resolves LibTorch `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)` in a fixed order:' },
     { file = "docs/development/setup-and-build.md", pattern = 'libtorch-macos-arm64-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.zip' },
-    { file = "docs/embed/embedding-api.md", pattern = 'uses the cached LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.' },
+    { file = "docs/cpp/embedding-api.md", pattern = 'uses the cached LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\.' },
 ]
 
 [entries.luau]

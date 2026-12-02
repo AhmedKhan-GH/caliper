@@ -105,6 +105,25 @@ if(APPLE AND TARGET caliper_producer)
     )
 endif()
 
+# Caliper C++ Embed component (Caliper::Embed): header-only C++17 RAII wrapper
+# (cpp/include/caliper/embed.hpp) over caliper_embed and Caliper::Caliper.
+# Keep caliper_embed in its existing CaliperEmbedTargets export set so the
+# standalone caliper-embed package (caliper_embed_install) stays unchanged.
+if(TARGET caliper_embed)
+    add_library(caliper_cpp_embed INTERFACE)
+    add_library(Caliper::Embed ALIAS caliper_cpp_embed)
+    target_include_directories(caliper_cpp_embed INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    )
+    target_link_libraries(caliper_cpp_embed INTERFACE
+        caliper_embed
+        Caliper::Caliper
+    )
+    target_compile_features(caliper_cpp_embed INTERFACE cxx_std_17)
+    set_target_properties(caliper_cpp_embed PROPERTIES EXPORT_NAME Embed)
+endif()
+
 if(BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)
 endif()

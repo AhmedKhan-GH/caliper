@@ -9,9 +9,24 @@ from mkdocs.structure.files import File
 
 # (old_page_slug, new_page_slug, target_title)
 REDIRECTS: tuple[tuple[str, str, str], ...] = (
-    ("web/program-embedding", "embed/program-embedding", "Program Embedding"),
-    ("web/embedding-api", "embed/embedding-api", "Caliper C++ View Part Reference"),
+    ("web/program-embedding", "cpp/program-embedding", "Program Embedding"),
+    ("web/embedding-api", "cpp/embedding-api", "Caliper C++ View Part Reference"),
+    ("embed/index", "cpp/index", "Caliper C++"),
+    ("embed/program-embedding", "cpp/program-embedding", "Program Embedding"),
+    ("embed/linking", "cpp/linking", "Package Linking"),
+    ("embed/frame-loop", "cpp/frame-loop", "Core Frame Loop"),
+    ("embed/windowless-mode", "cpp/windowless-mode", "Windowless Mode"),
+    ("embed/host-services", "cpp/host-services", "Host Services"),
+    ("embed/embedding-api", "cpp/embedding-api", "Caliper C++ View Part Reference"),
 )
+
+
+def _dir_slug(slug: str) -> str:
+    if slug == "index":
+        return ""
+    if slug.endswith("/index"):
+        return slug[: -len("/index")]
+    return slug
 
 
 def _render_redirect(target_href: str, canonical_href: str, title: str) -> str:
@@ -50,12 +65,18 @@ def on_files(files, config, **kwargs):
                 f"redirects: target page {target_src!r} does not exist for redirect from {old_slug!r}"
             )
         if use_dir_urls:
-            src_uri = f"{old_slug}/index.html"
-            rel_target = posixpath.relpath(new_slug, old_slug) + "/"
-            canonical = f"{site_url}/{new_slug}/" if site_url else rel_target
+            old_dir = _dir_slug(old_slug)
+            new_dir = _dir_slug(new_slug)
+            src_uri = f"{old_dir}/index.html" if old_dir else "index.html"
+            rel = posixpath.relpath(new_dir or ".", old_dir or ".")
+            rel_target = "./" if rel == "." else f"{rel}/"
+            if site_url:
+                canonical = f"{site_url}/{new_dir}/" if new_dir else f"{site_url}/"
+            else:
+                canonical = rel_target
         else:
             src_uri = f"{old_slug}.html"
-            rel_target = posixpath.relpath(f"{new_slug}.html", posixpath.dirname(old_slug))
+            rel_target = posixpath.relpath(f"{new_slug}.html", posixpath.dirname(old_slug) or ".")
             canonical = f"{site_url}/{new_slug}.html" if site_url else rel_target
 
         if files.get_file_from_path(src_uri) is not None:

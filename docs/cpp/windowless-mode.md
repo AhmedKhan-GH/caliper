@@ -4,7 +4,7 @@ kind: procedure
 
 # Windowless Mode
 
-The Caliper C++ view part renders instruments and tensor views with `CALIPER_CANVAS_OFFSCREEN`. That mode opens no window, no Dock icon, no menu bar, and no taskbar button. Use windowless mode for automated tests, headless image export, and CI checks on machines with a GPU.
+The Caliper C++ view part renders instruments and tensor views with `CALIPER_CANVAS_OFFSCREEN`. That mode opens no window, no Dock icon, no menu bar, and no taskbar button. Use windowless mode for automated tests, headless image export, and CI checks on machines with a GPU. C++17 hosts can also use `caliper::embed::Core::attach_offscreen()` and `render_png()` in [Window and Offscreen Views](embed-views.md).
 
 ```mermaid
 flowchart LR

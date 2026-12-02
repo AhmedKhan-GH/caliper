@@ -4,7 +4,7 @@ kind: procedure
 
 # Core Frame Loop
 
-An embedding program drives the Caliper C++ view part through five ordered C calls from its own event loop. The Caliper C++ view part never runs its own message loop, never polls OS events, and never waits for vsync. This guide covers core setup, window attachment, input translation, callbacks, built-in tensor views, and live session updates.
+An embedding program drives the Caliper C++ view part through five ordered C calls from its own event loop. The Caliper C++ view part never runs its own message loop, never polls OS events, and never waits for vsync. This guide covers core setup, window attachment, input translation, callbacks, built-in tensor views, and live session updates. For the C++17 RAII wrapper (`caliper::embed::Core`), see [Window and Offscreen Views](embed-views.md) and [Embed Component Calls](embed-calls.md).
 
 ```mermaid
 sequenceDiagram

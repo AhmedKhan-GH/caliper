@@ -4,7 +4,7 @@ kind: procedure
 
 # Package Linking
 
-This guide installs the `caliper-embed` CMake package and links a standalone program against `caliper::embed`. It also verifies the library version at runtime and explains torch-free builds. For the complete package specification, see [`caliper-embed` Package](embedding-api.md#caliper-embed-package).
+This guide installs the `caliper-embed` CMake package and links a standalone program against `caliper::embed`. It also verifies the library version at runtime and explains torch-free builds. The C interface (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`) exposes a stable C ABI with no C++ types in its signatures. As a result, the installed shared library also works from Swift, Rust, or any language that can call C. For C++17 targets (`Caliper::Caliper` and `Caliper::Embed`), see [CMake Setup](cmake-setup.md). For the complete package specification, see [`caliper-embed` Package](embedding-api.md#caliper-embed-package).
 
 ## Package Installation
 

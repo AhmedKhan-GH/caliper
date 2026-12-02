@@ -17,6 +17,8 @@ flowchart LR
 The embedding program links the package, then creates the core, attaches a canvas, loads an instrument, and pumps frames.
 
 The contract behind each step is in [Caliper C++ View Part Reference](embedding-api.md).
+The C interface (`caliper/embed.h`, `caliper/live.h`, and `caliper/live_views.h`) exposes a stable C ABI with no C++ types in its signatures. As a result, it also works from Swift, Rust, or any language that can call C.
+C++17 programs can use the move-only RAII wrapper in [Window and Offscreen Views](embed-views.md) (`Caliper::Embed`, `<caliper/embed.hpp>`).
 `examples/embed_host` is a complete program that follows this guide.
 For deeper task walkthroughs, see [Package Linking](linking.md), [Core Frame Loop](frame-loop.md), [Windowless Mode](windowless-mode.md), and [Host Services](host-services.md).
 
