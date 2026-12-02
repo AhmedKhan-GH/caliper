@@ -9,6 +9,7 @@
 #include <implot.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
@@ -24,13 +25,19 @@
 namespace caliper_ui {
 namespace {
 
-void pop_plot_style(bool& plot_pushed_font) {
+constexpr int kPlotStyleColorCount = 11;
+
+void pop_plot_style(bool& plot_pushed_font, bool& plot_pushed_colormap) {
     if (plot_pushed_font) {
         ImGui::PopFont();
         plot_pushed_font = false;
     }
+    if (plot_pushed_colormap) {
+        ImPlot::PopColormap();
+        plot_pushed_colormap = false;
+    }
     ImPlot::PopStyleVar(5);
-    ImPlot::PopStyleColor(10);
+    ImPlot::PopStyleColor(kPlotStyleColorCount);
 }
 
 ImPlotMarker marker_from_name(std::string_view name) {
@@ -92,29 +99,52 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     const std::string title_str(title);
     const ImU32 ground = look_.ground ? look_.ground : sternbild::col::ground;
+    const ImU32 plate = look_.plate ? look_.plate : sternbild::col::plate;
+    const ImU32 rule = look_.rule ? look_.rule : sternbild::col::rule;
     const ImU32 rule_faint = look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint;
+    const ImU32 text = look_.text ? look_.text : sternbild::col::parchment;
     const ImU32 secondary = look_.secondary ? look_.secondary : sternbild::col::secondary;
-    const ImU32 faint = look_.faint ? look_.faint : sternbild::col::faint;
+    const ImU32 line = look_.line ? look_.line : sternbild::col::parchment;
 
-    ImPlot::PushStyleColor(ImPlotCol_FrameBg, IM_COL32_BLACK_TRANS);
-    ImPlot::PushStyleColor(ImPlotCol_PlotBg, sternbild::col::deep);
-    ImPlot::PushStyleColor(ImPlotCol_PlotBorder, sternbild::col::rule);
-    ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(ground, 230));
-    ImPlot::PushStyleColor(ImPlotCol_LegendBorder, sternbild::col::rule);
-    ImPlot::PushStyleColor(ImPlotCol_LegendText, secondary);
-    ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
-    ImPlot::PushStyleColor(ImPlotCol_AxisText, faint);
+    ImPlot::PushStyleColor(ImPlotCol_PlotBg, ground);
+    ImPlot::PushStyleColor(ImPlotCol_FrameBg, ground);
+    ImPlot::PushStyleColor(ImPlotCol_PlotBorder, rule_faint);
     ImPlot::PushStyleColor(ImPlotCol_AxisGrid, rule_faint);
-    ImPlot::PushStyleColor(ImPlotCol_AxisTick, sternbild::col::rule);
+    ImPlot::PushStyleColor(ImPlotCol_AxisTick, rule);
+    ImPlot::PushStyleColor(ImPlotCol_AxisText, secondary);
+    ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(plate, 235));
+    ImPlot::PushStyleColor(ImPlotCol_LegendBorder, rule_faint);
+    ImPlot::PushStyleColor(ImPlotCol_LegendText, text);
+    ImPlot::PushStyleColor(ImPlotCol_TitleText, text);
+    ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
     ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 6.0f));
     ImPlot::PushStyleVar(ImPlotStyleVar_LabelPadding, ImVec2(5.0f, 4.0f));
     ImPlot::PushStyleVar(ImPlotStyleVar_MajorTickLen, ImVec2(4.0f, 4.0f));
     ImPlot::PushStyleVar(ImPlotStyleVar_MinorTickLen, ImVec2(2.0f, 2.0f));
     ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.05f));
 
-    plot_pushed_font_ = (look_.mono_font != nullptr);
-    if (plot_pushed_font_)
-        ImGui::PushFont(look_.mono_font, std::max(10.0f, look_.mono_size - 1.0f));
+    constexpr const char* kSeriesCmapName = "__caliper_sternbild_series";
+    ImPlotColormap series_cmap = ImPlot::GetColormapIndex(kSeriesCmapName);
+    if (series_cmap == -1) {
+        std::array<ImU32, 13> series_cols{};
+        series_cols[0] = line;
+        for (std::size_t i = 0; i < 12; ++i)
+            series_cols[i + 1] = static_cast<ImU32>(theme_series_color(i + 1));
+        series_cmap = ImPlot::AddColormap(
+            kSeriesCmapName,
+            series_cols.data(),
+            static_cast<int>(series_cols.size()),
+            /*qual=*/true);
+    }
+    plot_pushed_colormap_ = (series_cmap != -1);
+    if (plot_pushed_colormap_)
+        ImPlot::PushColormap(series_cmap);
+
+    plot_pushed_font_ = (look_.ui_font != nullptr);
+    if (plot_pushed_font_) {
+        const float ui_sz = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+        ImGui::PushFont(look_.ui_font, ui_sz);
+    }
 
     const float w = (opts.width == 0.0f) ? -1.0f : opts.width;
     const float h = (opts.height <= 0.0f) ? 180.0f : opts.height;
@@ -124,7 +154,7 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     const bool opened = ImPlot::BeginPlot(title_str.c_str(), ImVec2(w, h), flags);
     if (!opened) {
-        pop_plot_style(plot_pushed_font_);
+        pop_plot_style(plot_pushed_font_, plot_pushed_colormap_);
         return false;
     }
 
@@ -868,7 +898,7 @@ void ImGuiUiBackend::plot_finish() {
         }
     }
 
-    pop_plot_style(plot_pushed_font_);
+    pop_plot_style(plot_pushed_font_, plot_pushed_colormap_);
     restore_plot_input_map();
     plot_style_active_ = false;
     plot_tool_active_ = false;

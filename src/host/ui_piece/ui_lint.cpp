@@ -200,7 +200,7 @@ bool is_run_mutation_command(std::string_view cmd_name) {
 bool is_layout_callback_call(const ApiCall& api) {
     return api.table == "ui" && (api.method == "row" || api.method == "column" || api.method == "group" ||
                                  api.method == "indent" || api.method == "disabled" || api.method == "scroll" ||
-                                 api.method == "area");
+                                 api.method == "area" || api.method == "field_row");
 }
 
 bool is_canvas_vector_draw_method(std::string_view method) {

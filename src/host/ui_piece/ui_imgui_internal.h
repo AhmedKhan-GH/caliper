@@ -100,6 +100,8 @@ public:
     void column_end() override;
     void group_begin() override;
     void group_end() override;
+    void field_row_begin(std::string_view label, std::optional<std::string_view> value_text) override;
+    void field_row_end() override;
     void separator() override;
     void spacing() override;
     void dummy(float w, float h) override;
@@ -703,12 +705,35 @@ public:
         bool visible = false;
     };
 
+    struct FieldRowMetrics {
+        float total_w = 0.0f;
+        float label_w = 0.0f;
+        float gap = 0.0f;
+        float control_w = 0.0f;
+        float value_w = 0.0f;
+        bool has_value = false;
+    };
+
+    struct FieldRowState {
+        std::string label;
+        std::string value_text;
+        ImVec2 origin{0.0f, 0.0f};
+        float row_h = 0.0f;
+        FieldRowMetrics metrics{};
+    };
+
+    FieldRowMetrics compute_field_row_metrics(float total_w, bool has_value) const;
+    float consume_field_row_width() const;
+    void draw_field_label_column(ImVec2 origin, float label_w, float row_h, std::string_view vis_label);
+    void draw_field_value_column(ImVec2 origin, float value_w, float row_h, std::string_view value_text);
+
     const UiLookColors& look_;
     ImVec2 panel_min_;
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;
 
     std::vector<FlowScope> flow_stack_;
+    std::vector<FieldRowState> field_row_stack_;
     bool manual_same_line_pending_ = false;
     std::vector<bool> table_pushed_style_;
     int open_table_depth_ = 0;
@@ -723,6 +748,7 @@ public:
     std::string active_plot_title_;
     bool plot_style_active_ = false;
     bool plot_pushed_font_ = false;
+    bool plot_pushed_colormap_ = false;
     bool plot_tool_active_ = false;
     std::optional<double> plot_explicit_x_span_;
     std::optional<double> plot_explicit_y_span_;

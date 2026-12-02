@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -38,6 +39,86 @@ std::string truncate_utf8(std::string_view s, std::size_t max_bytes) {
             --end;
     }
     return std::string(s.substr(0, end));
+}
+
+std::string truncate_text_to_width(
+    ImFont* font,
+    float size,
+    std::string_view text,
+    float max_w,
+    bool* truncated_out) {
+    if (truncated_out)
+        *truncated_out = false;
+    if (text.empty() || max_w <= 1.0f) {
+        if (truncated_out && !text.empty())
+            *truncated_out = true;
+        return {};
+    }
+    auto measure = [&](std::string_view sv) -> float {
+        if (sv.empty())
+            return 0.0f;
+        if (font)
+            return font->CalcTextSizeA(size, FLT_MAX, 0.0f, sv.data(), sv.data() + sv.size()).x;
+        return ImGui::CalcTextSize(sv.data(), sv.data() + sv.size()).x;
+    };
+    if (measure(text) <= max_w + 0.25f)
+        return std::string(text);
+
+    if (truncated_out)
+        *truncated_out = true;
+    constexpr std::string_view kEllipsis = "...";
+    if (measure(kEllipsis) > max_w + 0.25f)
+        return {};
+
+    std::vector<std::size_t> cuts;
+    cuts.reserve(text.size());
+    for (std::size_t i = 1; i < text.size(); ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0u) != 0x80u && text[i - 1] != ' ')
+            cuts.push_back(i);
+    }
+
+    std::size_t lo = 0;
+    std::size_t hi = cuts.size();
+    while (lo < hi) {
+        const std::size_t mid = (lo + hi + 1) / 2;
+        std::string cand(text.substr(0, cuts[mid - 1]));
+        cand += kEllipsis;
+        if (measure(cand) <= max_w + 0.25f) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if (lo == 0)
+        return std::string(kEllipsis);
+    std::string out(text.substr(0, cuts[lo - 1]));
+    out += kEllipsis;
+    return out;
+}
+
+double range_value_to_norm(double v, double lo, double hi, bool logarithmic) {
+    if (hi <= lo)
+        return 0.0;
+    const double c = std::clamp(v, lo, hi);
+    if (logarithmic && lo > 0.0 && hi > lo) {
+        const double llo = std::log(lo);
+        const double lhi = std::log(hi);
+        if (lhi > llo)
+            return std::clamp((std::log(c) - llo) / (lhi - llo), 0.0, 1.0);
+    }
+    return std::clamp((c - lo) / (hi - lo), 0.0, 1.0);
+}
+
+double range_norm_to_value(double t, double lo, double hi, bool logarithmic) {
+    if (hi <= lo)
+        return lo;
+    const double u = std::clamp(t, 0.0, 1.0);
+    if (logarithmic && lo > 0.0 && hi > lo) {
+        const double llo = std::log(lo);
+        const double lhi = std::log(hi);
+        return std::clamp(std::exp(llo + u * (lhi - llo)), lo, hi);
+    }
+    return std::clamp(lo + u * (hi - lo), lo, hi);
 }
 
 }  // namespace
@@ -83,6 +164,203 @@ void ImGuiUiBackend::group_end() {
     if (!flow_stack_.empty())
         flow_stack_.pop_back();
     ImGui::EndGroup();
+}
+
+ImGuiUiBackend::FieldRowMetrics ImGuiUiBackend::compute_field_row_metrics(float total_w, bool has_value) const {
+    FieldRowMetrics m;
+    m.total_w = std::max(1.0f, total_w);
+    m.has_value = has_value;
+    const float s = (look_.text_scale > 0.0f && std::isfinite(look_.text_scale)) ? look_.text_scale : 1.0f;
+    m.gap = std::floor(std::max(4.0f, 8.0f * s));
+    m.label_w = std::floor(std::clamp(m.total_w * 0.28f, 72.0f * s, 160.0f * s));
+    m.value_w = has_value ? std::floor(std::clamp(m.total_w * 0.22f, 76.0f * s, 116.0f * s)) : 0.0f;
+
+    const float gaps = has_value ? (2.0f * m.gap) : m.gap;
+    const float min_ctrl = std::floor(48.0f * s);
+    if (m.label_w + m.value_w + gaps + min_ctrl > m.total_w) {
+        const float budget = std::max(0.0f, m.total_w - gaps - min_ctrl);
+        const float sum = m.label_w + m.value_w;
+        if (sum > 0.0f) {
+            const float ratio = budget / sum;
+            m.label_w = std::floor(m.label_w * ratio);
+            m.value_w = has_value ? std::floor(m.value_w * ratio) : 0.0f;
+        }
+    }
+    m.control_w = std::max(1.0f, m.total_w - m.label_w - m.value_w - gaps);
+    return m;
+}
+
+float ImGuiUiBackend::consume_field_row_width() const {
+    const float avail_w = !field_row_stack_.empty()
+        ? field_row_stack_.back().metrics.control_w
+        : std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    if (ImGuiContext* g = ImGui::GetCurrentContext()) {
+        if ((g->NextItemData.HasFlags & ImGuiNextItemDataFlags_HasWidth) != 0) {
+            const float next_w = g->NextItemData.Width;
+            g->NextItemData.HasFlags &= ~ImGuiNextItemDataFlags_HasWidth;
+            if (next_w > 0.0f)
+                return next_w;
+            if (next_w < 0.0f)
+                return std::max(1.0f, avail_w + next_w);
+        }
+    }
+    return avail_w;
+}
+
+void ImGuiUiBackend::draw_field_label_column(
+    ImVec2 origin,
+    float label_w,
+    float row_h,
+    std::string_view vis_label) {
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(std::max(0.0f, label_w), row_h));
+    if (vis_label.empty() || label_w <= 1.0f)
+        return;
+
+    ImFont* font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
+    const float font_size = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+    const ImU32 secondary = look_color(look_.secondary, sternbild::col::secondary);
+
+    bool truncated = false;
+    const std::string shown = truncate_text_to_width(font, font_size, vis_label, label_w, &truncated);
+    if (!shown.empty()) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            const ImVec2 sz = font
+                ? font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, shown.data(), shown.data() + shown.size())
+                : ImGui::CalcTextSize(shown.data(), shown.data() + shown.size());
+            const float ty = origin.y + std::floor((row_h - sz.y) * 0.5f);
+            dl->AddText(font, font_size, ImVec2(origin.x, ty), secondary, shown.data(), shown.data() + shown.size());
+            if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && !win->SkipItems) {
+                const int region_id = window_region_stack_.empty() ? 0 : window_region_stack_.back();
+                const bool check_vert = (scroll_depth_ == 0 && table_scroll_depth_ == 0);
+                record_text_item(
+                    shown,
+                    origin.x,
+                    ty,
+                    origin.x + sz.x,
+                    ty + sz.y,
+                    dl->GetClipRectMin(),
+                    dl->GetClipRectMax(),
+                    region_id,
+                    check_vert,
+                    false);
+            }
+        }
+    }
+    if (truncated && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%.*s", static_cast<int>(vis_label.size()), vis_label.data());
+    }
+}
+
+void ImGuiUiBackend::draw_field_value_column(
+    ImVec2 origin,
+    float value_w,
+    float row_h,
+    std::string_view value_text) {
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(std::max(0.0f, value_w), row_h));
+    if (value_text.empty() || value_w <= 1.0f)
+        return;
+
+    ImFont* font = look_.mono_font ? look_.mono_font : ImGui::GetFont();
+    const float font_size = look_.mono_size > 0.0f ? look_.mono_size : ImGui::GetFontSize();
+    const ImU32 text_col = look_color(look_.text, sternbild::col::parchment);
+
+    bool truncated = false;
+    const std::string shown = truncate_text_to_width(font, font_size, value_text, value_w, &truncated);
+    if (!shown.empty()) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            const ImVec2 sz = font
+                ? font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, shown.data(), shown.data() + shown.size())
+                : ImGui::CalcTextSize(shown.data(), shown.data() + shown.size());
+            const float tx = origin.x + std::max(0.0f, std::floor(value_w - sz.x));
+            const float ty = origin.y + std::floor((row_h - sz.y) * 0.5f);
+            dl->AddText(font, font_size, ImVec2(tx, ty), text_col, shown.data(), shown.data() + shown.size());
+            if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && !win->SkipItems) {
+                const int region_id = window_region_stack_.empty() ? 0 : window_region_stack_.back();
+                const bool check_vert = (scroll_depth_ == 0 && table_scroll_depth_ == 0);
+                record_text_item(
+                    shown,
+                    tx,
+                    ty,
+                    tx + sz.x,
+                    ty + sz.y,
+                    dl->GetClipRectMin(),
+                    dl->GetClipRectMax(),
+                    region_id,
+                    check_vert,
+                    false);
+            }
+        }
+    }
+    if (truncated && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%.*s", static_cast<int>(value_text.size()), value_text.data());
+    }
+}
+
+void ImGuiUiBackend::field_row_begin(std::string_view label, std::optional<std::string_view> value_text) {
+    before_item();
+    const bool has_value = value_text.has_value();
+    const float total_w = consume_field_row_width();
+    const FieldRowMetrics m = compute_field_row_metrics(total_w, has_value);
+    const ImVec2 origin = ImFloor(ImGui::GetCursorScreenPos());
+    const float row_h = ImGui::GetFrameHeight();
+
+    const std::string label_str(label);
+    const char* raw = label_str.c_str();
+    const char* label_end = ImGui::FindRenderedTextEnd(raw);
+    const std::string_view vis_label(raw, static_cast<std::size_t>(label_end - raw));
+
+    ImGui::PushID(label_str.empty() ? "##field_row" : raw);
+    ImGui::BeginGroup();
+    draw_field_label_column(origin, m.label_w, row_h, vis_label);
+
+    const float ctrl_x = origin.x + m.label_w + m.gap;
+    ImGui::SetCursorScreenPos(ImVec2(ctrl_x, origin.y));
+    ImGui::BeginGroup();
+    ImGui::PushItemWidth(m.control_w);
+
+    FieldRowState st;
+    st.label = label_str;
+    if (has_value)
+        st.value_text.assign(value_text->data(), value_text->size());
+    st.origin = origin;
+    st.row_h = row_h;
+    st.metrics = m;
+    field_row_stack_.push_back(std::move(st));
+    flow_stack_.push_back(FlowScope{false, 0});
+}
+
+void ImGuiUiBackend::field_row_end() {
+    finish_open_canvas_for_imgui();
+    if (field_row_stack_.empty())
+        return;
+
+    const FieldRowState st = std::move(field_row_stack_.back());
+    field_row_stack_.pop_back();
+    if (!flow_stack_.empty())
+        flow_stack_.pop_back();
+
+    ImGui::PopItemWidth();
+    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
+        ImGui::Dummy(ImVec2(st.metrics.control_w, st.row_h));
+    }
+    ImGui::EndGroup();
+    const ImVec2 ctrl_max = ImGui::GetItemRectMax();
+
+    if (st.metrics.has_value) {
+        const float val_x = st.origin.x + st.metrics.label_w + st.metrics.gap + st.metrics.control_w + st.metrics.gap;
+        draw_field_value_column(ImVec2(val_x, st.origin.y), st.metrics.value_w, st.row_h, st.value_text);
+    }
+
+    ImGui::EndGroup();
+    const float final_h = std::max(st.row_h, ctrl_max.y - st.origin.y);
+    record_rect_item(
+        "field_row",
+        st.label,
+        st.origin,
+        ImVec2(st.origin.x + st.metrics.total_w, st.origin.y + final_h));
+    ImGui::PopID();
 }
 
 void ImGuiUiBackend::separator() {
@@ -636,7 +914,10 @@ bool ImGuiUiBackend::collapsing_header(std::string_view label, bool default_open
 
 std::pair<float, float> ImGuiUiBackend::avail_size() {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    return {std::max(0.0f, avail.x), std::max(0.0f, avail.y)};
+    const float w = !field_row_stack_.empty()
+        ? field_row_stack_.back().metrics.control_w
+        : std::max(0.0f, avail.x);
+    return {std::max(0.0f, w), std::max(0.0f, avail.y)};
 }
 
 // ---- Widgets & controls -----------------------------------------------------
@@ -789,15 +1070,62 @@ std::pair<double, bool> ImGuiUiBackend::slider_ex(
     ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
     if (opts.logarithmic)
         flags |= ImGuiSliderFlags_Logarithmic;
+
+    const char* raw = label_str.c_str();
+    const char* label_end = ImGui::FindRenderedTextEnd(raw);
+    if (label_end <= raw) {
+        const bool changed = ImGui::SliderScalar(
+            raw,
+            ImGuiDataType_Double,
+            &current,
+            &lo,
+            &hi,
+            fmt,
+            flags);
+        record_last_item("slider", label_str);
+        return {current, changed};
+    }
+
+    const std::string_view vis_label(raw, static_cast<std::size_t>(label_end - raw));
+    const float total_w = consume_field_row_width();
+    const FieldRowMetrics m = compute_field_row_metrics(total_w, /*has_value=*/true);
+    const ImVec2 origin = ImFloor(ImGui::GetCursorScreenPos());
+    const float row_h = ImGui::GetFrameHeight();
+
+    ImGui::PushID(raw);
+    ImGui::BeginGroup();
+    draw_field_label_column(origin, m.label_w, row_h, vis_label);
+
+    const float ctrl_x = origin.x + m.label_w + m.gap;
+    ImGui::SetCursorScreenPos(ImVec2(ctrl_x, origin.y));
+    ImGui::SetNextItemWidth(m.control_w);
+
+    const ImGuiID track_id = ImGui::GetID("##track");
+    const bool editing_text = ImGui::TempInputIsActive(track_id);
+    const char* track_fmt = editing_text ? fmt : "";
+    const ImGuiSliderFlags track_flags = flags | (editing_text ? 0 : ImGuiSliderFlags_NoRoundToFormat);
     const bool changed = ImGui::SliderScalar(
-        label_str.c_str(),
+        "##track",
         ImGuiDataType_Double,
         &current,
         &lo,
         &hi,
-        fmt,
-        flags);
-    record_last_item("slider", label_str);
+        track_fmt,
+        track_flags);
+    const ImVec2 track_min = ImGui::GetItemRectMin();
+    const ImVec2 track_max = ImGui::GetItemRectMax();
+
+    char val_buf[128];
+    const int n_chars = std::snprintf(val_buf, sizeof(val_buf), fmt, current);
+    const std::string_view val_sv = (n_chars > 0)
+        ? std::string_view(val_buf, std::min<std::size_t>(static_cast<std::size_t>(n_chars), sizeof(val_buf) - 1))
+        : std::string_view();
+    const float val_x = ctrl_x + m.control_w + m.gap;
+    draw_field_value_column(ImVec2(val_x, origin.y), m.value_w, row_h, val_sv);
+
+    ImGui::EndGroup();
+    ImGui::PopID();
+    record_rect_item("slider", label_str, track_min, track_max);
     return {current, changed};
 }
 
@@ -826,8 +1154,47 @@ std::pair<int, bool> ImGuiUiBackend::slider_int_ex(
     ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
     if (opts.logarithmic)
         flags |= ImGuiSliderFlags_Logarithmic;
-    const bool changed = ImGui::SliderInt(label_str.c_str(), &current, lo, hi, fmt, flags);
-    record_last_item("slider_int", label_str);
+
+    const char* raw = label_str.c_str();
+    const char* label_end = ImGui::FindRenderedTextEnd(raw);
+    if (label_end <= raw) {
+        const bool changed = ImGui::SliderInt(raw, &current, lo, hi, fmt, flags);
+        record_last_item("slider_int", label_str);
+        return {current, changed};
+    }
+
+    const std::string_view vis_label(raw, static_cast<std::size_t>(label_end - raw));
+    const float total_w = consume_field_row_width();
+    const FieldRowMetrics m = compute_field_row_metrics(total_w, /*has_value=*/true);
+    const ImVec2 origin = ImFloor(ImGui::GetCursorScreenPos());
+    const float row_h = ImGui::GetFrameHeight();
+
+    ImGui::PushID(raw);
+    ImGui::BeginGroup();
+    draw_field_label_column(origin, m.label_w, row_h, vis_label);
+
+    const float ctrl_x = origin.x + m.label_w + m.gap;
+    ImGui::SetCursorScreenPos(ImVec2(ctrl_x, origin.y));
+    ImGui::SetNextItemWidth(m.control_w);
+
+    const ImGuiID track_id = ImGui::GetID("##track");
+    const bool editing_text = ImGui::TempInputIsActive(track_id);
+    const char* track_fmt = editing_text ? fmt : "";
+    const bool changed = ImGui::SliderInt("##track", &current, lo, hi, track_fmt, flags);
+    const ImVec2 track_min = ImGui::GetItemRectMin();
+    const ImVec2 track_max = ImGui::GetItemRectMax();
+
+    char val_buf[128];
+    const int n_chars = std::snprintf(val_buf, sizeof(val_buf), fmt, current);
+    const std::string_view val_sv = (n_chars > 0)
+        ? std::string_view(val_buf, std::min<std::size_t>(static_cast<std::size_t>(n_chars), sizeof(val_buf) - 1))
+        : std::string_view();
+    const float val_x = ctrl_x + m.control_w + m.gap;
+    draw_field_value_column(ImVec2(val_x, origin.y), m.value_w, row_h, val_sv);
+
+    ImGui::EndGroup();
+    ImGui::PopID();
+    record_rect_item("slider_int", label_str, track_min, track_max);
     return {current, changed};
 }
 
@@ -844,40 +1211,160 @@ std::tuple<double, double, bool> ImGuiUiBackend::range(
         std::swap(min_v, max_v);
     const double clamped_lo = std::max(min_v, std::min(max_v, lo));
     const double clamped_hi = std::max(clamped_lo, std::min(max_v, hi));
-
-    float flo = static_cast<float>(clamped_lo);
-    float fhi = static_cast<float>(clamped_hi);
-    const float fmin = static_cast<float>(min_v);
-    const float fmax = static_cast<float>(max_v);
-    float speed = static_cast<float>((max_v - min_v) * 0.005);
-    if (speed <= 0.0f || !std::isfinite(speed))
-        speed = 0.01f;
-
     const char* fmt = opts.format.empty() ? "%.3f" : opts.format.c_str();
-    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
-    if (opts.logarithmic)
-        flags |= ImGuiSliderFlags_Logarithmic;
 
-    const bool changed = ImGui::DragFloatRange2(
-        label_str.c_str(),
-        &flo,
-        &fhi,
-        speed,
-        fmin,
-        fmax,
-        fmt,
-        nullptr,
-        flags);
-    record_last_item("range", label_str);
+    const char* raw = label_str.c_str();
+    const char* label_end = ImGui::FindRenderedTextEnd(raw);
+    if (label_end <= raw) {
+        float flo = static_cast<float>(clamped_lo);
+        float fhi = static_cast<float>(clamped_hi);
+        const float fmin = static_cast<float>(min_v);
+        const float fmax = static_cast<float>(max_v);
+        float speed = static_cast<float>((max_v - min_v) * 0.005);
+        if (speed <= 0.0f || !std::isfinite(speed))
+            speed = 0.01f;
 
-    if (!changed)
-        return {clamped_lo, clamped_hi, false};
+        ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
+        if (opts.logarithmic)
+            flags |= ImGuiSliderFlags_Logarithmic;
 
-    double next_lo = std::max(min_v, std::min(max_v, static_cast<double>(flo)));
-    double next_hi = std::max(min_v, std::min(max_v, static_cast<double>(fhi)));
-    if (next_lo > next_hi)
-        next_hi = next_lo;
-    return {next_lo, next_hi, true};
+        const bool changed = ImGui::DragFloatRange2(
+            raw,
+            &flo,
+            &fhi,
+            speed,
+            fmin,
+            fmax,
+            fmt,
+            nullptr,
+            flags);
+        record_last_item("range", label_str);
+
+        if (!changed)
+            return {clamped_lo, clamped_hi, false};
+
+        double next_lo = std::max(min_v, std::min(max_v, static_cast<double>(flo)));
+        double next_hi = std::max(min_v, std::min(max_v, static_cast<double>(fhi)));
+        if (next_lo > next_hi)
+            next_hi = next_lo;
+        return {next_lo, next_hi, true};
+    }
+
+    const std::string_view vis_label(raw, static_cast<std::size_t>(label_end - raw));
+    const float total_w = consume_field_row_width();
+    const FieldRowMetrics m = compute_field_row_metrics(total_w, /*has_value=*/true);
+    const ImVec2 origin = ImFloor(ImGui::GetCursorScreenPos());
+    const float row_h = ImGui::GetFrameHeight();
+
+    ImGui::PushID(raw);
+    ImGui::BeginGroup();
+    draw_field_label_column(origin, m.label_w, row_h, vis_label);
+
+    const float ctrl_x = origin.x + m.label_w + m.gap;
+    ImGui::SetCursorScreenPos(ImVec2(ctrl_x, origin.y));
+    ImGui::InvisibleButton("##range_track", ImVec2(m.control_w, row_h));
+    const ImGuiID track_id = ImGui::GetItemID();
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const ImVec2 track_min = ImGui::GetItemRectMin();
+    const ImVec2 track_max = ImGui::GetItemRectMax();
+
+    const float grab_pad = 2.0f;
+    const float grab_w = std::min(
+        std::max(8.0f, ImGui::GetStyle().GrabMinSize),
+        std::max(4.0f, std::floor(m.control_w * 0.14f)));
+    const float span_w = std::max(1.0f, m.control_w - grab_w - 2.0f * grab_pad);
+
+    double next_lo = clamped_lo;
+    double next_hi = clamped_hi;
+    bool changed = false;
+
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    int active_handle = storage->GetInt(track_id, 0);
+    if (ImGui::IsItemActivated()) {
+        const float mx = ImGui::GetIO().MousePos.x;
+        const float t0 = static_cast<float>(range_value_to_norm(next_lo, min_v, max_v, opts.logarithmic));
+        const float t1 = static_cast<float>(range_value_to_norm(next_hi, min_v, max_v, opts.logarithmic));
+        const float cx0 = track_min.x + grab_pad + t0 * span_w + grab_w * 0.5f;
+        const float cx1 = track_min.x + grab_pad + t1 * span_w + grab_w * 0.5f;
+        active_handle = (std::fabs(mx - cx0) <= std::fabs(mx - cx1)) ? 1 : 2;
+        storage->SetInt(track_id, active_handle);
+    }
+    if (active && max_v > min_v) {
+        const float mx = ImGui::GetIO().MousePos.x;
+        if (ImGui::IsMousePosValid(&ImGui::GetIO().MousePos)) {
+            const double norm = static_cast<double>((mx - (track_min.x + grab_pad + grab_w * 0.5f)) / span_w);
+            const double target = range_norm_to_value(norm, min_v, max_v, opts.logarithmic);
+            if (active_handle == 1) {
+                const double cand = std::min(target, next_hi);
+                if (std::fabs(cand - next_lo) > 1e-12) {
+                    next_lo = cand;
+                    changed = true;
+                }
+            } else {
+                const double cand = std::max(target, next_lo);
+                if (std::fabs(cand - next_hi) > 1e-12) {
+                    next_hi = cand;
+                    changed = true;
+                }
+            }
+        }
+        if (changed)
+            ImGui::MarkItemEdited(track_id);
+    } else if (!active) {
+        active_handle = 0;
+    }
+
+    if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+        const ImU32 frame_col = ImGui::GetColorU32(
+            active ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
+        const ImU32 rule_col = look_color(look_.rule, sternbild::col::rule);
+        const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+        const ImU32 grab_idle = ImGui::GetColorU32(ImGuiCol_SliderGrab);
+        const ImU32 grab_act = ImGui::GetColorU32(ImGuiCol_SliderGrabActive);
+
+        dl->AddRectFilled(track_min, track_max, frame_col, ImGui::GetStyle().FrameRounding);
+        dl->AddRect(track_min, track_max, rule_col, ImGui::GetStyle().FrameRounding, ImDrawFlags_None, 1.0f);
+
+        const float t0 = static_cast<float>(range_value_to_norm(next_lo, min_v, max_v, opts.logarithmic));
+        const float t1 = static_cast<float>(range_value_to_norm(next_hi, min_v, max_v, opts.logarithmic));
+        const float x0 = std::floor(track_min.x + grab_pad + t0 * span_w);
+        const float x1 = std::floor(track_min.x + grab_pad + t1 * span_w);
+        const float gy0 = track_min.y + grab_pad;
+        const float gy1 = std::max(gy0 + 2.0f, track_max.y - grab_pad);
+
+        const float bar_x0 = x0 + grab_w * 0.5f;
+        const float bar_x1 = x1 + grab_w * 0.5f;
+        if (bar_x1 > bar_x0) {
+            dl->AddRectFilled(
+                ImVec2(bar_x0, gy0 + 2.0f),
+                ImVec2(bar_x1, std::max(gy0 + 3.0f, gy1 - 2.0f)),
+                sternbild::with_alpha(accent, 96));
+        }
+        dl->AddRectFilled(
+            ImVec2(x0, gy0),
+            ImVec2(x0 + grab_w, gy1),
+            (active && active_handle == 1) ? grab_act : grab_idle,
+            ImGui::GetStyle().GrabRounding);
+        dl->AddRectFilled(
+            ImVec2(x1, gy0),
+            ImVec2(x1 + grab_w, gy1),
+            (active && active_handle == 2) ? grab_act : grab_idle,
+            ImGui::GetStyle().GrabRounding);
+    }
+
+    char lo_buf[64];
+    char hi_buf[64];
+    std::snprintf(lo_buf, sizeof(lo_buf), fmt, next_lo);
+    std::snprintf(hi_buf, sizeof(hi_buf), fmt, next_hi);
+    const std::string val_str = std::string(lo_buf) + ".." + hi_buf;
+    const float val_x = ctrl_x + m.control_w + m.gap;
+    draw_field_value_column(ImVec2(val_x, origin.y), m.value_w, row_h, val_str);
+
+    ImGui::EndGroup();
+    ImGui::PopID();
+    record_rect_item("range", label_str, track_min, track_max);
+    return {next_lo, next_hi, changed};
 }
 
 std::pair<std::string, bool> ImGuiUiBackend::input_text(
@@ -1059,7 +1546,8 @@ void ImGuiUiBackend::progress_bar(float fraction, std::optional<std::string_view
         : std::max(0.0f, std::min(1.0f, fraction));
     const std::string label_str = label.has_value() ? std::string(*label) : std::string();
     const char* overlay = label.has_value() ? label_str.c_str() : nullptr;
-    ImGui::ProgressBar(clamped, ImVec2(-FLT_MIN, 0.0f), overlay);
+    const float width = !field_row_stack_.empty() ? field_row_stack_.back().metrics.control_w : -FLT_MIN;
+    ImGui::ProgressBar(clamped, ImVec2(width, 0.0f), overlay);
     record_last_item("progress_bar", label_str);
 }
 
