@@ -134,6 +134,44 @@
 
 namespace caliper_builder {
 
+// Bounds on scripted gesture replay in blueprint.check (registry/limits.toml).
+inline constexpr std::size_t kBlueprintCheckGesturesMax = 64;
+inline constexpr int kBlueprintCheckGestureDragFramesMax = 32;
+
+// One scripted input step replayed offscreen by blueprint.check.
+struct BlueprintGestureStep {
+    std::string op;  // move | down | up | click | drag | wheel | key | wait
+    std::optional<double> x;
+    std::optional<double> y;
+    std::optional<double> x2;
+    std::optional<double> y2;
+    std::string panel;
+    std::optional<double> fx;
+    std::optional<double> fy;
+    std::optional<double> fx2;
+    std::optional<double> fy2;
+    int button = 0;  // 0 left, 1 right, 2 middle
+    double wheel_x = 0.0;
+    double wheel_y = 0.0;
+    std::string key;
+    int frames = 0;  // 0 => default (4 for drag, 1 for wait)
+    double dt = 1.0 / 60.0;
+    bool expect_linked_change = false;
+};
+
+// Optional gesture replay inputs and non-mutating session clones for SessionHost::check_blueprint.
+struct BlueprintCheckOptions {
+    std::vector<BlueprintGestureStep> gestures;
+    // Unbaked blueprint (preserving { state = ... } and { selection = ... } references).
+    const blueprint::Blueprint* raw_blueprint = nullptr;
+    // Isolated non-mutating clones of the session's current values and step history.
+    std::shared_ptr<ValueStore> replay_values;
+    std::shared_ptr<StepHistory> replay_history;
+    // Non-mutating panel resolver & generation probe over the session's store/DataSources.
+    std::function<PanelData(const blueprint::Blueprint&, std::string_view, const ChainContext&)> resolve_panel;
+    std::function<std::uint64_t(const blueprint::Blueprint&, std::string_view, const ChainContext&)> panel_generation;
+};
+
 // The commands that need the running app. The app implements this interface
 // and gives it to Session::set_host(), which binds the five commands to it.
 // Each function runs on the thread that runs the command (the frame thread in
@@ -165,6 +203,9 @@ public:
     // command.not_available.
     virtual CommandOutput check_blueprint(const blueprint::Blueprint& blueprint, const std::vector<PanelData>& panels,
                                           int width, int height);
+    // Same as above with optional offscreen gesture replay and isolated session state.
+    virtual CommandOutput check_blueprint(const blueprint::Blueprint& blueprint, const std::vector<PanelData>& panels,
+                                          int width, int height, const BlueprintCheckOptions& options);
     virtual CommandOutput capture_frame() = 0;
     // camera.get and camera.set of a scene panel, which need the app's view
     // (design/instrument-interface.md, Starting Camera and Saved Views), with

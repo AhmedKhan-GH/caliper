@@ -29,15 +29,23 @@ bool has_top_level_png(const CommandDescriptor& d) {
     return props != d.result.end() && props->is_object() && props->contains("png_base64");
 }
 
-bool has_panel_pngs(const CommandDescriptor& d) {
+bool has_array_item_pngs(const CommandDescriptor& d, const char* key) {
     const auto props = d.result.find("properties");
     if (props == d.result.end() || !props->is_object()) return false;
-    const auto panels = props->find("panels");
-    if (panels == props->end() || !panels->is_object()) return false;
-    const auto items = panels->find("items");
-    if (items == panels->end() || !items->is_object()) return false;
+    const auto arr = props->find(key);
+    if (arr == props->end() || !arr->is_object()) return false;
+    const auto items = arr->find("items");
+    if (items == arr->end() || !items->is_object()) return false;
     const auto iprops = items->find("properties");
     return iprops != items->end() && iprops->is_object() && iprops->contains("png_base64");
+}
+
+bool has_panel_pngs(const CommandDescriptor& d) {
+    return has_array_item_pngs(d, "panels");
+}
+
+bool has_replay_pngs(const CommandDescriptor& d) {
+    return has_array_item_pngs(d, "replay");
 }
 
 void strip_png_base64_from_object_schema(json& obj) {
@@ -75,7 +83,7 @@ bool is_valid_mcp_tool_name(std::string_view name) {
 }
 
 bool command_returns_png(const CommandDescriptor& d) {
-    return has_top_level_png(d) || has_panel_pngs(d);
+    return has_top_level_png(d) || has_panel_pngs(d) || has_replay_pngs(d);
 }
 
 json tool_output_schema(const CommandDescriptor& d) {
@@ -87,6 +95,9 @@ json tool_output_schema(const CommandDescriptor& d) {
     }
     if (has_panel_pngs(d)) {
         strip_png_base64_from_object_schema(schema["properties"]["panels"]["items"]);
+    }
+    if (has_replay_pngs(d)) {
+        strip_png_base64_from_object_schema(schema["properties"]["replay"]["items"]);
     }
     return schema;
 }
@@ -270,6 +281,26 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
                 }
                 content.push_back({{"type", "image"}, {"data", png->get<std::string>()}, {"mimeType", "image/png"}});
                 panel.erase("png_base64");
+            }
+        }
+    }
+    if (has_replay_pngs(d)) {
+        const auto replay = structured.find("replay");
+        if (replay != structured.end() && replay->is_array()) {
+            for (std::size_t i = 0; i < replay->size(); ++i) {
+                json& step = (*replay)[i];
+                if (!step.is_object()) continue;
+                const auto png = step.find("png_base64");
+                if (png == step.end() || !is_valid_png_base64(*png)) {
+                    step.erase("png_base64");
+                    return tool_error_result({caliper_codes::kMcpInvalidResult,
+                                              "The app's result has no PNG in replay[" + std::to_string(i) +
+                                                  "].png_base64. The rest of the result: " +
+                                                  dump(structured).substr(0, 4096),
+                                              "result.replay[" + std::to_string(i) + "].png_base64"});
+                }
+                content.push_back({{"type", "image"}, {"data", png->get<std::string>()}, {"mimeType", "image/png"}});
+                step.erase("png_base64");
             }
         }
     }

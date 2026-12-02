@@ -24,6 +24,12 @@ CommandOutput SessionHost::check_blueprint(const blueprint::Blueprint&, const st
                 "blueprint.check needs the blueprint runtime, which is not available on this host.");
 }
 
+CommandOutput SessionHost::check_blueprint(const blueprint::Blueprint& blueprint, const std::vector<PanelData>& panels,
+                                           int width, int height, const BlueprintCheckOptions& options) {
+    (void)options;
+    return check_blueprint(blueprint, panels, width, height);
+}
+
 const std::vector<std::string>& session_host_commands() {
     static const std::vector<std::string> names = {"app.info",      "app.instruments", "app.launch",   "panel.render",
                                                    "blueprint.check", "capture.frame", "camera.get",   "camera.set"};

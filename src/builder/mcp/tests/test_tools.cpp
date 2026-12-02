@@ -222,6 +222,9 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     const json& item_schema = schema["properties"]["panels"]["items"];
     CHECK_FALSE(item_schema["properties"].contains("png_base64"));
     for (const auto& r : item_schema["required"]) CHECK(r != "png_base64");
+    const json& replay_schema = schema["properties"]["replay"]["items"];
+    CHECK_FALSE(replay_schema["properties"].contains("png_base64"));
+    for (const auto& r : replay_schema["required"]) CHECK(r != "png_base64");
 
     const std::string b64 = detail::base64_encode(tiny_png());
     const json panel_a = {
@@ -244,6 +247,7 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
         {"revealed", true},
         {"total_frame_ms", 4.2},
         {"panels", json::array({panel_a, panel_b})},
+        {"replay", json::array()},
         {"runtime_errors", json::array()},
         {"missing_sources", json::array()},
         {"empty_sources", json::array()},
@@ -265,7 +269,26 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     CHECK_FALSE(sc["panels"][1].contains("png_base64"));
     CHECK(sc["panels"][0]["id"] == "stage");
     CHECK(sc["panels"][1]["id"] == "inspector");
+    CHECK(sc["replay"].empty());
     CHECK(json::parse(r["content"][2]["text"].get<std::string>()) == sc);
+
+    // Replay steps emit additional image blocks and strip png_base64 from structuredContent.
+    json with_replay = raw;
+    with_replay["replay"] = json::array({{
+        {"step", 0},
+        {"op", "drag"},
+        {"png_base64", b64},
+        {"changed_panels", json::array({"stage", "inspector"})},
+        {"mutated_links", true},
+        {"linked_changed", true},
+    }});
+    const json rr = tool_result_from_command(*d, with_replay);
+    REQUIRE(rr["isError"] == false);
+    REQUIRE(rr["content"].size() == 4);
+    CHECK(rr["content"][2] == json{{"type", "image"}, {"data", b64}, {"mimeType", "image/png"}});
+    REQUIRE(rr["structuredContent"]["replay"].size() == 1);
+    CHECK_FALSE(rr["structuredContent"]["replay"][0].contains("png_base64"));
+    CHECK(rr["structuredContent"]["replay"][0]["linked_changed"] == true);
 
     // Invalid PNG in one panel produces mcp.invalid_result.
     json bad = raw;

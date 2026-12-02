@@ -924,6 +924,15 @@ SceneView* UiSceneHost::viewport_scene(const std::string& panel_id, const std::s
     return it->second->owned_view.get();
 }
 
+bool UiSceneHost::has_pending_click_pick() const {
+    for (const auto& [key, vp] : impl_->viewports) {
+        (void)key;
+        if (vp && vp->pending_kind == Impl::PickKind::Click && (vp->entity_pending || vp->program_pending))
+            return true;
+    }
+    return false;
+}
+
 caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     std::string_view panel_id,
     std::string_view viewport_id,

@@ -1,0 +1,16 @@
+[
+  {
+    "op": "wait",
+    "frames": 1
+  },
+  {
+    "op": "drag",
+    "panel": "probe_stage",
+    "fx": 0.27,
+    "fy": 0.90,
+    "fx2": 0.80,
+    "fy2": 0.90,
+    "frames": 5,
+    "expect_linked_change": true
+  }
+]

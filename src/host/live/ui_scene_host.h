@@ -67,6 +67,8 @@ public:
 
     // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
     SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
+    // Returns true when any cached viewport has an unresolved GPU click pick in flight.
+    bool has_pending_click_pick() const;
 
     BeginResult begin_viewport(
         std::string_view panel_id,

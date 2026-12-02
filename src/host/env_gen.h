@@ -100,6 +100,7 @@ inline constexpr char kTestInferenceHold[] = "CALIPER_TEST_INFERENCE_HOLD";
 inline constexpr char kTestModesShots[] = "CALIPER_TEST_MODES_SHOTS";
 inline constexpr char kTestModesSize[] = "CALIPER_TEST_MODES_SIZE";
 inline constexpr char kTestShots[] = "CALIPER_TEST_SHOTS";
+inline constexpr char kTestUpdateGallery[] = "CALIPER_TEST_UPDATE_GALLERY";
 inline constexpr char kTestWindow[] = "CALIPER_TEST_WINDOW";
 inline constexpr char kTestNoWindow[] = "CALIPER_TEST_NO_WINDOW";
 inline constexpr char kTestArtifacts[] = "CALIPER_TEST_ARTIFACTS";

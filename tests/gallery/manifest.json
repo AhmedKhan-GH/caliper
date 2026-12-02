@@ -1,0 +1,46 @@
+{
+  "width": 960,
+  "height": 600,
+  "tolerance_ratio": 0.005,
+  "entries": [
+    {
+      "id": "exemplars/grand_tour",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml",
+      "reference": "exemplars/grand_tour.png"
+    },
+    {
+      "id": "exemplars/draw",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/draw/draw.blueprint.toml",
+      "reference": "exemplars/draw.png"
+    },
+    {
+      "id": "exemplars/morph",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/morph/morph.blueprint.toml",
+      "reference": "exemplars/morph.png"
+    },
+    {
+      "id": "gesture_replay/before",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/gesture_replay",
+      "blueprint": "tests/gallery/gesture_replay/gesture_replay.blueprint.toml",
+      "gestures": "tests/gallery/gesture_replay/gestures.json",
+      "step": 0,
+      "reference": "gesture_replay/before.png"
+    },
+    {
+      "id": "gesture_replay/after",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/gesture_replay",
+      "blueprint": "tests/gallery/gesture_replay/gesture_replay.blueprint.toml",
+      "gestures": "tests/gallery/gesture_replay/gestures.json",
+      "step": 1,
+      "reference": "gesture_replay/after.png"
+    }
+  ]
+}

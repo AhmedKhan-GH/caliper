@@ -23,6 +23,7 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 
 #include <caliper_builder/commands/registry.h>
+#include <caliper_builder/session/session.h>
 
 #include <functional>
 #include <memory>
@@ -62,6 +63,12 @@ public:
     // rows, top row first. More than one frame lets plots settle their fit.
     bool render(int frames, const std::function<void(const ImRect& area)>& draw, std::vector<uint8_t>* rgba,
                 std::string* why);
+
+    // Draws one frame with custom `dt` (clamped to [0.001, 1.0]) and optional
+    // ImGuiIO input injection queued immediately before ImGui::NewFrame().
+    bool render_step(float dt, const std::function<void(ImGuiIO&)>& input,
+                     const std::function<void(const ImRect& area)>& draw, std::vector<uint8_t>* rgba,
+                     std::string* why);
 
     // Runs `fn` with this canvas's contexts current, and the caller's after.
     void with_context(const std::function<void()>& fn);
@@ -130,12 +137,23 @@ struct ControlCheckResult {
     std::vector<BlueprintCheckLint> lint;
 };
 
+// Telemetry and full-frame PNG output for a single replayed gesture step.
+struct GestureReplayStepResult {
+    int step = 0;
+    std::string op;
+    std::string png;  // encoded PNG bytes
+    std::vector<std::string> changed_panels;
+    bool mutated_links = false;
+    bool linked_changed = true;
+};
+
 // Offscreen check result across every panel and control of a blueprint.
 struct BlueprintCheckResult {
     std::string error;  // non-empty when the offscreen renderer itself failed to start or draw
     double total_frame_ms = 0.0;
     std::vector<PanelCheckResult> panels;
     std::vector<ControlCheckResult> controls;
+    std::vector<GestureReplayStepResult> replay;
     std::vector<std::string> runtime_errors;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
@@ -167,8 +185,12 @@ public:
                           int height) override;
     // Renders every panel of `blueprint` at its exact layout rectangle within
     // `width x height` over 3 settle frames and collects PNGs and layout/runtime telemetry.
+    // When `options.gestures` is non-empty, also runs isolated multi-panel gesture replay
+    // with same-frame link verification without mutating the live session.
     BlueprintCheckResult check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
-                                         const std::vector<caliper_builder::PanelData>& panel_data, int width, int height);
+                                         const std::vector<caliper_builder::PanelData>& panel_data, int width,
+                                         int height,
+                                         const caliper_builder::BlueprintCheckOptions& options = {});
     // The session's values and kept steps, which the panel's annotations,
     // cursor line and bound texts read; null reads their defaults.
     void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history) {

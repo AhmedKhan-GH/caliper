@@ -17,6 +17,7 @@
 
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/session/resolve.h>
+#include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include <vector>
@@ -34,6 +35,13 @@ public:
         return caliper_builder::CommandOutput::fail(caliper_builder::Error(
             caliper_codes::kCommandNotAvailable,
             "blueprint.check needs the blueprint runtime, which this build of the app does not have yet."));
+    }
+    virtual caliper_builder::CommandOutput check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                           const std::vector<caliper_builder::PanelData>& panels,
+                                                           int width, int height,
+                                                           const caliper_builder::BlueprintCheckOptions& options) {
+        (void)options;
+        return check_blueprint(blueprint, panels, width, height);
     }
 };
 

@@ -1,0 +1,7 @@
+name = "replay_probe_stage"
+version = 1
+description = "Interactive vector handle stage that drives a linked readout panel on the same frame."
+hash = "sha256:63f4289cb2f7b80432b34e27a6b91bb0b5694ae24ce19a9dfd752385241d4e2b"
+
+[ui]
+frame_ms = 4.0

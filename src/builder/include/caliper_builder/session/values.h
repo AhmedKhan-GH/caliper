@@ -119,6 +119,14 @@ public:
     // readers, for state.get.
     nlohmann::json describe_states(const blueprint::Blueprint& blueprint) const;
 
+    // Deep-copies all current state, control, pick, cursor, and version entries
+    // into an isolated ValueStore (used by non-mutating offscreen gesture replay).
+    std::unique_ptr<ValueStore> clone() const;
+
+    // Snapshot of the current monotonic version per input key, for diffing
+    // link writes across a single frame.
+    std::map<InputKey, std::uint64_t> version_snapshot() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

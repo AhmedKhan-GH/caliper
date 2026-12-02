@@ -1812,30 +1812,34 @@ std::vector<caliper_builder::ProgramStatus> drawn_items(const caliper_draw::Draw
     return out;
 }
 
+void init_program_host_resolver(ProgramHost* p) {
+    // A pin resolves to an inline piece of the blueprint, a piece of the app's workspace or one of
+    // the built-in library.
+    p->host.set_resolver([p](const blueprint::Blueprint& s, const blueprint::Program& program, blueprint::Piece* out) {
+        caliper_draw::Verdict v;
+        if (!program.piece) {
+            v.code = caliper_builder::programs::kPieceMissing;
+            v.message = "The program " + program.id + " pins no piece.";
+            return v;
+        }
+        caliper_builder::FoundPiece f = caliper_builder::resolve_blueprint_pin(
+            caliper_builder::PieceLibrary::builtin(),
+            p->workspace ? p->workspace() : std::string(), s, *program.piece);
+        if (f.error) {
+            v.code = f.error.code;
+            v.message = f.error.message;
+            v.where = "piece";
+            return v;
+        }
+        *out = std::move(f.piece);
+        return v;
+    });
+}
+
 ProgramHost& program_host() {
     static ProgramHost* h = [] {
         auto* p = new ProgramHost();
-        // A pin resolves to an inline piece of the blueprint, a piece of the app's workspace or one of
-        // the built-in library.
-        p->host.set_resolver([p](const blueprint::Blueprint& s, const blueprint::Program& program, blueprint::Piece* out) {
-            caliper_draw::Verdict v;
-            if (!program.piece) {
-                v.code = caliper_builder::programs::kPieceMissing;
-                v.message = "The program " + program.id + " pins no piece.";
-                return v;
-            }
-            caliper_builder::FoundPiece f =
-                caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(),
-                                             p->workspace ? p->workspace() : std::string(), s, *program.piece);
-            if (f.error) {
-                v.code = f.error.code;
-                v.message = f.error.message;
-                v.where = "piece";
-                return v;
-            }
-            *out = std::move(f.piece);
-            return v;
-        });
+        init_program_host_resolver(p);
         return p;
     }();
     return *h;
@@ -1847,9 +1851,8 @@ std::string current_program_workspace() {
 }
 
 // The cursor of the step history for the programs, before a panel draws them.
-void give_program_cursor(const caliper_builder::StepHistory* history) {
+void give_program_cursor(ProgramHost& p, const caliper_builder::StepHistory* history) {
     if (!history) return;
-    ProgramHost& p = program_host();
     const caliper_builder::CursorState c = history->cursor();
     if (c.step != p.last_step && !c.live) ++p.moves;
     p.last_step = c.step;
@@ -1858,8 +1861,7 @@ void give_program_cursor(const caliper_builder::StepHistory* history) {
 
 // A pick event of a panel: a program's item becomes the panel's entry of the linked selection,
 // the newest of all; another pick of the panel, or a cleared selection, removes the entry.
-void note_program_pick(const std::string& panel, const caliper_builder::Event& ev) {
-    ProgramHost& p = program_host();
+void note_program_pick(ProgramHost& p, const std::string& panel, const caliper_builder::Event& ev) {
     const bool cleared = ev.kind == caliper_builder::EventKind::select && ev.fields.value("entities", nlohmann::json::array()).empty();
     if (ev.kind != caliper_builder::EventKind::pick && !cleared) return;
     p.picked.erase(panel);
@@ -1893,11 +1895,11 @@ void note_program_pick(const std::string& panel, const caliper_builder::Event& e
 
 // A pick that a command made, as selection.set does, reaches the programs as a click does: the
 // panel's last pick in the value store, once each time it changes.
-void sync_program_pick(const std::string& panel, const caliper_builder::ValueStore* values) {
+void sync_program_pick(ProgramHost& p, const std::string& panel, const caliper_builder::ValueStore* values) {
     if (!values) return;
     const std::optional<caliper_builder::PickFields> f = values->last_pick(panel);
     const nlohmann::json fields = f ? caliper_builder::pick_fields_json(*f) : nlohmann::json();
-    std::string& seen = program_host().seen_picks[panel];
+    std::string& seen = p.seen_picks[panel];
     const std::string key = fields.is_null() ? std::string() : fields.dump();
     if (key == seen) return;
     seen = key;
@@ -1909,7 +1911,7 @@ void sync_program_pick(const std::string& panel, const caliper_builder::ValueSto
         ev.kind = caliper_builder::EventKind::select;
         ev.fields = {{"entities", nlohmann::json::array()}};
     }
-    note_program_pick(panel, ev);
+    note_program_pick(p, panel, ev);
 }
 
 bool same_cursor_state(const caliper_builder::CursorState& a, const caliper_builder::CursorState& b) {
@@ -1939,7 +1941,7 @@ bool apply_ui_state_writes(const blueprint::Blueprint* shown,
     return changed;
 }
 
-bool apply_ui_pick_write(const std::string& panel_id, const caliper_ui::UiPickWrite& pick,
+bool apply_ui_pick_write(ProgramHost& ph, const std::string& panel_id, const caliper_ui::UiPickWrite& pick,
                          caliper_builder::ValueStore* values, caliper_builder::EventSink* events) {
     if (!values) return false;
     if (pick.clear) {
@@ -1964,11 +1966,11 @@ bool apply_ui_pick_write(const std::string& panel_id, const caliper_ui::UiPickWr
         }
         values->record_pick(panel_id, pf, caliper_builder::CommandOrigin::ui, events);
     }
-    sync_program_pick(panel_id, values);
+    sync_program_pick(ph, panel_id, values);
     return true;
 }
 
-bool apply_ui_cursor_writes(const std::vector<caliper_ui::UiCursorWrite>& writes,
+bool apply_ui_cursor_writes(ProgramHost& ph, const std::vector<caliper_ui::UiCursorWrite>& writes,
                             caliper_builder::StepHistory* history,
                             caliper_builder::ValueStore* values,
                             caliper_builder::EventSink* events) {
@@ -2004,7 +2006,7 @@ bool apply_ui_cursor_writes(const std::vector<caliper_ui::UiCursorWrite>& writes
     const caliper_builder::CursorState after = history->cursor();
     if (same_cursor_state(start, after)) return false;
     if (values) values->set_cursor(after);
-    give_program_cursor(history);
+    give_program_cursor(ph, history);
     if (events) {
         const char* change = "moved";
         if (after.live && !start.live) change = "live";
@@ -2232,8 +2234,10 @@ struct BlueprintRuntime::UiPanelStates {
         std::string sha256;
         caliper_ui::UiForeignReviewInfo info;
     };
-    // scene_backend MUST be declared before scene_host so owned SceneViews release
-    // their GPU resources before the Backend is destroyed.
+    // isolated_host and scene_backend MUST be declared before scene_host so owned
+    // SceneViews release their DrawFeed and Backend handles before teardown.
+    std::unique_ptr<ProgramHost> isolated_host;
+    std::string isolated_workspace;
     std::unique_ptr<caliper_gfx::Backend> scene_backend;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
@@ -2247,12 +2251,23 @@ struct BlueprintRuntime::UiPanelStates {
     std::vector<caliper_ui::UiCursorWrite> pending_cursor_writes;
     std::vector<UiPanelCommand> pending_commands;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
+    std::string last_interacted_ui_panel;
+    bool last_interacted_control = false;
+    DrawLinkEvents last_draw_links;
     std::uint64_t frame_counter = 0;
     std::uint64_t blueprint_gen = 0;
+
+    ProgramHost& active_program_host() {
+        return isolated_host ? *isolated_host : program_host();
+    }
+    std::string active_workspace() const {
+        return !isolated_workspace.empty() ? isolated_workspace : current_program_workspace();
+    }
 
     ~UiPanelStates() {
         scene_host.reset();
         scene_backend.reset();
+        isolated_host.reset();
     }
 };
 
@@ -2268,12 +2283,12 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
             if (!core) return false;
             return caliper_live_views::open_layer(core, "scenes", &ui_states_->scene_backend, out_gfx, out_programs, &why);
         });
-    ui_states_->scene_host.set_draw_feed_resolver([](const std::string& panel_id) {
-        return program_host().host.feed(panel_id);
+    ui_states_->scene_host.set_draw_feed_resolver([this](const std::string& panel_id) {
+        return ui_states_->active_program_host().host.feed(panel_id);
     });
     ui_states_->scene_host.set_panel_scene_resolver(
         [this](const std::string& scene_panel_id) -> caliper_live_views::UiSceneHost::BorrowedScene {
-            return {scene_view_of(scene_panel_id), program_host().host.feed(scene_panel_id)};
+            return {scene_view_of(scene_panel_id), ui_states_->active_program_host().host.feed(scene_panel_id)};
         });
     ui_states_->scene_host.set_live_scene_resolver(
         [this](const std::string& live_name) -> caliper_live_views::SceneView* {
@@ -2281,8 +2296,50 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
             return core ? caliper_live_views::scene_view(core, live_name.c_str()) : nullptr;
         });
     ui_states_->scene_host.set_before_draw_hook([this]() {
-        give_program_cursor(history_);
+        give_program_cursor(ui_states_->active_program_host(), history_);
     });
+}
+
+void BlueprintRuntime::set_isolated(std::string workspace) {
+    if (!ui_states_) return;
+    if (!ui_states_->isolated_host) {
+        if (program_host().state_owner == this) {
+            program_host().host.set_evaluate(nullptr);
+            program_host().host.set_resources(nullptr);
+            program_host().state_owner = nullptr;
+        }
+        if (program_host().events_owner == this) {
+            program_host().host.set_events(nullptr);
+            program_host().events_owner = nullptr;
+        }
+    }
+    ui_states_->scene_host.reset();
+    ui_states_->isolated_workspace = std::move(workspace);
+    ui_states_->isolated_host = std::make_unique<ProgramHost>();
+    std::string ws = ui_states_->isolated_workspace;
+    ui_states_->isolated_host->workspace = [ws]() {
+        return !ws.empty() ? ws : current_program_workspace();
+    };
+    init_program_host_resolver(ui_states_->isolated_host.get());
+    if (values_ || history_) set_instrument_state(values_, history_);
+    if (events_) ui_states_->isolated_host->host.set_events(events_);
+    if (blueprint_) ui_states_->isolated_host->host.reconcile(*blueprint_);
+}
+
+bool BlueprintRuntime::has_pending_scene_pick() const {
+    if (ui_states_ && ui_states_->scene_host.has_pending_click_pick()) return true;
+    if (scenes_) {
+        for (const auto& [pid, st] : scenes_->by_panel) {
+            (void)pid;
+            if (st.click || st.entity_pending || st.frame_pending) return true;
+        }
+    }
+    return false;
+}
+
+const BlueprintRuntime::DrawLinkEvents& BlueprintRuntime::last_draw_links() const {
+    static const DrawLinkEvents kEmpty;
+    return ui_states_ ? ui_states_->last_draw_links : kEmpty;
 }
 
 void BlueprintRuntime::set_scene_layer(SceneLayer layer) {
@@ -2303,16 +2360,18 @@ caliper_live_views::SceneView* BlueprintRuntime::ui_viewport_scene(
 void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, caliper_builder::RunControl* run) {
     events_ = events;
     run_ = run;
-    if (events) program_host().host.set_events(events);       // the programs' draw events
-    if (events) program_host().events_owner = this;
+    ProgramHost& ph = ui_states_->active_program_host();
+    if (events) ph.host.set_events(events);       // the programs' draw events
+    if (events && !ui_states_->isolated_host) ph.events_owner = this;
 }
 
 void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history) {
     values_ = values;
     history_ = history;
-    if (values || history) program_host().state_owner = this;
+    ProgramHost& ph = ui_states_->active_program_host();
+    if ((values || history) && !ui_states_->isolated_host) ph.state_owner = this;
     // The programs' params follow their references, and their resources come from the history.
-    caliper_draw::DrawHost& programs = program_host().host;
+    caliper_draw::DrawHost& programs = ph.host;
     programs.set_evaluate(values ? caliper_draw::DrawHost::Evaluate(
                                        [values](const blueprint::Reference& r) { return values->value(r); })
                                  : nullptr);
@@ -2398,12 +2457,13 @@ void BlueprintRuntime::bind_scene(Entry& e) {
     o.axes = so.axes.value_or(true);
     o.include = so.include;
     o.exclude = so.exclude;
-    o.draw_feed = program_host().host.feed(panel);
+    o.draw_feed = ui_states_->active_program_host().host.feed(panel);
     e.view.scene = [this, panel, scene, o](const ImRect& content) {
         CaliperCore* core = core_ ? core_() : nullptr;
         if (!core || scene.empty()) return false;
-        give_program_cursor(history_);
-        sync_program_pick(panel, values_);
+        ProgramHost& ph = ui_states_->active_program_host();
+        give_program_cursor(ph, history_);
+        sync_program_pick(ph, panel, values_);
         const std::string id = "##blueprint.scene." + panel;
         caliper_live_views::SceneRectOptions so = o;
         auto sink = [this, &panel, &scene](const char* type, const std::string& detail) {
@@ -2411,7 +2471,7 @@ void BlueprintRuntime::bind_scene(Entry& e) {
             if (!events_ || !blueprint_scene_event(type, panel, scene, detail, &ev)) return;
             const bool pick = ev.kind == caliper_builder::EventKind::pick;
             caliper_builder::Event kept = pick ? ev : caliper_builder::Event{};
-            note_program_pick(panel, ev);
+            note_program_pick(ui_states_->active_program_host(), panel, ev);
             events_->push(std::move(ev));
             if (pick) {   // the panel's last pick and its `select` write (blueprint_live_host.h)
                 BlueprintLiveHost host = instrument_host(blueprint_ ? &*blueprint_ : nullptr);
@@ -2429,10 +2489,11 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
     caliper_live_views::SceneRectOptions o;
     o.labels = e.panel.options.scene.labels.value_or(true);
     o.scale_bar = e.panel.options.scene.scale_bar.value_or(false);
-    o.draw_feed = program_host().host.feed(panel);
+    o.draw_feed = ui_states_->active_program_host().host.feed(panel);
     e.view.scene = [this, panel, o](const ImRect& content) {
-        give_program_cursor(history_);
-        sync_program_pick(panel, values_);
+        ProgramHost& ph = ui_states_->active_program_host();
+        give_program_cursor(ph, history_);
+        sync_program_pick(ph, panel, values_);
         caliper_live_views::SceneView* view = entity_view(panel);
         EntityPanel& ep = scenes_->entity(panel);
         if (!view) return false;   // no backend here: the panel shows its source as offline
@@ -2448,7 +2509,7 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
                                                   ev.fields["index"].get<std::uint64_t>()))
                     ev.fields["fields"] = caliper_builder::pick_fields_json(*f);
             caliper_builder::Event kept = pick ? ev : caliper_builder::Event{};
-            note_program_pick(panel, ev);
+            note_program_pick(ui_states_->active_program_host(), panel, ev);
             events_->push(std::move(ev));
             if (pick) {
                 BlueprintLiveHost host = instrument_host(blueprint_ ? &*blueprint_ : nullptr);
@@ -2470,7 +2531,8 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
     };
 }
 
-void BlueprintRuntime::draw_control(const blueprint::Control& control, const ImRect& r, const BlueprintLook& L) {
+bool BlueprintRuntime::draw_control(const blueprint::Control& control, const ImRect& r, const BlueprintLook& L) {
+    bool changed = false;
     // Each control in its own child window, as a panel: its own ids and clipping.
     ImGui::SetCursorScreenPos(r.Min);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -2481,8 +2543,8 @@ void BlueprintRuntime::draw_control(const blueprint::Control& control, const ImR
                               ImGuiWindowFlags_NoBackground)) {
         ImGui::PopStyleVar(2);
         ImGui::GetWindowDrawList()->AddRectFilled(r.Min, r.Max, L.ground);
-            BlueprintLiveHost host = instrument_host(blueprint_ ? &*blueprint_ : nullptr);
-        draw_blueprint_control(control, r, L, host);
+        BlueprintLiveHost host = instrument_host(blueprint_ ? &*blueprint_ : nullptr);
+        changed = draw_blueprint_control(control, r, L, host);
         // An item at the corner, so the child's bounds come from an item.
         ImGui::SetCursorScreenPos(r.Min);
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -2490,6 +2552,11 @@ void BlueprintRuntime::draw_control(const blueprint::Control& control, const ImR
         ImGui::PopStyleVar(2);
     }
     ImGui::EndChild();
+    if (ui_states_) {
+        ui_states_->last_draw_links.control_rects[control.id] = r;
+        if (changed) ui_states_->last_draw_links.control_writers.push_back(control.id);
+    }
+    return changed;
 }
 
 BlueprintRuntime::~BlueprintRuntime() {
@@ -2499,13 +2566,15 @@ BlueprintRuntime::~BlueprintRuntime() {
         ui_states_->scene_backend.reset();
     }
     // The hosts of the process outlive this runtime: they stop reading its sink, values and history.
-    if (program_host().state_owner == this) {
-        set_instrument_state(nullptr, nullptr);
-        program_host().state_owner = nullptr;
-    }
-    if (program_host().events_owner == this) {
-        program_host().host.set_events(nullptr);
-        program_host().events_owner = nullptr;
+    if (!ui_states_ || !ui_states_->isolated_host) {
+        if (program_host().state_owner == this) {
+            set_instrument_state(nullptr, nullptr);
+            program_host().state_owner = nullptr;
+        }
+        if (program_host().events_owner == this) {
+            program_host().host.set_events(nullptr);
+            program_host().events_owner = nullptr;
+        }
     }
     for (auto& e : entries_) textures_.release(e.second.view.texture);
     for (auto& e : previews_) textures_.release(e.second.view.texture);
@@ -2514,7 +2583,7 @@ BlueprintRuntime::~BlueprintRuntime() {
 
 void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
     if (blueprint_ && *blueprint_ == s) return;
-    program_host().host.reconcile(s);   // the programs of its scene panels
+    ui_states_->active_program_host().host.reconcile(s);   // the programs of its scene panels
     // A panel whose fragment or sources changed is resolved again; sources
     // are shared, so any change of a source marks every panel.
     const bool sources_changed = !blueprint_ || blueprint_->sources != s.sources;
@@ -2741,12 +2810,13 @@ void BlueprintRuntime::flush_ui_state_writes() {
     cursors.swap(ui_states_->pending_cursor_writes);
     const blueprint::Blueprint* shown =
         blueprint_preview_ ? &*blueprint_preview_ : blueprint_ ? &*blueprint_ : nullptr;
+    ProgramHost& ph = ui_states_->active_program_host();
     if (values_) {
         apply_ui_state_writes(shown, writes, values_, events_);
-        for (const auto& pw : picks) apply_ui_pick_write(pw.panel_id, pw.pick, values_, events_);
+        for (const auto& pw : picks) apply_ui_pick_write(ph, pw.panel_id, pw.pick, values_, events_);
     }
     if (history_) {
-        apply_ui_cursor_writes(cursors, history_, values_, events_);
+        apply_ui_cursor_writes(ph, cursors, history_, values_, events_);
     }
 }
 
@@ -2879,6 +2949,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
     ui_states_->foreign_approve_rects.clear();
+    ui_states_->last_draw_links = DrawLinkEvents{};
     ++ui_states_->frame_counter;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
@@ -2891,8 +2962,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
     BlueprintLiveHost instruments = instrument_host(&shown);
-    handle_instrument_keys(shown, instruments);
-    handle_transport_keys(shown, instruments);
+    const bool shortcuts_changed = handle_instrument_keys(shown, instruments);
+    const bool transport_keys_changed = handle_transport_keys(shown, instruments);
+    ui_states_->last_draw_links.shortcuts_changed = shortcuts_changed;
+    ui_states_->last_draw_links.transport_keys_changed = transport_keys_changed;
     tick_transport(instruments, ImGui::GetIO().DeltaTime);
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
@@ -2946,7 +3019,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             // A control leaf (blueprint version 1): its widget, drawn by blueprint_controls.cpp.
             const blueprint::Control* c = shown.find_control(lp.id);
             const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
-            if (c && r.GetWidth() >= 1.0f && r.GetHeight() >= 1.0f) draw_control(*c, r, L);
+            if (c && r.GetWidth() >= 1.0f && r.GetHeight() >= 1.0f) {
+                const bool changed = draw_control(*c, r, L);
+                if (changed && out_changed) *out_changed = true;
+                if (changed && out_cursor_changed && c->kind == blueprint::ControlKind::transport)
+                    *out_cursor_changed = true;
+            }
             return;
         }
         auto pv = previews_.find(lp.id);
@@ -2993,7 +3071,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         if ((e.view.data.primitive == blueprint::Primitive::scene ||
              e.view.data.primitive == blueprint::Primitive::ui) &&
             shown.provenance.foreign) {
-            const std::string workspace = current_program_workspace();
+            const std::string workspace = ui_states_->active_workspace();
             const std::string rkey =
                 lp.id + "\x1f" + workspace + "\x1f" + std::to_string(ui_states_->blueprint_gen) +
                 (e.view.preview ? "\x1f" "1" : "\x1f" "0");
@@ -3099,7 +3177,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
-                    const std::string workspace = current_program_workspace();
+                    const std::string workspace = ui_states_->active_workspace();
                     const blueprint::Program* prog = find_ui_program(shown, panel_id, workspace);
                     if (!prog) {
                         ui_states_->hosts.erase(panel_id);
@@ -3157,8 +3235,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                a.speed == b.speed;
                     };
                     ui_states_->scene_host.set_before_draw_hook([this, panel_id]() {
-                        give_program_cursor(history_);
-                        sync_program_pick(panel_id, values_);
+                        ProgramHost& ph = ui_states_->active_program_host();
+                        give_program_cursor(ph, history_);
+                        sync_program_pick(ph, panel_id, values_);
                     });
                     if (!input.viewer_only) {
                         ui_states_->scene_host.set_pre_render_writes_hook(
@@ -3182,7 +3261,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         last_flushed_pick->clear == pw->clear &&
                                         last_flushed_pick->fields == pw->fields;
                                     if (!same_as_last) {
-                                        if (apply_ui_pick_write(panel_id, *pw, values_, events_) && out_changed)
+                                        if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *pw, values_, events_) && out_changed)
                                             *out_changed = true;
                                         pre_flushed_pick = true;
                                         last_flushed_pick = *pw;
@@ -3193,7 +3272,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                     const bool already = last_flushed_cursor.has_value() &&
                                                          same_cursor_write(*last_flushed_cursor, latest);
                                     if (!already) {
-                                        if (apply_ui_cursor_writes(cws, history_, values_, events_)) {
+                                        if (apply_ui_cursor_writes(ui_states_->active_program_host(), cws, history_, values_, events_)) {
                                             if (out_changed) *out_changed = true;
                                             if (out_cursor_changed) *out_cursor_changed = true;
                                         }
@@ -3234,7 +3313,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                     pre_flushed_pick && last_flushed_pick.has_value() &&
                                     last_flushed_pick->clear == out.pick_write->clear &&
                                     last_flushed_pick->fields == out.pick_write->fields;
-                                if (!already && apply_ui_pick_write(panel_id, *out.pick_write, values_, events_) && out_changed)
+                                if (!already && apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *out.pick_write, values_, events_) && out_changed)
                                     *out_changed = true;
                             }
                         } else {
@@ -3247,7 +3326,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 const caliper_ui::UiCursorWrite& latest = out.cursor_writes.back();
                                 const bool already = last_flushed_cursor.has_value() &&
                                                      same_cursor_write(*last_flushed_cursor, latest);
-                                if (!already && apply_ui_cursor_writes(out.cursor_writes, history_, values_, events_)) {
+                                if (!already && apply_ui_cursor_writes(ui_states_->active_program_host(), out.cursor_writes, history_, values_, events_)) {
                                     if (out_changed) *out_changed = true;
                                     if (out_cursor_changed) *out_cursor_changed = true;
                                 }
@@ -3264,6 +3343,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             e.view.ui = nullptr;
+            ui_states_->last_draw_links.panel_rects[lp.id] = f.rect;
+            ui_states_->last_draw_links.panel_content_rects[lp.id] = f.content;
             const bool ui_already_reviewing =
                 e.view.data.primitive == blueprint::Primitive::ui &&
                 ui_states_->foreign_approve_rects.count(lp.id) != 0;
@@ -3321,18 +3402,93 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             }
         }
     };
+    if (shortcuts_changed || transport_keys_changed) {
+        mark_non_ui_stale(transport_keys_changed);
+        update_only(&layout_);
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
+    const bool any_mouse_down = io.MouseDown[0] || io.MouseDown[1] || io.MouseDown[2];
+    const bool any_mouse_released = io.MouseReleased[0] || io.MouseReleased[1] || io.MouseReleased[2];
+    const bool drag_hold = any_mouse_down || any_mouse_released;
+    auto rect_contains_mouse = [&](const BlueprintRect& br) -> bool {
+        if (!valid_mouse) return false;
+        return io.MousePos.x >= br.x && io.MousePos.x <= br.right() &&
+               io.MousePos.y >= br.y && io.MousePos.y <= br.bottom();
+    };
+
+    // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
+    // control edits update every UI and non-UI panel on the same frame.
+    const bool holding_ui_panel = drag_hold && !ui_states_->last_interacted_ui_panel.empty();
+    bool pointer_in_control = drag_hold && ui_states_->last_interacted_control;
+    if (!pointer_in_control && !holding_ui_panel) {
+        for (const auto& lp : layout_.panels) {
+            if (lp.control && rect_contains_mouse(lp.rect)) {
+                pointer_in_control = true;
+                ui_states_->last_interacted_control = true;
+                ui_states_->last_interacted_ui_panel.clear();
+                break;
+            }
+        }
+        if (!pointer_in_control && !drag_hold) {
+            ui_states_->last_interacted_control = false;
+        }
+    }
+    const std::map<std::string, caliper_draw::DrawStatus> empty_statuses;
+    if (pointer_in_control) {
+        bool ctrl_changed = false;
+        bool ctrl_cursor_changed = false;
+        for (const auto& lp : layout_.panels) {
+            if (!lp.control) continue;
+            draw_layout_panel(lp, empty_statuses, &ctrl_changed, &ctrl_cursor_changed);
+        }
+        if (ctrl_changed || ctrl_cursor_changed) {
+            mark_non_ui_stale(ctrl_cursor_changed);
+            update_only(&layout_);
+        }
+    }
+
     std::vector<std::size_t> ui_indices;
     for (std::size_t i = 0; i < layout_.panels.size(); ++i) {
         if (is_ui_panel(layout_.panels[i])) ui_indices.push_back(i);
     }
-    const std::map<std::string, caliper_draw::DrawStatus> empty_statuses;
+    // Prioritize whichever UI panel currently contains the pointer (or held the active drag/release)
+    // so bidirectional UI-to-UI state/pick/cursor links always propagate on the same frame.
+    std::string priority_ui_panel;
+    if (holding_ui_panel) {
+        priority_ui_panel = ui_states_->last_interacted_ui_panel;
+    } else if (!pointer_in_control) {
+        for (std::size_t idx : ui_indices) {
+            if (rect_contains_mouse(layout_.panels[idx].rect)) {
+                priority_ui_panel = layout_.panels[idx].id;
+                ui_states_->last_interacted_ui_panel = priority_ui_panel;
+                break;
+            }
+        }
+        if (!drag_hold && priority_ui_panel.empty()) {
+            ui_states_->last_interacted_ui_panel.clear();
+        }
+    }
+    if (!priority_ui_panel.empty() && ui_indices.size() > 1) {
+        for (std::size_t pos = 1; pos < ui_indices.size(); ++pos) {
+            if (layout_.panels[ui_indices[pos]].id == priority_ui_panel) {
+                std::rotate(ui_indices.begin(), ui_indices.begin() + static_cast<std::ptrdiff_t>(pos),
+                            ui_indices.begin() + static_cast<std::ptrdiff_t>(pos + 1));
+                break;
+            }
+        }
+    }
+
     bool needs_update = false;
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
         bool panel_changed = false;
         bool panel_cursor_changed = false;
+        const std::string& pid = layout_.panels[ui_indices[k]].id;
         draw_layout_panel(layout_.panels[ui_indices[k]], empty_statuses, &panel_changed, &panel_cursor_changed);
         if (panel_changed || panel_cursor_changed) {
+            ui_states_->last_draw_links.ui_writers.push_back(pid);
             needs_update = true;
             pending_cursor_changed = pending_cursor_changed || panel_cursor_changed;
             if (k + 1 < ui_indices.size()) {
@@ -3350,12 +3506,18 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 
     for (const auto& t : layout_.tabs) draw_tabs(t, L);
 
-    // Pass 2: draw all non-UI panels and controls with updated values, cursor, and resolved data.
-    const auto draw_statuses = !shown.programs.empty() ? program_host().host.status()
+    // Pass 2: draw all non-UI panels (and controls when not already drawn in Pass 0)
+    // with updated values, cursor, and resolved data.
+    const auto draw_statuses = !shown.programs.empty() ? ui_states_->active_program_host().host.status()
                                                        : std::map<std::string, caliper_draw::DrawStatus>{};
     for (const auto& lp : layout_.panels) {
         if (is_ui_panel(lp)) continue;
+        if (lp.control && pointer_in_control) continue;
         draw_layout_panel(lp, draw_statuses, nullptr, nullptr);
+    }
+    if (any_mouse_released && !any_mouse_down) {
+        ui_states_->last_interacted_control = false;
+        ui_states_->last_interacted_ui_panel.clear();
     }
 }
 

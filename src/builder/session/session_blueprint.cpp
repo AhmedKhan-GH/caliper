@@ -390,6 +390,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             {"revealed", false},
             {"total_frame_ms", 0.0},
             {"panels", json::array()},
+            {"replay", json::array()},
             {"runtime_errors", json::array()},
             {"missing_sources", json::array()},
             {"empty_sources", json::array()},
@@ -398,6 +399,63 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             {"overlapping_text", json::array()},
             {"lint", std::move(lint)},
         });
+    }
+
+    BlueprintCheckOptions check_opts;
+    if (ctx.invocation.args.contains("gestures") && ctx.invocation.args["gestures"].is_array()) {
+        const json& arr = ctx.invocation.args["gestures"];
+        if (arr.size() > kBlueprintCheckGesturesMax) {
+            return fail(caliper_codes::kCommandInvalidArgs,
+                        "gestures may hold at most " + std::to_string(kBlueprintCheckGesturesMax) + " steps.",
+                        "args.gestures");
+        }
+        check_opts.gestures.reserve(arr.size());
+        for (std::size_t idx = 0; idx < arr.size(); ++idx) {
+            const json& item = arr[idx];
+            if (!item.is_object()) {
+                return fail(caliper_codes::kCommandInvalidArgs, "Each gesture step must be an object.",
+                            "args.gestures[" + std::to_string(idx) + "]");
+            }
+            BlueprintGestureStep gs;
+            gs.op = str_arg(item, "op");
+            if (gs.op != "move" && gs.op != "down" && gs.op != "up" && gs.op != "click" &&
+                gs.op != "drag" && gs.op != "wheel" && gs.op != "key" && gs.op != "wait") {
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "Unsupported gesture op '" + gs.op + "'.",
+                            "args.gestures[" + std::to_string(idx) + "].op");
+            }
+            auto read_opt_num = [&](const char* key) -> std::optional<double> {
+                const auto it = item.find(key);
+                if (it == item.end() || !it->is_number()) return std::nullopt;
+                const double v = it->get<double>();
+                return std::isfinite(v) ? std::optional<double>(v) : std::nullopt;
+            };
+            gs.x = read_opt_num("x");
+            gs.y = read_opt_num("y");
+            gs.x2 = read_opt_num("x2");
+            gs.y2 = read_opt_num("y2");
+            gs.panel = str_arg(item, "panel");
+            if (!gs.panel.empty() && !s.find_panel(gs.panel) && !s.find_control(gs.panel)) {
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "Unknown gesture panel or control '" + gs.panel + "'.",
+                            "args.gestures[" + std::to_string(idx) + "].panel");
+            }
+            gs.fx = read_opt_num("fx");
+            gs.fy = read_opt_num("fy");
+            gs.fx2 = read_opt_num("fx2");
+            gs.fy2 = read_opt_num("fy2");
+            gs.button = static_cast<int>(std::clamp<std::int64_t>(int_arg(item, "button", 0), 0, 2));
+            gs.wheel_x = read_opt_num("wheel_x").value_or(0.0);
+            gs.wheel_y = read_opt_num("wheel_y").value_or(0.0);
+            gs.key = str_arg(item, "key");
+            if (item.contains("frames") && item["frames"].is_number_integer()) {
+                gs.frames = static_cast<int>(
+                    std::clamp<std::int64_t>(item["frames"].get<std::int64_t>(), 1, kBlueprintCheckGestureDragFramesMax));
+            }
+            gs.dt = std::clamp(read_opt_num("dt").value_or(1.0 / 60.0), 0.001, 1.0);
+            gs.expect_linked_change = bool_arg(item, "expect_linked_change", false);
+            check_opts.gestures.push_back(std::move(gs));
+        }
     }
 
     const ChainContext chain = chain_context();
@@ -409,11 +467,33 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         p = panel_with_values(p, &chain);
     }
 
-    CommandOutput host_out = h->check_blueprint(s_draw, resolved_panels, width, height);
+    if (!check_opts.gestures.empty()) {
+        check_opts.raw_blueprint = &s;
+        std::shared_ptr<StepHistory> hist_clone = history.clone();
+        std::shared_ptr<ValueStore> val_clone = values.clone();
+        if (!checking_open) {
+            hist_clone->configure(s);
+            val_clone->reset(s);
+            val_clone->set_cursor(hist_clone->cursor());
+        }
+        check_opts.replay_history = std::move(hist_clone);
+        check_opts.replay_values = std::move(val_clone);
+        check_opts.resolve_panel = [this](const blueprint::Blueprint& bp, std::string_view panel_id,
+                                          const ChainContext& replay_chain) -> PanelData {
+            return caliper_builder::resolve_panel(bp, panel_id, *store, options.resolve, &sources, &replay_chain);
+        };
+        check_opts.panel_generation = [this](const blueprint::Blueprint& bp, std::string_view panel_id,
+                                             const ChainContext& replay_chain) -> std::uint64_t {
+            return caliper_builder::panel_generation(bp, panel_id, sources, &replay_chain);
+        };
+    }
+
+    CommandOutput host_out = h->check_blueprint(s_draw, resolved_panels, width, height, check_opts);
     if (host_out.error) return host_out;
 
     const json& hr = host_out.result;
     json panels = hr.contains("panels") && hr["panels"].is_array() ? hr["panels"] : json::array();
+    json replay = hr.contains("replay") && hr["replay"].is_array() ? hr["replay"] : json::array();
     json runtime_errors =
         hr.contains("runtime_errors") && hr["runtime_errors"].is_array() ? hr["runtime_errors"] : json::array();
     json missing_sources =
@@ -459,6 +539,13 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         if (fms > cap) frame_budget_ok = false;
     }
 
+    bool replay_links_ok = true;
+    for (const auto& step : replay) {
+        if (step.is_object() && !step.value("linked_changed", true)) {
+            replay_links_ok = false;
+        }
+    }
+
     auto has_non_eval = [](const json& arr) -> bool {
         for (const auto& entry : arr) {
             if (!entry.is_string()) return true;
@@ -469,7 +556,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
 
     const bool ok = schema_valid && !panels.empty() && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
-                    !has_non_eval(empty_sources) && frame_budget_ok && lint.empty();
+                    !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && lint.empty();
 
     bool revealed = false;
     bool now_staged = false;
@@ -500,6 +587,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         {"revealed", revealed},
         {"total_frame_ms", total_frame_ms},
         {"panels", std::move(panels)},
+        {"replay", std::move(replay)},
         {"runtime_errors", std::move(runtime_errors)},
         {"missing_sources", std::move(missing_sources)},
         {"empty_sources", std::move(empty_sources)},

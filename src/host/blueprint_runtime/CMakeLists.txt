@@ -83,7 +83,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_annotations.cpp
         tests/test_component_kit.cpp
         tests/test_label_layout.cpp
-        tests/test_ui_scene_views.cpp)
+        tests/test_ui_scene_views.cpp
+        tests/test_gesture_replay_gallery.cpp)
     target_link_libraries(caliper_blueprint_runtime_tests PRIVATE
         caliper_blueprint_runtime doctest::doctest caliper_builder_duckdb caliper_builder_acp
         caliper_catalog_providers)
@@ -91,6 +92,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     target_compile_definitions(caliper_blueprint_runtime_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
         CALIPER_TEST_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures"
+        CALIPER_GALLERY_DIR="${CMAKE_SOURCE_DIR}/tests/gallery"
         CALIPER_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples"
         CALIPER_BLUEPRINT_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
         CALIPER_BLUEPRINT_SHOT_EXE="$<TARGET_FILE:caliper-blueprint-shot>")

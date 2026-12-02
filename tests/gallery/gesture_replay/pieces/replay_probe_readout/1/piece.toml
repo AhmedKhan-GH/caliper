@@ -1,0 +1,7 @@
+name = "replay_probe_readout"
+version = 1
+description = "Linked signal response inspector updated in the same frame from probe_pos state."
+hash = "sha256:7540bd98b61966bbd48a0d57c9af064a6daad688d1cd10561ad28d2d7e8ef2c3"
+
+[ui]
+frame_ms = 4.0

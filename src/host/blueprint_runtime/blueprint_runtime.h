@@ -380,6 +380,22 @@ public:
     using SceneLayer = std::function<bool(std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
                                           const caliper_gfx::ProgramDesc** programs, std::string* why)>;
     void set_scene_layer(SceneLayer layer);
+    // Isolates this runtime from the process-wide DrawHost singleton and sets an explicit
+    // workspace path for resolving workspace pieces (used by offscreen gesture replay).
+    void set_isolated(std::string workspace = {});
+    // Returns true when any scene panel or UI scene viewport has a GPU click pick in flight.
+    bool has_pending_scene_pick() const;
+    // Per-frame link-write and geometry summary from the last draw().
+    struct DrawLinkEvents {
+        bool shortcuts_changed = false;
+        bool transport_keys_changed = false;
+        std::vector<std::string> control_writers;
+        std::vector<std::string> ui_writers;
+        std::map<std::string, ImRect> panel_rects;
+        std::map<std::string, ImRect> panel_content_rects;
+        std::map<std::string, ImRect> control_rects;
+    };
+    const DrawLinkEvents& last_draw_links() const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
     caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
@@ -460,7 +476,7 @@ private:
     void prepare(Entry& e, const caliper_builder::PanelData& data, const caliper_builder::blueprint::Blueprint* blueprint = nullptr);
     void update_only(const BlueprintLayout* shown);
     void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look);
-    void draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
+    bool draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
     // Sets e.view.scene for a scene panel: draws through the live core and
     // pushes its picks and selections.
     void bind_scene(Entry& e);
