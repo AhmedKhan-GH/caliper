@@ -124,17 +124,34 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
     ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.05f));
 
     constexpr const char* kSeriesCmapName = "__caliper_sternbild_series";
+    std::array<ImU32, 13> series_cols{};
+    series_cols[0] = line;
+    for (std::size_t i = 0; i < 12; ++i)
+        series_cols[i + 1] = static_cast<ImU32>(theme_series_color(i + 1));
+
     ImPlotColormap series_cmap = ImPlot::GetColormapIndex(kSeriesCmapName);
     if (series_cmap == -1) {
-        std::array<ImU32, 13> series_cols{};
-        series_cols[0] = line;
-        for (std::size_t i = 0; i < 12; ++i)
-            series_cols[i + 1] = static_cast<ImU32>(theme_series_color(i + 1));
         series_cmap = ImPlot::AddColormap(
             kSeriesCmapName,
             series_cols.data(),
             static_cast<int>(series_cols.size()),
             /*qual=*/true);
+    } else if (ImPlotContext* pctx = ImPlot::GetCurrentContext()) {
+        auto& cdata = pctx->ColormapData;
+        if (series_cmap >= 0 && series_cmap < cdata.Count &&
+            cdata.GetKeyCount(series_cmap) == static_cast<int>(series_cols.size())) {
+            bool dirty = false;
+            const int key_off = cdata.KeyOffsets[series_cmap];
+            for (int i = 0; i < static_cast<int>(series_cols.size()); ++i) {
+                const ImU32 want = series_cols[static_cast<std::size_t>(i)];
+                if (cdata.Keys[key_off + i] != want) {
+                    cdata.Keys[key_off + i] = want;
+                    dirty = true;
+                }
+            }
+            if (dirty)
+                cdata.RebuildTables();
+        }
     }
     plot_pushed_colormap_ = (series_cmap != -1);
     if (plot_pushed_colormap_)

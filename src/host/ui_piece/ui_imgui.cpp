@@ -495,6 +495,7 @@ ImGuiUiBackend::~ImGuiUiBackend() {
 }
 
 void ImGuiUiBackend::before_item() {
+    clear_last_field_item();
     finish_open_canvas_for_imgui();
     if (manual_same_line_pending_) {
         manual_same_line_pending_ = false;

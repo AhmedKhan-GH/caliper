@@ -592,6 +592,7 @@ public:
     bool consume_vector_error(std::string* error_out);
 
     void before_item();
+    void clear_last_field_item() { last_field_item_ = {}; }
     void record_last_item(const char* kind, const std::string& label);
     void record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax);
     void record_text_item(
@@ -708,10 +709,19 @@ public:
     struct FieldRowMetrics {
         float total_w = 0.0f;
         float label_w = 0.0f;
-        float gap = 0.0f;
+        float label_gap = 0.0f;
         float control_w = 0.0f;
+        float value_gap = 0.0f;
         float value_w = 0.0f;
         bool has_value = false;
+    };
+
+    struct LastFieldItemState {
+        bool valid = false;
+        bool active = false;
+        bool hovered = false;
+        bool hovered_allow_disabled = false;
+        bool deactivated_after_edit = false;
     };
 
     struct FieldRowState {
@@ -734,6 +744,7 @@ public:
 
     std::vector<FlowScope> flow_stack_;
     std::vector<FieldRowState> field_row_stack_;
+    LastFieldItemState last_field_item_{};
     bool manual_same_line_pending_ = false;
     std::vector<bool> table_pushed_style_;
     int open_table_depth_ = 0;

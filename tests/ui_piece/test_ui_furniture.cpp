@@ -256,6 +256,7 @@ return {
         local arr_ok = state_typed.numbers("vec_ok", { 9.0 }, 3)
         local arr_empty = state_typed.numbers("vec_empty", { 9.0 })
         local arr_fb = state_typed.numbers("vec_bad", { 1.0, 2.0 }, 2)
+        local arr_map = state_typed.numbers("vec_map", { 4.0, 5.0 })
 
         if math.abs(n_ok - 4.25) > 1e-9 then error("n_ok") end
         if math.abs(n_clamped - 10.0) > 1e-9 then error("n_clamped") end
@@ -273,6 +274,7 @@ return {
         if #arr_ok ~= 3 or arr_ok[1] ~= 1 or arr_ok[2] ~= 2 or arr_ok[3] ~= 3 then error("arr_ok") end
         if #arr_empty ~= 0 then error("arr_empty") end
         if #arr_fb ~= 2 or arr_fb[1] ~= 1.0 or arr_fb[2] ~= 2.0 then error("arr_fb") end
+        if #arr_map ~= 2 or arr_map[1] ~= 4.0 or arr_map[2] ~= 5.0 then error("arr_map") end
 
         ui.text("ok")
     end,
@@ -303,6 +305,7 @@ return {
         {"vec_ok", nlohmann::json::array({1, 2, 3, 4, 5})},
         {"vec_empty", nlohmann::json::array()},
         {"vec_bad", nlohmann::json::array({"a", "b"})},
+        {"vec_map", nlohmann::json::object({{"a", 1}, {"b", 2}})},
     };
     RecordingBackend backend;
     const caliper_ui::UiFrameResult fr = vm.frame(input, backend);
@@ -328,6 +331,9 @@ return {
         end
         if axis.format_tick(0 / 0) ~= "NaN" or axis.format_tick(math.huge) ~= "+Inf" then
             error("format_tick special mismatch")
+        end
+        if axis.format_tick(50000) ~= "5e4" or axis.format_tick(-50000) ~= "-5e4" then
+            error("format_tick compact scientific mismatch: " .. axis.format_tick(-50000))
         end
         local v = state_typed.number("k", 2.5)
         state.set("echo", v + #t)
@@ -484,6 +490,7 @@ TEST_CASE("furniture: ImPlot plot_begin applies Sternbild token colors and house
     CHECK(eq_col(ps.Colors[ImPlotCol_LegendBg], sternbild::with_alpha(look.plate, 235)));
     CHECK(eq_col(ps.Colors[ImPlotCol_LegendBorder], look.rule_faint));
     CHECK(eq_col(ps.Colors[ImPlotCol_LegendText], look.text));
+    CHECK(eq_col(ImPlot::GetColormapColor(0), look.line));
 
     CHECK(ImGui::GetFont() == look.ui_font);
     CHECK(ImGui::GetFontSize() == doctest::Approx(look.ui_size).epsilon(0.5));
@@ -492,6 +499,14 @@ TEST_CASE("furniture: ImPlot plot_begin applies Sternbild token colors and house
     const double ys[3] = {0.2, 0.8, 0.5};
     backend.plot_line("series", xs, ys, 3);
     backend.plot_finish();
+
+    // Updating look_.line on the same ImPlotContext refreshes the cached series colormap.
+    caliper_ui::UiLookColors updated_look = look;
+    updated_look.line = IM_COL32(0x22, 0xCC, 0x88, 0xFF);
+    caliper_ui::ImGuiUiBackend backend2(updated_look, ImVec2(0, 0), ImVec2(500, 300), widgets);
+    REQUIRE(backend2.plot_begin("Token Plot 2", opts));
+    CHECK(eq_col(ImPlot::GetColormapColor(0), updated_look.line));
+    backend2.plot_finish();
 
     ImGui::End();
     ImGui::Render();
@@ -727,4 +742,312 @@ return {
     CHECK(tv_row == 1);
     CHECK(tv_col == 0);
     CHECK(tv_nan);
+}
+
+TEST_CASE("furniture: strict two-argument ui.field_row overload and narrow column alignment") {
+    HeadlessUiContext ui;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string script = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _a, _ac = ui.slider("Gain", 1.5, 0.0, 4.0, { format = "%.2f" })
+        ui.field_row("Gain", function(): ()
+            ui.progress_bar(0.5, "")
+        end)
+        ui.field_row("Explicit Nil", nil, function(): ()
+            ui.button("Run")
+        end)
+        local _lo, _hi, _rc = ui.range("Span", 0.2, 0.8, 0.0, 1.0)
+    end,
+}
+)luau";
+
+    const caliper_ui::UiCheckResult chk = caliper_ui::check_and_compile_ui_piece(script);
+    REQUIRE_MESSAGE(chk.ok(), chk.diagnostic.code << ": " << chk.diagnostic.message);
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("field_row_2arg", "sha256:fr2arg", script);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    // 1. Below 212 * text_scale (180px), 2-arg ui.field_row aligns track left edge with stacked sliders.
+    {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(180, 260));
+        ImGui::Begin("##narrow_align", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput input;
+        input.frame = 1;
+        input.flush_padding = true;
+        const auto out = host.draw(ImVec2(0, 0), ImVec2(180, 260), input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        const caliper_ui::UiWidgetRect* w_slider = nullptr;
+        const caliper_ui::UiWidgetRect* w_prog = nullptr;
+        const caliper_ui::UiWidgetRect* w_range = nullptr;
+        for (const auto& w : out.widgets) {
+            if (w.kind == "slider") w_slider = &w;
+            else if (w.kind == "progress_bar") w_prog = &w;
+            else if (w.kind == "range") w_range = &w;
+        }
+        REQUIRE(w_slider != nullptr);
+        REQUIRE(w_prog != nullptr);
+        REQUIRE(w_range != nullptr);
+        CHECK(w_prog->rect[0] == doctest::Approx(w_slider->rect[0]).epsilon(0.5));
+        CHECK(w_range->rect[0] == doctest::Approx(w_slider->rect[0]).epsilon(0.5));
+    }
+
+    // 2. Narrow collapse (<= 64px and < 8px): zero overflow past panel width and range handles stay clamped.
+    for (float narrow_w : {60.0f, 6.0f}) {
+        CAPTURE(narrow_w);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(narrow_w, 260));
+        ImGui::Begin("##narrow_collapse", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput input;
+        input.frame = 2;
+        input.flush_padding = true;
+        const auto out = host.draw(ImVec2(0, 0), ImVec2(narrow_w, 260), input, look);
+        ImGui::End();
+        ImGui::Render();
+
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        for (const auto& w : out.widgets) {
+            CAPTURE(w.kind);
+            if (w.kind == "slider" || w.kind == "range" || w.kind == "progress_bar" || w.kind == "field_row") {
+                CHECK(w.rect[0] >= -0.5f);
+                CHECK(w.rect[0] + w.rect[2] <= narrow_w + 1.0f);
+            }
+        }
+    }
+}
+
+TEST_CASE("furniture: labeled slider and range preserve item_deactivated_after_edit and Ctrl-click format") {
+    HeadlessUiContext ui;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string script = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local s = state_typed.number("s", 1.5, 0.0, 4.0)
+        local ns, sc = ui.slider("Gain", s, 0.0, 4.0, { format = "%.2f" })
+        local s_done = ui.item_deactivated_after_edit()
+        local s_hov = ui.item_hovered()
+        if sc then state.set("s", ns) end
+        if s_done then state.set("s_done", true) end
+        if s_hov then state.set("s_hov", true) end
+
+        local lo = state_typed.number("lo", 0.2, 0.0, 1.0)
+        local hi = state_typed.number("hi", 0.8, 0.0, 1.0)
+        local nlo, nhi, rc = ui.range("Window", lo, hi, 0.0, 1.0, { format = "%.2f" })
+        local r_done = ui.item_deactivated_after_edit()
+        if rc then
+            state.set("lo", nlo)
+            state.set("hi", nhi)
+        end
+        if r_done then state.set("r_done", true) end
+
+        ui.button("After")
+        if ui.item_deactivated_after_edit() then
+            state.set("btn_leak", true)
+        end
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("deact_test", "sha256:deact", script);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    double cur_s = 1.5;
+    double cur_lo = 0.2;
+    double cur_hi = 0.8;
+    std::uint64_t frame_num = 1;
+
+    auto run_frame = [&](float mx, float my, bool down, bool ctrl = false) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddKeyEvent(io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl, ctrl);
+        io.AddMousePosEvent(mx, my);
+        io.AddMouseButtonEvent(0, down);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(480, 260));
+        ImGui::Begin("##deact_win", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput input;
+        input.frame = frame_num++;
+        input.flush_padding = true;
+        input.states = {{"s", cur_s}, {"lo", cur_lo}, {"hi", cur_hi}};
+        const auto out = host.draw(ImVec2(0, 0), ImVec2(480, 260), input, look);
+        ImGui::End();
+        ImGui::Render();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        for (const auto& sw : out.state_writes) {
+            if (sw.id == "s") cur_s = sw.value.get<double>();
+            else if (sw.id == "lo") cur_lo = sw.value.get<double>();
+            else if (sw.id == "hi") cur_hi = sw.value.get<double>();
+        }
+        return out;
+    };
+
+    auto has_flag = [](const caliper_ui::UiPanelDrawOutput& out, const char* id) {
+        for (const auto& sw : out.state_writes) {
+            if (sw.id == id && sw.value == true)
+                return true;
+        }
+        return false;
+    };
+
+    // Frame 1: locate track rects.
+    const auto f1 = run_frame(0.0f, 0.0f, false);
+    const caliper_ui::UiWidgetRect* w_slider = nullptr;
+    const caliper_ui::UiWidgetRect* w_range = nullptr;
+    for (const auto& w : f1.widgets) {
+        if (w.kind == "slider") w_slider = &w;
+        else if (w.kind == "range") w_range = &w;
+    }
+    REQUIRE(w_slider != nullptr);
+    REQUIRE(w_range != nullptr);
+
+    const float sx0 = w_slider->rect[0] + w_slider->rect[2] * 0.30f;
+    const float sx1 = w_slider->rect[0] + w_slider->rect[2] * 0.75f;
+    const float sy = w_slider->rect[1] + w_slider->rect[3] * 0.5f;
+
+    // Hover, press, drag, then release labeled ui.slider.
+    run_frame(sx0, sy, false);
+    const auto s_press = run_frame(sx0, sy, true);
+    CHECK(has_flag(s_press, "s_hov"));
+    run_frame(sx1, sy, true);
+    const auto s_rel = run_frame(sx1, sy, false);
+    CHECK(has_flag(s_rel, "s_done"));
+    CHECK_FALSE(has_flag(s_rel, "btn_leak"));
+
+    // Hover, press, drag, then release labeled ui.range.
+    const float rx0 = w_range->rect[0] + w_range->rect[2] * 0.20f;
+    const float rx1 = w_range->rect[0] + w_range->rect[2] * 0.40f;
+    const float ry = w_range->rect[1] + w_range->rect[3] * 0.5f;
+    run_frame(rx0, ry, false);
+    run_frame(rx0, ry, true);
+    run_frame(rx1, ry, true);
+    const auto r_rel = run_frame(rx1, ry, false);
+    CHECK(has_flag(r_rel, "r_done"));
+    CHECK_FALSE(has_flag(r_rel, "btn_leak"));
+
+    // Ctrl-click on labeled slider opens TempInput with formatted initial text (not empty).
+    cur_s = 1.5;
+    run_frame(sx0, sy, false, true);
+    run_frame(sx0, sy, true, true);
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    REQUIRE(g != nullptr);
+    const ImGuiInputTextState* its = ImGui::GetInputTextState(g->ActiveId);
+    REQUIRE(its != nullptr);
+    CHECK(std::string(its->TextA.Data) == "1.50");
+    run_frame(sx0, sy, false, false);
+}
+
+TEST_CASE("furniture: narrow empty colorbar, truncated finite tensor_view, extreme spans, and non-finite shapes") {
+    HeadlessUiContext ui;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string script = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("edge_stage", 560, 420)
+        canvas.rect_filled(0, 0, 560, 420, theme.ground)
+
+        -- 1. Narrow empty colorbars (ih < 8 and iw < 10) must never throw math.clamp errors.
+        colorbar.draw(8, 8, 80, 6, "viridis", 0, 1, { orientation = "horizontal", empty = true })
+        colorbar.draw(96, 8, 6, 80, "viridis", 0, 1, { orientation = "vertical", empty = true })
+        colorbar.draw(110, 8, 3, 3, "viridis", 0, 1, { orientation = "horizontal", empty = true })
+
+        -- 2. Extreme finite spans (-1e308 .. 1e308) must not overflow span = hi - lo.
+        axis.draw_x(130, 32, 180, -1e308, 1e308, { label = "Extreme X" })
+        axis.draw_y(160, 64, 96, -1e308, 1e308)
+        colorbar.draw(180, 64, 150, 40, "viridis", -1e308, 1e308, { orientation = "horizontal" })
+        colorbar.draw(340, 64, 70, 96, "viridis", -1e308, 1e308, { orientation = "vertical" })
+        local ext_tv = tensor_view.draw("ext", 420, 64, 130, 96, { -1e308, 0.0, 0.0, 1e308 }, { width = 2, height = 2 })
+        if ext_tv.empty or ext_tv.nan_count ~= 0 then
+            error("extreme span tensor_view failed")
+        end
+
+        -- 3. Non-finite shapes must degrade to empty without reaching table.create.
+        local nan = 0 / 0
+        local bad1 = tensor_view.draw("bad1", 8, 180, 120, 90, { shape = { nan, 4 }, dtype = "f32", values = { 1, 2, 3, 4 } })
+        local bad2 = tensor_view.draw("bad2", 8, 180, 120, 90, { shape = { math.huge, 4 }, dtype = "f32", values = { 1, 2, 3, 4 } })
+        local bad3 = tensor_view.draw("bad3", 8, 180, 120, 90, { shape = { nan, 4, 4 }, dtype = "f32", values = { 1, 2, 3, 4 } })
+        local bad4 = tensor_view.draw("bad4", 8, 180, 120, 90, { shape = { nan }, dtype = "f32", values = { 1, 2, 3, 4 } })
+        if not bad1.empty or not bad2.empty or not bad3.empty or not bad4.empty then
+            error("non-finite shape did not degrade to empty")
+        end
+
+        -- 4. Truncated finite tensor (gw * gh > #vals) must have nan_count == 0 and truncated == true.
+        local partial_vals: { number } = {}
+        for i = 1, 20 do
+            table.insert(partial_vals, i * 0.1)
+        end
+        local trunc_tv = tensor_view.draw("trunc", 150, 180, 260, 220, {
+            shape = { 6, 6 },
+            dtype = "f32",
+            values = partial_vals,
+            truncated = true,
+        }, { colorbar = true, show_caption = true, title = "Truncated Finite" })
+        if trunc_tv.empty or not trunc_tv.truncated or trunc_tv.nan_count ~= 0 then
+            error("truncated finite tensor misreported nan_count=" .. tostring(trunc_tv.nan_count))
+        end
+        if trunc_tv.hovered then
+            state.set("trunc_row", trunc_tv.row or -1)
+            state.set("trunc_col", trunc_tv.col or -1)
+            state.set("trunc_is_nan", trunc_tv.is_nan_cell)
+            state.set("trunc_has_val", trunc_tv.value ~= nil)
+        end
+
+        canvas.finish()
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("edge_cases", "sha256:edges", script);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    auto draw_at = [&](float mx, float my, std::uint64_t frame) {
+        ImGui::GetIO().AddMousePosEvent(mx, my);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(600, 460));
+        ImGui::Begin("##edge_win", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput input;
+        input.frame = frame;
+        input.flush_padding = true;
+        const auto out = host.draw(ImVec2(0, 0), ImVec2(600, 460), input, look);
+        ImGui::End();
+        ImGui::Render();
+        return out;
+    };
+
+    const auto r1 = draw_at(0.0f, 0.0f, 1);
+    REQUIRE_MESSAGE(r1.error.ok(), r1.error.code << ": " << r1.error.message);
+    CHECK_FALSE(r1.error_card);
+
+    // Hover bottom-right truncated cell (row 5, col 5 -> index 36 > 20) of trunc_tv.
+    const auto r2 = draw_at(310.0f, 360.0f, 2);
+    REQUIRE_MESSAGE(r2.error.ok(), r2.error.code << ": " << r2.error.message);
+    int trunc_row = -1;
+    int trunc_col = -1;
+    bool trunc_is_nan = true;
+    bool trunc_has_val = true;
+    for (const auto& sw : r2.state_writes) {
+        if (sw.id == "trunc_row") trunc_row = sw.value.get<int>();
+        else if (sw.id == "trunc_col") trunc_col = sw.value.get<int>();
+        else if (sw.id == "trunc_is_nan") trunc_is_nan = sw.value.get<bool>();
+        else if (sw.id == "trunc_has_val") trunc_has_val = sw.value.get<bool>();
+    }
+    CHECK(trunc_row >= 4);
+    CHECK(trunc_col >= 4);
+    CHECK_FALSE(trunc_is_nan);
+    CHECK_FALSE(trunc_has_val);
 }

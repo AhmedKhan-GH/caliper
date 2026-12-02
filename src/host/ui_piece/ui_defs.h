@@ -516,7 +516,8 @@ declare ui: {
     same_line: (offset: number?, spacing: number?) -> (),
     column: (fn: () -> ()) -> (),
     group: (fn: () -> ()) -> (),
-    field_row: (label: string, value_text: string?, fn: () -> ()) -> (),
+    field_row: ((label: string, fn: () -> ()) -> ())
+        & ((label: string, value_text: string?, fn: () -> ()) -> ()),
     separator: () -> (),
     spacing: () -> (),
     dummy: (w: number, h: number) -> (),

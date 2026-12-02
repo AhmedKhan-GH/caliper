@@ -94,7 +94,7 @@ local function sanitize_numbers(src: any, limit: number?): ({ number }, boolean)
     end
     local n = #src
     if n == 0 then
-        return out, true
+        return out, next(src) == nil
     end
     local cap = if limit ~= nil then math.min(n, limit) else n
     local found_valid = false
@@ -144,8 +144,37 @@ local function is_finite(v: number): boolean
 end
 
 local function is_constant_span(lo: number, hi: number): boolean
+    local span = hi - lo
+    if not is_finite(span) then
+        return false
+    end
     local scale = math.max(1.0, math.max(math.abs(lo), math.abs(hi)))
-    return math.abs(hi - lo) <= 1e-12 * scale
+    return math.abs(span) <= 1e-12 * scale
+end
+
+local function norm_in_span(v: number, lo: number, hi: number): number
+    local span = hi - lo
+    local u: number
+    if is_finite(span) and span ~= 0 then
+        local dv = v - lo
+        if is_finite(dv) then
+            u = dv / span
+        else
+            u = (0.5 * v - 0.5 * lo) / (0.5 * span)
+        end
+    else
+        local half_lo = 0.5 * lo
+        local half_hi = 0.5 * hi
+        local half_span = half_hi - half_lo
+        if not is_finite(half_span) or half_span == 0 then
+            return 0.5
+        end
+        u = (0.5 * v - half_lo) / half_span
+    end
+    if not is_finite(u) then
+        return 0.5
+    end
+    return math.clamp(u, 0.0, 1.0)
 end
 
 local function fit_text(text: string, max_w: number, mono: boolean, sz: number): string
@@ -202,7 +231,7 @@ local function format_tick(v: number): string
         return "0"
     end
     local av = math.abs(v)
-    if av >= 1e5 or av < 1e-3 then
+    if av >= 1e4 or av < 1e-3 then
         local s = string.format("%.2e", v)
         s = string.gsub(s, "0+e", "e")
         s = string.gsub(s, "%.e", "e")
@@ -252,11 +281,19 @@ local function ticks(lo: number, hi: number, max_ticks: number?): { number }
     end
 
     local eps = step * 1e-9
-    local first = math.ceil((a - eps) / step) * step
+    local lower_lim = a - eps
+    if not is_finite(lower_lim) then
+        lower_lim = a
+    end
+    local upper_lim = b + eps
+    if not is_finite(upper_lim) then
+        upper_lim = b
+    end
+    local first = math.ceil(lower_lim / step) * step
     local out: { number } = {}
     local guard = 0
     local cur = first
-    while cur <= b + eps and guard < DEFAULTS.max_ticks_cap + 2 do
+    while is_finite(cur) and cur <= upper_lim and guard < DEFAULTS.max_ticks_cap + 2 do
         local cleaned = if math.abs(cur) < eps then 0.0 else cur
         table.insert(out, cleaned)
         cur += step
@@ -357,12 +394,11 @@ local function draw_x(x: number, y: number, w: number, lo: number, hi: number, o
     else
         local max_t = if opts ~= nil and opts.max_ticks ~= nil then opts.max_ticks else DEFAULTS.max_ticks
         local vals = ticks(lo, hi, max_t)
-        local span = hi - lo
         local last_right = x - theme.space_2 - 1
         local min_gap = theme.space_2
         for i = 1, #vals do
             local v = vals[i]
-            local u = math.clamp((v - lo) / span, 0.0, 1.0)
+            local u = norm_in_span(v, lo, hi)
             local px = x + u * w
             canvas.line(px, y, px, y + dir * tick_len, line_col, theme.rule_width)
             local txt = fit_text(format_tick(v), usable_w, true, sz)
@@ -443,14 +479,13 @@ local function draw_y(x: number, y: number, h: number, lo: number, hi: number, o
 
     local max_t = if opts ~= nil and opts.max_ticks ~= nil then opts.max_ticks else DEFAULTS.max_ticks
     local vals = ticks(lo, hi, max_t)
-    local span = hi - lo
     local _, line_h = canvas.text_size("0", { mono = true, size = sz })
     local min_vgap = line_h + 2
     local placed_ys: { number } = {}
 
     for i = 1, #vals do
         local v = vals[i]
-        local u = math.clamp((v - lo) / span, 0.0, 1.0)
+        local u = norm_in_span(v, lo, hi)
         local py = y + (1.0 - u) * h
         canvas.line(x, py, x + dir * tick_len, py, line_col, theme.rule_width)
         local shown = fit_text(format_tick(v), max_lbl_w, true, sz)
@@ -517,8 +552,37 @@ local function is_finite(v: number): boolean
 end
 
 local function is_constant_span(lo: number, hi: number): boolean
+    local span = hi - lo
+    if not is_finite(span) then
+        return false
+    end
     local scale = math.max(1.0, math.max(math.abs(lo), math.abs(hi)))
-    return math.abs(hi - lo) <= 1e-12 * scale
+    return math.abs(span) <= 1e-12 * scale
+end
+
+local function norm_in_span(v: number, lo: number, hi: number): number
+    local span = hi - lo
+    local u: number
+    if is_finite(span) and span ~= 0 then
+        local dv = v - lo
+        if is_finite(dv) then
+            u = dv / span
+        else
+            u = (0.5 * v - 0.5 * lo) / (0.5 * span)
+        end
+    else
+        local half_lo = 0.5 * lo
+        local half_hi = 0.5 * hi
+        local half_span = half_hi - half_lo
+        if not is_finite(half_span) or half_span == 0 then
+            return 0.5
+        end
+        u = (0.5 * v - half_lo) / half_span
+    end
+    if not is_finite(u) then
+        return 0.5
+    end
+    return math.clamp(u, 0.0, 1.0)
 end
 
 local function resolve_cmap(name: string?): string
@@ -706,8 +770,19 @@ local function draw(
 
     -- Empty state
     if is_empty then
-        local bar_h = if horiz then math.clamp(math.floor(ih * 0.55), 8, math.min(20, ih)) else ih
-        local bar_w = if horiz then iw else math.clamp(math.floor(iw * 0.28), 10, math.min(18, iw))
+        local bar_h: number
+        local bar_w: number
+        if horiz then
+            local hi_h = math.min(20, ih)
+            local lo_h = math.min(8, hi_h)
+            bar_h = math.clamp(math.floor(ih * 0.55), lo_h, hi_h)
+            bar_w = iw
+        else
+            local hi_w = math.min(18, iw)
+            local lo_w = math.min(10, hi_w)
+            bar_w = math.clamp(math.floor(iw * 0.28), lo_w, hi_w)
+            bar_h = ih
+        end
         canvas.rect_filled(ix, iy, bar_w, bar_h, theme.deep)
         draw_hatch(ix, iy, bar_w, bar_h, theme.rule_faint)
         canvas.rect(ix, iy, bar_w, bar_h, theme.rule, theme.rule_width)
@@ -810,11 +885,10 @@ local function draw(
             end
         else
             local tvals = axis.ticks(lo, hi, max_ticks)
-            local span = hi - lo
             local last_right = ix - theme.space_2 - 1
             for i = 1, #tvals do
                 local v = tvals[i]
-                local u = math.clamp((v - lo) / span, 0.0, 1.0)
+                local u = norm_in_span(v, lo, hi)
                 local px = bar_x + u * bar_w
                 canvas.line(px, tick_y, px, tick_y + 2, theme.rule, theme.rule_width)
                 local txt = fit_text(axis.format_tick(v), iw, true, sz)
@@ -851,12 +925,11 @@ local function draw(
             end
         else
             local tvals = axis.ticks(lo, hi, max_ticks)
-            local span = hi - lo
             local min_vgap = line_h + 2
             local placed_ys: { number } = {}
             for i = 1, #tvals do
                 local v = tvals[i]
-                local u = math.clamp((v - lo) / span, 0.0, 1.0)
+                local u = norm_in_span(v, lo, hi)
                 local py = bar_y + (1.0 - u) * bar_h
                 canvas.line(tick_x, py, tick_x + theme.space_1, py, theme.rule, theme.rule_width)
                 local shown = fit_text(axis.format_tick(v), max_lw, true, sz)
@@ -1600,8 +1673,37 @@ local function is_finite(v: number): boolean
 end
 
 local function is_constant_span(lo: number, hi: number): boolean
+    local span = hi - lo
+    if not is_finite(span) then
+        return false
+    end
     local scale = math.max(1.0, math.max(math.abs(lo), math.abs(hi)))
-    return math.abs(hi - lo) <= 1e-12 * scale
+    return math.abs(span) <= 1e-12 * scale
+end
+
+local function norm_in_span(v: number, lo: number, hi: number): number
+    local span = hi - lo
+    local u: number
+    if is_finite(span) and span ~= 0 then
+        local dv = v - lo
+        if is_finite(dv) then
+            u = dv / span
+        else
+            u = (0.5 * v - 0.5 * lo) / (0.5 * span)
+        end
+    else
+        local half_lo = 0.5 * lo
+        local half_hi = 0.5 * hi
+        local half_span = half_hi - half_lo
+        if not is_finite(half_span) or half_span == 0 then
+            return 0.5
+        end
+        u = (0.5 * v - half_lo) / half_span
+    end
+    if not is_finite(u) then
+        return 0.5
+    end
+    return math.clamp(u, 0.0, 1.0)
 end
 
 local function resolve_cmap(name: string?): string
@@ -1694,6 +1796,17 @@ local function draw_badge_right(right_x: number, py: number, max_w: number, text
     return bw
 end
 
+local function read_dim(raw: any): number
+    if type(raw) ~= "number" or not is_finite(raw) then
+        return 0
+    end
+    local d = math.floor(raw)
+    if d <= 0 then
+        return 0
+    end
+    return d
+end
+
 local function decode_tensor(src: any, opts: TensorViewOpts?): ({ number }, number, number, boolean)
     if type(src) ~= "table" then
         return {}, 0, 0, false
@@ -1706,34 +1819,38 @@ local function decode_tensor(src: any, opts: TensorViewOpts?): ({ number }, numb
         local gw = 0
         local gh = 0
         if nd == 2 then
-            gh = math.floor(shape[1] or 0)
-            gw = math.floor(shape[2] or 0)
+            gh = read_dim(shape[1])
+            gw = read_dim(shape[2])
         elseif nd == 3 then
-            local d0 = math.floor(shape[1] or 0)
-            local d1 = math.floor(shape[2] or 0)
-            local d2 = math.floor(shape[3] or 0)
-            if d0 == 1 then
-                gh = d1
-                gw = d2
-            elseif d2 == 1 then
-                gh = d0
-                gw = d1
-            else
-                gh = d1
-                gw = d2
-                trunc = true
+            local d0 = read_dim(shape[1])
+            local d1 = read_dim(shape[2])
+            local d2 = read_dim(shape[3])
+            if d0 > 0 and d1 > 0 and d2 > 0 then
+                if d0 == 1 then
+                    gh = d1
+                    gw = d2
+                elseif d2 == 1 then
+                    gh = d0
+                    gw = d1
+                else
+                    gh = d1
+                    gw = d2
+                    trunc = true
+                end
             end
         elseif nd == 1 then
-            local n0 = math.floor(shape[1] or 0)
-            if opts ~= nil and opts.width ~= nil and opts.height ~= nil and is_finite(opts.width) and is_finite(opts.height) then
-                gw = math.floor(opts.width)
-                gh = math.floor(opts.height)
-            else
-                gh = 1
-                gw = n0
+            local n0 = read_dim(shape[1])
+            if n0 > 0 then
+                if opts ~= nil and opts.width ~= nil and opts.height ~= nil then
+                    gw = read_dim(opts.width)
+                    gh = read_dim(opts.height)
+                else
+                    gh = 1
+                    gw = n0
+                end
             end
         end
-        if gw <= 0 or gh <= 0 or #vals == 0 then
+        if not is_finite(gw) or not is_finite(gh) or gw <= 0 or gh <= 0 or #vals == 0 then
             return {}, 0, 0, trunc
         end
         if gw * gh > #vals then
@@ -1746,8 +1863,8 @@ local function decode_tensor(src: any, opts: TensorViewOpts?): ({ number }, numb
     if #vals == 0 then
         return {}, 0, 0, false
     end
-    local gw = if opts ~= nil and opts.width ~= nil and is_finite(opts.width) then math.floor(opts.width) else 0
-    local gh = if opts ~= nil and opts.height ~= nil and is_finite(opts.height) then math.floor(opts.height) else 0
+    local gw = if opts ~= nil and opts.width ~= nil then read_dim(opts.width) else 0
+    local gh = if opts ~= nil and opts.height ~= nil then read_dim(opts.height) else 0
     if gw <= 0 or gh <= 0 then
         local side = math.max(1, math.floor(math.sqrt(#vals)))
         gw = side
@@ -1869,8 +1986,9 @@ local function draw(
     local dh = gh
     if dw > DEFAULTS.max_side or dh > DEFAULTS.max_side or dw * dh > max_cells_cap then
         truncated = true
-        local scale_cells = math.sqrt(max_cells_cap / math.max(1, dw * dh))
         local scale_side = DEFAULTS.max_side / math.max(dw, dh)
+        local area = dw * dh
+        local scale_cells = if is_finite(area) and area > 0 then math.sqrt(max_cells_cap / area) else scale_side
         local sc = math.min(scale_cells, scale_side)
         dw = math.max(1, math.min(DEFAULTS.max_side, math.floor(gw * sc)))
         dh = math.max(1, math.min(DEFAULTS.max_side, math.floor(gh * sc)))
@@ -1879,8 +1997,11 @@ local function draw(
     local disp_n = dw * dh
     local disp_vals: { number } = table.create(disp_n, 0.0)
     local nan_mask: { boolean } = table.create(disp_n, false)
+    local trunc_mask: { boolean } = table.create(disp_n, false)
+    local val_count = #vals
     local finite_count = 0
     local nan_count = 0
+    local trunc_cell_count = 0
     local data_min = math.huge
     local data_max = -math.huge
 
@@ -1890,39 +2011,48 @@ local function draw(
         local dst_row_off = r * dw
         for c = 0, dw - 1 do
             local sc = math.min(gw - 1, math.floor(((c + 0.5) * gw) / dw))
-            local raw_v = vals[src_row_off + sc + 1]
+            local src_idx = src_row_off + sc + 1
             local dst_idx = dst_row_off + c + 1
-            if type(raw_v) == "number" and is_finite(raw_v) then
-                finite_count += 1
-                disp_vals[dst_idx] = raw_v
-                if raw_v < data_min then
-                    data_min = raw_v
-                end
-                if raw_v > data_max then
-                    data_max = raw_v
-                end
-            else
-                nan_count += 1
-                nan_mask[dst_idx] = true
+            if src_idx > val_count then
+                trunc_cell_count += 1
+                trunc_mask[dst_idx] = true
                 disp_vals[dst_idx] = 0.0
+            else
+                local raw_v = vals[src_idx]
+                if type(raw_v) == "number" and is_finite(raw_v) then
+                    finite_count += 1
+                    disp_vals[dst_idx] = raw_v
+                    if raw_v < data_min then
+                        data_min = raw_v
+                    end
+                    if raw_v > data_max then
+                        data_max = raw_v
+                    end
+                else
+                    nan_count += 1
+                    nan_mask[dst_idx] = true
+                    disp_vals[dst_idx] = 0.0
+                end
             end
         end
     end
 
     local has_nan = nan_count > 0
-    local all_nan = finite_count == 0
+    local has_trunc_cells = trunc_cell_count > 0
+    local all_nan = finite_count == 0 and nan_count > 0
+    local all_missing = finite_count == 0 and nan_count == 0
     local lo: number = if opts ~= nil and opts.min ~= nil and is_finite(opts.min)
         then opts.min
-        elseif not all_nan then data_min
+        elseif finite_count > 0 then data_min
         else 0.0
     local hi: number = if opts ~= nil and opts.max ~= nil and is_finite(opts.max)
         then opts.max
-        elseif not all_nan then data_max
+        elseif finite_count > 0 then data_max
         else 1.0
     if lo > hi then
         lo, hi = hi, lo
     end
-    local is_const = (not all_nan) and is_constant_span(lo, hi)
+    local is_const = (finite_count > 0) and is_constant_span(lo, hi)
 
     -- Header row (title on left, NaN / Truncated badges on right)
     local need_header = has_title or has_nan or truncated
@@ -1970,45 +2100,90 @@ local function draw(
     local dx = math.floor(ix + (img_area_w - draw_w) * 0.5)
     local dy = math.floor(iy + (body_h - draw_h) * 0.5)
 
-    -- Render tensor image + NaN cell masks
+    -- Render tensor image + NaN / truncated cell masks
     if all_nan then
         canvas.rect_filled(dx, dy, draw_w, draw_h, theme.plate)
         draw_hatch(dx, dy, draw_w, draw_h, theme.rule)
         canvas.rect(dx, dy, draw_w, draw_h, theme.warning, theme.rule_width)
+    elseif all_missing then
+        canvas.rect_filled(dx, dy, draw_w, draw_h, theme.deep)
+        draw_hatch(dx, dy, draw_w, draw_h, theme.rule_faint)
+        canvas.rect(dx, dy, draw_w, draw_h, theme.rule, theme.rule_width)
     else
-        local img_min = if is_const then (lo - 0.5) else lo
-        local img_max = if is_const then (hi + 0.5) else hi
+        local img_min = lo
+        local img_max = hi
+        if is_const then
+            for i = 1, disp_n do
+                disp_vals[i] = 0.5
+            end
+            img_min = 0.0
+            img_max = 1.0
+        elseif not is_finite(hi - lo) then
+            for i = 1, disp_n do
+                disp_vals[i] = norm_in_span(disp_vals[i], lo, hi)
+            end
+            img_min = 0.0
+            img_max = 1.0
+        end
         canvas.image(dx, dy, draw_w, draw_h, disp_vals, dw, dh, {
             colormap = cmap,
             min = img_min,
             max = img_max,
             border = border,
         })
-        if has_nan then
+        if has_nan or has_trunc_cells then
             local cw = draw_w / dw
             local ch = draw_h / dh
-            local mask_rects = 0
-            for r = 0, dh - 1 do
-                local y0 = math.floor(dy + r * ch)
-                local y1 = math.max(y0 + 1, math.floor(dy + (r + 1) * ch))
-                local c = 0
-                while c < dw do
-                    if nan_mask[r * dw + c + 1] then
-                        local c_end = c + 1
-                        while c_end < dw and nan_mask[r * dw + c_end + 1] do
-                            c_end += 1
+            if has_trunc_cells then
+                local trunc_rects = 0
+                for r = 0, dh - 1 do
+                    local y0 = math.floor(dy + r * ch)
+                    local y1 = math.max(y0 + 1, math.floor(dy + (r + 1) * ch))
+                    local c = 0
+                    while c < dw do
+                        if trunc_mask[r * dw + c + 1] then
+                            local c_end = c + 1
+                            while c_end < dw and trunc_mask[r * dw + c_end + 1] do
+                                c_end += 1
+                            end
+                            local x0 = math.floor(dx + c * cw)
+                            local x1 = math.max(x0 + 1, math.floor(dx + c_end * cw))
+                            canvas.rect_filled(x0, y0, x1 - x0, y1 - y0, theme.deep)
+                            if (x1 - x0) >= 3 and (y1 - y0) >= 3 and trunc_rects < 192 then
+                                canvas.rect(x0, y0, x1 - x0, y1 - y0, theme.rule_faint, theme.rule_width)
+                            end
+                            trunc_rects += 1
+                            c = c_end
+                        else
+                            c += 1
                         end
-                        local x0 = math.floor(dx + c * cw)
-                        local x1 = math.max(x0 + 1, math.floor(dx + c_end * cw))
-                        canvas.rect_filled(x0, y0, x1 - x0, y1 - y0, theme.plate)
-                        if (x1 - x0) >= 3 and (y1 - y0) >= 3 and mask_rects < 192 then
-                            canvas.line(x0, y0, x1, y1, theme.warning, theme.rule_width)
-                            canvas.rect(x0, y0, x1 - x0, y1 - y0, theme.warning, theme.rule_width)
+                    end
+                end
+            end
+            if has_nan then
+                local mask_rects = 0
+                for r = 0, dh - 1 do
+                    local y0 = math.floor(dy + r * ch)
+                    local y1 = math.max(y0 + 1, math.floor(dy + (r + 1) * ch))
+                    local c = 0
+                    while c < dw do
+                        if nan_mask[r * dw + c + 1] then
+                            local c_end = c + 1
+                            while c_end < dw and nan_mask[r * dw + c_end + 1] do
+                                c_end += 1
+                            end
+                            local x0 = math.floor(dx + c * cw)
+                            local x1 = math.max(x0 + 1, math.floor(dx + c_end * cw))
+                            canvas.rect_filled(x0, y0, x1 - x0, y1 - y0, theme.plate)
+                            if (x1 - x0) >= 3 and (y1 - y0) >= 3 and mask_rects < 192 then
+                                canvas.line(x0, y0, x1, y1, theme.warning, theme.rule_width)
+                                canvas.rect(x0, y0, x1 - x0, y1 - y0, theme.warning, theme.rule_width)
+                            end
+                            mask_rects += 1
+                            c = c_end
+                        else
+                            c += 1
                         end
-                        mask_rects += 1
-                        c = c_end
-                    else
-                        c += 1
                     end
                 end
             end
@@ -2021,6 +2196,7 @@ local function draw(
         local cb_hi = if all_nan then (0 / 0) else hi
         colorbar.draw(ix + img_area_w + pad, dy, cb_w, draw_h, cmap, cb_lo, cb_hi, {
             orientation = "vertical",
+            empty = all_missing,
             has_nan = has_nan,
             truncated = truncated,
         })
@@ -2034,17 +2210,23 @@ local function draw(
     local h_col: number? = nil
     local h_val: number? = nil
     local h_is_nan = false
+    local h_is_trunc = false
 
     if hovered then
         local c = math.clamp(math.floor(((lp.x - dx) / draw_w) * gw), 0, gw - 1)
         local r = math.clamp(math.floor(((lp.y - dy) / draw_h) * gh), 0, gh - 1)
         h_row = r
         h_col = c
-        local raw_v = vals[r * gw + c + 1]
-        if type(raw_v) == "number" and is_finite(raw_v) then
-            h_val = raw_v
+        local src_idx = r * gw + c + 1
+        if src_idx > val_count then
+            h_is_trunc = true
         else
-            h_is_nan = true
+            local raw_v = vals[src_idx]
+            if type(raw_v) == "number" and is_finite(raw_v) then
+                h_val = raw_v
+            else
+                h_is_nan = true
+            end
         end
         local cell_x0 = math.floor(dx + (c * draw_w) / gw)
         local cell_y0 = math.floor(dy + (r * draw_h) / gh)
@@ -2059,12 +2241,20 @@ local function draw(
         local cap_txt: string
         local cap_col = theme.secondary
         if hovered and h_row ~= nil and h_col ~= nil then
-            local v_str = if h_val ~= nil then axis.format_tick(h_val) else "NaN"
-            cap_txt = string.format("[%d,%d] = %s", h_row, h_col, v_str)
-            cap_col = if h_is_nan then theme.warning else theme.text
+            if h_is_trunc then
+                cap_txt = string.format("[%d,%d] = (truncated)", h_row, h_col)
+                cap_col = theme.secondary
+            else
+                local v_str = if h_val ~= nil then axis.format_tick(h_val) else "NaN"
+                cap_txt = string.format("[%d,%d] = %s", h_row, h_col, v_str)
+                cap_col = if h_is_nan then theme.warning else theme.text
+            end
         elseif all_nan then
             cap_txt = string.format("%dx%d  All NaN", gh, gw)
             cap_col = theme.warning
+        elseif all_missing then
+            cap_txt = string.format("%dx%d  Truncated", gh, gw)
+            cap_col = theme.secondary
         elseif is_const then
             cap_txt = "Constant " .. axis.format_tick(lo)
             cap_col = theme.secondary
@@ -2086,8 +2276,8 @@ local function draw(
         h_col,
         h_val,
         h_is_nan,
-        if all_nan then nil else lo,
-        if all_nan then nil else hi,
+        if all_nan or all_missing then nil else lo,
+        if all_nan or all_missing then nil else hi,
         gw,
         gh,
         nan_count,
