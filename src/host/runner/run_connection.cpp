@@ -69,7 +69,25 @@ std::string stream_url_of(const std::string& link, std::string* error) {
     return "ws://" + host + ":" + port + CALIPER_NET_PATH + "?token=" + token;
 }
 
-RunConnection::RunConnection(std::size_t max_values) : max_values_(std::max<std::size_t>(1, max_values)) {}
+bool RunConnection::Snapshot::uniform_history() const {
+    if (history.empty()) return false;
+    const StampedSnapshot& first = history.front();
+    if (first.shape.empty() || first.bytes.empty()) return false;
+    for (const StampedSnapshot& entry : history) {
+        if (entry.dtype != first.dtype || entry.shape != first.shape || entry.bytes.size() != first.bytes.size())
+            return false;
+    }
+    return true;
+}
+
+RunConnection::RunConnection(std::size_t max_values)
+    : RunConnection(max_values, kMaxSnapshotsPerView, kMaxSnapshotHistoryBytes) {}
+
+RunConnection::RunConnection(std::size_t max_values, std::size_t max_snapshots_per_view,
+                             std::size_t max_snapshot_history_bytes)
+    : max_values_(std::max<std::size_t>(1, max_values)),
+      max_snapshots_per_view_(max_snapshots_per_view),
+      max_snapshot_history_bytes_(max_snapshot_history_bytes) {}
 
 RunConnection::~RunConnection() = default;
 
@@ -78,8 +96,14 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     if (url.empty()) return false;
     interpretation_ = false;
     text_params_ = false;
+    timelines_listed_ = false;
     controls_ = json();
     interpretation_replies_.clear();
+    subscribed_.clear();
+    sub_views_.clear();
+    snapshots_.clear();
+    snapshot_history_bytes_ = 0;
+    next_history_order_ = 0;
     client_ = std::make_unique<caliper_net::Client>();
     std::string err;
     if (!client_->connect(url, &err)) {
@@ -120,7 +144,9 @@ bool RunConnection::poll(int timeout_ms) {
                 changed = true;
                 wire::Hello hello;
                 hello.role = CALIPER_NET_ROLE_VIEWER;
-                hello.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS};
+                hello.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS,
+                                      CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
+                                      CALIPER_NET_CAP_TIMELINES};
                 Json software = Json::object();
                 software.set("name", "caliper-runner");
                 software.set("version", "1");
@@ -137,11 +163,16 @@ bool RunConnection::poll(int timeout_ms) {
                     const json old_controls = controls_;
                     std::uint64_t totals = 0;
                     for (const auto& s : series_) totals += s.second.total;
+                    std::uint64_t snap_before = 0;
+                    for (const auto& s : snapshots_) snap_before += s.second.generation;
                     on_message(e.data);
                     std::uint64_t after = 0;
                     for (const auto& s : series_) after += s.second.total;
+                    std::uint64_t snap_after = 0;
+                    for (const auto& s : snapshots_) snap_after += s.second.generation;
                     if (state_ != previous_state || interpretation_revision_ != revision ||
-                        replies_.size() != before || controls_ != old_controls || after != totals) changed = true;
+                        replies_.size() != before || controls_ != old_controls ||
+                        after != totals || snap_after != snap_before) changed = true;
                 }
                 break;
             case caliper_net::Event::Type::Closed:
@@ -189,17 +220,100 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         text_params_ = std::find(w->capabilities.begin(), w->capabilities.end(), CALIPER_NET_CAP_TEXT_PARAMS) != w->capabilities.end();
         if (const Json* id = w->session.find("id"); id && id->is_string()) session_ = id->as_string();
     } else if (const auto* v = std::get_if<wire::Views>(&msg)) {
+        const Json* first = v->timelines.is_array() && !v->timelines.items().empty() ? &v->timelines.items().front() : nullptr;
+        const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
+        const Json* name = first && first->is_object() ? first->find("name") : nullptr;
+        timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE &&
+                            name && name->is_string() && name->as_string() == "step";
         for (const wire::ViewInfo& info : v->list) {
-            if (info.kind != CALIPER_NET_KIND_SERIES || subscribed_.count(info.name)) continue;
+            const bool is_series = info.kind == CALIPER_NET_KIND_SERIES;
+            const bool is_snapshot = info.kind == CALIPER_NET_KIND_HEATMAP || info.kind == CALIPER_NET_KIND_IMAGE;
+            if ((!is_series && !is_snapshot) || subscribed_.count(info.name)) continue;
             wire::Subscribe sub;
             sub.sub = next_sub_++;
             sub.view = info.name;
             sub.request_id = next_request_++;
+            if (is_snapshot) sub.max_rate = static_cast<double>(CALIPER_NET_DEFAULT_RATE_HZ);
             std::vector<std::uint8_t> out;
             if (!wire::encode(sub, &out)) continue;
             subscribed_[info.name] = sub.sub;
             sub_views_[sub.sub] = info.name;
             send_bytes(out);
+        }
+    } else if (const auto* sn = std::get_if<wire::Snapshot>(&msg)) {
+        const auto it = sub_views_.find(sn->sub);
+        const std::string name = it != sub_views_.end() ? it->second : sn->view;
+        if (name.empty() || sn->empty || !sn->data.data || sn->data.encoding != CALIPER_NET_ENCODING_RAW) return;
+        SnapshotDtype dtype = SnapshotDtype::f32;
+        std::size_t item_bytes = 0;
+        if (sn->kind == CALIPER_NET_KIND_HEATMAP) {
+            if (sn->data.dtype != CALIPER_NET_DTYPE_F32 || sn->data.shape.size() != 2) return;
+            dtype = SnapshotDtype::f32;
+            item_bytes = sizeof(float);
+        } else if (sn->kind == CALIPER_NET_KIND_IMAGE) {
+            if (sn->data.dtype != CALIPER_NET_DTYPE_U8 || sn->data.shape.size() != 3 || sn->data.shape[2] != 4) return;
+            dtype = SnapshotDtype::u8;
+            item_bytes = 1;
+        } else {
+            return;
+        }
+        for (std::int64_t dim : sn->data.shape)
+            if (dim <= 0) return;
+        const std::int64_t count = sn->data.count();
+        if (count <= 0 || static_cast<std::uint64_t>(count) > std::numeric_limits<std::size_t>::max() / item_bytes) return;
+        const std::size_t expected_bytes = static_cast<std::size_t>(count) * item_bytes;
+        if (sn->data.size != expected_bytes) return;
+
+        std::optional<std::int64_t> step;
+        if (timelines_listed_ && sn->stamp && sn->stamp->encoding == CALIPER_NET_ENCODING_RAW &&
+            sn->stamp->is(CALIPER_NET_DTYPE_I64, 1) && sn->stamp->shape[0] >= 1 &&
+            sn->stamp->data && sn->stamp->size >= sizeof(std::int64_t)) {
+            std::int64_t raw = 0;
+            std::memcpy(&raw, sn->stamp->data, sizeof raw);
+            if (raw != CALIPER_NET_STAMP_ABSENT) step = raw;
+        }
+
+        Snapshot& snap = snapshots_[name];
+        snap.kind = sn->kind;
+        snap.dtype = dtype;
+        snap.shape = sn->data.shape;
+        snap.bytes.assign(sn->data.data, sn->data.data + sn->data.size);
+        snap.step = step;
+        ++snap.generation;
+
+        if (step && max_snapshots_per_view_ > 0 && max_snapshot_history_bytes_ > 0 &&
+            snap.bytes.size() <= max_snapshot_history_bytes_) {
+            const std::uint64_t order = ++next_history_order_;
+            if (!snap.history.empty() && snap.history.back().step == *step) {
+                StampedSnapshot& back = snap.history.back();
+                snapshot_history_bytes_ -= back.bytes.size();
+                back.dtype = dtype;
+                back.shape = snap.shape;
+                back.bytes = snap.bytes;
+                back.order = order;
+                snapshot_history_bytes_ += back.bytes.size();
+                ++snap.history_generation;
+            } else {
+                while (snap.history.size() >= max_snapshots_per_view_) {
+                    snapshot_history_bytes_ -= snap.history.front().bytes.size();
+                    snap.history.pop_front();
+                }
+                snap.history.push_back(StampedSnapshot{*step, dtype, snap.shape, snap.bytes, order});
+                snapshot_history_bytes_ += snap.bytes.size();
+                ++snap.history_generation;
+            }
+            while (snapshot_history_bytes_ > max_snapshot_history_bytes_) {
+                Snapshot* oldest_view = nullptr;
+                for (auto& [vname, vsnap] : snapshots_) {
+                    if (vsnap.history.empty()) continue;
+                    if (!oldest_view || vsnap.history.front().order < oldest_view->history.front().order)
+                        oldest_view = &vsnap;
+                }
+                if (!oldest_view) break;
+                snapshot_history_bytes_ -= oldest_view->history.front().bytes.size();
+                oldest_view->history.pop_front();
+                ++oldest_view->history_generation;
+            }
         }
     } else if (const auto* s = std::get_if<wire::Series>(&msg)) {
         const auto it = sub_views_.find(s->sub);

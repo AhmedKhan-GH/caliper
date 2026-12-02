@@ -16,6 +16,7 @@
 // Every wait timeout in this file (runner.wait_for, child->wait, PassGate,
 // and the poll loops) is a hang guard that stops a stuck test, not a speed
 // bar.
+#include "../../../caliper_codes.gen.h"
 #include "../../env_gen.h"
 #include "runner/child_process.h"
 #include "runner/model_runner.h"
@@ -1459,4 +1460,467 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
     CHECK(ordinary.at("value") == "script path retained");
     CHECK(ordinary.at("prompt_removed") == true);
     CHECK(runner.running_pids().empty());
+}
+
+TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps bounded stamped history") {
+    namespace wire = caliper_net::wire;
+    caliper_net::Server server;
+    std::string why;
+    REQUIRE(server.listen(0, &why));
+    // Per-view cap of 3 snapshots, per-run cap of 64 bytes (4 snapshots of 16 bytes each across all views).
+    cr::RunConnection connection(256, 3, 64);
+    REQUIRE(connection.open("ws://127.0.0.1:" + std::to_string(server.port()) +
+                            "/v3/stream?token=snapshot_fixture_0123456789", &why));
+    caliper_net::ConnId peer = 0;
+    bool hello_has_timelines = false;
+    std::map<std::string, wire::Subscribe> subs;
+    std::uint32_t pong = 0;
+
+    const auto send = [&](const wire::Message& message) {
+        std::vector<std::uint8_t> bytes;
+        REQUIRE(wire::encode(message, &bytes));
+        REQUIRE(server.send(peer, bytes.data(), bytes.size()));
+    };
+    const auto pump = [&] {
+        connection.poll(0);
+        for (auto& event : server.poll(5)) {
+            if (event.type == caliper_net::Event::Type::Request) REQUIRE(server.accept(event.conn));
+            if (event.type != caliper_net::Event::Type::Message) continue;
+            peer = event.conn;
+            wire::Message message;
+            REQUIRE(wire::decode(event.data.data(), event.data.size(), &message).ok());
+            if (const auto* hello = std::get_if<wire::Hello>(&message)) {
+                hello_has_timelines = std::find(hello->capabilities.begin(), hello->capabilities.end(),
+                                                CALIPER_NET_CAP_TIMELINES) != hello->capabilities.end();
+                wire::Welcome welcome;
+                welcome.role = CALIPER_NET_ROLE_PRODUCER;
+                welcome.session = wire::Identity{"snap-fixture", "fixture.py", 1, 1}.to_json();
+                welcome.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_TIMELINES};
+                welcome.control = true;
+                send(welcome);
+
+                caliper_net::Json views_json = caliper_net::Json::array();
+                auto add_view = [&](std::uint64_t id, const char* name, int64_t kind) {
+                    caliper_net::Json v = caliper_net::Json::object();
+                    v.set("id", id);
+                    v.set("name", name);
+                    v.set("kind", kind);
+                    v.set("sources", caliper_net::Json::array());
+                    views_json.push(std::move(v));
+                };
+                add_view(1, "loss", CALIPER_NET_KIND_SERIES);
+                add_view(2, "lora_norms", CALIPER_NET_KIND_HEATMAP);
+                add_view(3, "sample", CALIPER_NET_KIND_IMAGE);
+
+                caliper_net::Json timelines = caliper_net::Json::array();
+                caliper_net::Json t0 = caliper_net::Json::object();
+                t0.set("name", "step");
+                t0.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+                caliper_net::Json t1 = caliper_net::Json::object();
+                t1.set("name", "time");
+                t1.set("kind", CALIPER_NET_TIMELINE_TIME);
+                timelines.push(std::move(t0));
+                timelines.push(std::move(t1));
+
+                wire::Views views;
+                views.session = "snap-fixture";
+                views.views = std::move(views_json);
+                views.timelines = std::move(timelines);
+                send(views);
+            } else if (const auto* sub = std::get_if<wire::Subscribe>(&message)) {
+                subs[sub->view] = *sub;
+            } else if (const auto* reply = std::get_if<wire::Pong>(&message)) {
+                pong = reply->nonce;
+            }
+        }
+        connection.poll(5);
+    };
+    const auto until = [&](const std::function<bool()>& ready) {
+        // Hang guard: stops a stuck loopback exchange, not a speed bar.
+        for (unsigned i = 0; i < 200 && !ready(); ++i) pump();
+        REQUIRE(ready());
+    };
+    const auto sync_wire = [&](std::uint32_t nonce) {
+        send(wire::Ping{nonce});
+        until([&] { return pong == nonce; });
+    };
+
+    until([&] { return subs.size() == 3; });
+    CHECK(hello_has_timelines);
+    REQUIRE(subs.count("loss") == 1);
+    REQUIRE(subs.count("lora_norms") == 1);
+    REQUIRE(subs.count("sample") == 1);
+    CHECK(subs.at("lora_norms").max_rate.has_value());
+    CHECK(subs.at("sample").max_rate.has_value());
+
+    std::uint64_t seq = 1;
+    const auto send_heatmap = [&](const std::vector<float>& vals, std::vector<int64_t> shape,
+                                  std::optional<std::int64_t> step) {
+        wire::Snapshot sn;
+        sn.sub = subs.at("lora_norms").sub;
+        sn.view = "lora_norms";
+        sn.seq = seq++;
+        sn.stamp_ns = seq * 1000;
+        sn.kind = CALIPER_NET_KIND_HEATMAP;
+        sn.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, std::move(shape),
+                                      vals.data(), vals.size() * sizeof(float));
+        std::int64_t stamp_buf[2] = {step.value_or(CALIPER_NET_STAMP_ABSENT), static_cast<std::int64_t>(sn.stamp_ns)};
+        if (step) {
+            sn.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, stamp_buf, sizeof(stamp_buf));
+        }
+        send(sn);
+    };
+    const auto send_image = [&](const std::vector<std::uint8_t>& px, std::vector<int64_t> shape,
+                                std::optional<std::int64_t> step) {
+        wire::Snapshot sn;
+        sn.sub = subs.at("sample").sub;
+        sn.view = "sample";
+        sn.seq = seq++;
+        sn.stamp_ns = seq * 1000;
+        sn.kind = CALIPER_NET_KIND_IMAGE;
+        sn.data = wire::Section::make("data", CALIPER_NET_DTYPE_U8, std::move(shape), px.data(), px.size());
+        std::int64_t stamp_buf[2] = {step.value_or(CALIPER_NET_STAMP_ABSENT), static_cast<std::int64_t>(sn.stamp_ns)};
+        if (step) {
+            sn.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, stamp_buf, sizeof(stamp_buf));
+        }
+        send(sn);
+    };
+
+    // 1. Unstamped snapshot updates latest without entering history.
+    send_heatmap({1.0f, 2.0f, 3.0f, 4.0f}, {2, 2}, std::nullopt);
+    sync_wire(1);
+    REQUIRE(connection.snapshots().count("lora_norms") == 1);
+    {
+        const auto& s = connection.snapshots().at("lora_norms");
+        CHECK(s.dtype == cr::RunConnection::SnapshotDtype::f32);
+        CHECK(s.shape == std::vector<std::int64_t>{2, 2});
+        CHECK_FALSE(s.step.has_value());
+        CHECK(s.generation == 1);
+        CHECK(s.history.empty());
+        CHECK_FALSE(s.uniform_history());
+    }
+
+    // 2. Stamped heatmap snapshots: same step replaces in-place; distinct steps append.
+    send_heatmap({10.0f, 10.0f, 10.0f, 10.0f}, {2, 2}, 10);
+    send_heatmap({11.0f, 11.0f, 11.0f, 11.0f}, {2, 2}, 10);  // replaces step 10 in-place
+    send_heatmap({20.0f, 20.0f, 20.0f, 20.0f}, {2, 2}, 20);
+    send_heatmap({30.0f, 30.0f, 30.0f, 30.0f}, {2, 2}, 30);
+    sync_wire(2);
+    {
+        const auto& s = connection.snapshots().at("lora_norms");
+        REQUIRE(s.history.size() == 3);
+        CHECK(s.uniform_history());
+        CHECK(s.history[0].step == 10);
+        float first_val = 0.0f;
+        std::memcpy(&first_val, s.history[0].bytes.data(), sizeof(float));
+        CHECK(first_val == 11.0f);
+        CHECK(s.history[1].step == 20);
+        CHECK(s.history[2].step == 30);
+        CHECK(connection.snapshot_history_bytes() == 48);
+    }
+
+    // 3. Per-view cap (3) drops step 10 when step 40 arrives.
+    send_heatmap({40.0f, 40.0f, 40.0f, 40.0f}, {2, 2}, 40);
+    sync_wire(3);
+    {
+        const auto& s = connection.snapshots().at("lora_norms");
+        REQUIRE(s.history.size() == 3);
+        CHECK(s.history[0].step == 20);
+        CHECK(s.history[1].step == 30);
+        CHECK(s.history[2].step == 40);
+        CHECK(connection.snapshot_history_bytes() == 48);
+    }
+
+    // 4. Per-run byte cap (64 bytes): adding two 16-byte image snapshots evicts the globally oldest heatmap entry.
+    send_image(std::vector<std::uint8_t>(16, 55), {2, 2, 4}, 25);
+    send_image(std::vector<std::uint8_t>(16, 66), {2, 2, 4}, 35);
+    sync_wire(4);
+    {
+        CHECK(connection.snapshot_history_bytes() == 64);
+        const auto& hm = connection.snapshots().at("lora_norms");
+        const auto& im = connection.snapshots().at("sample");
+        REQUIRE(hm.history.size() == 2);
+        CHECK(hm.history[0].step == 30);
+        CHECK(hm.history[1].step == 40);
+        REQUIRE(im.history.size() == 2);
+        CHECK(im.history[0].step == 25);
+        CHECK(im.history[1].step == 35);
+        CHECK(im.uniform_history());
+    }
+
+    // 5. Mixed shape inside history makes uniform_history() false while mixed, then true once the old shape ages out.
+    send_heatmap({1.0f, 2.0f, 3.0f, 4.0f}, {1, 4}, 50);
+    sync_wire(5);
+    {
+        const auto& hm = connection.snapshots().at("lora_norms");
+        CHECK(hm.shape == std::vector<std::int64_t>{1, 4});
+        REQUIRE(hm.history.size() == 2);
+        CHECK_FALSE(hm.uniform_history());
+        CHECK(connection.snapshot_history_bytes() == 64);
+    }
+    send_heatmap({5.0f, 6.0f, 7.0f, 8.0f}, {1, 4}, 60);
+    sync_wire(6);
+    {
+        const auto& hm = connection.snapshots().at("lora_norms");
+        REQUIRE(hm.history.size() == 2);
+        CHECK(hm.uniform_history());
+        CHECK(hm.history[0].step == 50);
+        CHECK(hm.history[1].step == 60);
+        CHECK(connection.snapshot_history_bytes() == 64);
+    }
+    connection.close();
+}
+
+TEST_CASE("runner: heatmap and image views expose latest, steps, and history across parent and fork") {
+    if (std::string(CALIPER_RUNNER_TEST_PYTHON).empty()) {
+        MESSAGE("skipped: the build names no Python that imports Caliper LIB");
+        return;
+    }
+    Workspace w("runner_tensor_sources");
+    std::ofstream script(w.ws + "/scripts/multi_views.py");
+    script << R"PY(import json
+import os
+import time
+import torch
+import caliper
+
+
+def main() -> None:
+    run_dir = os.environ["CALIPER_RUN_DIR"]
+    link_file = os.environ["CALIPER_RUN_LINK_FILE"]
+    params = json.loads(os.environ.get("CALIPER_RUN_PARAMS") or "{}")
+    resume = os.environ.get("CALIPER_RUN_RESUME")
+
+    state = {"step": 0, "stop": False}
+    tag0 = 1
+    if resume:
+        with open(resume, encoding="utf-8") as f:
+            saved = json.load(f)
+        state["step"] = int(saved["step"])
+        tag0 = int(saved["params"]["tag"])
+    tag = caliper.param("tag", int(params.get("tag", tag0)), min=1, max=100)
+
+    def checkpoint() -> str:
+        path = os.path.join(run_dir, f"checkpoint-{state['step']}.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"step": state["step"], "params": {"tag": int(tag.value)}}, f)
+        os.replace(path + ".tmp", path)
+        return path
+
+    def stop() -> str:
+        state["stop"] = True
+        return "stopping"
+
+    caliper.action("caliper.checkpoint", checkpoint)
+    caliper.action("caliper.stop", stop)
+    server = caliper.serve()
+    with open(link_file + ".tmp", "w", encoding="utf-8") as f:
+        f.write(server.url)
+    os.replace(link_file + ".tmp", link_file)
+
+    for _ in range(10000):
+        state["step"] += 1
+        caliper.step(state["step"])
+        if state["stop"]:
+            caliper.flush()
+            raise SystemExit(0)
+        t = int(tag.value)
+        s = state["step"]
+        caliper.series(float(t * 10 + s), name="loss")
+        hm = torch.full((4, 4), float(t * 100 + s), dtype=torch.float32)
+        caliper.show(hm, name="lora_norms", rate=0)
+        px = torch.empty((4, 4, 4), dtype=torch.uint8)
+        px[..., 0] = t
+        px[..., 1] = s & 0xFF
+        px[..., 2] = (s * 3) & 0xFF
+        px[..., 3] = 255
+        caliper.show(px, name="sample", rate=0)
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    main()
+)PY";
+    script.close();
+
+    cr::ModelRunner::Options o;
+    o.workspace = w.ws;
+    o.python = w.python;
+    o.start_limit_s = 60.0;
+    cr::ModelRunner runner(o);
+    struct Guard {
+        cr::ModelRunner& r;
+        ~Guard() { r.shutdown(); }
+    } guard{runner};
+
+    cb::RunStartRequest start_req;
+    start_req.script_path = w.ws + "/scripts/multi_views.py";
+    start_req.script = "scripts/multi_views.py";
+    start_req.params = json{{"tag", 1}};
+    start_req.id = "parent";
+    cb::RunEntry parent;
+    REQUIRE(!runner.start(start_req, &parent));
+    REQUIRE(runner.wait_for(state_is("parent", "running"), 60000));   // hang guard
+
+    auto has_steps = [&](const std::string& id, std::uint64_t want) {
+        cb::ServedData d = runner.data_source()->read(id, cb::ServedRequest());
+        return !d.error && d.tensor.valid() && d.tensor.numel() >= want;
+    };
+    REQUIRE(runner.wait_for([&](const auto&) {
+        return has_steps("run:parent/lora_norms/steps", 3) && has_steps("run:parent/sample/steps", 3);
+    }, 60000));
+
+    cb::RunForkRequest fork_req;
+    fork_req.parent = "parent";
+    fork_req.params = json{{"tag", 2}};
+    fork_req.id = "child";
+    cb::RunEntry child;
+    REQUIRE(!runner.fork(fork_req, &child));
+    REQUIRE(runner.wait_for(state_is("child", "running"), 60000));
+    REQUIRE(runner.wait_for([&](const auto&) {
+        return has_steps("run:child/lora_norms/steps", 2) && has_steps("run:child/sample/steps", 2);
+    }, 60000));
+
+    // Verify catalog entries for both parent and fork simultaneously.
+    cb::CatalogFilter filter;
+    filter.kind = cb::CatalogKind::run;
+    const cb::CatalogListResult listed = runner.catalog_provider()->list(filter);
+    std::map<std::string, cb::CatalogEntry> by_id;
+    for (const cb::CatalogEntry& e : listed.entries) {
+        REQUIRE_MESSAGE(cb::validate_catalog_entry(e).ok(), e.id);
+        by_id[e.id] = e;
+    }
+    for (const std::string& run_id : {std::string("parent"), std::string("child")}) {
+        REQUIRE(by_id.count("run:" + run_id + "/loss") == 1);
+        CHECK(by_id.at("run:" + run_id + "/loss").origin.view_type == "series");
+
+        REQUIRE(by_id.count("run:" + run_id + "/lora_norms") == 1);
+        const auto& hm_e = by_id.at("run:" + run_id + "/lora_norms");
+        CHECK(hm_e.origin.view_type == "heatmap");
+        CHECK(hm_e.dtype == cb::CatalogDtype::f32);
+        CHECK(hm_e.shape == std::vector<std::int64_t>{4, 4});
+
+        REQUIRE(by_id.count("run:" + run_id + "/lora_norms/steps") == 1);
+        const auto& hm_steps_e = by_id.at("run:" + run_id + "/lora_norms/steps");
+        CHECK(hm_steps_e.dtype == cb::CatalogDtype::f32);
+        REQUIRE(hm_steps_e.shape);
+        CHECK(hm_steps_e.shape->size() == 1);
+
+        REQUIRE(by_id.count("run:" + run_id + "/lora_norms/history") == 1);
+        const auto& hm_hist_e = by_id.at("run:" + run_id + "/lora_norms/history");
+        CHECK(hm_hist_e.dtype == cb::CatalogDtype::f32);
+        REQUIRE(hm_hist_e.shape);
+        REQUIRE(hm_hist_e.shape->size() == 3);
+        CHECK((*hm_hist_e.shape)[1] == 4);
+        CHECK((*hm_hist_e.shape)[2] == 4);
+
+        REQUIRE(by_id.count("run:" + run_id + "/sample") == 1);
+        const auto& im_e = by_id.at("run:" + run_id + "/sample");
+        CHECK(im_e.origin.view_type == "image");
+        CHECK(im_e.dtype == cb::CatalogDtype::u8);
+        CHECK(im_e.shape == std::vector<std::int64_t>{4, 4, 4});
+
+        REQUIRE(by_id.count("run:" + run_id + "/sample/steps") == 1);
+        REQUIRE(by_id.count("run:" + run_id + "/sample/history") == 1);
+        const auto& im_hist_e = by_id.at("run:" + run_id + "/sample/history");
+        CHECK(im_hist_e.dtype == cb::CatalogDtype::u8);
+        REQUIRE(im_hist_e.shape);
+        REQUIRE(im_hist_e.shape->size() == 4);
+        CHECK((*im_hist_e.shape)[1] == 4);
+        CHECK((*im_hist_e.shape)[2] == 4);
+        CHECK((*im_hist_e.shape)[3] == 4);
+    }
+
+    auto verify_run_views = [&](const std::string& run_id, int tag) {
+        auto ds = runner.data_source();
+        auto cp = runner.catalog_provider();
+
+        // Heatmap latest, steps, and history.
+        CHECK(ds->generation("run:" + run_id + "/lora_norms") > 0);
+        CHECK(ds->generation("run:" + run_id + "/lora_norms/steps") > 0);
+        CHECK(ds->generation("run:" + run_id + "/lora_norms/history") > 0);
+        const cb::ServedData hm_latest = ds->read("run:" + run_id + "/lora_norms", cb::ServedRequest());
+        REQUIRE(!hm_latest.error);
+        CHECK(hm_latest.tensor.dtype() == cb::DType::f32);
+        CHECK(hm_latest.tensor.shape() == std::vector<std::int64_t>{4, 4});
+        CHECK(hm_latest.generation > 0);
+
+        const cb::ServedData hm_steps = ds->read("run:" + run_id + "/lora_norms/steps", cb::ServedRequest());
+        const cb::ServedData hm_hist = ds->read("run:" + run_id + "/lora_norms/history", cb::ServedRequest());
+        REQUIRE(!hm_steps.error);
+        REQUIRE(!hm_hist.error);
+        CHECK(hm_steps.tensor.dtype() == cb::DType::f32);
+        CHECK(hm_hist.tensor.dtype() == cb::DType::f32);
+        const std::uint64_t k_hm = std::min<std::uint64_t>(hm_steps.tensor.numel(),
+                                                           static_cast<std::uint64_t>(hm_hist.tensor.shape().at(0)));
+        REQUIRE(k_hm >= 2);
+        for (std::uint64_t k = 0; k < k_hm; ++k) {
+            const float step_v = static_cast<float>(hm_steps.tensor.element(k));
+            if (k > 0) CHECK(step_v > static_cast<float>(hm_steps.tensor.element(k - 1)));
+            const float expected = static_cast<float>(tag * 100) + step_v;
+            CHECK(static_cast<float>(hm_hist.tensor.element(k * 16)) == expected);
+            CHECK(static_cast<float>(hm_hist.tensor.element(k * 16 + 15)) == expected);
+        }
+
+        // Image latest, steps, and history.
+        CHECK(ds->generation("run:" + run_id + "/sample") > 0);
+        CHECK(ds->generation("run:" + run_id + "/sample/steps") > 0);
+        CHECK(ds->generation("run:" + run_id + "/sample/history") > 0);
+        const cb::ServedData im_latest = ds->read("run:" + run_id + "/sample", cb::ServedRequest());
+        REQUIRE(!im_latest.error);
+        CHECK(im_latest.tensor.dtype() == cb::DType::u8);
+        CHECK(im_latest.tensor.shape() == std::vector<std::int64_t>{4, 4, 4});
+        CHECK(im_latest.tensor.data()[0] == static_cast<std::uint8_t>(tag));
+        CHECK(im_latest.tensor.data()[3] == 255);
+
+        const cb::ServedData im_steps = ds->read("run:" + run_id + "/sample/steps", cb::ServedRequest());
+        const cb::ServedData im_hist = ds->read("run:" + run_id + "/sample/history", cb::ServedRequest());
+        REQUIRE(!im_steps.error);
+        REQUIRE(!im_hist.error);
+        CHECK(im_steps.tensor.dtype() == cb::DType::f32);
+        CHECK(im_hist.tensor.dtype() == cb::DType::u8);
+        const std::uint64_t k_im = std::min<std::uint64_t>(im_steps.tensor.numel(),
+                                                           static_cast<std::uint64_t>(im_hist.tensor.shape().at(0)));
+        REQUIRE(k_im >= 2);
+        for (std::uint64_t k = 0; k < k_im; ++k) {
+            const int step_i = static_cast<int>(im_steps.tensor.element(k));
+            if (k > 0) CHECK(step_i > static_cast<int>(im_steps.tensor.element(k - 1)));
+            const std::uint8_t* frame = im_hist.tensor.data() + k * 64;
+            CHECK(frame[0] == static_cast<std::uint8_t>(tag));
+            CHECK(frame[1] == static_cast<std::uint8_t>(step_i & 0xFF));
+            CHECK(frame[2] == static_cast<std::uint8_t>((step_i * 3) & 0xFF));
+            CHECK(frame[3] == 255);
+        }
+
+        // Catalog sample() and max_bytes enforcement.
+        const cb::CatalogSampleResult s_im = cp->sample("run:" + run_id + "/sample", cb::CatalogSampleRequest());
+        REQUIRE(!s_im.error);
+        CHECK(s_im.sample.dtype == cb::CatalogDtype::u8);
+        CHECK(s_im.sample.shape == std::vector<std::int64_t>{4, 4, 4});
+
+        const cb::CatalogSampleResult s_hist = cp->sample("run:" + run_id + "/sample/history", cb::CatalogSampleRequest());
+        REQUIRE(!s_hist.error);
+        CHECK(s_hist.sample.dtype == cb::CatalogDtype::u8);
+        REQUIRE(s_hist.sample.shape);
+        CHECK(s_hist.sample.shape->size() == 4);
+
+        cb::ServedRequest tiny;
+        tiny.max_bytes = 1;
+        CHECK(ds->read("run:" + run_id + "/sample", tiny).error.code == caliper_codes::kResolveTooLarge);
+        CHECK(ds->read("run:" + run_id + "/sample/history", tiny).error.code == caliper_codes::kResolveTooLarge);
+    };
+
+    verify_run_views("parent", 1);
+    verify_run_views("child", 2);
+
+    // Stop both runs cleanly and verify snapshot sources remain readable afterward.
+    cb::RunEntry stopped;
+    REQUIRE(!runner.stop("parent", 30, &stopped));
+    REQUIRE(!runner.stop("child", 30, &stopped));
+    REQUIRE(runner.wait_for(state_is("parent", "exited"), 60000));
+    REQUIRE(runner.wait_for(state_is("child", "exited"), 60000));
+    CHECK(runner.running_pids().empty());
+
+    verify_run_views("parent", 1);
+    verify_run_views("child", 2);
 }

@@ -67,6 +67,10 @@ def test_refusals():
     net, opt = _make()
     with pytest.raises(ValueError):
         TORCH.state(net, opt, {"model": 1})
+    with pytest.raises(ValueError):
+        TORCH.state(net, opt, {"optimizer": 1})
+    with pytest.raises(ValueError):
+        TORCH.state(net, opt, {"adapter_only": True})
     buf = io.BytesIO()
     torch.save({"weights": 1}, buf)
     with pytest.raises(ValueError):
