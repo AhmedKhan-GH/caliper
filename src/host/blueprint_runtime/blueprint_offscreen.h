@@ -88,6 +88,49 @@ struct PanelPng {
     bool ok() const { return error.empty(); }
 };
 
+// A lint finding reported during offscreen checking.
+struct BlueprintCheckLint {
+    std::string code;
+    std::string message;
+    std::string where;
+    int line = 0;
+    int column = 0;
+};
+
+// Offscreen check telemetry and PNG output for a single panel.
+struct PanelCheckResult {
+    std::string id;
+    std::string primitive;
+    int width = 0;
+    int height = 0;
+    std::string png;  // encoded PNG bytes
+    double frame_ms = 0.0;
+    double frame_ms_cap = 16.0;
+    std::string runtime_error;
+    std::vector<std::string> missing_sources;
+    std::vector<std::string> empty_sources;
+    std::vector<std::string> nan_sources;
+    std::vector<std::string> clipped_text;
+    std::vector<std::string> overlapping_text;
+    bool blank_render = false;
+    std::vector<BlueprintCheckLint> lint;
+};
+
+// Offscreen check result across every panel of a blueprint.
+struct BlueprintCheckResult {
+    std::string error;  // non-empty when the offscreen renderer itself failed to start or draw
+    double total_frame_ms = 0.0;
+    std::vector<PanelCheckResult> panels;
+    std::vector<std::string> runtime_errors;
+    std::vector<std::string> missing_sources;
+    std::vector<std::string> empty_sources;
+    std::vector<std::string> nan_values;
+    std::vector<std::string> clipped_text;
+    std::vector<std::string> overlapping_text;
+    std::vector<BlueprintCheckLint> lint;
+    bool ok() const { return error.empty(); }
+};
+
 // What the app's SessionHost::render_panel() calls.
 class PanelRenderer {
 public:
@@ -107,16 +150,24 @@ public:
     ~OffscreenPanelRenderer() override;
     PanelPng render_panel(const caliper_builder::blueprint::Blueprint& blueprint, const caliper_builder::PanelData& data, int width,
                           int height) override;
+    // Renders every panel of `blueprint` at its exact layout rectangle within
+    // `width x height` over 3 settle frames and collects PNGs and layout/runtime telemetry.
+    BlueprintCheckResult check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
+                                         const std::vector<caliper_builder::PanelData>& panel_data, int width, int height);
     // The session's values and kept steps, which the panel's annotations,
     // cursor line and bound texts read; null reads their defaults.
     void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history) {
         values_ = values;
         history_ = history;
     }
+    // Optional workspace path used to resolve workspace UI pieces when the
+    // global program workspace is not set.
+    void set_workspace(std::string workspace) { workspace_ = std::move(workspace); }
 
 private:
     caliper_builder::ValueStore* values_ = nullptr;
     caliper_builder::StepHistory* history_ = nullptr;
+    std::string workspace_;
     BlueprintOffscreen* shared_ = nullptr;
     float text_scale_;
     PrepareLimits limits_;
@@ -126,6 +177,9 @@ private:
 // The result of panel.render from a PanelPng: {"png_base64", "width",
 // "height"}, or panel.render_failed with the reason.
 caliper_builder::CommandOutput panel_render_output(const PanelPng& png);
+
+// The host result payload for SessionHost::check_blueprint from a BlueprintCheckResult.
+caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult& result);
 
 // Standard base64 with padding.
 std::string blueprint_base64(const std::string& bytes);

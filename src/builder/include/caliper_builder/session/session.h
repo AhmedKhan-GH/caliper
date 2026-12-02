@@ -159,6 +159,12 @@ public:
     // carries a resolve error, such as resolve.unavailable for a source the
     // app serves, the host draws the panel in that state.
     virtual CommandOutput render_panel(const blueprint::Blueprint& blueprint, const PanelData& data, int width, int height) = 0;
+    // Renders every panel of `blueprint` off screen at its exact layout rectangle
+    // inside `width x height` and returns the host check payload (panels, timings,
+    // runtime/source/layout telemetry, and host lint entries). The default answers
+    // command.not_available.
+    virtual CommandOutput check_blueprint(const blueprint::Blueprint& blueprint, const std::vector<PanelData>& panels,
+                                          int width, int height);
     virtual CommandOutput capture_frame() = 0;
     // camera.get and camera.set of a scene panel, which need the app's view
     // (design/instrument-interface.md, Starting Camera and Saved Views), with
@@ -227,6 +233,9 @@ struct SessionOptions {
     // may write, replace or remove, as permissions_file (loaders/paths.h,
     // protect_file()).
     std::vector<std::string> protected_files;
+    // Called when blueprint.check promotes a staged blueprint onto the live
+    // display, with the origin that staged or revealed it.
+    std::function<void(CommandOrigin)> on_blueprint_revealed;
 };
 
 // A rule's reach when the person answers a card: this session, or saved.
@@ -365,6 +374,15 @@ public:
     // The open blueprint, or nothing.
     std::optional<OpenBlueprint> open_blueprint() const;
 
+    // Whether the open blueprint is currently held staged offscreen until
+    // blueprint.check passes cleanly.
+    bool open_blueprint_staged() const;
+
+    // The blueprint currently shown on the live display: open_blueprint() when
+    // not staged, the previously displayed blueprint when a staged update is
+    // pending, or empty when a new blueprint is staged before first display.
+    std::optional<OpenBlueprint> displayed_open_blueprint() const;
+
     // Records the person's review approval of a foreign blueprint piece
     // (`target` = "program:<id>", `sha256` = 64 lowercase hex digits or
     // "sha256:<64-hex>") into `provenance.reviewed` as an undoable edit.
@@ -380,6 +398,12 @@ public:
     // the app draws in place (preview.not_found, preview.expired,
     // history.conflict); reading a preview counts as using it.
     PanelData resolve(std::string_view panel_id, std::string_view preview = {}) const;
+
+    // The data of one panel of the currently displayed blueprint (resolve.h):
+    // resolves displayed_open_blueprint() while a staged update is pending, or
+    // open_blueprint() when not staged; blueprint.no_open_blueprint when none
+    // is displayed.
+    PanelData resolve_displayed(std::string_view panel_id) const;
 
     // A preview's blueprint, for the app to draw; reading it counts as using it.
     PreviewState preview(std::string_view id) const;

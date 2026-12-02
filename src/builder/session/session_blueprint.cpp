@@ -155,6 +155,24 @@ CommandOutput Session::Impl::blueprint_new(const CommandContext& ctx) {
         if (e.code == caliper_codes::kBlueprintBadId) e.code = caliper_codes::kBlueprintInvalidId;
         return CommandOutput::fail(e);
     }
+    const bool staged = bool_arg(ctx.invocation.args, "staged", false);
+    next.staged = staged;
+    next.staged_origin = ctx.invocation.origin;
+    if (!staged) {
+        next.displayed_blueprint = next.blueprint;
+    } else if (doc) {
+        if (!doc->staged) {
+            next.displayed_blueprint = doc->blueprint;
+            next.displayed_instrument_id = doc->instrument_id;
+            next.displayed_path = doc->path;
+            next.displayed_saved_text = doc->saved_text;
+        } else if (doc->displayed_blueprint) {
+            next.displayed_blueprint = doc->displayed_blueprint;
+            next.displayed_instrument_id = doc->displayed_instrument_id;
+            next.displayed_path = doc->displayed_path;
+            next.displayed_saved_text = doc->displayed_saved_text;
+        }
+    }
     const std::string text = blueprint::to_toml(next.blueprint);
     return CommandOutput::ok({{"text", text}}, replace_document(std::move(next)));
 }
@@ -166,6 +184,11 @@ CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
     next.blueprint = std::move(loaded.blueprint);
     next.instrument_id = std::move(loaded.instrument_id);
     next.path = loaded.path;
+    next.staged = false;
+    next.displayed_blueprint = next.blueprint;
+    next.displayed_instrument_id = next.instrument_id;
+    next.displayed_path = next.path;
+    next.displayed_saved_text = next.saved_text;
     result["warnings"] = warnings_json(loaded.diagnostics);
     return CommandOutput::ok(std::move(result), replace_document(std::move(next)));
 }
@@ -289,6 +312,204 @@ CommandOutput Session::Impl::blueprint_validate(const CommandContext& ctx) {
     return CommandOutput::ok({{"valid", valid}, {"errors", std::move(errors)}, {"warnings", warnings_json(diagnostics)}});
 }
 
+CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
+    std::shared_ptr<SessionHost> h = current_host();
+    if (!h) return fail(caliper_codes::kCommandNotBound, "blueprint.check needs the app.");
+
+    const int width = static_cast<int>(int_arg(ctx.invocation.args, "width", 1440));
+    const int height = static_cast<int>(int_arg(ctx.invocation.args, "height", 900));
+    const bool reveal = bool_arg(ctx.invocation.args, "reveal", true);
+    const bool has_text = ctx.invocation.args.contains("text");
+
+    blueprint::Blueprint s;
+    bool checking_open = false;
+    std::uint64_t checked_doc_id = 0;
+    std::string checked_toml;
+    bool schema_valid = true;
+    std::vector<blueprint::Diagnostic> static_diags;
+    std::vector<blueprint::Diagnostic> ui_lint_diags;
+
+    if (has_text) {
+        BlueprintTextCheck checked = check_blueprint_text(str_arg(ctx.invocation.args, "text"), resolver());
+        static_diags = std::move(checked.diagnostics);
+        schema_valid = !checked.error;
+        if (schema_valid) s = std::move(checked.blueprint);
+    } else {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        if (!doc) return no_open_blueprint();
+        if (!ctx.invocation.preview.empty()) {
+            Preview* p = nullptr;
+            if (Error e = use_preview(ctx.invocation.preview, "preview", &p)) return CommandOutput::fail(e);
+            s = p->shadow;
+        } else {
+            s = doc->blueprint;
+            checking_open = true;
+            checked_doc_id = doc->id;
+            checked_toml = blueprint::to_toml(s);
+        }
+        static_diags = blueprint::validate(s, resolver()).diagnostics;
+        for (const auto& d : static_diags) {
+            if (d.is_error()) schema_valid = false;
+        }
+    }
+
+    if (schema_valid) {
+        for (blueprint::Diagnostic& d : check_panel_cameras(PieceLibrary::builtin(), workspace, s)) {
+            if (d.is_error()) schema_valid = false;
+            static_diags.push_back(std::move(d));
+        }
+        ui_lint_diags = lint_blueprint_ui(PieceLibrary::builtin(), workspace, s);
+    }
+
+    auto make_lint_item = [](const blueprint::Diagnostic& d) -> json {
+        const Error e = d.to_error();
+        return json{{"code", e.code},
+                    {"message", e.message},
+                    {"where", e.where},
+                    {"line", d.line},
+                    {"column", d.column}};
+    };
+
+    json lint = json::array();
+    for (const auto& d : static_diags) {
+        if (d.is_error()) lint.push_back(make_lint_item(d));
+    }
+    for (const auto& d : ui_lint_diags) {
+        lint.push_back(make_lint_item(d));
+    }
+
+    auto current_staged = [&]() -> bool {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        return doc && doc->staged;
+    };
+
+    if (!schema_valid || s.panels.empty()) {
+        return CommandOutput::ok({
+            {"ok", false},
+            {"staged", current_staged()},
+            {"revealed", false},
+            {"total_frame_ms", 0.0},
+            {"panels", json::array()},
+            {"runtime_errors", json::array()},
+            {"missing_sources", json::array()},
+            {"empty_sources", json::array()},
+            {"nan_values", json::array()},
+            {"clipped_text", json::array()},
+            {"overlapping_text", json::array()},
+            {"lint", std::move(lint)},
+        });
+    }
+
+    const ChainContext chain = chain_context();
+    std::vector<PanelData> resolved_panels;
+    resolved_panels.reserve(s.panels.size());
+    blueprint::Blueprint s_draw = s;
+    for (blueprint::Panel& p : s_draw.panels) {
+        resolved_panels.push_back(resolve_panel(s, p.id, *store, options.resolve, &sources, &chain));
+        p = panel_with_values(p, &chain);
+    }
+
+    CommandOutput host_out = h->check_blueprint(s_draw, resolved_panels, width, height);
+    if (host_out.error) return host_out;
+
+    const json& hr = host_out.result;
+    json panels = hr.contains("panels") && hr["panels"].is_array() ? hr["panels"] : json::array();
+    json runtime_errors =
+        hr.contains("runtime_errors") && hr["runtime_errors"].is_array() ? hr["runtime_errors"] : json::array();
+    json missing_sources =
+        hr.contains("missing_sources") && hr["missing_sources"].is_array() ? hr["missing_sources"] : json::array();
+    json empty_sources =
+        hr.contains("empty_sources") && hr["empty_sources"].is_array() ? hr["empty_sources"] : json::array();
+    json nan_values = hr.contains("nan_values") && hr["nan_values"].is_array() ? hr["nan_values"] : json::array();
+    json clipped_text =
+        hr.contains("clipped_text") && hr["clipped_text"].is_array() ? hr["clipped_text"] : json::array();
+    json overlapping_text =
+        hr.contains("overlapping_text") && hr["overlapping_text"].is_array() ? hr["overlapping_text"] : json::array();
+    const double total_frame_ms =
+        hr.contains("total_frame_ms") && hr["total_frame_ms"].is_number() ? hr["total_frame_ms"].get<double>() : 0.0;
+    if (hr.contains("lint") && hr["lint"].is_array()) {
+        for (const auto& item : hr["lint"]) {
+            if (!item.is_object()) continue;
+            lint.push_back({
+                {"code", item.value("code", std::string())},
+                {"message", item.value("message", std::string())},
+                {"where", item.value("where", std::string())},
+                {"line", item.value("line", 0)},
+                {"column", item.value("column", 0)},
+            });
+        }
+    }
+
+    // Check per-panel frame budget against 16.0 ms or the panel UI piece's frame_ms cap.
+    std::map<std::string, double> panel_frame_caps;
+    for (const blueprint::Program& prog : s.programs) {
+        if (!prog.piece || !prog.panel) continue;
+        const FoundPiece fp = resolve_pin(PieceLibrary::builtin(), workspace, s, *prog.piece);
+        if (!fp.error && fp.piece.ui && fp.piece.ui->frame_ms) {
+            panel_frame_caps[*prog.panel] = std::min(16.0, *fp.piece.ui->frame_ms);
+        }
+    }
+    bool frame_budget_ok = true;
+    for (const auto& p : panels) {
+        if (!p.is_object()) continue;
+        const std::string pid = p.value("id", std::string());
+        const double fms = p.value("frame_ms", 0.0);
+        const auto cap_it = panel_frame_caps.find(pid);
+        const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : 16.0;
+        if (fms > cap) frame_budget_ok = false;
+    }
+
+    auto has_non_eval = [](const json& arr) -> bool {
+        for (const auto& entry : arr) {
+            if (!entry.is_string()) return true;
+            if (entry.get_ref<const std::string&>().find("live:eval.") == std::string::npos) return true;
+        }
+        return false;
+    };
+
+    const bool ok = schema_valid && !panels.empty() && runtime_errors.empty() && nan_values.empty() &&
+                    clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
+                    !has_non_eval(empty_sources) && frame_budget_ok && lint.empty();
+
+    bool revealed = false;
+    bool now_staged = false;
+    CommandOrigin reveal_origin = ctx.invocation.origin;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        if (checking_open && ok && reveal && doc && doc->id == checked_doc_id && doc->staged &&
+            blueprint::to_toml(doc->blueprint) == checked_toml) {
+            doc->staged = false;
+            doc->displayed_blueprint = doc->blueprint;
+            doc->displayed_instrument_id = doc->instrument_id;
+            doc->displayed_path = doc->path;
+            doc->displayed_saved_text = doc->saved_text;
+            revealed = true;
+            if (doc->staged_origin == CommandOrigin::agent || doc->staged_origin == CommandOrigin::mcp) {
+                reveal_origin = doc->staged_origin;
+            }
+        }
+        now_staged = doc && doc->staged;
+    }
+    if (revealed && options.on_blueprint_revealed) {
+        options.on_blueprint_revealed(reveal_origin);
+    }
+
+    return CommandOutput::ok({
+        {"ok", ok},
+        {"staged", now_staged},
+        {"revealed", revealed},
+        {"total_frame_ms", total_frame_ms},
+        {"panels", std::move(panels)},
+        {"runtime_errors", std::move(runtime_errors)},
+        {"missing_sources", std::move(missing_sources)},
+        {"empty_sources", std::move(empty_sources)},
+        {"nan_values", std::move(nan_values)},
+        {"clipped_text", std::move(clipped_text)},
+        {"overlapping_text", std::move(overlapping_text)},
+        {"lint", std::move(lint)},
+    });
+}
+
 // apply_blueprint_edit(), and for program.create and program.patch of an
 // instance of a piece the resolution of its pin against the library, the
 // workspace and the blueprint's inline pieces (piece_commands.h): the missing
@@ -359,8 +580,14 @@ CommandOutput Session::Impl::blueprint_edit(const CommandContext& ctx) {
     result["applied"] = !dry;
     if (dry || e.blueprint == doc->blueprint) return CommandOutput::unchanged(std::move(result));
     const std::size_t bytes = 2 * (before_text.size() + after_text.size()) + 512;
-    CommandOutput out =
-        CommandOutput::ok(std::move(result), change_blueprint(std::move(e.blueprint), !ctx.invocation.merge_key.empty(), bytes));
+    std::optional<bool> set_staged;
+    if (ctx.invocation.name == "blueprint.set_text" && bool_arg(args, "staged", false)) {
+        set_staged = true;
+    }
+    CommandOutput out = CommandOutput::ok(
+        std::move(result),
+        change_blueprint(std::move(e.blueprint), !ctx.invocation.merge_key.empty(), bytes, set_staged,
+                         ctx.invocation.origin));
     // camera.save journals the orbit it saved, so that a replay of the
     // journal and a redo need no app; a program edit journals the hash
     // of the piece it pinned.
@@ -493,6 +720,11 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
+        if (!doc->staged) {
+            doc->displayed_instrument_id = doc->instrument_id;
+            doc->displayed_path = doc->path;
+            doc->displayed_saved_text = doc->saved_text;
+        }
     }
     return CommandOutput::ok({{"id", id}, {"manifest", rel(manifest)}, {"blueprint", rel(blueprint_file)}});
 }

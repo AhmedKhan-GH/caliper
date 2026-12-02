@@ -1755,6 +1755,10 @@
             "description": "Whether the whole layout is locked, making every component non-closable and fixing its layout; false when absent.",
             "type": "boolean"
           },
+          "staged": {
+            "description": "Hold the blueprint offscreen until blueprint.check passes cleanly, so the person never sees an unchecked draft; false when absent.",
+            "type": "boolean"
+          },
           "title": {
             "description": "The instrument's title for a person.",
             "maxLength": 256,
@@ -1789,7 +1793,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels and their layout. Undo returns to the blueprint that was open before."
+      "summary": "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. Pass staged true to hold the blueprint offscreen while adding sources, pieces, and panels, then validate pieces with piece.check and run blueprint.check to inspect and reveal it on first display (docs/agents/instrument-design.md). Undo returns to the blueprint that was open before."
     },
     {
       "agents": true,
@@ -1942,6 +1946,10 @@
             "description": "Whether to check the change and return its diff without applying it, so that it can be shown for approval first; false when absent.",
             "type": "boolean"
           },
+          "staged": {
+            "description": "Hold the blueprint offscreen until blueprint.check passes cleanly, so the person never sees an unchecked draft; false when absent.",
+            "type": "boolean"
+          },
           "text": {
             "description": "The whole blueprint as TOML text, with caliper_blueprint = 4, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table.",
             "maxLength": 262144,
@@ -2010,7 +2018,7 @@
         ],
         "type": "object"
       },
-      "summary": "Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the open blueprint stays as it was. Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
+      "summary": "Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the open blueprint stays as it was. Pass staged true to hold the replacement offscreen until blueprint.check passes cleanly (docs/agents/instrument-design.md). Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
     },
     {
       "agents": true,
@@ -2104,7 +2112,254 @@
         ],
         "type": "object"
       },
-      "summary": "Checks a blueprint and lists its errors and warnings, each with a code, a message and where it is. It checks the given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an error. It changes nothing."
+      "summary": "Checks a blueprint and lists its schema errors, camera conflicts, and UI design lint warnings, each with a code, a message and where it is (docs/agents/instrument-design.md). Follow static validation with blueprint.check to render every panel offscreen before first display. It checks the given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an error. It changes nothing."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "description": "Target layout height in pixels; 900 when absent.",
+            "maximum": 4096,
+            "minimum": 240,
+            "type": "integer"
+          },
+          "reveal": {
+            "description": "When ok is true and the open blueprint is staged, reveal it on the live display; true when absent.",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent.",
+            "maxLength": 262144,
+            "minLength": 1,
+            "type": "string"
+          },
+          "width": {
+            "description": "Target layout width in pixels; 1440 when absent.",
+            "maximum": 4096,
+            "minimum": 320,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "destructive": false,
+      "effect": "read",
+      "examples": [
+        {}
+      ],
+      "frame_thread": true,
+      "mutates": false,
+      "name": "blueprint.check",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "clipped_text": {
+            "description": "Clipped text findings aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "empty_sources": {
+            "description": "Empty or unprimed sources aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lint": {
+            "description": "Schema errors, UI design lint warnings, and rendered layout lint findings.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "A stable diagnostic or lint code.",
+                  "type": "string"
+                },
+                "column": {
+                  "description": "Column number, from 1; 0 when not located.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "line": {
+                  "description": "Line number, from 1; 0 when not located.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "description": "One plain sentence describing the finding.",
+                  "type": "string"
+                },
+                "where": {
+                  "description": "Where in the blueprint or panel the finding occurred.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "where",
+                "line",
+                "column"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "missing_sources": {
+            "description": "Missing or unresolved sources aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "nan_values": {
+            "description": "Non-finite value sources aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, or lint findings occur.",
+            "type": "boolean"
+          },
+          "overlapping_text": {
+            "description": "Overlapping text findings aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "panels": {
+            "description": "Per-panel render images and runtime/layout telemetry.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clipped_text": {
+                  "description": "Rendered text items extending past their clip rectangle beyond tolerance.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "empty_sources": {
+                  "description": "Empty or unprimed source names encountered by this panel.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "frame_ms": {
+                  "description": "Settle-frame render time for this panel, in milliseconds.",
+                  "type": "number"
+                },
+                "height": {
+                  "description": "Rendered panel height in pixels.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "id": {
+                  "description": "The panel's id.",
+                  "type": "string"
+                },
+                "missing_sources": {
+                  "description": "Missing or unresolved source names encountered by this panel.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "nan_sources": {
+                  "description": "Sources or draw calls in this panel containing NaN or infinite values.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "overlapping_text": {
+                  "description": "Pairs of rendered text items whose bounding boxes collide.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "png_base64": {
+                  "description": "The rendered panel PNG image encoded in base64.",
+                  "type": "string"
+                },
+                "primitive": {
+                  "description": "The panel's primitive.",
+                  "type": "string"
+                },
+                "runtime_error": {
+                  "description": "Runtime or piece error message for this panel, or empty when none.",
+                  "type": "string"
+                },
+                "width": {
+                  "description": "Rendered panel width in pixels.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "primitive",
+                "width",
+                "height",
+                "png_base64",
+                "frame_ms",
+                "runtime_error",
+                "missing_sources",
+                "empty_sources",
+                "nan_sources",
+                "clipped_text",
+                "overlapping_text"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "revealed": {
+            "description": "True when this call promoted a staged blueprint onto the live display.",
+            "type": "boolean"
+          },
+          "runtime_errors": {
+            "description": "Runtime errors aggregated across all panels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "staged": {
+            "description": "Whether the open blueprint remains staged offscreen after this call.",
+            "type": "boolean"
+          },
+          "total_frame_ms": {
+            "description": "Sum of settle-frame render times across all panels, in milliseconds.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ok",
+          "staged",
+          "revealed",
+          "total_frame_ms",
+          "panels",
+          "runtime_errors",
+          "missing_sources",
+          "empty_sources",
+          "nan_values",
+          "clipped_text",
+          "overlapping_text",
+          "lint"
+        ],
+        "type": "object"
+      },
+      "summary": "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, and UI design lint before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes the verified instrument onto the live display."
     },
     {
       "agents": true,
@@ -16138,7 +16393,7 @@
         ],
         "type": "object"
       },
-      "summary": "Checks a piece on its own without saving it: its name, its manifest, its imports, and each pass of the derive half and the draw half composed with the prelude and the generated header and compiled as the script and the viewer compile it. Returns the messages with the file, line and column, the piece's hash, and the generated header of each half, which names every binding the files may use. It changes nothing."
+      "summary": "Checks a piece on its own without saving it: its name, its manifest, its imports, each pass of the derive and draw halves, and Luau UI syntax and design lint (docs/agents/instrument-design.md). Run piece.check on every piece while staging a blueprint, then run blueprint.check offscreen before first display. Returns the messages with file, line and column, the piece's hash, and the generated header of each half. It changes nothing."
     },
     {
       "agents": true,

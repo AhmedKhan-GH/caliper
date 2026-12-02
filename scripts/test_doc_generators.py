@@ -171,6 +171,30 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         self.assertIn("| `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | frame timed out |", rendered)
         self.assertIn("| `piece.literal_ok` | `kPieceLiteral` | Composer and reflection | literal fallback |", rendered)
 
+        # Offscreen text layout lint codes classify separately from static UI checks.
+        self._write(
+            gen_piece.PIECES_H_REL,
+            """\
+inline constexpr const char* kPieceBadManifest = "piece.bad_manifest"; // invalid manifest
+inline constexpr const char* kPieceUiLintEmptyPanel = "piece.ui_lint_empty_panel"; // empty panel
+inline constexpr const char* kPieceUiLintTextClipped = "piece.ui_lint_text_clipped"; // clipped text
+inline constexpr const char* kPieceUiLintTextOverlap = "piece.ui_lint_text_overlap"; // overlapping text
+// ---- bind groups of a composed module
+inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
+""",
+        )
+        problems, rendered = gen_piece.run(self.root, write=True)
+        self.assertEqual(problems, [])
+        self.assertIn("| `piece.ui_lint_empty_panel` | `kPieceUiLintEmptyPanel` | UI static check | empty panel |", rendered)
+        self.assertIn(
+            "| `piece.ui_lint_text_clipped` | `kPieceUiLintTextClipped` | UI offscreen layout check | clipped text |",
+            rendered,
+        )
+        self.assertIn(
+            "| `piece.ui_lint_text_overlap` | `kPieceUiLintTextOverlap` | UI offscreen layout check | overlapping text |",
+            rendered,
+        )
+
         # Unresolved caliper_codes::k* constant fails cleanly in parse_pieces_h and run().
         self._write(
             gen_piece.PIECES_H_REL,

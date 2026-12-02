@@ -476,6 +476,20 @@ public:
     void before_item();
     void record_last_item(const char* kind, const std::string& label);
     void record_rect_item(const char* kind, const std::string& label, ImVec2 rmin, ImVec2 rmax);
+    void record_text_item(
+        std::string_view text,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        int region_id,
+        bool check_vertical_clip,
+        bool allow_outside_viewport);
+    void analyze_text_layout(
+        std::vector<std::string>& clipped_out,
+        std::vector<std::string>& overlap_out) const;
     UiCanvasInput capture_last_item_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
     void draw_rgba_image(
         ImDrawList* dl,
@@ -533,6 +547,16 @@ public:
     double fallback_center_y_ = 0.0;
     double fallback_half_height_ = 1.25;
     bool fallback_y_down_ = false;
+
+    std::vector<UiTextItem> text_items_;
+    int next_region_id_ = 1;
+    std::vector<int> window_region_stack_{0};
+    std::vector<bool> table_scroll_stack_;
+    int scroll_depth_ = 0;
+    int table_scroll_depth_ = 0;
+    int plot_region_id_ = 0;
+    int canvas_region_id_ = 0;
+    int scene_region_id_ = 0;
 };
 
 bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button);

@@ -1052,6 +1052,10 @@ struct UiFrameResult {
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
     std::size_t scene_views_drawn = 0;
+    double frame_ms = 0.0;
+    std::vector<std::string> missing_sources;
+    std::vector<std::string> empty_sources;
+    std::vector<std::string> nan_sources;
     bool ok() const { return error.ok(); }
 };
 

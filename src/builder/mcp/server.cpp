@@ -72,7 +72,18 @@ const std::string& instructions_text() {
         "saved data waits until the person approves it in the app, for up to two minutes. The resources hold the "
         "Caliper documentation, " +
         std::string(caliper_names::kProductSdkTitle) +
-        " headers, the JSON Schema of the blueprint format and the command table.";
+        " headers, the JSON Schema of the blueprint format and the command table. "
+        "When given a question about a model or run without a widget list, read docs/agents/instrument-design.md "
+        "(caliper://docs/agents/instrument-design.md) first, inspect live sources (catalog_list, catalog_describe, "
+        "run_state), and choose one primary geometric visual (at most 4 panels) and at least one continuous "
+        "direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) yourself "
+        "without asking the person for widget or chart choices. Build non-dashboard instruments: avoid stacked stock "
+        "charts, run-control button decks, deferred-apply sliders, and discrete click-filtered tables; follow "
+        "published methods and parameters verbatim and invent no arbitrary thresholds. Always stage new or replaced "
+        "blueprints offscreen (blueprint_new or blueprint_set_text with staged: true), validate every piece with "
+        "piece_check, prime run_eval once when using live:eval.* outputs, and run blueprint_check offscreen before "
+        "first display. Fix every runtime error, missing or empty source, NaN value, clipped or overlapping text item, "
+        "blank render, frame-time overrun, and UI lint finding before blueprint_check reveals the instrument.";
     return text;
 }
 

@@ -61,6 +61,7 @@ export const CODES = {
   "blueprint.history_not_allowed": "blueprint.history_not_allowed",
   "blueprint.internal": "blueprint.internal",
   "blueprint.invalid_id": "blueprint.invalid_id",
+  "blueprint.lint_empty_render": "blueprint.lint_empty_render",
   "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
   "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
   "blueprint.missing_key": "blueprint.missing_key",
@@ -342,6 +343,8 @@ export const CODES = {
   "piece.ui_lint_discrete_filter_table": "piece.ui_lint_discrete_filter_table",
   "piece.ui_lint_empty_panel": "piece.ui_lint_empty_panel",
   "piece.ui_lint_stock_chart_stack": "piece.ui_lint_stock_chart_stack",
+  "piece.ui_lint_text_clipped": "piece.ui_lint_text_clipped",
+  "piece.ui_lint_text_overlap": "piece.ui_lint_text_overlap",
   "piece.ui_lint_unreadable_text": "piece.ui_lint_unreadable_text",
   "piece.ui_parse_error": "piece.ui_parse_error",
   "piece.ui_type_error": "piece.ui_type_error",
@@ -611,6 +614,7 @@ export const BLUEPRINT_DUPLICATE_SHORTCUT = "blueprint.duplicate_shortcut";
 export const BLUEPRINT_HISTORY_NOT_ALLOWED = "blueprint.history_not_allowed";
 export const BLUEPRINT_INTERNAL = "blueprint.internal";
 export const BLUEPRINT_INVALID_ID = "blueprint.invalid_id";
+export const BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render";
 export const BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link";
 export const BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall";
 export const BLUEPRINT_MISSING_KEY = "blueprint.missing_key";
@@ -892,6 +896,8 @@ export const PIECE_UI_LINT_BUTTON_PANEL = "piece.ui_lint_button_panel";
 export const PIECE_UI_LINT_DISCRETE_FILTER_TABLE = "piece.ui_lint_discrete_filter_table";
 export const PIECE_UI_LINT_EMPTY_PANEL = "piece.ui_lint_empty_panel";
 export const PIECE_UI_LINT_STOCK_CHART_STACK = "piece.ui_lint_stock_chart_stack";
+export const PIECE_UI_LINT_TEXT_CLIPPED = "piece.ui_lint_text_clipped";
+export const PIECE_UI_LINT_TEXT_OVERLAP = "piece.ui_lint_text_overlap";
 export const PIECE_UI_LINT_UNREADABLE_TEXT = "piece.ui_lint_unreadable_text";
 export const PIECE_UI_PARSE_ERROR = "piece.ui_parse_error";
 export const PIECE_UI_TYPE_ERROR = "piece.ui_type_error";

@@ -19,9 +19,14 @@ using namespace session_internal;
 
 }  // namespace
 
+CommandOutput SessionHost::check_blueprint(const blueprint::Blueprint&, const std::vector<PanelData>&, int, int) {
+    return fail(caliper_codes::kCommandNotAvailable,
+                "blueprint.check needs the blueprint runtime, which is not available on this host.");
+}
+
 const std::vector<std::string>& session_host_commands() {
-    static const std::vector<std::string> names = {"app.info", "app.instruments", "app.launch", "panel.render",
-                                                   "capture.frame", "camera.get", "camera.set"};
+    static const std::vector<std::string> names = {"app.info",      "app.instruments", "app.launch",   "panel.render",
+                                                   "blueprint.check", "capture.frame", "camera.get",   "camera.set"};
     return names;
 }
 
@@ -216,20 +221,71 @@ UndoRecord Session::Impl::replace_document(Document next) {
 
 // Changes the open document's blueprint. A command meant to merge checks only
 // that the document is the same; others also check its content.
-UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes) {
+UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes,
+                                           std::optional<bool> set_staged, CommandOrigin stage_origin) {
+    struct StageSnapshot {
+        bool staged = false;
+        CommandOrigin staged_origin = CommandOrigin::ui;
+        std::optional<blueprint::Blueprint> displayed_blueprint;
+        std::optional<std::string> displayed_instrument_id;
+        std::optional<std::string> displayed_path;
+        std::string displayed_saved_text;
+    };
+    auto take_stage = [](const Document& d) -> StageSnapshot {
+        return StageSnapshot{d.staged, d.staged_origin, d.displayed_blueprint, d.displayed_instrument_id,
+                             d.displayed_path, d.displayed_saved_text};
+    };
+    auto apply_stage = [](Document& d, const StageSnapshot& s) {
+        if (!d.staged) {
+            d.displayed_blueprint = d.blueprint;
+            d.displayed_instrument_id = d.instrument_id;
+            d.displayed_path = d.path;
+            d.displayed_saved_text = d.saved_text;
+            return;
+        }
+        d.staged = s.staged;
+        d.staged_origin = s.staged_origin;
+        d.displayed_blueprint = s.displayed_blueprint;
+        d.displayed_instrument_id = s.displayed_instrument_id;
+        d.displayed_path = s.displayed_path;
+        d.displayed_saved_text = s.displayed_saved_text;
+    };
+
     blueprint::Blueprint before = doc->blueprint;
+    const StageSnapshot before_stage = take_stage(*doc);
+    if (set_staged.has_value()) {
+        if (*set_staged && !doc->staged) {
+            doc->displayed_blueprint = doc->blueprint;
+            doc->displayed_instrument_id = doc->instrument_id;
+            doc->displayed_path = doc->path;
+            doc->displayed_saved_text = doc->saved_text;
+            doc->staged = true;
+            doc->staged_origin = stage_origin;
+        } else if (!*set_staged && doc->staged) {
+            doc->staged = false;
+        }
+    }
     doc->blueprint = after;
+    if (!doc->staged) {
+        doc->displayed_blueprint = doc->blueprint;
+        doc->displayed_instrument_id = doc->instrument_id;
+        doc->displayed_path = doc->path;
+        doc->displayed_saved_text = doc->saved_text;
+    }
+    const StageSnapshot after_stage = take_stage(*doc);
     const std::uint64_t id = doc->id;
-    auto undo = [this, id, before, after, merging]() -> Error {
+    auto undo = [this, id, before, after, merging, before_stage, apply_stage]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (!doc || doc->id != id || (!merging && doc->blueprint != after)) return conflict("this undo");
         doc->blueprint = before;
+        apply_stage(*doc, before_stage);
         return {};
     };
-    auto redo = [this, id, before, after, merging]() -> Error {
+    auto redo = [this, id, before, after, merging, after_stage, apply_stage]() -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (!doc || doc->id != id || (!merging && doc->blueprint != before)) return conflict("this redo");
         doc->blueprint = after;
+        apply_stage(*doc, after_stage);
         return {};
     };
     return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
@@ -727,6 +783,7 @@ void Session::set_host(std::shared_ptr<SessionHost> host) {
         return h ? h->capture_frame() : fail(caliper_codes::kCommandNotBound, "capture.frame needs the app.");
     });
     im.registry->bind("panel.render", [raw](const CommandContext& ctx) { return raw->panel_render(ctx); });
+    im.registry->bind("blueprint.check", [raw](const CommandContext& ctx) { return raw->blueprint_check(ctx); });
 }
 
 std::optional<OpenBlueprint> Session::open_blueprint() const {
@@ -734,6 +791,24 @@ std::optional<OpenBlueprint> Session::open_blueprint() const {
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
     return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+}
+
+bool Session::open_blueprint_staged() const {
+    std::lock_guard<std::mutex> lock(impl_->doc_mutex);
+    return impl_->doc && impl_->doc->staged;
+}
+
+std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
+    std::lock_guard<std::mutex> lock(impl_->doc_mutex);
+    if (!impl_->doc) return std::nullopt;
+    const Document& d = *impl_->doc;
+    if (!d.staged) {
+        return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+    }
+    if (!d.displayed_blueprint) return std::nullopt;
+    const std::string text = blueprint::to_toml(*d.displayed_blueprint);
+    const bool dirty = !d.displayed_path || text != d.displayed_saved_text;
+    return OpenBlueprint{*d.displayed_blueprint, d.displayed_instrument_id, d.displayed_path, dirty, text};
 }
 
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
@@ -756,6 +831,31 @@ PanelData Session::resolve(std::string_view panel_id, std::string_view preview) 
                 return out;
             }
             s = p->shadow;
+        }
+    }
+    const ChainContext chain = impl_->chain_context();
+    return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
+}
+
+PanelData Session::resolve_displayed(std::string_view panel_id) const {
+    blueprint::Blueprint s;
+    {
+        std::lock_guard<std::mutex> lock(impl_->doc_mutex);
+        PanelData out;
+        out.panel = std::string(panel_id);
+        if (!impl_->doc) {
+            out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+            return out;
+        }
+        const Document& d = *impl_->doc;
+        if (d.staged) {
+            if (!d.displayed_blueprint) {
+                out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+                return out;
+            }
+            s = *d.displayed_blueprint;
+        } else {
+            s = d.blueprint;
         }
     }
     const ChainContext chain = impl_->chain_context();

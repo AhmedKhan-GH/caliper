@@ -509,19 +509,26 @@ int l_sources_series(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
-    const auto it = self->active_input->series.find(std::string(slot, len));
+    const std::string slot_name(slot, len);
+    const auto it = self->active_input->series.find(slot_name);
     if (it == self->active_input->series.end()) {
+        self->record_missing_source("sources.series(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
     const UiSeriesData& series = it->second;
     const std::size_t nx = series.x.size();
     const std::size_t ny = series.y.size();
+    if (std::min(nx, ny) == 0)
+        self->record_empty_source("sources.series(" + slot_name + ")");
 
+    bool found_nan = false;
     lua_createtable(state, 0, 2);
 
     lua_createtable(state, static_cast<int>(nx), 0);
     for (std::size_t i = 0; i < nx; ++i) {
+        if (!std::isfinite(series.x[i]))
+            found_nan = true;
         lua_pushnumber(state, series.x[i]);
         lua_rawseti(state, -2, static_cast<int>(i) + 1);
     }
@@ -530,11 +537,16 @@ int l_sources_series(lua_State* state) {
 
     lua_createtable(state, static_cast<int>(ny), 0);
     for (std::size_t i = 0; i < ny; ++i) {
+        if (!std::isfinite(series.y[i]))
+            found_nan = true;
         lua_pushnumber(state, series.y[i]);
         lua_rawseti(state, -2, static_cast<int>(i) + 1);
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "y");
+
+    if (found_nan)
+        self->record_nan_source("sources.series(" + slot_name + ")");
 
     lua_setreadonly(state, -1, 1);
     return 1;
@@ -545,15 +557,20 @@ int l_sources_tensor(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
-    const auto it = self->active_input->tensors.find(std::string(slot, len));
+    const std::string slot_name(slot, len);
+    const auto it = self->active_input->tensors.find(slot_name);
     if (it == self->active_input->tensors.end()) {
+        self->record_missing_source("sources.tensor(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
     const UiTensorData& entry = it->second;
     const std::size_t nshape = entry.shape.size();
     const std::size_t nvals = entry.values.size();
+    if (nvals == 0)
+        self->record_empty_source("sources.tensor(" + slot_name + ")");
 
+    bool found_nan = false;
     lua_createtable(state, 0, 4);
 
     lua_createtable(state, static_cast<int>(nshape), 0);
@@ -569,11 +586,16 @@ int l_sources_tensor(lua_State* state) {
 
     lua_createtable(state, static_cast<int>(nvals), 0);
     for (std::size_t i = 0; i < nvals; ++i) {
+        if (!std::isfinite(entry.values[i]))
+            found_nan = true;
         lua_pushnumber(state, entry.values[i]);
         lua_rawseti(state, -2, static_cast<int>(i) + 1);
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "values");
+
+    if (found_nan)
+        self->record_nan_source("sources.tensor(" + slot_name + ")");
 
     lua_pushboolean(state, entry.truncated ? 1 : 0);
     lua_setfield(state, -2, "truncated");
@@ -582,13 +604,35 @@ int l_sources_tensor(lua_State* state) {
     return 1;
 }
 
+bool json_contains_nonfinite(const nlohmann::json& v, int depth = 0) {
+    if (depth > 8)
+        return false;
+    if (v.is_number_float())
+        return !std::isfinite(v.get<double>());
+    if (v.is_array()) {
+        for (const auto& item : v) {
+            if (json_contains_nonfinite(item, depth + 1))
+                return true;
+        }
+    } else if (v.is_object()) {
+        for (const auto& [k, item] : v.items()) {
+            (void)k;
+            if (json_contains_nonfinite(item, depth + 1))
+                return true;
+        }
+    }
+    return false;
+}
+
 int l_sources_table(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
-    const auto it = self->active_input->tables.find(std::string(slot, len));
+    const std::string slot_name(slot, len);
+    const auto it = self->active_input->tables.find(slot_name);
     if (it == self->active_input->tables.end()) {
+        self->record_missing_source("sources.table(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -597,7 +641,10 @@ int l_sources_table(lua_State* state) {
     const std::size_t nrows = entry.rows.is_array()
         ? std::min<std::size_t>(entry.rows.size(), limits::kTableRowsMax)
         : 0;
+    if (nrows == 0)
+        self->record_empty_source("sources.table(" + slot_name + ")");
 
+    bool found_nan = false;
     lua_createtable(state, 0, 4);
 
     lua_createtable(state, static_cast<int>(ncols), 0);
@@ -615,6 +662,8 @@ int l_sources_table(lua_State* state) {
             const std::size_t ncells = std::min<std::size_t>(row.size(), limits::kTableColumnsMax);
             lua_createtable(state, static_cast<int>(ncells), 0);
             for (std::size_t c = 0; c < ncells; ++c) {
+                if (!found_nan && json_contains_nonfinite(row[c]))
+                    found_nan = true;
                 push_json_value(state, row[c]);
                 lua_rawseti(state, -2, static_cast<int>(c) + 1);
             }
@@ -626,6 +675,9 @@ int l_sources_table(lua_State* state) {
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "rows");
+
+    if (found_nan)
+        self->record_nan_source("sources.table(" + slot_name + ")");
 
     lua_pushnumber(state, static_cast<double>(entry.total_rows));
     lua_setfield(state, -2, "total_rows");
@@ -642,8 +694,10 @@ int l_sources_resource(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
-    const auto it = self->active_input->resources.find(std::string(name, len));
+    const std::string res_name(name, len);
+    const auto it = self->active_input->resources.find(res_name);
     if (it == self->active_input->resources.end()) {
+        self->record_missing_source("sources.resource(" + res_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -652,7 +706,10 @@ int l_sources_resource(lua_State* state) {
     const std::size_t nvals = entry.values.is_array()
         ? std::min<std::size_t>(entry.values.size(), 65536)
         : 0;
+    if (entry.count == 0 && nvals == 0)
+        self->record_empty_source("sources.resource(" + res_name + ")");
 
+    bool found_nan = false;
     lua_createtable(state, 0, 8);
 
     lua_pushnumber(state, static_cast<double>(entry.step));
@@ -676,6 +733,8 @@ int l_sources_resource(lua_State* state) {
 
     lua_createtable(state, static_cast<int>(nvals), 0);
     for (std::size_t i = 0; i < nvals; ++i) {
+        if (!found_nan && json_contains_nonfinite(entry.values[i]))
+            found_nan = true;
         push_json_value(state, entry.values[i]);
         if (lua_istable(state, -1))
             lua_setreadonly(state, -1, 1);
@@ -683,6 +742,9 @@ int l_sources_resource(lua_State* state) {
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "values");
+
+    if (found_nan)
+        self->record_nan_source("sources.resource(" + res_name + ")");
 
     lua_pushboolean(state, entry.truncated ? 1 : 0);
     lua_setfield(state, -2, "truncated");
@@ -1892,6 +1954,7 @@ DecodedUiImage parse_and_rasterize_ui_image(
     }
 
     std::vector<double> raw(total_elems);
+    bool image_has_nonfinite = false;
     for (std::size_t i = 0; i < total_elems; ++i) {
         lua_rawgeti(state, values_idx, static_cast<int>(i) + 1);
         int isnum = 0;
@@ -1899,8 +1962,12 @@ DecodedUiImage parse_and_rasterize_ui_image(
         lua_pop(state, 1);
         if (!isnum)
             luaL_error(state, "%s values element %d must be a number", fn_name, static_cast<int>(i) + 1);
+        if (!std::isfinite(v))
+            image_has_nonfinite = true;
         raw[i] = v;
     }
+    if (image_has_nonfinite && self)
+        self->record_nan_source(std::string(fn_name));
 
     if (pushed_values)
         lua_pop(state, 1);
@@ -2237,6 +2304,32 @@ void UiVm::Impl::close() {
     state_writes.clear();
     pending_pick_write.reset();
     pending_commands.clear();
+    missing_sources.clear();
+    empty_sources.clear();
+    nan_sources.clear();
+}
+
+namespace {
+
+void append_unique_bounded(std::vector<std::string>& dst, std::string value) {
+    if (value.empty() || dst.size() >= 128)
+        return;
+    if (std::find(dst.begin(), dst.end(), value) == dst.end())
+        dst.push_back(std::move(value));
+}
+
+}  // namespace
+
+void UiVm::Impl::record_missing_source(std::string label) {
+    append_unique_bounded(missing_sources, std::move(label));
+}
+
+void UiVm::Impl::record_empty_source(std::string label) {
+    append_unique_bounded(empty_sources, std::move(label));
+}
+
+void UiVm::Impl::record_nan_source(std::string label) {
+    append_unique_bounded(nan_sources, std::move(label));
 }
 
 void UiVm::Impl::require_frame(lua_State* state) {
@@ -2604,6 +2697,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->state_writes.clear();
     impl_->pending_pick_write.reset();
     impl_->pending_commands.clear();
+    impl_->missing_sources.clear();
+    impl_->empty_sources.clear();
+    impl_->nan_sources.clear();
     impl_->working_states = input.states.is_object() ? input.states : nlohmann::json::object();
     impl_->active_input = &input;
     impl_->active_backend = &backend;
@@ -2668,6 +2764,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->staged_canvas_hits.clear();
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
+        out.frame_ms = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - impl_->frame_start)
+                           .count();
+        out.missing_sources = std::move(impl_->missing_sources);
+        out.empty_sources = std::move(impl_->empty_sources);
+        out.nan_sources = std::move(impl_->nan_sources);
         return out;
     }
 
@@ -2717,6 +2819,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
+    out.frame_ms = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - impl_->frame_start)
+                       .count();
+    out.missing_sources = std::move(impl_->missing_sources);
+    out.empty_sources = std::move(impl_->empty_sources);
+    out.nan_sources = std::move(impl_->nan_sources);
     return out;
 }
 

@@ -13,9 +13,13 @@
 // renderer is set, panel.render answers command.not_available. Built only
 // with CALIPER_WITH_BUILDER.
 // ============================================================================
+#include "../../caliper_codes.gen.h"
+
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
+
+#include <vector>
 
 namespace caliper_host {
 
@@ -25,6 +29,12 @@ public:
     virtual caliper_builder::CommandOutput render_panel(const caliper_builder::blueprint::Blueprint& blueprint,
                                                         const caliper_builder::PanelData& data, int width,
                                                         int height) = 0;
+    virtual caliper_builder::CommandOutput check_blueprint(const caliper_builder::blueprint::Blueprint&,
+                                                           const std::vector<caliper_builder::PanelData>&, int, int) {
+        return caliper_builder::CommandOutput::fail(caliper_builder::Error(
+            caliper_codes::kCommandNotAvailable,
+            "blueprint.check needs the blueprint runtime, which this build of the app does not have yet."));
+    }
 };
 
 }  // namespace caliper_host

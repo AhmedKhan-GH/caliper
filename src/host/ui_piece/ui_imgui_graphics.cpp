@@ -8,6 +8,7 @@
 #include <implot.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -137,6 +138,7 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
     active_plot_title_ = title_str;
     plot_style_active_ = true;
     plot_tool_active_ = false;
+    plot_region_id_ = next_region_id_++;
     return true;
 }
 
@@ -583,6 +585,8 @@ void ImGuiUiBackend::plot_draw_text(
     const float font_size = raw_size > 0.0f ? raw_size : ImGui::GetFontSize();
 
     ImPlot::PushPlotClipRect();
+    const ImVec2 cmin = dl->GetClipRectMin();
+    const ImVec2 cmax = dl->GetClipRectMax();
     dl->AddText(
         font,
         font_size,
@@ -590,6 +594,10 @@ void ImGuiUiBackend::plot_draw_text(
         static_cast<ImU32>(color),
         text.data(),
         text.data() + text.size());
+    if ((color >> 24) != 0u && font) {
+        const ImVec2 sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+        record_text_item(text, x, y, x + sz.x, y + sz.y, cmin, cmax, plot_region_id_, true, true);
+    }
     ImPlot::PopPlotClipRect();
 }
 
@@ -767,6 +775,7 @@ UiCanvasInput ImGuiUiBackend::canvas_begin(std::string_view id, float w, float h
     canvas_legacy_mode_ = false;
     canvas_vector_finished_ = false;
     canvas_saved_hit_.clear();
+    canvas_region_id_ = next_region_id_++;
 
     ImDrawList* dl = acquire_canvas_draw_list(has_canvas_, canvas_clip_min_, canvas_clip_max_);
     const VectorPointerScreen ptr = make_vector_pointer(rmin, last_canvas_input_);
@@ -832,6 +841,7 @@ UiCanvasRect ImGuiUiBackend::canvas_reserve(std::string_view id, float w, float 
     canvas_legacy_mode_ = true;
     canvas_vector_finished_ = false;
     canvas_saved_hit_.clear();
+    canvas_region_id_ = next_region_id_++;
 
     ImDrawList* dl = acquire_canvas_draw_list(has_canvas_, canvas_clip_min_, canvas_clip_max_);
     const VectorPointerScreen ptr = make_vector_pointer(rmin, last_canvas_input_);
@@ -1188,6 +1198,10 @@ void ImGuiUiBackend::canvas_text(
         text.data(),
         text.data() + text.size());
     dl->PopClipRect();
+    if ((color >> 24) != 0u && font) {
+        const ImVec2 sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+        record_text_item(text, x, y, x + sz.x, y + sz.y, canvas_clip_min_, canvas_clip_max_, canvas_region_id_, true, false);
+    }
 }
 
 bool ImGuiUiBackend::canvas_polygon(
@@ -1470,7 +1484,26 @@ bool ImGuiUiBackend::canvas_text_ex(
     if (!require_active_vector_surface(error_out))
         return false;
     vector_surface_.clear_error();
-    (void)vector_surface_.draw_text(x, y, text, color, resolve_vector_text_options(opts));
+    const TextOptions topts = resolve_vector_text_options(opts);
+    (void)vector_surface_.draw_text(x, y, text, color, topts);
+    if (!vector_surface_.has_error() && !text.empty() && (color >> 24) != 0u) {
+        const ImVec2 sz = vector_surface_.measure_text(text, topts);
+        const float ax = std::isfinite(topts.align_x) ? topts.align_x : 0.0f;
+        const float ay = std::isfinite(topts.align_y) ? topts.align_y : 0.0f;
+        const float lx0 = x - sz.x * ax;
+        const float ly0 = y - sz.y * ay;
+        const float lx1 = lx0 + sz.x;
+        const float ly1 = ly0 + sz.y;
+        const ImVec2 p0 = vector_surface_.to_screen(lx0, ly0);
+        const ImVec2 p1 = vector_surface_.to_screen(lx1, ly0);
+        const ImVec2 p2 = vector_surface_.to_screen(lx1, ly1);
+        const ImVec2 p3 = vector_surface_.to_screen(lx0, ly1);
+        const float sx0 = std::min({p0.x, p1.x, p2.x, p3.x});
+        const float sy0 = std::min({p0.y, p1.y, p2.y, p3.y});
+        const float sx1 = std::max({p0.x, p1.x, p2.x, p3.x});
+        const float sy1 = std::max({p0.y, p1.y, p2.y, p3.y});
+        record_text_item(text, sx0, sy0, sx1, sy1, canvas_clip_min_, canvas_clip_max_, canvas_region_id_, true, false);
+    }
     return consume_vector_error(error_out);
 }
 
@@ -1643,6 +1676,7 @@ bool ImGuiUiBackend::scene_begin(
         scene_splitter_active_ = true;
     }
     scene_open_ = true;
+    scene_region_id_ = next_region_id_++;
     caliper_host::UiCheckpoint::set_active_scene(true, &ImGuiUiBackend::abort_from_checkpoint, this);
     return true;
 }
@@ -1801,13 +1835,19 @@ void ImGuiUiBackend::scene_draw_text(
     ImFont* font = raw_font ? raw_font : ImGui::GetFont();
     const float raw_size = mono ? look_.mono_size : look_.ui_size;
     const float font_size = raw_size > 0.0f ? raw_size : ImGui::GetFontSize();
+    const ImVec2 pos(scene_rect_min_.x + x, scene_rect_min_.y + y);
     scene_draw_list_->AddText(
         font,
         font_size,
-        ImVec2(scene_rect_min_.x + x, scene_rect_min_.y + y),
+        pos,
         static_cast<ImU32>(color),
         text.data(),
         text.data() + text.size());
+    if ((color >> 24) != 0u && font) {
+        const ImVec2 sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+        record_text_item(
+            text, pos.x, pos.y, pos.x + sz.x, pos.y + sz.y, scene_clip_min_, scene_clip_max_, scene_region_id_, true, true);
+    }
 }
 
 void ImGuiUiBackend::scene_pre_render(

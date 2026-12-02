@@ -520,12 +520,16 @@ public:
         caliper_builder::ValueStore* values,
         caliper_builder::StepHistory* history,
         void* native_device,
-        void* native_queue);
+        void* native_queue,
+        std::string workspace = {});
     ~OffscreenUiSession();
     OffscreenUiSession(const OffscreenUiSession&) = delete;
     OffscreenUiSession& operator=(const OffscreenUiSession&) = delete;
 
     bool draw(const ImRect& content, const BlueprintLook& look);
+    const caliper_ui::UiPanelDrawOutput& last_output() const;
+    double frame_ms_cap() const;
+    bool has_program() const;
 
 private:
     struct Impl;

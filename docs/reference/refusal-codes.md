@@ -159,6 +159,7 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.history_not_allowed` | `src/builder/blueprint/validate_history.cpp` | A blueprint source declares `history` even though the root source is not a live tensor. |
 | `blueprint.internal` | `src/builder/blueprint/validate.cpp` | The blueprint parser, patcher, or validator catches an unexpected internal exception. |
 | `blueprint.invalid_id` | `src/builder/session/session_blueprint.cpp` | The target workspace instrument ID fails blueprint identifier validation rules. |
+| `blueprint.lint_empty_render` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast. |
 | `blueprint.lint_no_continuous_link` | `src/builder/session/ui_lint.cpp` | A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame. |
 | `blueprint.lint_panel_wall` | `src/builder/session/ui_lint.cpp` | A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view. |
 | `blueprint.missing_key` | `src/builder/blueprint/validate.cpp` | A blueprint table, transform, annotation, or piece pin omits a required key. |
@@ -636,6 +637,8 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
 | `piece.ui_lint_empty_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry. |
 | `piece.ui_lint_stock_chart_stack` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry. |
+| `piece.ui_lint_text_clipped` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance. |
+| `piece.ui_lint_text_overlap` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Two distinct rendered text items in a UI panel collide with overlapping bounding boxes. |
 | `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range. |
 | `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 64 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
 | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |

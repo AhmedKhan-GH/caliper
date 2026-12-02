@@ -18,7 +18,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.
 
 ## Group Summary
 
-The command table defines 98 commands across 28 groups: 96 MCP tools for agents and 2 session-only undo commands.
+The command table defines 99 commands across 28 groups: 97 MCP tools for agents and 2 session-only undo commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -26,7 +26,7 @@ The command table defines 98 commands across 28 groups: 96 MCP tools for agents 
 | Catalog Commands | `catalog.*` | 3 | `read` |
 | Data Store Commands | `data.*` | 2 | `change`, `read` |
 | Loader Commands | `loader.*` | 6 | `change`, `read` |
-| Blueprint Document Commands | `blueprint.*` | 5 | `change`, `edit`, `read` |
+| Blueprint Document Commands | `blueprint.*` | 6 | `change`, `edit`, `read` |
 | Source Commands | `source.*` | 3 | `edit` |
 | Panel Commands | `panel.*` | 5 | `edit`, `read` |
 | Layout Commands | `layout.*` | 3 | `edit` |
@@ -99,11 +99,12 @@ Blueprint document commands create, open, read, replace, and validate the active
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
-| `blueprint_new` | `blueprint.new` | `change` | `mutates`, `frame-thread` | `description` (string), `layout_locked` (boolean), `title` (string) | Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels and their layout. Undo returns to the blueprint that was open before. |
+| `blueprint_new` | `blueprint.new` | `change` | `mutates`, `frame-thread` | `description` (string), `layout_locked` (boolean), `staged` (boolean), `title` (string) | Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and layout commands edit. Pass staged true to hold the blueprint offscreen while adding sources, pieces, and panels, then validate pieces with piece.check and run blueprint.check to inspect and reveal it on first display (docs/agents/instrument-design.md). Undo returns to the blueprint that was open before. |
 | `blueprint_open` | `blueprint.open` | `change` | `mutates`, `frame-thread` | `path` (string, required) | Opens a blueprint file of the workspace as the open blueprint. The path is relative to the workspace and ends in .blueprint.toml, such as instruments/attention-entropy/attention-entropy.blueprint.toml. To open a saved instrument by its id, use instrument.open. Undo returns to the blueprint that was open before, with its unsaved changes. |
 | `blueprint_get` | `blueprint.get` | `read` | `read-only`, `frame-thread` | `instrument` (string) | Returns the open blueprint as its TOML text and as its canonical JSON form, with its saved instrument id (or null when unsaved), the file it was saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's blueprint instead, read from its files without opening it. When no blueprint is open and no instrument is named, it answers open false and nothing else, which is not an error: make one with blueprint.new or open one with blueprint.open or instrument.open. It changes nothing. |
-| `blueprint_set_text` | `blueprint.set_text` | `edit` | `mutates`, `frame-thread` | `dry_run` (boolean), `text` (string, required) | Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the open blueprint stays as it was. Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied. |
-| `blueprint_validate` | `blueprint.validate` | `read` | `read-only`, `frame-thread` | `text` (string) | Checks a blueprint and lists its errors and warnings, each with a code, a message and where it is. It checks the given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an error. It changes nothing. |
+| `blueprint_set_text` | `blueprint.set_text` | `edit` | `mutates`, `frame-thread` | `dry_run` (boolean), `staged` (boolean), `text` (string, required) | Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the open blueprint stays as it was. Pass staged true to hold the replacement offscreen until blueprint.check passes cleanly (docs/agents/instrument-design.md). Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied. |
+| `blueprint_validate` | `blueprint.validate` | `read` | `read-only`, `frame-thread` | `text` (string) | Checks a blueprint and lists its schema errors, camera conflicts, and UI design lint warnings, each with a code, a message and where it is (docs/agents/instrument-design.md). Follow static validation with blueprint.check to render every panel offscreen before first display. It checks the given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an error. It changes nothing. |
+| `blueprint_check` | `blueprint.check` | `read` | `read-only`, `frame-thread` | `height` (integer), `reveal` (boolean), `text` (string), `width` (integer) | Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, and UI design lint before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes the verified instrument onto the live display. |
 
 ## Source Commands
 
@@ -287,7 +288,7 @@ Piece commands validate, list, inspect, save, copy, update, and delete WGSL piec
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
-| `piece_check` | `piece.check` | `read` | `read-only` | `headers` (boolean), `piece` (object, required) | Checks a piece on its own without saving it: its name, its manifest, its imports, and each pass of the derive half and the draw half composed with the prelude and the generated header and compiled as the script and the viewer compile it. Returns the messages with the file, line and column, the piece's hash, and the generated header of each half, which names every binding the files may use. It changes nothing. |
+| `piece_check` | `piece.check` | `read` | `read-only` | `headers` (boolean), `piece` (object, required) | Checks a piece on its own without saving it: its name, its manifest, its imports, each pass of the derive and draw halves, and Luau UI syntax and design lint (docs/agents/instrument-design.md). Run piece.check on every piece while staging a blueprint, then run blueprint.check offscreen before first display. Returns the messages with file, line and column, the piece's hash, and the generated header of each half. It changes nothing. |
 | `piece_list` | `piece.list` | `read` | `read-only`, `frame-thread` | `from` (enum), `match` (string) | Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. It changes nothing. |
 | `piece_show` | `piece.show` | `read` | `read-only`, `frame-thread` | `from` (enum), `name` (string, required), `version` (integer) | Returns one piece with its manifest and its WGSL files, its source, its folder and the programs of the open blueprint that pin it. The newest version of the first source that has the name when version and from are absent. It changes nothing. |
 | `piece_save` | `piece.save` | `change` | `mutates`, `frame-thread` | `dry_run` (boolean), `name` (string, required), `version` (integer) | Extracts an inline piece of the open blueprint into the workspace as pieces/&lt;name&gt;/&lt;version&gt;/ and pins the programs that used it to the workspace piece, in one undo step of the blueprint. A version that exists is piece.exists. It checks the piece first. |

@@ -118,6 +118,8 @@ bool ImGuiUiBackend::scroll_begin(std::string_view id, float w, float h) {
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoBackground);
     flow_stack_.push_back(FlowScope{false, 0});
+    window_region_stack_.push_back(next_region_id_++);
+    ++scroll_depth_;
     return vis;
 }
 
@@ -125,6 +127,10 @@ void ImGuiUiBackend::scroll_end() {
     finish_open_canvas_for_imgui();
     if (!flow_stack_.empty())
         flow_stack_.pop_back();
+    if (window_region_stack_.size() > 1)
+        window_region_stack_.pop_back();
+    if (scroll_depth_ > 0)
+        --scroll_depth_;
     ImGui::EndChild();
 }
 
@@ -170,6 +176,10 @@ bool ImGuiUiBackend::begin_table(std::string_view id, int cols, const UiTableOpt
     }
 
     table_pushed_style_.push_back(true);
+    const bool table_scroll_y = (opts.scroll_y || opts.height > 0.0f);
+    table_scroll_stack_.push_back(table_scroll_y);
+    if (table_scroll_y)
+        ++table_scroll_depth_;
     ++open_table_depth_;
     flow_stack_.push_back(FlowScope{false, 0});
     return true;
@@ -216,6 +226,11 @@ void ImGuiUiBackend::end_table() {
         if (table_pushed_style_.back())
             ImGui::PopStyleColor(kTableStyleColorCount);
         table_pushed_style_.pop_back();
+    }
+    if (!table_scroll_stack_.empty()) {
+        if (table_scroll_stack_.back() && table_scroll_depth_ > 0)
+            --table_scroll_depth_;
+        table_scroll_stack_.pop_back();
     }
     if (!flow_stack_.empty())
         flow_stack_.pop_back();
@@ -393,6 +408,17 @@ void ImGuiUiBackend::text(std::string_view content, bool muted, bool mono) {
     if (wrap)
         ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(content.data(), content.data() + content.size());
+    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && !win->SkipItems) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            const ImVec2 rmin = ImGui::GetItemRectMin();
+            const ImVec2 rmax = ImGui::GetItemRectMax();
+            const ImVec2 cmin = dl->GetClipRectMin();
+            const ImVec2 cmax = dl->GetClipRectMax();
+            const int region_id = window_region_stack_.empty() ? 0 : window_region_stack_.back();
+            const bool check_vert = (scroll_depth_ == 0 && table_scroll_depth_ == 0);
+            record_text_item(content, rmin.x, rmin.y, rmax.x, rmax.y, cmin, cmax, region_id, check_vert, false);
+        }
+    }
     if (wrap)
         ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();

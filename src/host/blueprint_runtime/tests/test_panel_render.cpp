@@ -14,14 +14,171 @@
 #include "blueprint_test_workspace.h"
 
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <sstream>
 
 using namespace caliper_host;
 using namespace blueprint_test;
 using nlohmann::json;
 
 namespace {
+
+std::string read_file_text(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+caliper_builder::TensorData make_f32_tensor(const std::vector<int64_t>& shape, const std::vector<float>& vals) {
+    auto res = caliper_builder::TensorData::allocate(caliper_builder::DType::f32, shape);
+    REQUIRE_MESSAGE(res.error.ok(), res.error.message);
+    REQUIRE(res.tensor.nbytes() == vals.size() * sizeof(float));
+    if (!vals.empty()) std::memcpy(res.tensor.mutable_data(), vals.data(), res.tensor.nbytes());
+    return std::move(res.tensor);
+}
+
+class SyntheticLiveSource final : public caliper_builder::CatalogDataSource {
+public:
+    void set_tensor(const std::string& id, caliper_builder::TensorData t) {
+        tensors_[id] = std::move(t);
+        ++gen_;
+    }
+    void set_series(const std::string& id, const std::string&, const std::vector<std::pair<int, double>>& pts) {
+        std::vector<float> vals;
+        vals.reserve(pts.size());
+        for (const auto& [step, v] : pts) {
+            (void)step;
+            vals.push_back(static_cast<float>(v));
+        }
+        tensors_[id] = make_f32_tensor({static_cast<int64_t>(vals.size())}, vals);
+        ++gen_;
+    }
+    std::uint64_t generation(const std::string& id) override {
+        return (tensors_.count(id) || tables_.count(id)) ? gen_ : 0;
+    }
+    caliper_builder::ServedData read(const std::string& id, const caliper_builder::ServedRequest&) override {
+        caliper_builder::ServedData out;
+        if (const auto it = tensors_.find(id); it != tensors_.end()) {
+            out.generation = gen_;
+            out.tabular = false;
+            out.tensor = it->second;
+            return out;
+        }
+        if (const auto it = tables_.find(id); it != tables_.end()) {
+            out = it->second;
+            out.generation = gen_;
+            return out;
+        }
+        out.error = caliper_builder::Error("resolve.unavailable", "Live source " + id + " is not populated.");
+        return out;
+    }
+
+private:
+    std::uint64_t gen_ = 1;
+    std::map<std::string, caliper_builder::TensorData> tensors_;
+    std::map<std::string, caliper_builder::ServedData> tables_;
+};
+
+std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
+    auto live = std::make_shared<SyntheticLiveSource>();
+
+    // Grand Tour tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
+    std::vector<float> logits(512 * 10, -2.0f);
+    std::vector<float> labels(512, 0.0f);
+    for (int i = 0; i < 512; ++i) {
+        const int cls = i % 10;
+        labels[i] = static_cast<float>(cls);
+        for (int c = 0; c < 10; ++c) {
+            logits[i * 10 + c] = (c == cls) ? 4.5f : (-1.5f + 0.1f * static_cast<float>((i + c) % 5));
+        }
+    }
+    live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
+
+    std::vector<float> half_img(512 * 392, 0.0f);
+    for (int i = 0; i < 512; ++i) {
+        for (int p = 0; p < 392; ++p) {
+            half_img[i * 392 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
+        }
+    }
+    live->set_tensor("live:program.probe_img_top", make_f32_tensor({512, 392}, half_img));
+    live->set_tensor("live:program.probe_img_bot", make_f32_tensor({512, 392}, half_img));
+
+    // Scalar training series.
+    std::vector<std::pair<int, double>> loss_pts, acc_pts;
+    for (int step = 1; step <= 32; ++step) {
+        loss_pts.push_back({step * 10, 2.0 / std::sqrt(static_cast<double>(step))});
+        acc_pts.push_back({step * 10, std::min(0.99, 0.4 + 0.018 * static_cast<double>(step))});
+    }
+    live->set_series("live:loss", "loss", loss_pts);
+    live->set_series("live:accuracy", "accuracy", acc_pts);
+
+    // Draw conv1 filters [32, 1, 3, 3].
+    std::vector<float> filters(32 * 9, 0.0f);
+    for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
+    live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
+
+    // Morph digit atlas [280, 224] and metadata [80, 4].
+    std::vector<float> bank(280 * 224, 0.0f);
+    for (int r = 0; r < 280; ++r) {
+        for (int c = 0; c < 224; ++c) {
+            const int lr = r % 28, lc = c % 28;
+            bank[r * 224 + c] = (lr >= 6 && lr <= 21 && lc >= 8 && lc <= 19) ? 0.85f : 0.05f;
+        }
+    }
+    live->set_tensor("live:program.probe_digit_bank", make_f32_tensor({280, 224}, bank));
+    std::vector<float> meta(80 * 4, 0.0f);
+    for (int slot = 0; slot < 80; ++slot) {
+        const float cls = static_cast<float>(slot / 8);
+        meta[slot * 4 + 0] = cls;
+        meta[slot * 4 + 1] = cls;
+        meta[slot * 4 + 2] = 0.96f;
+        meta[slot * 4 + 3] = static_cast<float>(slot);
+    }
+    live->set_tensor("live:program.probe_digit_meta", make_f32_tensor({80, 4}, meta));
+
+    if (include_eval) {
+        std::vector<float> img(28 * 28, -0.42f);
+        for (int r = 6; r < 22; ++r)
+            for (int c = 10; c < 18; ++c) img[r * 28 + c] = 2.4f;
+        live->set_tensor("live:eval.input", make_f32_tensor({1, 1, 28, 28}, img));
+
+        std::vector<float> conv1(32 * 26 * 26, 0.0f);
+        for (size_t i = 0; i < conv1.size(); ++i) conv1[i] = 0.2f + 0.5f * std::sin(static_cast<float>(i) * 0.13f);
+        live->set_tensor("live:eval.conv1.act", make_f32_tensor({1, 32, 26, 26}, conv1));
+
+        std::vector<float> conv2(64 * 24 * 24, 0.0f);
+        for (size_t i = 0; i < conv2.size(); ++i) conv2[i] = 0.25f + 0.4f * std::cos(static_cast<float>(i) * 0.11f);
+        live->set_tensor("live:eval.conv2.act", make_f32_tensor({1, 64, 24, 24}, conv2));
+
+        std::vector<float> pool1(64 * 12 * 12, 0.0f);
+        for (size_t i = 0; i < pool1.size(); ++i) pool1[i] = 0.3f + 0.35f * std::sin(static_cast<float>(i) * 0.17f);
+        live->set_tensor("live:eval.dropout1.act", make_f32_tensor({1, 64, 12, 12}, pool1));
+
+        std::vector<float> fc1(128, 0.0f);
+        for (size_t i = 0; i < fc1.size(); ++i) fc1[i] = 0.5f * std::sin(static_cast<float>(i) * 0.23f);
+        live->set_tensor("live:eval.fc1.act", make_f32_tensor({1, 128}, fc1));
+        live->set_tensor("live:eval.dropout2.act", make_f32_tensor({1, 128}, fc1));
+
+        std::vector<float> fc2 = {-1.2f, -0.8f, 0.4f, 4.1f, -1.5f, 0.2f, -1.0f, -0.5f, 0.1f, -0.9f};
+        live->set_tensor("live:eval.fc2.act", make_f32_tensor({1, 10}, fc2));
+        live->set_tensor("live:eval.output", make_f32_tensor({1, 10}, fc2));
+
+        std::vector<float> probs = {0.004f, 0.006f, 0.022f, 0.910f, 0.003f, 0.018f, 0.005f, 0.009f, 0.016f, 0.007f};
+        live->set_tensor("live:eval.probs", make_f32_tensor({1, 10}, probs));
+    }
+    return live;
+}
 
 std::string base64_decode(const std::string& in) {
     auto val = [](char c) -> int {
@@ -58,12 +215,26 @@ public:
     caliper_builder::CommandOutput app_instruments() override { return fail(); }
     caliper_builder::CommandOutput app_launch(const std::string&) override { return fail(); }
     caliper_builder::CommandOutput capture_frame() override { return fail(); }
-    explicit FakeHost(BlueprintOffscreen* canvas) : renderer(canvas) {}
+    explicit FakeHost(BlueprintOffscreen* canvas, caliper_builder::Session* session = nullptr)
+        : renderer(canvas), session_(session) {}
     caliper_builder::CommandOutput render_panel(const caliper_builder::blueprint::Blueprint& blueprint,
                                                 const caliper_builder::PanelData& data, int width, int height) override {
         panels.push_back(data.panel);
         slots.push_back(data.slots.size());
+        if (session_) {
+            renderer.set_workspace(session_->workspace());
+            renderer.set_instrument_state(&session_->values(), &session_->history());
+        }
         return panel_render_output(renderer.render_panel(blueprint, data, width, height));
+    }
+    caliper_builder::CommandOutput check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                   const std::vector<caliper_builder::PanelData>& panel_data,
+                                                   int width, int height) override {
+        if (session_) {
+            renderer.set_workspace(session_->workspace());
+            renderer.set_instrument_state(&session_->values(), &session_->history());
+        }
+        return blueprint_check_output(renderer.check_blueprint(blueprint, panel_data, width, height));
     }
 
 private:
@@ -71,6 +242,7 @@ private:
         return caliper_builder::CommandOutput::fail(caliper_builder::Error("command.not_bound", "not in this test"));
     }
     OffscreenPanelRenderer renderer;
+    caliper_builder::Session* session_ = nullptr;
 };
 
 }  // namespace
@@ -238,5 +410,463 @@ return {
     CHECK(red.n > 300);
 }
 #endif
+
+TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-check with zero lint or text faults") {
+    if (!canvas()) return;
+    namespace fs = std::filesystem;
+
+    auto verify_png = [](const json& panel_json) {
+        REQUIRE(panel_json.contains("png_base64"));
+        const std::string png = base64_decode(panel_json["png_base64"].get<std::string>());
+        int w = 0, h = 0, ch = 0;
+        unsigned char* px = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(png.data()),
+                                                  static_cast<int>(png.size()), &w, &h, &ch, 4);
+        REQUIRE(px != nullptr);
+        CHECK(w == panel_json["width"].get<int>());
+        CHECK(h == panel_json["height"].get<int>());
+        stbi_image_free(px);
+    };
+
+    const fs::path mnist_dir = fs::path(CALIPER_EXAMPLES_DIR) / "mnist";
+    REQUIRE(fs::is_directory(mnist_dir / "pieces"));
+
+    struct Case {
+        const char* name;
+        const char* rel_bp;
+        bool include_eval;
+        std::size_t expected_panels;
+    };
+    const Case cases[] = {
+        {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
+        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
+        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
+    };
+
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        const std::string ws = fresh_dir(std::string("check-") + c.name);
+        fs::copy(mnist_dir / "pieces", fs::path(ws) / "pieces", fs::copy_options::recursive);
+        fs::copy(mnist_dir / "instruments", fs::path(ws) / "instruments", fs::copy_options::recursive);
+
+        auto opened = caliper_builder::Session::open(ws);
+        REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+        auto& s = *opened.session;
+        auto live = make_mnist_live_source(c.include_eval);
+        s.data_sources().set(caliper_builder::CatalogKind::live, live);
+        auto host = std::make_shared<FakeHost>(canvas(), &s);
+        s.set_host(host);
+
+        REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
+        // Seed 4 step snapshots for Grand Tour's trajectory window transform.
+        if (std::string(c.name) == "grand_tour") {
+            const auto logits_served = live->read("live:program.probe_logits", {});
+            for (int step = 10; step <= 40; step += 10) {
+                s.history().append("live:program.probe_logits", step, logits_served.tensor);
+            }
+        }
+
+        const json res = ok(s, "blueprint.check", {{"width", 1440}, {"height", 900}});
+        INFO("result=", res.dump(2));
+        CHECK(res["ok"] == true);
+        CHECK(res["runtime_errors"].empty());
+        CHECK(res["nan_values"].empty());
+        CHECK(res["clipped_text"].empty());
+        CHECK(res["overlapping_text"].empty());
+        CHECK(res["missing_sources"].empty());
+        if (c.include_eval) {
+            CHECK(res["empty_sources"].empty());
+        }
+        CHECK(res["lint"].empty());
+        REQUIRE(res["panels"].size() == c.expected_panels);
+        for (const auto& p : res["panels"]) {
+            CAPTURE(p["id"].get<std::string>());
+            CHECK(p["runtime_error"] == "");
+            CHECK(p["clipped_text"].empty());
+            CHECK(p["overlapping_text"].empty());
+            CHECK(p["nan_sources"].empty());
+            CHECK(p["frame_ms"].get<double>() <= 16.0);
+            verify_png(p);
+        }
+        s.set_host(nullptr);
+        s.close();
+    }
+}
+
+TEST_CASE("blueprint.check: old M9 MNIST dashboard is rejected with dashboard lint codes") {
+    if (!canvas()) return;
+    namespace fs = std::filesystem;
+
+    const fs::path fixture_dir = fs::path(CALIPER_TEST_FIXTURES) / "mnist_dashboard";
+    REQUIRE(fs::is_regular_file(fixture_dir / "mnist_dashboard.blueprint.toml"));
+
+    const std::string ws = fresh_dir("check-m9-dashboard");
+    fs::copy(fixture_dir / "pieces", fs::path(ws) / "pieces", fs::copy_options::recursive);
+    const std::string bp_text = read_file_text((fixture_dir / "mnist_dashboard.blueprint.toml").string());
+
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+    s.data_sources().set(caliper_builder::CatalogKind::live, make_mnist_live_source(false));
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    const json res = ok(s, "blueprint.check", {{"text", bp_text}, {"width", 1440}, {"height", 900}});
+    INFO("m9 result=", res.dump(2));
+    CHECK(res["ok"] == false);
+    REQUIRE_FALSE(res["lint"].empty());
+    bool has_dashboard_lint = false;
+    for (const auto& item : res["lint"]) {
+        const std::string code = item.value("code", "");
+        if (code.rfind("piece.ui_lint_", 0) == 0 || code.rfind("blueprint.lint_", 0) == 0) {
+            has_dashboard_lint = true;
+        }
+    }
+    CHECK(has_dashboard_lint);
+    s.set_host(nullptr);
+    s.close();
+}
+
+TEST_CASE("blueprint.check: detects runtime error, NaN, missing source, clipped text, overlapping text, and blank render") {
+    if (!canvas()) return;
+
+    auto make_inline_ui_blueprint = [](const std::string& piece_name, const std::string& luau,
+                                       bool bind_live_tensor = false,
+                                       const std::string& catalog_id = "live:probe") -> std::string {
+        caliper_builder::blueprint::Piece piece;
+        piece.name = piece_name;
+        piece.version = 1;
+        piece.ui = caliper_builder::blueprint::Ui{16.0};
+        piece.files["ui.luau"] = luau;
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Fault Check";
+        caliper_builder::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = caliper_builder::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+
+        if (bind_live_tensor) {
+            caliper_builder::blueprint::Source src;
+            src.id = "s";
+            src.catalog = catalog_id;
+            bp.sources.push_back(src);
+        }
+
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        panel.title = "Main";
+        if (bind_live_tensor) {
+            panel.bind["vals"] = caliper_builder::blueprint::SlotValue{{"s"}};
+        }
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+
+        caliper_builder::blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+        return caliper_builder::blueprint::to_toml(bp);
+    };
+
+    const std::string ws = fresh_dir("check-faults");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+    auto live = std::make_shared<SyntheticLiveSource>();
+    live->set_tensor("live:nan_tensor",
+                     make_f32_tensor({4}, {1.0f, std::numeric_limits<float>::quiet_NaN(), 2.0f, 3.0f}));
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    // 1. Luau runtime error -> runtime_errors non-empty.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_err", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("c", 200, 120)
+        if inp.active then state.set("v", inp.x) end
+        canvas.finish()
+        error("boom")
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["runtime_errors"].empty());
+    }
+
+    // 2a. NaN in plot.line -> nan_values non-empty.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_nan_plot", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("p", { width = 320, height = 220 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.line("bad", { 0, 1, 2 }, { 1.0, 0 / 0, 2.0 })
+            plot.finish()
+        end
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["nan_values"].empty());
+    }
+
+    // 2b. NaN in bound tensor source -> nan_values non-empty.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_nan_tensor", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("vals")
+        local inp = canvas.begin("c", 240, 160)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect_filled(10, 10, 40, 40, theme.accent)
+        canvas.text(12, 60, t ~= nil and "loaded" or "missing", theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau", true, "live:nan_tensor");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("2b=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["nan_values"].empty());
+    }
+
+    // 3. Missing / unresolved source -> missing_sources non-empty.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_missing_src", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _ = sources.tensor("does_not_exist")
+        local inp = canvas.begin("c", 240, 160)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect_filled(10, 10, 40, 40, theme.accent)
+        canvas.text(12, 60, "fallback", theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("3=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["missing_sources"].empty());
+    }
+
+    // 4. Clipped canvas.text extending past right edge -> clipped_text + piece.ui_lint_text_clipped.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_clipped", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("c", 200, 140)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect(0, 0, 200, 140, theme.rule, 1.0)
+        canvas.text(165, 40, "VeryLongClippedLabel", theme.text, { size = 16 })
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("4=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["clipped_text"].empty());
+        bool found_code = false;
+        for (const auto& l : r["lint"])
+            if (l.value("code", "") == "piece.ui_lint_text_clipped") found_code = true;
+        CHECK(found_code);
+    }
+
+    // 5. Overlapping canvas.text at same (x, y) -> overlapping_text + piece.ui_lint_text_overlap.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_overlap", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("c", 300, 160)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect(0, 0, 300, 160, theme.rule, 1.0)
+        canvas.text(40, 40, "AlphaLabel", theme.text, { size = 16 })
+        canvas.text(42, 41, "BetaLabel", theme.accent, { size = 16 })
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("5=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["overlapping_text"].empty());
+        bool found_code = false;
+        for (const auto& l : r["lint"])
+            if (l.value("code", "") == "piece.ui_lint_text_overlap") found_code = true;
+        CHECK(found_code);
+    }
+
+    // 6. Blank empty panel -> blueprint.lint_empty_render.
+    {
+        const std::string bp = make_inline_ui_blueprint("fault_blank", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        CHECK(r["ok"] == false);
+        bool found_code = false;
+        for (const auto& l : r["lint"])
+            if (l.value("code", "") == "blueprint.lint_empty_render") found_code = true;
+        CHECK(found_code);
+    }
+
+    // 7. Two plot.draw_text labels completely outside plot viewport must not report overlap or clip faults.
+    {
+        const std::string bp = make_inline_ui_blueprint("off_viewport_plot_text", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("p", { width = 320, height = 220 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.line("curve", { 0, 1, 2 }, { 0.2, 0.8, 0.5 })
+            plot.draw_text(-500, -500, "OffAlpha", theme.text)
+            plot.draw_text(-500, -500, "OffBeta", theme.accent)
+            plot.finish()
+        end
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("7=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["clipped_text"].empty());
+        CHECK(r["overlapping_text"].empty());
+        CHECK(r["lint"].empty());
+    }
+
+    // 8. Unprimed live:eval.* on a non-UI panel normalizes to live:eval.* in empty_sources rather than failing.
+    {
+        caliper_builder::blueprint::Piece ctrl_piece;
+        ctrl_piece.name = "eval_ctrl_view";
+        ctrl_piece.version = 1;
+        ctrl_piece.ui = caliper_builder::blueprint::Ui{16.0};
+        ctrl_piece.files["ui.luau"] = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local cur = state.get("v")
+        local _ = canvas.begin("c", 240, 140)
+        local lp = canvas.local_pointer()
+        if lp.active then state.set("v", lp.x) end
+        canvas.rect_filled(8, 8, 40, 40, theme.accent)
+        canvas.text(12, 64, tostring(cur), theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau";
+        ctrl_piece.hash = caliper_builder::programs::piece_hash(ctrl_piece);
+
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Unprimed Eval Heatmap";
+        caliper_builder::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = caliper_builder::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+
+        caliper_builder::blueprint::Source src;
+        src.id = "eval_grid";
+        src.catalog = "live:eval.grid";
+        bp.sources.push_back(src);
+
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "eval_heat";
+        panel.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        panel.title = "Eval Grid";
+        panel.bind["values"] = caliper_builder::blueprint::SlotValue{{"eval_grid"}};
+        bp.panels.push_back(panel);
+
+        caliper_builder::blueprint::Panel ctrl_panel;
+        ctrl_panel.id = "ctrl";
+        ctrl_panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        ctrl_panel.title = "Control";
+        bp.panels.push_back(ctrl_panel);
+        bp.pieces.push_back(ctrl_piece);
+
+        caliper_builder::blueprint::Program prog;
+        prog.id = "ctrl_ui";
+        prog.panel = "ctrl";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            ctrl_piece.name, ctrl_piece.version, ctrl_piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        const std::string text = caliper_builder::blueprint::to_toml(bp);
+
+        const json r = ok(s, "blueprint.check", {{"text", text}, {"width", 960}, {"height", 540}});
+        INFO("8=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["missing_sources"].empty());
+        REQUIRE(r["empty_sources"].size() == 1);
+        CHECK(r["empty_sources"][0].get<std::string>().find("live:eval.grid") != std::string::npos);
+
+        // Also verify slot-name pd.error.where without "live:eval." normalizes to "live:eval.grid".
+        caliper_builder::PanelData pd;
+        pd.panel = "eval_heat";
+        pd.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        pd.error = caliper_builder::Error("resolve.unavailable", "Live source live:eval.grid is not populated.", "values");
+        caliper_builder::PanelData ctrl_pd;
+        ctrl_pd.panel = "ctrl";
+        ctrl_pd.primitive = caliper_builder::blueprint::Primitive::ui;
+        OffscreenPanelRenderer direct(canvas());
+        const BlueprintCheckResult direct_res = direct.check_blueprint(bp, {pd, ctrl_pd}, 960, 540);
+        REQUIRE_MESSAGE(direct_res.ok(), direct_res.error);
+        CHECK(direct_res.missing_sources.empty());
+        REQUIRE(direct_res.empty_sources.size() == 1);
+        CHECK(direct_res.empty_sources[0] == "eval_heat: live:eval.grid");
+    }
+
+    // 9. SessionPanelSource resolves displayed_blueprint while a staged set_text is pending.
+    {
+        REQUIRE(ok(s, "blueprint.new", {{"title", "Source V1"}}).contains("text"));
+        REQUIRE(ok(s, "source.add", {{"id", "q1"}, {"sql", "SELECT 11 AS x"}}).contains("diff"));
+        REQUIRE(ok(s, "panel.create", {{"id", "tbl"}, {"primitive", "table"}, {"bind", {{"rows", "q1"}}}})
+                    .contains("diff"));
+        std::string v2 = s.open_blueprint()->text;
+        const auto pos = v2.find("SELECT 11 AS x");
+        REQUIRE(pos != std::string::npos);
+        v2.replace(pos, std::string("SELECT 11 AS x").size(), "SELECT 77 AS x");
+        REQUIRE(ok(s, "blueprint.set_text", {{"text", v2}, {"staged", true}}).contains("diff"));
+        REQUIRE(s.open_blueprint_staged());
+        REQUIRE(s.displayed_open_blueprint().has_value());
+
+        SessionPanelSource source(s);
+        const caliper_builder::PanelData shown = source.resolve(s.displayed_open_blueprint()->blueprint, "tbl");
+        REQUIRE_MESSAGE(shown.error.ok(), shown.error.message);
+        REQUIRE(shown.slots.size() == 1);
+        CHECK(shown.slots[0].values == json{{11}});
+
+        const caliper_builder::PanelData draft = s.resolve("tbl");
+        REQUIRE_MESSAGE(draft.error.ok(), draft.error.message);
+        REQUIRE(draft.slots.size() == 1);
+        CHECK(draft.slots[0].values == json{{77}});
+    }
+
+    s.set_host(nullptr);
+    s.close();
+}
 
 }  // TEST_SUITE("gpu")
