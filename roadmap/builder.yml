@@ -464,10 +464,10 @@ features:
     issue: null
 
   - id: SPC-54
-    title: Library UI Pieces and Built-In Panel Removal
+    title: Custom Interface Layer
     status: planned
     scope: core
-    summary: M15 (Component Kit) re-expresses all eight panel primitives and nine control kinds as Luau library components with design tokens. Caliper deletes each C++ version after parity, while native app chrome and C++ instruments stay intact.
+    summary: M15 (Custom Interface Layer) adds unified drawing, host gestures, linked hover and selection, anim motion, free ui.area layout, and host-loaded furniture modules. It also adds gesture replay and a gallery, exemplar rebuilds, and removal of unused control kinds and C++ runtime paths.
     depends_on: [SPC-15]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
