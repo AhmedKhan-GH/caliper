@@ -587,7 +587,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertEqual(iface_parser.rows, [item["id"] for item in interfaces])
         self.assertEqual(len(iface_parser.rows), 11)
         self.assertIn("../docs/reference/wire-protocol/", iface_parser.links)
-        self.assertIn("../docs/embed/", iface_parser.links)
+        self.assertIn("../docs/cpp/", iface_parser.links)
         self.assertIn("../docs/reference/cli/", iface_parser.links)
         self.assertIn("The <code>caliper</code> command-line commands.", iface_html)
         self.assertIn('<span class="entry-status">In progress</span>', iface_html)
