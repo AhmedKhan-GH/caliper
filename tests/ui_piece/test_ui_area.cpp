@@ -169,6 +169,9 @@ return {
         }, function()
             ui.text("Inset")
         end)
+        ui.area("nil_opts", 0, 0, 0.5, 0.5, nil, function()
+            ui.text("Nil opts")
+        end)
     end,
 }
 )luau";
@@ -354,6 +357,11 @@ return {
             state.set("tiny_w", aw)
             state.set("tiny_h", ah)
         end)
+        ui.area("huge_opts", 0.1, 0.1, 0.4, 0.4, { order = 1e308, padding = 1e308, border = true }, function()
+            local aw, ah = ui.avail_size()
+            state.set("huge_w", aw)
+            state.set("huge_h", ah)
+        end)
     end,
 }
 )luau";
@@ -382,6 +390,9 @@ return {
         CHECK(tiny_w <= 8.0);
         CHECK(tiny_h >= 1.0);
         CHECK(tiny_h <= 8.0);
+        // Huge padding (1e308) clamps to finite 1024 px instead of overflowing float to +inf.
+        CHECK(std::isfinite(find_state_write(res.out.state_writes, "huge_w").get<double>()));
+        CHECK(std::isfinite(find_state_write(res.out.state_writes, "huge_h").get<double>()));
     }
 
     for (int f = 0; f < 2; ++f) {

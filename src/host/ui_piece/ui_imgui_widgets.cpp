@@ -333,7 +333,7 @@ void ImGuiUiBackend::area_end() {
     if (scope.visible && scope.border) {
         if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
             const ImU32 border_col = look_.rule ? look_.rule : sternbild::col::rule;
-            dl->AddRect(scope.area_min, scope.area_max, border_col, 0.0f, 1.0f, ImDrawFlags_None);
+            dl->AddRect(scope.area_min, scope.area_max, border_col, 0.0f, ImDrawFlags_None, 1.0f);
         }
     }
 

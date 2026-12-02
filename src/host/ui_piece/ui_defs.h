@@ -395,7 +395,7 @@ declare ui: {
     item_deactivated_after_edit: () -> boolean,
     scroll: (id: string, w: number, h: number, fn: () -> ()) -> (),
     area: ((id: string, x: number, y: number, w: number, h: number, fn: () -> ()) -> ())
-        & ((id: string, x: number, y: number, w: number, h: number, opts: AreaOpts, fn: () -> ()) -> ()),
+        & ((id: string, x: number, y: number, w: number, h: number, opts: AreaOpts?, fn: () -> ()) -> ()),
     begin_table: (id: string, cols: number, flags: TableOpts?) -> boolean,
     table_setup_column: (label: string, width: number?) -> (),
     table_headers_row: () -> (),

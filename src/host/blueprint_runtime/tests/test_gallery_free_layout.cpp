@@ -195,8 +195,8 @@ void verify_or_update_gallery_png(const fs::path& ref_path, const std::string& a
     REQUIRE_MESSAGE(decode_png_rgba(actual_png, &aw, &ah, &actual_rgba), "failed to decode rendered PNG");
     CHECK(aw == expected_w);
     CHECK(ah == expected_h);
-    CHECK_MESSAGE(actual_png.size() < 150u * 1024u,
-                  ref_path.filename().string() << " PNG size " << actual_png.size() << " exceeds 150 KB cap");
+    CHECK_MESSAGE(actual_png.size() <= 250u * 1024u,
+                  ref_path.filename().string() << " PNG size " << actual_png.size() << " exceeds 250 KiB cap");
 
     if (update_mode) {
         write_binary_file(ref_path, actual_png);

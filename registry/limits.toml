@@ -3458,7 +3458,7 @@ copies = [
 
 [limit.piece_ui_area_depth_max]
 summary = "Maximum nested ui.area regions permitted during one UI panel frame."
-source = "Estimate of 8 nested ui.area child windows in src/host/ui_piece/ui_limits.h to bound Dear ImGui child window nesting."
+source = "Quarter of kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp) to cap ImGui BeginChild window depth and clip-rect depth below LUAI_MAXCCALLS (200)."
 status = "active"
 class = "input_safety"
 value = 8

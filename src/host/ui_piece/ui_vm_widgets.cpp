@@ -76,7 +76,7 @@ void parse_area_opts(lua_State* state, int idx, UiAreaOptions& opts) {
                 lua_pop(state, 2);
                 luaL_error(state, "area option 'order' must be a finite number");
             }
-            opts.order = v;
+            opts.order = std::clamp(v, -1e6, 1e6);
         } else if (key == "bg") {
             int isnum = 0;
             const double v = lua_tonumberx(state, -1, &isnum);
@@ -98,7 +98,7 @@ void parse_area_opts(lua_State* state, int idx, UiAreaOptions& opts) {
                 lua_pop(state, 2);
                 luaL_error(state, "area option 'padding' must be a non-negative finite number");
             }
-            opts.padding = static_cast<float>(v);
+            opts.padding = static_cast<float>(std::clamp(v, 0.0, 1024.0));
         } else if (key == "scroll") {
             if (lua_type(state, -1) != LUA_TBOOLEAN) {
                 lua_pop(state, 2);
@@ -587,10 +587,10 @@ int l_ui_area(lua_State* state) {
 
     const bool vis = self->active_backend->area_begin(
         std::string_view(id, len),
-        static_cast<float>(x),
-        static_cast<float>(y),
-        static_cast<float>(w),
-        static_cast<float>(h),
+        static_cast<float>(std::clamp(x, 0.0, 1.0)),
+        static_cast<float>(std::clamp(y, 0.0, 1.0)),
+        static_cast<float>(std::clamp(w, 0.0, 1.0)),
+        static_cast<float>(std::clamp(h, 0.0, 1.0)),
         opts);
     ++self->area_depth;
     const int entry_table_depth = self->table_depth;

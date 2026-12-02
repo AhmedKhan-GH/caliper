@@ -117,7 +117,7 @@ Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a
 | `ui` (Layout) | `ui.dummy(w, h)` | Reserves an empty layout box of width `w` and height `h` |
 | `ui` (Layout) | `ui.indent(w, fn)` | Indents child calls by `w` logical pixels and restores indent on return |
 | `ui` (Layout) | `ui.scroll(id, w, h, fn)` | Opens a clipped scrollable child region with scoped ID `id` |
-| `ui` (Layout) | `ui.area(id, x, y, w, h, opts?, fn)` | Places a clipped fractional child region with optional z-order and surface style |
+| `ui` (Layout) | `ui.area(id, x, y, w, h, opts?, fn)` | Places a clipped child region by panel fractions with optional z-order and style |
 | `ui` (Layout) | `ui.begin_table(id, cols, flags?) -> boolean` | Starts a Sternbild booktabs table with `cols` columns |
 | `ui` (Layout) | `ui.table_setup_column(label, width?)` | Configures a column header and optional width inside an open table |
 | `ui` (Layout) | `ui.table_headers_row()` | Draws the header row for configured table columns |
@@ -337,19 +337,19 @@ return {
 
 ### Free Fractional Layout
 
-`ui.area(id, x, y, w, h, opts?, fn)` places a child region by fractions of the active panel or enclosing area. The runtime maps `x`, `y`, `w`, and `h` to pixel bounds and clamps each extent to at least `1` pixel. The callback runs synchronously inside a clipped Dear ImGui child window, thus local variables and `state.set` calls update in the same frame. Before the child window opens, the backend saves the parent cursor state, and after the window closes, it restores that state. As a result, a full-bleed `(0, 0, 1, 1)` area adds no scrollbars to the enclosing panel.
+`ui.area(id, x, y, w, h, opts?, fn)` places a child region by fractions of the active panel or parent area. The runtime maps `x`, `y`, `w`, and `h` to pixel bounds and clamps each extent to at least `1` pixel. The callback runs synchronously in a clipped child window of Dear ImGui, thus local variables and `state.set` calls update in the same frame. Before the child window opens, the backend saves the parent cursor state, and after the window closes, it restores that state. As a result, a `(0, 0, 1, 1)` area adds no scrollbars to the parent panel.
 
 Inside `fn`, `ui.avail_size()` reports the inner area dimensions after padding, and nested `ui.area` calls use the parent area as their coordinate box. The optional `AreaOpts` table sets draw order, background fill, border stroke, inner padding, scroll mode, and pointer input. At the end of the panel draw, the runtime sorts sibling areas by `(order, sequence)` and writes `BeginOrderWithinParent` on each child window. Both draw submission and pointer hit tests then follow `order`, with later calls placed above earlier calls on equal `order`. When `interactive` is `false`, the runtime passes `ImGuiWindowFlags_NoInputs`, thus pointer events pass through the area to lower regions.
 
-An area can hold widgets, a `canvas`, a `plot`, or a GPU `scene`, thus a `scene` or `plot` can sit over a `canvas`. Because every child window draws above the base panel, two stacked surfaces both sit inside `ui.area` blocks with explicit `order` values. The runtime rejects `ui.area` inside an open `canvas.begin`, `plot.begin`, or `scene.begin` scope with `program.ui_error`. The runtime also rejects unclosed `canvas`, `plot`, `scene`, table, or tab scopes on exit and caps nesting at `8` levels (`piece_ui_area_depth_max`). Each area pushes its own text region, thus layout checks verify text overlap inside each region without false alerts across layers.
+An area can hold widgets, a `canvas`, a `plot`, or a GPU `scene`, thus a `scene` or `plot` can sit over a `canvas`. Because every child window draws above the base panel, two stacked surfaces both sit inside `ui.area` blocks with explicit `order` values. The runtime rejects `ui.area` inside an open `canvas.begin`, `plot.begin`, or `scene.begin` scope with `program.ui_error`. The runtime also rejects unclosed `canvas`, `plot`, `scene`, table, or tab scopes on exit and caps area depth at `8` levels (`piece_ui_area_depth_max`). Each area pushes its own text region, thus layout checks verify text overlap inside each region without false alerts across layers.
 
 | Option | Type | Default | Behavior |
 |---|---|---|---|
 | `order` | `number?` | `0` | Sets sibling draw order and pointer hit priority (higher values sit in front) |
 | `bg` | `number?` | `nil` | Fills the area rectangle with a packed `RGBA8` color before `fn` runs |
-| `border` | `boolean?` | `false` | Draws a 1 px Sternbild `rule` border around the area bounds |
-| `padding` | `number?` | `0` | Applies uniform inner window padding in logical pixels |
-| `scroll` | `boolean?` | `false` | Enables scroll bars and wheel scroll inside the area when `true` |
+| `border` | `boolean?` | `false` | Draws a 1 px border in Sternbild `rule` color around the area bounds |
+| `padding` | `number?` | `0` | Applies uniform inner padding to the child window in logical pixels |
+| `scroll` | `boolean?` | `false` | Enables scrollbars and wheel scroll inside the area when `true` |
 | `interactive` | `boolean?` | `true` | Passes pointer and keyboard input through to lower areas when `false` |
 
 ```luau
@@ -575,7 +575,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | `limits::kAnimChannelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`, measured `1.36 MiB` heap and `0.26 ms` active 8,192-channel update on `arm64`) |
-| Area nesting depth cap | `8` levels | Counter checked on every `ui.area` call | Estimate (`limits::kAreaDepthMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_area_depth_max` in `registry/limits.toml`) |
+| Area depth cap | `8` levels | Counter checked on every `ui.area` call | `limits::kAreaDepthMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_area_depth_max` in `registry/limits.toml`, quarter of `kMaxLayoutDepth` (`32`) to cap `BeginChild` depth and clip-rect stack below `LUAI_MAXCCALLS` (`200`)) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
