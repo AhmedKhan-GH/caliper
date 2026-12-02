@@ -447,4 +447,125 @@ return {
     s.close();
 }
 
+TEST_CASE("motion: settle steps at least one frame when ui.button after anim.value mutates state") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("motion_post_button_settle");
+    auto sp = open_test_session(ws);
+    auto& s = *sp;
+    auto host = std::make_shared<MotionSessionHost>(c, &s, ws);
+    s.set_host(host);
+
+    const std::string stage_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local active = state.get("post_btn") == true
+        local target = if active then 1.0 else 0.0
+        local progress = anim.value("bar", target, { duration = 0.25, curve = "linear" })
+
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120.0, aw)
+        local btn_h = 64.0
+        local ch = math.max(120.0, ah - btn_h - 16.0)
+
+        canvas.begin("post_btn_canvas", cw, ch)
+        local lp = canvas.local_pointer()
+        canvas.rect_filled(0.0, 0.0, cw, ch, theme.ground)
+        canvas.rect(0.0, 0.0, cw, ch, if lp.hovered then theme.accent else theme.rule, 1.0)
+        local fill_w = math.max(8.0, (cw - 32.0) * progress)
+        canvas.rounded_rect_filled(16.0, 32.0, fill_w, ch - 64.0, 6.0, theme.accent)
+        canvas.text(16.0, 10.0, string.format("progress=%.2f", progress), theme.text, { mono = true })
+        canvas.finish()
+
+        if ui.button(if active then "Reset Bar" else "Fill Bar", cw, btn_h) then
+            state.set("post_btn", not active)
+        end
+    end,
+}
+)luau";
+
+    blueprint::Piece p_stage = make_inline_ui_piece("motion_post_button", stage_luau);
+
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "Post-Button Motion Settle";
+
+    blueprint::StateVar sv;
+    sv.id = "post_btn";
+    sv.type = blueprint::StateType::boolean;
+    sv.default_value = false;
+    bp.states.push_back(sv);
+
+    blueprint::Panel ps;
+    ps.id = "stage";
+    ps.primitive = blueprint::Primitive::ui;
+    ps.title = "Motion Stage";
+    bp.panels.push_back(ps);
+
+    bp.pieces.push_back(p_stage);
+
+    blueprint::Program prog;
+    prog.id = "stage_ui";
+    prog.panel = "stage";
+    prog.piece = blueprint::PieceRef{p_stage.name, p_stage.version, p_stage.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    bp.layout = blueprint::LayoutNode::of_panel("stage");
+
+    const std::string toml = blueprint::to_toml(bp);
+    // Duration is 0.25 s (= 15 frames at 1/60):
+    //   step 0: click button below anim.value -> state mutates AFTER anim.value, so click ends anim_settled = true
+    //   step 1: settle (frames = 3) -> frame 0 observes new target -> mid-flight (anim_settled = false)
+    //   step 2: settle (frames = 60) -> finishes settling at target = 1.0 (anim_settled = true)
+    //   step 3: click button again -> state mutates back to false AFTER anim.value (anim_settled = true)
+    //   step 4: single settle (frames = 60) -> frame 0 observes target = 0.0 and settles to completion (anim_settled = true)
+    const json gestures = json::array({
+        {{"op", "click"}, {"panel", "stage"}, {"fx", 0.5}, {"fy", 0.88}, {"dt", 1.0 / 60.0}},
+        {{"op", "settle"}, {"frames", 3}, {"dt", 1.0 / 60.0}},
+        {{"op", "settle"}, {"frames", 60}, {"dt", 1.0 / 60.0}},
+        {{"op", "click"}, {"panel", "stage"}, {"fx", 0.5}, {"fy", 0.88}, {"dt", 1.0 / 60.0}},
+        {{"op", "settle"}, {"frames", 60}, {"dt", 1.0 / 60.0}},
+    });
+
+    const json r1 = invoke_ok(s, "blueprint.check", {{"text", toml}, {"width", 640}, {"height", 400}, {"gestures", gestures}});
+    const json r2 = invoke_ok(s, "blueprint.check", {{"text", toml}, {"width", 640}, {"height", 400}, {"gestures", gestures}});
+
+    INFO("post_button_lint=" << r1["lint"].dump());
+    CHECK(r1["ok"] == true);
+    CHECK(r1["lint"].empty());
+    REQUIRE(r1["replay"].size() == 5);
+
+    CHECK(r1["replay"][0]["mutated_links"] == true);
+    CHECK(r1["replay"][0]["anim_settled"] == true);
+    CHECK(r1["replay"][1]["anim_settled"] == false);
+    CHECK_FALSE(r1["replay"][1]["changed_panels"].empty());
+    CHECK(r1["replay"][2]["anim_settled"] == true);
+    CHECK_FALSE(r1["replay"][2]["changed_panels"].empty());
+    CHECK(r1["replay"][3]["mutated_links"] == true);
+    CHECK(r1["replay"][3]["anim_settled"] == true);
+    CHECK(r1["replay"][4]["anim_settled"] == true);
+    CHECK_FALSE(r1["replay"][4]["changed_panels"].empty());
+
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba0, rgba1, rgba2, rgba3, rgba4;
+    REQUIRE(decode_png_rgba(decode_base64(r1["replay"][0]["png_base64"].get<std::string>()), &w, &h, &rgba0));
+    REQUIRE(decode_png_rgba(decode_base64(r1["replay"][1]["png_base64"].get<std::string>()), &w, &h, &rgba1));
+    REQUIRE(decode_png_rgba(decode_base64(r1["replay"][2]["png_base64"].get<std::string>()), &w, &h, &rgba2));
+    REQUIRE(decode_png_rgba(decode_base64(r1["replay"][3]["png_base64"].get<std::string>()), &w, &h, &rgba3));
+    REQUIRE(decode_png_rgba(decode_base64(r1["replay"][4]["png_base64"].get<std::string>()), &w, &h, &rgba4));
+    CHECK(image_diff_ratio(rgba0, rgba1, 4) > 0.02);
+    CHECK(image_diff_ratio(rgba1, rgba2, 4) > 0.05);
+    CHECK(image_diff_ratio(rgba3, rgba4, 4) > 0.05);
+
+    for (std::size_t i = 0; i < 5; ++i) {
+        CHECK(decode_base64(r1["replay"][i]["png_base64"].get<std::string>()) ==
+              decode_base64(r2["replay"][i]["png_base64"].get<std::string>()));
+    }
+
+    s.set_host(nullptr);
+    s.close();
+}
+
 }  // TEST_SUITE("gpu")

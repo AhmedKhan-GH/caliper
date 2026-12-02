@@ -382,6 +382,9 @@ std::pair<double, double> UiAnimTable::vec2(
 }
 
 bool UiAnimTable::is_settled(std::string_view id) const {
+    if (id.empty() || id.size() > limits::kInputTextBytesMax)
+        return true;
+
     const auto it = index_.find(id);
     if (it != index_.end())
         return it->second->settled;

@@ -1595,7 +1595,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     st.frames > 0
                         ? std::clamp(st.frames, 1, caliper_builder::kBlueprintCheckGestureSettleFramesMax)
                         : caliper_builder::kBlueprintCheckGestureSettleFramesDefault;
-                for (int f = 0; ok_step && f < max_frames && !all_ui_panels_settled(); ++f) {
+                for (int f = 0; ok_step && f < max_frames && (f == 0 || !all_ui_panels_settled()); ++f) {
                     ok_step = run_frame(step_dt, nullptr);
                 }
             } else {

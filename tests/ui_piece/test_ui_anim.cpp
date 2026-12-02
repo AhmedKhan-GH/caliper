@@ -6,6 +6,7 @@
 #include "ui_piece/ui_vm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -397,4 +398,86 @@ return {
     REQUIRE(r3.ok());
     CHECK(r3.anim_settled);
     CHECK(backend.texts.back() == "true");
+}
+
+TEST_CASE("ui_anim: is_settled rejects empty or oversized ids early and supports max-length ids") {
+    caliper_ui::UiAnimTable tbl(16);
+    caliper_ui::AnimOptions opts;
+    opts.duration = 1.0;
+    opts.from = 0.0;
+
+    tbl.begin_frame(0.1);
+    const std::string max_id(caliper_ui::limits::kInputTextBytesMax, 'k');
+    const std::string over_id(caliper_ui::limits::kInputTextBytesMax + 1, 'x');
+    const std::string huge_id(caliper_ui::limits::kInputTextBytesMax * 16, 'z');
+
+    CHECK(tbl.is_settled(""));
+    CHECK(tbl.is_settled(over_id));
+    CHECK(tbl.is_settled(huge_id));
+
+    (void)tbl.vec2(max_id, 10.0, 20.0, opts);
+    CHECK_FALSE(tbl.is_settled(max_id));
+
+    // Verify Luau anim.settled("") and oversized strings return true without error or unbounded allocation.
+    caliper_ui::UiVm vm;
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local s_empty = anim.settled("")
+        local s_over = anim.settled(string.rep("x", 5000))
+        ui.text(tostring(s_empty) .. "|" .. tostring(s_over))
+    end,
+}
+)luau";
+    REQUIRE(vm.load(src));
+    CaptureBackend backend;
+    caliper_ui::UiFrameInput in;
+    in.dt = 1.0f / 60.0f;
+    auto res = vm.frame(in, backend);
+    REQUIRE_MESSAGE(res.ok(), res.error.message);
+    CHECK(res.anim_settled);
+    CHECK(backend.texts.back() == "true|true");
+}
+
+TEST_CASE("ui_anim: full 8192-channel table updates within single-panel guard and evicts LRU") {
+    constexpr std::size_t kCap = caliper_ui::limits::kAnimChannelsMax;
+    caliper_ui::UiAnimTable tbl(kCap);
+    caliper_ui::AnimOptions opts;
+    opts.duration = 0.5;
+    opts.curve = caliper_ui::AnimCurve::OutCubic;
+    opts.from = 0.0;
+
+    std::vector<std::string> keys;
+    keys.reserve(kCap);
+    for (std::size_t i = 0; i < kCap; ++i) {
+        keys.push_back("ch_" + std::to_string(i));
+    }
+
+    tbl.begin_frame(1.0 / 60.0);
+    for (std::size_t i = 0; i < kCap; ++i) {
+        (void)tbl.value(keys[i], 100.0, opts);
+    }
+    CHECK(tbl.size() == kCap);
+    CHECK_FALSE(tbl.all_settled_current_frame());
+
+    // Measure one full-table active frame update across all 8,192 live channels.
+    const auto t0 = std::chrono::steady_clock::now();
+    tbl.begin_frame(1.0 / 60.0);
+    double checksum = 0.0;
+    for (std::size_t i = 0; i < kCap; ++i) {
+        checksum += tbl.value(keys[i], 100.0, opts);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    INFO("8192-channel active update elapsed_ms=" << elapsed_ms);
+    CHECK(checksum > 0.0);
+    CHECK(elapsed_ms < 100.0);
+
+    // Inserting one more channel evicts the least-recently-used channel (keys[0]).
+    (void)tbl.value("overflow_channel", 50.0, opts);
+    CHECK(tbl.size() == kCap);
+    CHECK(tbl.is_settled(keys[0]));
+    CHECK_FALSE(tbl.is_settled(keys[kCap - 1]));
+    CHECK_FALSE(tbl.is_settled("overflow_channel"));
 }

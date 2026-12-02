@@ -362,7 +362,7 @@ Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` up
 
 The `anim` module gives UI pieces deterministic, host-owned motion in Caliper App and Caliper Web (`src/host/ui_piece/ui_anim.h`). Each `UiVm` keeps an internal channel table outside the Luau heap. The table holds at most `8,192` live channels (`piece_ui_anim_channels_max` in `registry/limits.toml`) and evicts least-recently-used entries when full.
 
-`anim.value(id, target, opts?)` tracks one numeric channel across frames. On the first call for `id`, it sets the initial value to `opts.from` if present, or to `target` otherwise. When `target` moves past `opts.epsilon` (default `1e-4`), the channel starts a new curve from its current value. Each frame adds `ctx.dt` once per channel and clamps non-finite `target`, `duration`, and `dt` values safely without `NaN` propagation. A `duration` of `0` snaps directly to `target`, and the default `duration` is `0.22` seconds.
+`anim.value(id, target, opts?)` tracks one numeric channel across frames. On the first call for `id`, it sets the initial value to `opts.from` if present, or to `target` if not. When `target` moves past `opts.epsilon` (default `1e-4`), the channel starts a new curve from its current value. Each frame adds `ctx.dt` once per channel and clamps non-finite `target`, `duration`, and `dt` values safely without `NaN` propagation. A `duration` of `0` snaps directly to `target`, and the default `duration` is `0.22` seconds.
 
 Three curves in `AnimCurve` match `easing@1` (`src/builder/programs/library/lib/easing/1.wgsl`):
 
@@ -372,7 +372,7 @@ Three curves in `AnimCurve` match `easing@1` (`src/builder/programs/library/lib/
 
 `anim.vec2(id, tx, ty, opts?)` drives two synchronized channels, `id .. ":x"` and `id .. ":y"`, and returns `(x, y)`. `anim.settled(id?)` returns `true` when channel `id` reaches its target, or when all channels from the current or previous frame reach their targets. After `draw(ctx)` finishes, `UiFrameResult` and `UiPanelDrawOutput` expose `anim_settled` to C++ hosts and `blueprint.check`.
 
-In `blueprint.check`, `"op": "settle"` advances frames at fixed `dt` (default `1/60` s) until every UI panel reports `anim_settled == true`. The step runs up to `frames` iterations (default `60`, max `240`, `blueprint_check_gesture_settle_frames_max` in `registry/limits.toml`). Each `replay` entry records `anim_settled`, thus two runs with identical scripts and fixed `dt` render identical frames.
+In `blueprint.check`, `"op": "settle"` advances at least one frame at fixed `dt` (default `1/60` s) until every UI panel reports `anim_settled == true`. The step runs up to `frames` iterations (default `60`, maximum `240`, `blueprint_check_gesture_settle_frames_max` in `registry/limits.toml`). Each channel advances only from fixed `dt`, thus two runs with identical scripts render identical frames. Each `replay` entry also records `anim_settled`.
 
 | Function | Signature | Behavior |
 |---|---|---|
@@ -529,7 +529,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Canvas primitive cap per frame | `65,536` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | `limits::kCanvasPrimitivesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`, backed by measured `35,840` mixed-primitive 60 fps capacity and `16,384`-triangle `VtxOffset` chunks) |
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
-| Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | Estimate (`limits::kAnimChannelsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`) |
+| Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | `limits::kAnimChannelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`, measured `1.36 MiB` heap and `0.26 ms` active 8,192-channel update on `arm64`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
@@ -588,7 +588,7 @@ Each entry in `gestures` names an operation in `op` and optional target, button,
 | `button` | `integer` | Mouse button index: `0` left (default), `1` right, or `2` middle |
 | `wheel_x`, `wheel_y` | `number` | Horizontal and vertical scroll deltas for `wheel` |
 | `key` | `string` | Key name for `key` (for example `Escape`, `Space`, `LeftArrow`, `RightArrow`, or `Return`) |
-| `frames` | `integer` | Interpolated frames for `drag` (default `4`), idle frames for `wait` (default `1`), or max settle frames for `settle` (default `60`) |
+| `frames` | `integer` | Interpolated frames for `drag` (default `4`), idle frames for `wait` (default `1`), or maximum settle frames for `settle` (default `60`) |
 | `dt` | `number` | Frame delta time in seconds (default `1/60`, clamped to `[0.001, 1.0]`) |
 | `expect_linked_change` | `boolean` | When `true`, requires a link write and a pixel change in a sibling panel on the same frame |
 
@@ -604,7 +604,7 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`.
 
-The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
+The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp` and `src/host/blueprint_runtime/tests/test_gallery_motion.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
 
 ## Native and WebAssembly Builds
 
