@@ -66,7 +66,7 @@ constexpr double kSixtyHzMs = 16.67;
 constexpr std::size_t kMaxLuauPeakBytes = 2u * 1024u * 1024u;
 
 bool update_gallery_mode() {
-    const char* env = std::getenv("CALIPER_UPDATE_GALLERY");
+    const char* env = std::getenv("CALIPER_TEST_UPDATE_GALLERY");
     return env && env[0] == '1';
 }
 

@@ -405,6 +405,8 @@ copies = [
 "probe.images" = "Published probe image tensor name in python/caliper/examples/mnist.py."
 "probe.labels" = "Published probe label tensor name in python/caliper/examples/mnist.py."
 "probe.logits" = "Published probe logit tensor name in python/caliper/examples/mnist.py."
+"scene.lines" = "Luau UI API function name passed to option-parser error messages in src/host/ui_piece/ui_vm_graphics.cpp."
+"scene.points" = "Luau UI API function name passed to option-parser error messages in src/host/ui_piece/ui_vm_graphics.cpp."
 
 # ---------------------------------------------------------------------------
 # Codes

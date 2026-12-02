@@ -378,6 +378,48 @@ return {
 }
 ```
 
+### Source-Bound Views
+
+Large tensors and point clouds move straight from host storage to the GPU and never enter the Luau heap. A script passes a blueprint source slot name instead of a Luau array to `ui.image`, `canvas.image`, `plot.heatmap`, `scene.points`, or `scene.lines`. `UiFrameInput` exposes a C++ `source_resolver` callback that reads `PanelData` tensors, tabular slots, and `StepHistory` resources without copy into Luau. As a result, a `1024x1024` activation map or a `1,000,000`-point cloud renders at 60 Hz while VM heap stays below `2 MiB`.
+
+For `scene.points(id, opts)` and `scene.lines(id, opts)`, set `opts.source` to a bound slot name and omit `xs` and `ys`. Select columns with 1-based integers or column names through `x`, `y`, `z`, `color_col`, and `size_col` (`ColumnRef = string | number`). Pass `colormap`, `vmin`, and `vmax` to evaluate any of the 16 built-in colormaps inside `points@1` or `lines@1` on the GPU. `UiSceneHost` keys the batch cache by source metadata in O(1) time and skips buffer copies on unchanged frames. When a click or hover hits a source-bound batch, `PickData` sets `entity` and `space` to the source ID and sets `index` and `row` to the zero-based row index.
+
+For `ui.image`, `canvas.image`, and `plot.heatmap`, pass a source slot string as the data argument. `UiSceneHost` caches a GPU `f32` storage buffer per source version and runs `ProgramId::colormap_texture` (`cs_colormap_texture`) into a cached `RGBA8Unorm` texture. When `min`, `max`, or `colormap` changes, the GPU re-runs the colormap pass with zero CPU upload. When a cell covers at least one physical pixel, the draw list enables `DrawCallback_SetSamplerNearest` for sharp texel edges. In headless CPU tests with no GPU backend, `UiPanelHost` falls back to a cached `ImTextureData` upload.
+
+Every source-bound image mark derives its pick key from the zero-based row-major texel index (`tex_y * width + tex_x`). `ImageInput` returns `tex_x`, `tex_y`, `index`, `space`, `hover_pick`, and `pick` when hovered or clicked. `analyze_ui_piece` records every source slot argument in `UiPieceAnalysis::sources_read` so `blueprint.check` tracks panel dependencies across links.
+
+| Function | Source-Bound Signature | GPU Path and Pick Key |
+|---|---|---|
+| `ui.image` | `ui.image(id, source, opts?) -> ImageInput` | Cached `cs_colormap_texture` or RGB/RGBA texture, with `index = tex_y * width + tex_x` and `space = source_id` |
+| `canvas.image` | `canvas.image(x, y, w, h, source, opts?)` | Cached GPU texture inside vector canvas with nearest sampler on zoom |
+| `plot.heatmap` | `plot.heatmap(label, source, opts?)` | Cached GPU texture drawn through `ImPlot::PlotImage` aligned to plot axes |
+| `scene.points` | `scene.points(id, { source, x?, y?, z?, color_col?, size_col?, colormap?, vmin?, vmax?, size? })` | O(1) cached `points@1` batch up to `4,194,304` points, with `index = row` and `space = source_id` |
+| `scene.lines` | `scene.lines(id, { source, x?, y?, z?, color_col?, colormap?, vmin?, vmax?, width?, strip? })` | O(1) cached `lines@1` batch up to `4,194,304` vertices, with `index = row` and `space = source_id` |
+
+```luau
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("Activation Map", { width = 420, height = 360, legend = false }) then
+            plot.heatmap("act", "conv_map", { colormap = "viridis", min = 0.0, max = 1.0 })
+            plot.finish()
+        end
+        if scene.begin("cloud_vp", 420, 360, { camera = "orbit" }) then
+            scene.points("cloud", {
+                source = "manifold",
+                x = 1,
+                y = 2,
+                z = 3,
+                color_col = 4,
+                colormap = "turbo",
+                size = 2.0,
+            })
+            scene.finish()
+        end
+    end,
+}
+```
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
@@ -576,6 +618,9 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | `limits::kAnimChannelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`, measured `1.36 MiB` heap and `0.26 ms` active 8,192-channel update on `arm64`) |
 | Area depth cap | `8` levels | Counter checked on every `ui.area` call | `limits::kAreaDepthMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_area_depth_max` in `registry/limits.toml`, quarter of `kMaxLayoutDepth` (`32`) to cap `BeginChild` depth and clip-rect stack below `LUAI_MAXCCALLS` (`200`)) |
+| Source texture side cap | `8,192` texels | Checked on source-bound `ui.image`, `canvas.image`, and `plot.heatmap` dimensions | `limits::kSourceTextureSideMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_texture_side_max` in `registry/limits.toml`, WebGPU `8192` 2-D texture limit) |
+| Source texture texel cap | `16,777,216` texels | Checked on source-bound `ui.image`, `canvas.image`, and `plot.heatmap` texel counts | `limits::kSourceTextureTexelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_texture_texels_max` in `registry/limits.toml`, bounds one texture to `64 MiB` RGBA8) |
+| Source scene batch vertex cap | `4,194,304` vertices | Checked on source-bound `scene.points` and `scene.lines` batches | `limits::kSourceScenePointsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_scene_points_max` in `registry/limits.toml`, matches `CALIPER_NET_MAX_BATCH_POINTS`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
@@ -650,7 +695,7 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`.
 
-The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp` and `src/host/blueprint_runtime/tests/test_gallery_motion.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
+The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, and `test_gallery_source_views.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. That test also checks steady frame time at 60 Hz and Luau peak heap below `2 MiB`. Each check requires pixel differences at or below `0.5%`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
 
 ## Native and WebAssembly Builds
 
