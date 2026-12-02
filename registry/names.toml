@@ -616,3 +616,14 @@ source = "The founder shortened the title. The format keeps its identifiers, ver
 status = "retired"
 replaced_by = "Caliper Protocol"
 copies = []
+
+[retired.caliper_platform]
+term = "Caliper Platform"
+retired_on = "2026-12-01"
+case_sensitive = true
+allowed_paths = []
+summary = "Former title for the planned instrument and widget exchange, now Caliper Hub."
+source = "The founder renamed the offering. Its entry in `registry/offerings.toml` is `caliper-hub`."
+status = "retired"
+replaced_by = "Caliper Hub"
+copies = []
