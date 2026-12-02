@@ -44,7 +44,7 @@ The app attaches to one run at a time. It attaches to a new run when that run be
 
 A panel can draw data from a run that the app does not show. The catalog source `run:<id>/<view>` names a series, heatmap, or image view of the managed run `<id>`, such as `run:train-1/loss` or `run:train-1/sample`. The runner reads each view through its own connection and keeps data until the app closes. Each series keeps at most 262,144 values, and each heatmap or image view keeps its latest snapshot. A panel draws these sources as it draws `live:<view>`.
 
-When a heatmap or image view sends step stamps with one shape, the runner keeps up to 64 snapshots per view within 64 MiB. The catalog exposes the kept step numbers as `run:<id>/<view>/steps` and the stacked snapshots as `run:<id>/<view>/history`. The series of a fork start at the step of its checkpoint, but `live:loss` of the attached run counts from 0. Thus one panel with `run:train-1/loss` and `run:train-2/loss` shows a run and its fork on one step axis. `catalog.list` with the kind `run` lists all of these sources.
+When a heatmap or image view sends step stamps with one shape, the runner keeps up to 64 snapshots per view within 64 MiB. The catalog lists the kept step numbers as `run:<id>/<view>/steps` and the stacked snapshots as `run:<id>/<view>/history`. The series of a fork start at the step of its checkpoint, but `live:loss` of the attached run counts from 0. Thus one panel with `run:train-1/loss` and `run:train-2/loss` shows a run and its fork on one step axis. `catalog.list` with the kind `run` lists all of these sources.
 
 ## Errors
 

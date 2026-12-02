@@ -664,61 +664,70 @@ private:
                 e.wire = true;
                 out.push_back(std::move(e));
             }
+            const auto has_real_view = [&](const std::string& vname) {
+                return r->conn->series().count(vname) > 0 || r->conn->snapshots().count(vname) > 0;
+            };
             for (const auto& [view, snap] : r->conn->snapshots()) {
-                const bool is_u8 = snap.dtype == RunConnection::SnapshotDtype::u8;
-                cb::CatalogEntry e;
-                e.kind = cb::CatalogKind::run;
-                e.name = id + "/" + view;
-                e.id = cb::make_catalog_id(cb::CatalogKind::run, e.name);
-                e.title = view + " of " + id;
-                if (!r->conn->session().empty()) e.origin.session = r->conn->session();
-                e.origin.view = view;
-                e.origin.view_type = snap.kind == CALIPER_NET_KIND_IMAGE ? "image" : "heatmap";
-                e.origin.run_name = id;
-                e.dtype = is_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
-                e.shape = snap.shape;
-                e.bytes = snap.bytes.size();
-                e.wire = true;
-                out.push_back(std::move(e));
+                if (r->conn->series().count(view) == 0) {
+                    const bool is_u8 = snap.dtype == RunConnection::SnapshotDtype::u8;
+                    cb::CatalogEntry e;
+                    e.kind = cb::CatalogKind::run;
+                    e.name = id + "/" + view;
+                    e.id = cb::make_catalog_id(cb::CatalogKind::run, e.name);
+                    e.title = view + " of " + id;
+                    if (!r->conn->session().empty()) e.origin.session = r->conn->session();
+                    e.origin.view = view;
+                    e.origin.view_type = snap.kind == CALIPER_NET_KIND_IMAGE ? "image" : "heatmap";
+                    e.origin.run_name = id;
+                    e.dtype = is_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+                    e.shape = snap.shape;
+                    e.bytes = snap.bytes.size();
+                    e.wire = true;
+                    out.push_back(std::move(e));
+                }
 
                 if (snap.uniform_history()) {
                     const std::size_t k = snap.history.size();
                     const auto& first = snap.history.front();
                     const bool hist_u8 = first.dtype == RunConnection::SnapshotDtype::u8;
 
-                    cb::CatalogEntry steps_entry;
-                    steps_entry.kind = cb::CatalogKind::run;
-                    steps_entry.name = id + "/" + view + "/steps";
-                    steps_entry.id = cb::make_catalog_id(cb::CatalogKind::run, steps_entry.name);
-                    steps_entry.title = view + " steps of " + id;
-                    if (!r->conn->session().empty()) steps_entry.origin.session = r->conn->session();
-                    steps_entry.origin.view = view;
-                    steps_entry.origin.view_type = "tensor";
-                    steps_entry.origin.run_name = id;
-                    steps_entry.dtype = cb::CatalogDtype::f32;
-                    steps_entry.shape = std::vector<std::int64_t>{static_cast<std::int64_t>(k)};
-                    steps_entry.bytes = k * sizeof(float);
-                    steps_entry.wire = true;
-                    out.push_back(std::move(steps_entry));
+                    if (!has_real_view(view + "/steps")) {
+                        cb::CatalogEntry steps_entry;
+                        steps_entry.kind = cb::CatalogKind::run;
+                        steps_entry.name = id + "/" + view + "/steps";
+                        steps_entry.id = cb::make_catalog_id(cb::CatalogKind::run, steps_entry.name);
+                        steps_entry.title = view + " steps of " + id;
+                        if (!r->conn->session().empty()) steps_entry.origin.session = r->conn->session();
+                        steps_entry.origin.view = view;
+                        steps_entry.origin.view_type = "tensor";
+                        steps_entry.origin.run_name = id;
+                        steps_entry.dtype = cb::CatalogDtype::f32;
+                        steps_entry.shape = std::vector<std::int64_t>{static_cast<std::int64_t>(k)};
+                        steps_entry.bytes = k * sizeof(float);
+                        steps_entry.wire = true;
+                        out.push_back(std::move(steps_entry));
+                    }
 
-                    cb::CatalogEntry hist_entry;
-                    hist_entry.kind = cb::CatalogKind::run;
-                    hist_entry.name = id + "/" + view + "/history";
-                    hist_entry.id = cb::make_catalog_id(cb::CatalogKind::run, hist_entry.name);
-                    hist_entry.title = view + " history of " + id;
-                    if (!r->conn->session().empty()) hist_entry.origin.session = r->conn->session();
-                    hist_entry.origin.view = view;
-                    hist_entry.origin.view_type = "tensor";
-                    hist_entry.origin.run_name = id;
-                    hist_entry.dtype = hist_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
-                    std::vector<std::int64_t> hshape;
-                    hshape.reserve(1 + first.shape.size());
-                    hshape.push_back(static_cast<std::int64_t>(k));
-                    hshape.insert(hshape.end(), first.shape.begin(), first.shape.end());
-                    hist_entry.shape = std::move(hshape);
-                    hist_entry.bytes = k * first.bytes.size();
-                    hist_entry.wire = true;
-                    out.push_back(std::move(hist_entry));
+                    if (!has_real_view(view + "/history")) {
+                        cb::CatalogEntry hist_entry;
+                        hist_entry.kind = cb::CatalogKind::run;
+                        hist_entry.name = id + "/" + view + "/history";
+                        hist_entry.id = cb::make_catalog_id(cb::CatalogKind::run, hist_entry.name);
+                        hist_entry.title = view + " history of " + id;
+                        if (!r->conn->session().empty()) hist_entry.origin.session = r->conn->session();
+                        hist_entry.origin.view = view;
+                        hist_entry.origin.view_type = "tensor";
+                        hist_entry.origin.run_name = id;
+                        hist_entry.dtype = hist_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+                        std::vector<std::int64_t> hshape;
+                        hshape.reserve(1 + first.shape.size());
+                        hshape.push_back(static_cast<std::int64_t>(k));
+                        hshape.insert(hshape.end(), first.shape.begin(), first.shape.end());
+                        hist_entry.shape = std::move(hshape);
+                        hist_entry.bytes = k * first.bytes.size();
+                        hist_entry.wire = true;
+                        out.push_back(std::move(hist_entry));
+                    }
                 }
             }
         }

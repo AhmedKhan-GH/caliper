@@ -101,6 +101,9 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     interpretation_replies_.clear();
     subscribed_.clear();
     sub_views_.clear();
+    snapshots_.clear();
+    snapshot_history_bytes_ = 0;
+    next_history_order_ = 0;
     client_ = std::make_unique<caliper_net::Client>();
     std::string err;
     if (!client_->connect(url, &err)) {
@@ -262,8 +265,9 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         if (sn->data.size != expected_bytes) return;
 
         std::optional<std::int64_t> step;
-        if (timelines_listed_ && sn->stamp && sn->stamp->is(CALIPER_NET_DTYPE_I64, 1) &&
-            sn->stamp->shape[0] >= 1 && sn->stamp->data) {
+        if (timelines_listed_ && sn->stamp && sn->stamp->encoding == CALIPER_NET_ENCODING_RAW &&
+            sn->stamp->is(CALIPER_NET_DTYPE_I64, 1) && sn->stamp->shape[0] >= 1 &&
+            sn->stamp->data && sn->stamp->size >= sizeof(std::int64_t)) {
             std::int64_t raw = 0;
             std::memcpy(&raw, sn->stamp->data, sizeof raw);
             if (raw != CALIPER_NET_STAMP_ABSENT) step = raw;
