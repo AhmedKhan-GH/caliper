@@ -164,6 +164,22 @@ bool is_visual_api_call(const ApiCall& api) {
                api.method == "draw_rect" || api.method == "draw_rect_filled" || api.method == "draw_circle" ||
                api.method == "draw_circle_filled" || api.method == "draw_text";
     }
+    if (api.table == "axis") {
+        return api.method == "draw_x" || api.method == "draw_y";
+    }
+    if (api.table == "colorbar" || api.table == "legend" || api.table == "class_bars" || api.table == "tensor_view") {
+        return api.method == "draw";
+    }
+    return false;
+}
+
+bool is_state_read_call(const ApiCall& api) {
+    if (api.table == "state")
+        return api.method == "get";
+    if (api.table == "state_typed") {
+        return api.method == "number" || api.method == "int" || api.method == "bool" || api.method == "str" ||
+               api.method == "numbers";
+    }
     return false;
 }
 
@@ -231,6 +247,12 @@ bool is_geometric_draw_call(const ApiCall& api) {
                api.method == "drag_rect" || api.method == "draw_line" || api.method == "draw_rect" ||
                api.method == "draw_rect_filled" || api.method == "draw_circle" || api.method == "draw_circle_filled" ||
                api.method == "draw_text";
+    }
+    if (api.table == "axis") {
+        return api.method == "draw_x" || api.method == "draw_y";
+    }
+    if (api.table == "colorbar" || api.table == "legend" || api.table == "class_bars" || api.table == "tensor_view") {
+        return api.method == "draw";
     }
     return false;
 }
@@ -501,7 +523,7 @@ struct StateWrapperScanner : Luau::AstVisitor {
 
     bool visit(Luau::AstExprCall* call) override {
         if (auto api = match_api_call(call)) {
-            if (api->table == "state" && api->method == "get" && call->args.size >= 1) {
+            if (is_state_read_call(*api) && call->args.size >= 1) {
                 const int p = find_param(call->args.data[0]);
                 if (p >= 0 && !getter_param) getter_param = static_cast<std::size_t>(p);
             } else if (api->table == "state" && api->method == "set" && call->args.size >= 2) {
@@ -943,8 +965,8 @@ struct LintVisitor : Luau::AstVisitor {
                     sources_read.emplace(*src);
                 }
             }
-        } else if (api->table == "state") {
-            if (api->method == "get" && call->args.size >= 1) {
+        } else if (is_state_read_call(*api)) {
+            if (call->args.size >= 1) {
                 if (auto key = extract_const_string(call->args.data[0])) {
                     state_keys_read.emplace(*key);
                 }
@@ -987,7 +1009,7 @@ struct ExprRefsLocals : Luau::AstVisitor {
     bool visit(Luau::AstExprCall* call) override {
         if (found) return false;
         if (auto api = match_api_call(call)) {
-            if (api->table == "state" && api->method == "get" && call->args.size >= 1) {
+            if (is_state_read_call(*api) && call->args.size >= 1) {
                 if (auto k = extract_const_string(call->args.data[0]); k && slider_states.count(std::string(*k))) {
                     found = true;
                     return false;

@@ -30,6 +30,7 @@ caliper_fetch_nlohmann_json()
 add_library(caliper_ui_vm STATIC
     ui_anim.cpp
     ui_gestures.cpp
+    ui_host_modules.cpp
     ui_lint.cpp
     ui_vm.cpp
     ui_vm_widgets.cpp
