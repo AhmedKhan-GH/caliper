@@ -566,9 +566,9 @@ void main() {
     vec2 dd = ap - ab * hh;
     float u = mix(t - s2.w, age, hh) / life;
     if (u >= 1.0) continue;
-    // The trail is a thin line at every speed: its radius is 5 to 6.5 CSS pixels at the head. Speed shows in
-    // the length (life) and the brightness; both taper to nothing as the stroke ages.
-    float r = mix(5.0, 6.5, spd) * 2.0 / uCssH * (1.0 - 0.75 * u) + 0.002;
+    // The trail is a soft, slightly diffuse line: its radius is 10 to 13 CSS pixels at the head, so even a fast
+    // stroke stays narrow. Speed shows mainly in the length (life) and the brightness; both taper to nothing with age.
+    float r = mix(10.0, 13.0, spd) * 2.0 / uCssH * (1.0 - 0.75 * u) + 0.002;
     float amp = mix(0.45, 1.4, spd);
     float st = exp(-dot(dd, dd) / (r * r)) * (1.0 - u) * (1.0 - u) * amp * smoothstep(0.0, 0.08, age);
     flare = max(flare, st);
