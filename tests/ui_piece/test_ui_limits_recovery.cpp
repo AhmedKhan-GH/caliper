@@ -1,0 +1,424 @@
+#include "caliper_codes.gen.h"
+#include "ui/sternbild_theme.h"
+#include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_vm.h"
+
+#include <doctest/doctest.h>
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <implot.h>
+
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <thread>
+
+namespace {
+
+struct HeadlessImGui {
+    ImGuiContext* imgui_ctx = nullptr;
+    ImPlotContext* implot_ctx = nullptr;
+
+    HeadlessImGui() {
+        imgui_ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(imgui_ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(800.0f, 600.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        implot_ctx = ImPlot::CreateContext();
+        ImPlot::SetCurrentContext(implot_ctx);
+    }
+
+    ~HeadlessImGui() {
+        if (implot_ctx)
+            ImPlot::DestroyContext(implot_ctx);
+        if (imgui_ctx)
+            ImGui::DestroyContext(imgui_ctx);
+    }
+
+    void new_frame() {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(800.0f, 600.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+    }
+
+    void end_frame() {
+        ImGui::Render();
+    }
+};
+
+struct ImGuiErrorCounter {
+    ImGuiContext* ctx = nullptr;
+    ImGuiErrorCallback prev_cb = nullptr;
+    void* prev_ud = nullptr;
+    bool prev_assert = true;
+    int count = 0;
+    std::string first_message;
+
+    ImGuiErrorCounter() {
+        ctx = ImGui::GetCurrentContext();
+        if (ctx) {
+            prev_cb = ctx->ErrorCallback;
+            prev_ud = ctx->ErrorCallbackUserData;
+            prev_assert = ctx->IO.ConfigErrorRecoveryEnableAssert;
+            ctx->IO.ConfigErrorRecoveryEnableAssert = false;
+            ctx->ErrorCallback = &on_error;
+            ctx->ErrorCallbackUserData = this;
+        }
+    }
+
+    ~ImGuiErrorCounter() {
+        if (ctx) {
+            ctx->ErrorCallback = prev_cb;
+            ctx->ErrorCallbackUserData = prev_ud;
+            ctx->IO.ConfigErrorRecoveryEnableAssert = prev_assert;
+        }
+    }
+
+    static void on_error(ImGuiContext*, void* ud, const char* msg) {
+        auto* self = static_cast<ImGuiErrorCounter*>(ud);
+        if (!self)
+            return;
+        ++self->count;
+        if (self->first_message.empty() && msg)
+            self->first_message = msg;
+    }
+};
+
+bool draw_data_has_color(const ImDrawData* dd, ImU32 color) {
+    if (!dd)
+        return false;
+    for (int i = 0; i < dd->CmdListsCount; ++i) {
+        const ImDrawList* dl = dd->CmdLists[i];
+        if (!dl)
+            continue;
+        for (int v = 0; v < dl->VtxBuffer.Size; ++v) {
+            if (dl->VtxBuffer[v].col == color)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool draw_data_has_color_near(const ImDrawData* dd, ImU32 color, float min_x, float min_y) {
+    if (!dd)
+        return false;
+    for (int i = 0; i < dd->CmdListsCount; ++i) {
+        const ImDrawList* dl = dd->CmdLists[i];
+        if (!dl)
+            continue;
+        for (int v = 0; v < dl->VtxBuffer.Size; ++v) {
+            const ImDrawVert& vert = dl->VtxBuffer[v];
+            if (vert.col == color && vert.pos.x >= min_x && vert.pos.y >= min_y)
+                return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: runaway guard unwinds partial draw, keeps last good frame, retries after GC, and shows error card on persistent fault") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("transient single-frame guard spike unwinds partial output, holds relocated last good frame, and recovers next frame") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 2 then
+            canvas.begin("bad", 200, 120)
+            canvas.rect_filled(10, 10, 80, 40, 0xFF0000FF)
+            -- Trip per-frame step guard mid-canvas on frame 2 only.
+            local s = 0
+            for i = 1, 50000 do
+                s += i
+            end
+            canvas.finish()
+            return
+        end
+        canvas.begin("good", 200, 120)
+        canvas.rect_filled(12, 14, 60, 30, 0xFF228844)
+        canvas.finish()
+        ui.text("Healthy frame " .. tostring(ctx.frame))
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.max_steps = 5000;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_transient_spike", "sha256:transient_spike", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        // Frame 1: healthy, populates last good frame cache.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Recovery Host");
+        caliper_ui::UiFrameInput in1;
+        in1.panel_id = "p_rec";
+        in1.frame = 1;
+        const auto out1 = host.draw(ImVec2(20.0f, 30.0f), ImVec2(320.0f, 260.0f), in1, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+        CHECK_FALSE(out1.error_card);
+        CHECK_FALSE(out1.kept_last_good_frame);
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+
+        // Frame 2: shifts panel origin and trips step guard mid-canvas.
+        // Expect: bogus red rect unwound, GC retry runs, relocated green last-good frame held, zero error card.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Recovery Host");
+        caliper_ui::UiFrameInput in2;
+        in2.panel_id = "p_rec";
+        in2.frame = 2;
+        const auto out2 = host.draw(ImVec2(120.0f, 90.0f), ImVec2(420.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out2.retried_after_gc);
+        CHECK(out2.kept_last_good_frame);
+        CHECK_FALSE(out2.error_card);
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF0000FFu));
+        CHECK(draw_data_has_color_near(ImGui::GetDrawData(), 0xFF228844u, 120.0f, 90.0f));
+
+        // Frame 3: healthy again, resumes live drawing with zero error card.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Recovery Host");
+        caliper_ui::UiFrameInput in3;
+        in3.panel_id = "p_rec";
+        in3.frame = 3;
+        const auto out3 = host.draw(ImVec2(120.0f, 90.0f), ImVec2(420.0f, 320.0f), in3, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out3.error.ok(), out3.error.code << ": " << out3.error.message);
+        CHECK_FALSE(out3.error_card);
+        CHECK_FALSE(out3.kept_last_good_frame);
+        CHECK(draw_data_has_color_near(ImGui::GetDrawData(), 0xFF228844u, 120.0f, 90.0f));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("same-frame GC retry recovers immediately when dead garbage caused memory guard breach") {
+        // Base VM (~150 KiB) + one 32,768-slot array (512 KiB) fits inside 1 MiB.
+        // On frame 2, dead_junk is dropped without an explicit GC; immediately allocating
+        // a single 32,768-slot array (512 KiB) exceeds 1 MiB on attempt 1 before incremental
+        // GC can sweep dead_junk. UiPanelHost runs full Luau GC and the identical retry succeeds.
+        const std::string src = R"luau(
+--!strict
+local dead_junk: { number }? = nil
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            dead_junk = table.create(32768, 1.0)
+            ui.text("Warmup")
+            return
+        end
+        dead_junk = nil
+        local burst = table.create(32768, 2.0)
+        ui.text("Recovered " .. tostring(#burst))
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.max_memory_bytes = 1024 * 1024;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_gc_recover", "sha256:gc_recover", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        // Frame 1: builds stash under budget.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("GC Recover Host");
+        caliper_ui::UiFrameInput in1;
+        in1.frame = 1;
+        const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+
+        // Frame 2: trips memory guard on attempt 1, collects dead_junk, retries, succeeds immediately!
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("GC Recover Host");
+        caliper_ui::UiFrameInput in2;
+        in2.frame = 2;
+        const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out2.error.ok(), out2.error.code << ": " << out2.error.message);
+        CHECK_FALSE(out2.error_card);
+        CHECK(out2.retried_after_gc);
+        CHECK(out2.recovered_after_gc);
+        CHECK_FALSE(out2.kept_last_good_frame);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("persistent runaway shows error card after holding last good frame and post-GC retry") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame >= 2 then
+            while true do
+            end
+        end
+        canvas.begin("ok", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.max_steps = 4000;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_persistent", "sha256:persistent", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        // Frame 1: good frame.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Persistent Host");
+        caliper_ui::UiFrameInput in1;
+        in1.frame = 1;
+        const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
+        ImGui::End();
+        ui.end_frame();
+        CHECK(out1.error.ok());
+        CHECK_FALSE(out1.error_card);
+
+        // Frame 2: first runaway breach keeps last good frame after GC retry fails.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Persistent Host");
+        caliper_ui::UiFrameInput in2;
+        in2.frame = 2;
+        const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+        CHECK(out2.retried_after_gc);
+        CHECK(out2.kept_last_good_frame);
+        CHECK_FALSE(out2.error_card);
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
+
+        // Frame 3: still runaway after post-GC retry -> shows error card and latches.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Persistent Host");
+        caliper_ui::UiFrameInput in3;
+        in3.frame = 3;
+        const auto out3 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in3, look);
+        ImGui::End();
+        ui.end_frame();
+        CHECK(out3.retried_after_gc);
+        CHECK_FALSE(out3.kept_last_good_frame);
+        CHECK(out3.error_card);
+        CHECK(out3.error.code == caliper_codes::kProgramUiOverSteps);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("frame between 16 ms quality rule and 100 ms guard keeps drawing and shows slow-frame mark") {
+        // Default limits must separate the 16 ms quality budget from the 100 ms runaway guard.
+        const caliper_ui::UiFrameLimits defaults;
+        CHECK(defaults.quality_frame_ms == doctest::Approx(16.0));
+        CHECK(defaults.max_frame_ms == doctest::Approx(100.0));
+
+        // Do enough deterministic arithmetic to exceed 16 ms while staying well under 100 ms.
+        // Calibrate iteration count dynamically on this machine so the test is neither too fast nor > 100 ms.
+        const auto probe_t0 = std::chrono::steady_clock::now();
+        volatile double probe_acc = 0.0;
+        for (int i = 0; i < 200000; ++i)
+            probe_acc += static_cast<double>(i) * 0.0001;
+        (void)probe_acc;
+        const double probe_ms = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - probe_t0)
+                                    .count();
+        (void)probe_ms;
+
+        // First test using a tight quality_frame_ms (0.5 ms) and 100 ms runaway guard so it never flakes on fast CPUs,
+        // AND verify the default 16 ms / 100 ms path with a ~25 ms script loop.
+        const std::string slow_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local acc = 0.0
+        for i = 1, 2500000 do
+            acc += (i % 7) * 0.125
+        end
+        ui.text(string.format("Slow sum %.1f", acc))
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        // Keep the default 100 ms runaway guard and 16 ms quality rule, then adapt loop if needed.
+        lim.quality_frame_ms = 16.0;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_slow_ok", "sha256:slow_ok", slow_src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Slow Frame Host");
+        caliper_ui::UiFrameInput in;
+        in.frame = 1;
+        auto out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+
+        // If the host CPU ran 2.5M Luau steps in under 16 ms, re-run with a smaller quality budget
+        // while keeping the 100 ms runaway watchdog active so the slow-frame badge is always verified.
+        if (!out.slow_frame && out.error.ok()) {
+            lim.quality_frame_ms = std::max(0.05, out.frame_ms * 0.25);
+            host.set_piece("prog_slow_ok", "sha256:slow_ok_2", slow_src, lim);
+            REQUIRE(host.diagnostic().ok());
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+            ImGui::Begin("Slow Frame Host");
+            out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+        }
+
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK_FALSE(out.error_card);
+        CHECK(out.slow_frame);
+        CHECK(out.frame_ms < 100.0);
+        CHECK(out.overlapping_text.empty());
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::warning));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}

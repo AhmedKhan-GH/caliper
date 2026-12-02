@@ -1322,6 +1322,9 @@ struct UiFrameResult {
     bool ok() const { return error.ok(); }
 };
 
+// Returns true when `code` is a runaway guard refusal (memory, steps, time, or per-frame count limit).
+bool is_ui_runaway_guard_code(std::string_view code);
+
 class UiVm {
 public:
     UiVm();
@@ -1331,6 +1334,13 @@ public:
 
     bool load(std::string_view source, const UiFrameLimits& lim = {});
     UiFrameResult frame(const UiFrameInput& input, UiBackend& backend);
+
+    // Runs a full Luau GC cycle and returns current live VM heap bytes.
+    std::size_t collect_garbage();
+    // Runs a full Luau GC cycle and clears a latched runaway guard fault so the
+    // host can retry drawing once. Returns false when the VM is unloaded or
+    // faulted on a non-guard error.
+    bool collect_garbage_and_recover();
 
     const UiDiagnostic& diagnostic() const;
     bool ready() const;

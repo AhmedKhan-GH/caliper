@@ -1300,9 +1300,284 @@ bool draw_ui_foreign_review_card(
     return approved;
 }
 
+struct DrawListMark {
+    ImDrawList* dl = nullptr;
+    int cmd_size = 0;
+    int idx_size = 0;
+    int vtx_size = 0;
+    unsigned int vtx_current_idx = 0;
+    unsigned int last_cmd_elem_count = 0;
+    int clip_stack_size = 0;
+    int tex_stack_size = 0;
+    int path_size = 0;
+    int cb_data_size = 0;
+    ImDrawCmdHeader cmd_header{};
+};
+
+DrawListMark mark_draw_list(ImDrawList* dl) {
+    DrawListMark m;
+    m.dl = dl;
+    if (!dl)
+        return m;
+    m.cmd_size = dl->CmdBuffer.Size;
+    m.idx_size = dl->IdxBuffer.Size;
+    m.vtx_size = dl->VtxBuffer.Size;
+    m.vtx_current_idx = dl->_VtxCurrentIdx;
+    m.last_cmd_elem_count = (dl->CmdBuffer.Size > 0) ? dl->CmdBuffer.back().ElemCount : 0u;
+    m.clip_stack_size = dl->_ClipRectStack.Size;
+    m.tex_stack_size = dl->_TextureStack.Size;
+    m.path_size = dl->_Path.Size;
+    m.cb_data_size = dl->_CallbacksDataBuf.Size;
+    m.cmd_header = dl->_CmdHeader;
+    return m;
+}
+
+void restore_draw_list(const DrawListMark& m) {
+    ImDrawList* dl = m.dl;
+    if (!dl)
+        return;
+    if (dl->_Splitter._Count > 1)
+        dl->_Splitter.Merge(dl);
+    if (m.cmd_size <= dl->CmdBuffer.Size)
+        dl->CmdBuffer.Size = m.cmd_size;
+    if (dl->CmdBuffer.Size > 0 && dl->CmdBuffer.Size == m.cmd_size)
+        dl->CmdBuffer.back().ElemCount = m.last_cmd_elem_count;
+    if (m.idx_size <= dl->IdxBuffer.Size)
+        dl->IdxBuffer.Size = m.idx_size;
+    if (m.vtx_size <= dl->VtxBuffer.Size)
+        dl->VtxBuffer.Size = m.vtx_size;
+    dl->_VtxCurrentIdx = m.vtx_current_idx;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data + dl->VtxBuffer.Size;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data + dl->IdxBuffer.Size;
+    if (m.clip_stack_size <= dl->_ClipRectStack.Size)
+        dl->_ClipRectStack.Size = m.clip_stack_size;
+    if (m.tex_stack_size <= dl->_TextureStack.Size)
+        dl->_TextureStack.Size = m.tex_stack_size;
+    if (m.path_size <= dl->_Path.Size)
+        dl->_Path.Size = m.path_size;
+    if (m.cb_data_size <= dl->_CallbacksDataBuf.Size)
+        dl->_CallbacksDataBuf.Size = m.cb_data_size;
+    dl->_CmdHeader = m.cmd_header;
+}
+
+void clear_draw_list_output(ImDrawList* dl) {
+    if (!dl)
+        return;
+    if (dl->_Splitter._Count > 1)
+        dl->_Splitter.Merge(dl);
+    dl->IdxBuffer.Size = 0;
+    dl->VtxBuffer.Size = 0;
+    dl->_VtxCurrentIdx = 0;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data;
+    dl->_Path.Size = 0;
+    dl->_CallbacksDataBuf.Size = 0;
+    if (dl->CmdBuffer.Size > 0) {
+        dl->CmdBuffer.Size = 1;
+        dl->CmdBuffer[0].ElemCount = 0;
+        dl->CmdBuffer[0].IdxOffset = 0;
+        dl->CmdBuffer[0].VtxOffset = 0;
+        dl->CmdBuffer[0].UserCallback = nullptr;
+        dl->CmdBuffer[0].UserCallbackData = nullptr;
+        dl->CmdBuffer[0].UserCallbackDataSize = 0;
+        dl->CmdBuffer[0].UserCallbackDataOffset = -1;
+        dl->_CmdHeader.VtxOffset = 0;
+    }
+}
+
+void unwind_sub_children(ImGuiWindow* win, int prev_count) {
+    if (!win)
+        return;
+    for (int i = prev_count; i < win->DC.ChildWindows.Size; ++i) {
+        if (ImGuiWindow* sub = win->DC.ChildWindows[i]) {
+            unwind_sub_children(sub, 0);
+            clear_draw_list_output(sub->DrawList);
+        }
+    }
+    if (prev_count >= 0 && prev_count <= win->DC.ChildWindows.Size)
+        win->DC.ChildWindows.Size = prev_count;
+}
+
+struct SavedWindowLayout {
+    ImVec2 cursor_pos{};
+    ImVec2 cursor_pos_prev_line{};
+    ImVec2 cursor_max_pos{};
+    ImVec2 ideal_max_pos{};
+    ImVec2 curr_line_size{};
+    ImVec2 prev_line_size{};
+    float curr_line_text_base_offset = 0.0f;
+    float prev_line_text_base_offset = 0.0f;
+    ImVec1 indent{};
+    ImVec1 group_offset{};
+    bool is_same_line = false;
+    bool is_set_pos = false;
+    int child_windows_size = 0;
+};
+
+SavedWindowLayout save_window_layout(const ImGuiWindow* win) {
+    SavedWindowLayout s;
+    if (!win)
+        return s;
+    s.cursor_pos = win->DC.CursorPos;
+    s.cursor_pos_prev_line = win->DC.CursorPosPrevLine;
+    s.cursor_max_pos = win->DC.CursorMaxPos;
+    s.ideal_max_pos = win->DC.IdealMaxPos;
+    s.curr_line_size = win->DC.CurrLineSize;
+    s.prev_line_size = win->DC.PrevLineSize;
+    s.curr_line_text_base_offset = win->DC.CurrLineTextBaseOffset;
+    s.prev_line_text_base_offset = win->DC.PrevLineTextBaseOffset;
+    s.indent = win->DC.Indent;
+    s.group_offset = win->DC.GroupOffset;
+    s.is_same_line = win->DC.IsSameLine;
+    s.is_set_pos = win->DC.IsSetPos;
+    s.child_windows_size = win->DC.ChildWindows.Size;
+    return s;
+}
+
+void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
+    if (!win)
+        return;
+    unwind_sub_children(win, s.child_windows_size);
+    win->DC.CursorPos = s.cursor_pos;
+    win->DC.CursorPosPrevLine = s.cursor_pos_prev_line;
+    win->DC.CursorMaxPos = s.cursor_max_pos;
+    win->DC.IdealMaxPos = s.ideal_max_pos;
+    win->DC.CurrLineSize = s.curr_line_size;
+    win->DC.PrevLineSize = s.prev_line_size;
+    win->DC.CurrLineTextBaseOffset = s.curr_line_text_base_offset;
+    win->DC.PrevLineTextBaseOffset = s.prev_line_text_base_offset;
+    win->DC.Indent = s.indent;
+    win->DC.GroupOffset = s.group_offset;
+    win->DC.IsSameLine = s.is_same_line;
+    win->DC.IsSetPos = s.is_set_pos;
+}
+
+struct CachedDrawList {
+    bool valid = false;
+    std::vector<ImDrawCmd> cmds;
+    std::vector<ImDrawIdx> indices;
+    std::vector<ImDrawVert> vertices;
+    unsigned int vtx_current_idx = 0;
+    unsigned int last_vtx_offset = 0;
+
+    void clear() {
+        valid = false;
+        cmds.clear();
+        indices.clear();
+        vertices.clear();
+        vtx_current_idx = 0;
+        last_vtx_offset = 0;
+    }
+};
+
+constexpr int kCachedDrawListMaxVertices = 524288;
+
+void capture_cached_draw_list(
+    const ImDrawList* dl,
+    const DrawListMark& base_mark,
+    ImVec2 content_min,
+    CachedDrawList& out) {
+    out.clear();
+    if (!dl || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
+        return;
+    if (dl->VtxBuffer.Size <= 0 || dl->IdxBuffer.Size <= 0 ||
+        dl->VtxBuffer.Size > kCachedDrawListMaxVertices) {
+        return;
+    }
+    for (int i = 0; i < dl->CmdBuffer.Size; ++i) {
+        const ImDrawCmd& cmd = dl->CmdBuffer[i];
+        if (cmd.UserCallback != nullptr) {
+            out.clear();
+            return;
+        }
+        if (cmd.ElemCount == 0)
+            continue;
+        ImDrawCmd rel = cmd;
+        rel.ClipRect.x -= content_min.x;
+        rel.ClipRect.y -= content_min.y;
+        rel.ClipRect.z -= content_min.x;
+        rel.ClipRect.w -= content_min.y;
+        out.cmds.push_back(rel);
+    }
+    if (out.cmds.empty())
+        return;
+
+    out.vertices.resize(static_cast<std::size_t>(dl->VtxBuffer.Size));
+    for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert v = dl->VtxBuffer[i];
+        v.pos.x -= content_min.x;
+        v.pos.y -= content_min.y;
+        out.vertices[static_cast<std::size_t>(i)] = v;
+    }
+    out.indices.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
+    out.vtx_current_idx = dl->_VtxCurrentIdx;
+    out.last_vtx_offset = dl->_CmdHeader.VtxOffset;
+    out.valid = true;
+}
+
+bool replay_cached_draw_list(
+    ImDrawList* dl,
+    const CachedDrawList& cached,
+    ImVec2 content_min,
+    ImVec2 content_max) {
+    if (!dl || !cached.valid || cached.cmds.empty() ||
+        cached.vertices.empty() || cached.indices.empty()) {
+        return false;
+    }
+    if (dl->VtxBuffer.Size != 0 || dl->IdxBuffer.Size != 0 || dl->CmdBuffer.Size <= 0)
+        return false;
+
+    const ImDrawCmd tail_template = dl->CmdBuffer.back();
+    const int n_vtx = static_cast<int>(cached.vertices.size());
+    const int n_idx = static_cast<int>(cached.indices.size());
+
+    dl->VtxBuffer.resize(n_vtx);
+    for (int i = 0; i < n_vtx; ++i) {
+        ImDrawVert v = cached.vertices[static_cast<std::size_t>(i)];
+        v.pos.x += content_min.x;
+        v.pos.y += content_min.y;
+        dl->VtxBuffer[i] = v;
+    }
+
+    dl->IdxBuffer.resize(n_idx);
+    std::memcpy(dl->IdxBuffer.Data, cached.indices.data(), static_cast<std::size_t>(n_idx) * sizeof(ImDrawIdx));
+
+    dl->CmdBuffer.Size = 0;
+    for (const ImDrawCmd& rel : cached.cmds) {
+        ImDrawCmd c = rel;
+        c.ClipRect.x = std::max(content_min.x, rel.ClipRect.x + content_min.x);
+        c.ClipRect.y = std::max(content_min.y, rel.ClipRect.y + content_min.y);
+        c.ClipRect.z = std::min(content_max.x, rel.ClipRect.z + content_min.x);
+        c.ClipRect.w = std::min(content_max.y, rel.ClipRect.w + content_min.y);
+        if (c.ClipRect.z < c.ClipRect.x)
+            c.ClipRect.z = c.ClipRect.x;
+        if (c.ClipRect.w < c.ClipRect.y)
+            c.ClipRect.w = c.ClipRect.y;
+        dl->CmdBuffer.push_back(c);
+    }
+
+    ImDrawCmd tail = tail_template;
+    tail.IdxOffset = static_cast<unsigned int>(n_idx);
+    tail.VtxOffset = cached.last_vtx_offset;
+    tail.ElemCount = 0;
+    tail.UserCallback = nullptr;
+    tail.UserCallbackData = nullptr;
+    tail.UserCallbackDataSize = 0;
+    tail.UserCallbackDataOffset = -1;
+    dl->CmdBuffer.push_back(tail);
+
+    dl->_VtxCurrentIdx = cached.vtx_current_idx;
+    dl->_CmdHeader.VtxOffset = cached.last_vtx_offset;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data + dl->VtxBuffer.Size;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data + dl->IdxBuffer.Size;
+    return true;
+}
+
 struct UiPanelHost::Impl {
     UiVm vm;
     UiImageTexturePool image_pool;
+    CachedDrawList last_good_frame;
+    bool holding_last_good_frame = false;
     std::string program_id;
     std::string piece_hash;
     std::string source;
@@ -1344,6 +1619,8 @@ void UiPanelHost::set_piece(
     impl_->refusal = UiDiagnostic{};
     impl_->foreign_review.reset();
     impl_->frames = 0;
+    impl_->last_good_frame.clear();
+    impl_->holding_last_good_frame = false;
     impl_->vm.load(impl_->source, impl_->limits);
 }
 
@@ -1352,6 +1629,8 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->has_piece = false;
     impl_->refused = true;
     impl_->foreign_review.reset();
+    impl_->last_good_frame.clear();
+    impl_->holding_last_good_frame = false;
     impl_->refusal = std::move(refusal);
     if (impl_->refusal.code.empty())
         impl_->refusal.code = caliper_codes::kProgramUiError;
@@ -1361,6 +1640,8 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->program_id = info.program_id;
     impl_->has_piece = false;
     impl_->refused = true;
+    impl_->last_good_frame.clear();
+    impl_->holding_last_good_frame = false;
     impl_->refusal = UiDiagnostic{};
     impl_->refusal.code = caliper_codes::kProgramNeedsReview;
     impl_->refusal.message = info.piece_pin.empty()
@@ -1425,8 +1706,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto draw_t0 = std::chrono::steady_clock::now();
     ImGui::SetCursorScreenPos(content_min);
 
-    const caliper_host::UiCheckpoint cp = caliper_host::UiCheckpoint::store();
-
     ImGui::PushID(impl_->program_id.c_str());
     if (active_input->flush_padding) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -1447,17 +1726,69 @@ UiPanelDrawOutput UiPanelHost::draw(
             ImGuiWindowFlags_NoBackground);
     }
 
+    ImGuiWindow* child_win = ImGui::GetCurrentWindow();
+    ImDrawList* child_dl = child_win ? child_win->DrawList : nullptr;
+    const DrawListMark child_dl_mark = mark_draw_list(child_dl);
+    const SavedWindowLayout saved_layout = save_window_layout(child_win);
+    const caliper_host::UiCheckpoint inner_cp = caliper_host::UiCheckpoint::store();
+
+    auto unwind_attempt = [&](ImGuiUiBackend& b) {
+        b.scene_abort();
+        b.canvas_unwind();
+        b.plot_finish();
+        inner_cp.recover();
+        restore_draw_list(child_dl_mark);
+        restore_window_layout(child_win, saved_layout);
+        out.widgets.clear();
+    };
+
+    auto finish_child_scope = [&]() {
+        if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
+            ImGui::SetCursorScreenPos(content_min);
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopID();
+    };
+
     impl_->image_pool.begin_frame();
-    ImGuiUiBackend backend(
-        look,
-        content_min,
-        content_max,
-        out.widgets,
-        active_input->panel_id,
-        impl_->scene_provider,
-        &impl_->image_pool,
-        vector_limits_from_frame(impl_->limits));
-    UiFrameResult res = impl_->vm.frame(*active_input, backend);
+    const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
+
+    auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
+        backend_out = std::make_unique<ImGuiUiBackend>(
+            look,
+            content_min,
+            content_max,
+            out.widgets,
+            active_input->panel_id,
+            impl_->scene_provider,
+            &impl_->image_pool,
+            vlim);
+        res_out = impl_->vm.frame(*active_input, *backend_out);
+    };
+
+    UiFrameResult res;
+    std::unique_ptr<ImGuiUiBackend> backend;
+    run_attempt(res, backend);
+
+    if (!res.ok()) {
+        const bool is_guard = is_ui_runaway_guard_code(res.error.code);
+        unwind_attempt(*backend);
+        backend.reset();
+
+        if (is_guard && impl_->vm.collect_garbage_and_recover()) {
+            out.retried_after_gc = true;
+            run_attempt(res, backend);
+            if (res.ok()) {
+                out.recovered_after_gc = true;
+            } else {
+                unwind_attempt(*backend);
+                backend.reset();
+            }
+        }
+    }
+
     const double elapsed_ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - draw_t0)
                                   .count();
@@ -1479,28 +1810,38 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.nan_sources = std::move(res.nan_sources);
 
     if (!res.ok()) {
-        backend.scene_abort();
-        backend.canvas_unwind();
-        backend.plot_finish();
-        cp.recover();
-        out.widgets.clear();
+        const bool can_hold_last_good =
+            is_ui_runaway_guard_code(res.error.code) &&
+            impl_->last_good_frame.valid &&
+            !impl_->holding_last_good_frame;
+        if (can_hold_last_good && replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max)) {
+            finish_child_scope();
+            // Keep pooled textures alive for the replayed frame and allow the
+            // next frame to retry after a full collection.
+            impl_->holding_last_good_frame = true;
+            impl_->vm.collect_garbage_and_recover();
+            out.kept_last_good_frame = true;
+            out.error = std::move(res.error);
+            out.error_card = false;
+            return out;
+        }
+
+        finish_child_scope();
+        impl_->image_pool.end_frame();
+        impl_->holding_last_good_frame = false;
         out.error = std::move(res.error);
         out.error_card = true;
         draw_ui_error_card(content_min, content_max, out.error, look);
         return out;
     }
 
-    backend.finalize_areas();
-    backend.analyze_text_layout(out.clipped_text, out.overlapping_text);
+    backend->finalize_areas();
+    impl_->holding_last_good_frame = false;
+    capture_cached_draw_list(child_dl, child_dl_mark, content_min, impl_->last_good_frame);
+    backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
+    backend.reset();
 
-    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
-        ImGui::SetCursorScreenPos(content_min);
-        ImGui::Dummy(ImVec2(0.0f, 0.0f));
-    }
-
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
-    ImGui::PopID();
+    finish_child_scope();
     impl_->image_pool.end_frame();
 
     if (out.slow_frame) {
@@ -1524,6 +1865,18 @@ const UiDiagnostic& UiPanelHost::diagnostic() const {
 
 std::uint64_t UiPanelHost::frames_drawn() const {
     return impl_->frames;
+}
+
+std::size_t UiPanelHost::collect_garbage() {
+    return impl_->vm.collect_garbage();
+}
+
+std::size_t UiPanelHost::current_memory_bytes() const {
+    return impl_->vm.current_memory_bytes();
+}
+
+std::size_t UiPanelHost::peak_memory_bytes() const {
+    return impl_->vm.peak_memory_bytes();
 }
 
 }  // namespace caliper_ui

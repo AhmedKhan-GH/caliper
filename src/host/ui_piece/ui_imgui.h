@@ -113,6 +113,9 @@ struct UiPanelDrawOutput {
     double frame_ms = 0.0;
     bool anim_settled = true;
     bool slow_frame = false;
+    bool kept_last_good_frame = false;
+    bool retried_after_gc = false;
+    bool recovered_after_gc = false;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;
@@ -207,6 +210,9 @@ public:
 
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
+    std::size_t collect_garbage();
+    std::size_t current_memory_bytes() const;
+    std::size_t peak_memory_bytes() const;
 
 private:
     struct Impl;

@@ -3689,6 +3689,42 @@ nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
     return obj;
 }
 
+bool is_ui_runaway_guard_code(std::string_view code) {
+    return code == caliper_codes::kProgramUiOverMemory ||
+           code == caliper_codes::kProgramUiOverSteps ||
+           code == caliper_codes::kProgramUiOverTime ||
+           code == caliper_codes::kProgramUiOverLimits;
+}
+
+std::size_t UiVm::collect_garbage() {
+    if (!impl_->L || !impl_->T)
+        return impl_->memory.current_bytes;
+    const bool prev_exceeded = impl_->memory.exceeded;
+    impl_->memory.exceeded = false;
+    lua_gc(impl_->T, LUA_GCCOLLECT, 0);
+    impl_->memory.exceeded = prev_exceeded;
+    impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
+    return impl_->memory.current_bytes;
+}
+
+bool UiVm::collect_garbage_and_recover() {
+    if (!impl_->ready || !impl_->L || !impl_->T || impl_->draw_ref == LUA_NOREF)
+        return false;
+    if (!impl_->diagnostic.ok() && !is_ui_runaway_guard_code(impl_->diagnostic.code))
+        return false;
+    impl_->memory.exceeded = false;
+    lua_gc(impl_->T, LUA_GCCOLLECT, 0);
+    impl_->memory.exceeded = false;
+    impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
+    impl_->steps = 0;
+    impl_->steps_exceeded = false;
+    impl_->time_exceeded = false;
+    impl_->limits_exceeded = false;
+    impl_->limits_error_msg.clear();
+    impl_->diagnostic = UiDiagnostic{};
+    return true;
+}
+
 const UiDiagnostic& UiVm::diagnostic() const { return impl_->diagnostic; }
 bool UiVm::ready() const { return impl_->ready && impl_->diagnostic.ok(); }
 std::size_t UiVm::current_memory_bytes() const { return impl_->memory.current_bytes; }

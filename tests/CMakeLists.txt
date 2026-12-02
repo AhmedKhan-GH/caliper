@@ -217,6 +217,7 @@ add_test(NAME caliper_scene_tests COMMAND caliper_scene_tests)
 add_executable(caliper_ui_tests
     test_main.cpp
     ui_piece/test_ui_piece.cpp
+    ui_piece/test_ui_limits_recovery.cpp
     ui_piece/test_ui_anim.cpp
     ui_piece/test_ui_area.cpp
     ui_piece/test_ui_source_views.cpp
