@@ -2,9 +2,9 @@
 kind: reference
 ---
 
-# Caliper Agent Startup
+# Caliper AI Startup
 
-This page lists the options, presets, checks, and context limits that Caliper App uses when it starts Caliper Agent (`caliper-agent`).
+This page lists the options, presets, checks, and context limits that Caliper App uses when it starts Caliper AI (`caliper-agent`).
 
 ## Agent Startup
 
@@ -29,7 +29,7 @@ The Claude key reaches the agent in `ANTHROPIC_API_KEY`. The key for an OpenAI-c
 
 ### Presets
 
-Caliper Agent and the key store share one preset table:
+Caliper AI and the key store share one preset table:
 
 | Id | Preset | Base URL | Key |
 |---|---|---|---|
@@ -124,8 +124,8 @@ The OpenAI-compatible endpoint of Ollama accepts no context length. It ignores `
 
 | Role | Context Length (`num_ctx`) | Setting |
 |---|---|---|
-| Caliper Agent in its widget role (⌘K) | 32,768 tokens | Context length in Caliper Agent settings (a cache override), or `--context-length` |
-| Caliper Agent in its general role (side chat) | 81,920 tokens | `--context-length` on its command line |
+| Caliper AI in its widget role (⌘K) | 32,768 tokens | Context length in Caliper AI settings (a cache override), or `--context-length` |
+| Caliper AI in its general role (side chat) | 81,920 tokens | `--context-length` on its command line |
 
 These defaults fit the first request of each role. The general role needs more room because it exposes every command of the table as a tool, and context grows with each tool result.
 

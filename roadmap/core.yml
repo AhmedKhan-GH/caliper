@@ -98,7 +98,7 @@ features:
     title: caliper serve
     status: shipped
     scope: supporting
-    summary: caliper serve runs the hub of Caliper Protocol without a window or a GPU, and producers connect to it while viewers attach to their sessions.
+    summary: caliper serve runs the hub of Caliper Net without a window or a GPU, and producers connect to it while viewers attach to their sessions.
     depends_on: [STR-06]
     docs: docs/reference/shot-and-serve-commands.md#caliper-serve
     issue: null

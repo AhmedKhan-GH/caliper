@@ -1,6 +1,6 @@
 # Model Family Addition
 
-The interpretability runtime in Caliper Python (`python/caliper/interp/`) isolates model weights, tokenizers, sparse dictionaries, and attribution passes inside Python processes. Caliper App and Caliper Web render only published tensors and bounded JSON replies. New model families and sparse dictionary adapters plug into this layer through `Backend`, `DictionaryView`, memory admission, probe discovery, feature indexes, attribution graphs, and wire RPC.
+The interpretability runtime in Caliper Py (`python/caliper/interp/`) isolates model weights, tokenizers, sparse dictionaries, and attribution passes inside Python processes. Caliper App and Caliper Web render only published tensors and bounded JSON replies. New model families and sparse dictionary adapters plug into this layer through `Backend`, `DictionaryView`, memory admission, probe discovery, feature indexes, attribution graphs, and wire RPC.
 
 ## Model and Dictionary Adapters
 
@@ -69,7 +69,7 @@ When no on-disk index exists, `LiveFeatureIndex` backs `show()`, `examples()`, a
 
 ## Wire RPC and Hosted Inference
 
-`InterpretationService` (`python/caliper/interp/_service.py`) bridges Caliper Protocol (version 3.2) `CONTROL` op `interpret` messages to step-boundary model execution. `python/caliper/_interpret_protocol.py` enforces version `1`, 256 KiB payloads, 4,096-byte strings, and depth 8. It allows eight methods: `feature.dictionary`, `feature.show`, `feature.examples`, `trace.run`, `trace.status`, `trace.read`, `patch.sweep`, and `trace.validate`.
+`InterpretationService` (`python/caliper/interp/_service.py`) bridges the Caliper Net wire protocol (version 3.2) `CONTROL` op `interpret` messages to step-boundary model execution. `python/caliper/_interpret_protocol.py` enforces version `1`, 256 KiB payloads, 4,096-byte strings, and depth 8. It allows eight methods: `feature.dictionary`, `feature.show`, `feature.examples`, `trace.run`, `trace.status`, `trace.read`, `patch.sweep`, and `trace.validate`.
 
 The service answers `trace.status` synchronously and queues up to 32 deferred requests (`interpret.busy` when full or while a trace runs). `submit()` returns `queued` immediately on the network thread, and `step()` runs queued work on the model thread at the next checkpoint. Publication methods execute inside `_publication_scope()` watch leases so watch replacements abort stale writes with `interpret.watch_changed`. Any `CleanStop` latches failure across every queued reply.
 

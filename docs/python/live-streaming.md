@@ -4,7 +4,7 @@ kind: concept
 
 # Live Sessions
 
-A PyTorch training script keeps full speed while Caliper shows its tensors live, because each view call avoids GPU waits and display waits. Caliper Python opens a session automatically on the first view call and routes snapshots to every active viewer.
+A PyTorch training script keeps full speed while Caliper shows its tensors live, because each view call avoids GPU waits and display waits. Caliper Py opens a session automatically on the first view call and routes snapshots to every active viewer.
 
 ```mermaid
 flowchart TB
@@ -46,7 +46,7 @@ When the script closes the session, it marks the session closed, unlinks its sha
 
 ## Producer and Hub Flow
 
-Caliper Python supports two transport families from the same view calls. A local live session writes tensors into shared memory for Caliper App or Caliper Viewer (`caliper-viewer`) on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
+Caliper Py supports two transport families from the same view calls. A local live session writes tensors into shared memory for Caliper App or Caliper Viewer (`caliper-viewer`) on the same machine. A network stream sends reduced snapshots over a loopback WebSocket through `caliper.serve()` or `caliper.connect()`.
 
 In a direct stream, `caliper.serve()` runs a loopback WebSocket server inside the training process. Caliper JS, a notebook widget, Caliper App, or Caliper Viewer connects directly to that script. When the script exits, that server closes.
 
@@ -86,7 +86,7 @@ View calls apply no back-pressure and never wait for a slot, the GPU, or the vie
 
 ## Display Modes
 
-Caliper Python drives six display surfaces from one set of calls. Every surface shares the same view kinds, names, and snapshot semantics.
+Caliper Py drives six display surfaces from one set of calls. Every surface shares the same view kinds, names, and snapshot semantics.
 
 | Display Mode | Route | Process Model | Best Fit |
 |---|---|---|---|

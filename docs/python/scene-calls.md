@@ -5,7 +5,7 @@ figure: none
 
 # Scene Calls
 
-The scene calls of Caliper Python log 3-D and 2-D geometry into a scene that every viewer on the network route draws.
+The scene calls of Caliper Py log 3-D and 2-D geometry into a scene that every viewer on the network route draws.
 
 ## Scene Model
 
@@ -14,7 +14,7 @@ entity paths such as `"world/cloud"`, each holding batches of points, lines,
 arrows, boxes, a mesh or an image, or a pinhole camera, and each placed by an
 entity transform. Scenes travel on the network route only, over
 `caliper.serve()` or a hub, through
-[Caliper Protocol 3.2](../reference/wire-protocol-3-2.md). With only the live session or
+[Caliper Net 3.2](../reference/wire-protocol-3-2.md). With only the live session or
 the in-process window open, the first scene call warns once and scene calls
 do nothing there. Caliper App, Caliper Viewer (`caliper-viewer`),
 notebook widgets, and Caliper JS draw a scene on the GPU

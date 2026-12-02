@@ -5,7 +5,7 @@ nav:
       - Installation: introduction/installation.md
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md
-  - Caliper Python: python
+  - Caliper Py: python
   - Caliper JS: web
   - Caliper C++: cpp
   - Examples: examples

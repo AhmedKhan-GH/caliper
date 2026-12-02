@@ -176,7 +176,7 @@ features:
     title: URDF
     status: planned
     scope: peripheral
-    summary: One call in Caliper Python turns a URDF robot description into scene entities, with a link per entity and its meshes and joint transforms.
+    summary: One call in Caliper Py turns a URDF robot description into scene entities, with a link per entity and its meshes and joint transforms.
     depends_on: [REN-18]
     sprint: 5
     issue: null

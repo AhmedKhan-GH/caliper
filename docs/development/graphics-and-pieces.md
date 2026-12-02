@@ -71,7 +71,7 @@ Run `python3 tools/shaders/generate.py` from the repository root after WGSL edit
 
 ## Runtime WGSL Sandbox and Piece Composition
 
-Runtime programmable graphics shares one compiler and validator stack across the blueprint editor, Caliper Python, Caliper App, and Caliper JS. The Rust static library `tools/shaders/caliper-wgsl/` wraps Naga `=30.0.2` behind the C header `tools/shaders/caliper-wgsl/include/caliper/wgsl.h` (`CALIPER_WGSL_ABI_VERSION` = 4). It parses, validates, compacts, reflects, and translates WGSL into MSL or SPIR-V, and it catches Rust panics at the C boundary (`CALIPER_WGSL_ERROR_INTERNAL`).
+Runtime programmable graphics shares one compiler and validator stack across the blueprint editor, Caliper Py, Caliper App, and Caliper JS. The Rust static library `tools/shaders/caliper-wgsl/` wraps Naga `=30.0.2` behind the C header `tools/shaders/caliper-wgsl/include/caliper/wgsl.h` (`CALIPER_WGSL_ABI_VERSION` = 4). It parses, validates, compacts, reflects, and translates WGSL into MSL or SPIR-V, and it catches Rust panics at the C boundary (`CALIPER_WGSL_ERROR_INTERNAL`).
 
 Because Metal lacks hardware robust buffer access, runtime translation enables bounds checks by default (`CALIPER_WGSL_BOUNDS_CHECKED`). Out-of-range reads from uniform buffers, storage buffers, or `textureLoad` return zero, and out-of-range buffer stores do nothing (`ReadZeroSkipWrite`). Fixed-size arrays, vectors, and matrices clamp out-of-range indices to the last element (`Restrict`), while Metal and Vulkan discard out-of-range texture stores. Runtime-sized storage arrays check bounds against the Metal sizes buffer at index 15 (`OpArrayLength` in SPIR-V). The Metal backend binds one byte size there for each storage binding in `(group, binding)` order.
 

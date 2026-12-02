@@ -62,7 +62,7 @@ features:
     title: Intervention Calls
     status: planned
     scope: core
-    summary: Intervention points declared on a PyTorch model in Caliper Python let the viewer ablate, scale, steer, and patch at step boundaries, with each intervention recorded with the run and compared with the original.
+    summary: Intervention points declared on a PyTorch model in Caliper Py let the viewer ablate, scale, steer, and patch at step boundaries, with each intervention recorded with the run and compared with the original.
     depends_on: [INT-20, INT-32, RUN-05]
     sprint: 6
     issue: null

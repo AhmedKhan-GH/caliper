@@ -36,7 +36,7 @@ A browser always receives a scene over the network, so the data view budgets of 
 | Image side | 8,192 pixels at most, 1,024 by default; 4,096 on a compatibility device | The data view's `max_extent` and WebGPU's texture limit |
 | Draws in a frame | 4,096 | A 1 MiB set of parameter slots, enough for 2,048 batches with their frustums |
 
-Level of detail is the producer's work: it samples a cloud of 20 million points on its device before anything travels, and [Caliper Protocol 3.2 Draft](wire-protocol-3-2.md) carries the budgets. The viewer draws what arrives in full and does not decimate further. A scene over the byte budget is not drawn whole: the batches that do not fit are left out, and the scene view says so in a line under its header, for example "world/cloud is not drawn: the scene would exceed the browser's 256 MiB."
+Level of detail is the producer's work: it samples a cloud of 20 million points on its device before anything travels, and [Caliper Net 3.2 Draft](wire-protocol-3-2.md) carries the budgets. The viewer draws what arrives in full and does not decimate further. A scene over the byte budget is not drawn whole: the batches that do not fit are left out, and the scene view says so in a line under its header, for example "world/cloud is not drawn: the scene would exceed the browser's 256 MiB."
 
 ## Parity with the Native Renderers
 
@@ -75,8 +75,8 @@ The fallback also draws on its canvas the scale bar that Graphics and Pieces (`d
 
 | Work item | Size in builder days | Depends on |
 |---|---|---|
-| Encoded frames through the browser's decoder | The rest of an item of 2 | Caliper Protocol 3.2 scene messages |
-| Budgets, the refusal line and rebuilding after a lost device | 2 | The data view budgets of Scenes and Caliper Protocol 3.2 |
+| Encoded frames through the browser's decoder | The rest of an item of 2 | Caliper Net wire protocol 3.2 scene messages |
+| Budgets, the refusal line and rebuilding after a lost device | 2 | The data view budgets of Scenes and Caliper Net wire protocol 3.2 |
 | The parity rows still to write: near plane, index clamp, picking, reuse, budget, frame time, lost device and the colormap through a depth image | The rest of an item of 4 | The scene rows in headless Chromium |
 | Asynchronous pipeline creation | The rest of an item of 4 | The WebGPU backend of the graphics layer |
 | The scene fallback in TypeScript: entity transforms, points only, the notice | 2 | The scene messages in the TypeScript codec |

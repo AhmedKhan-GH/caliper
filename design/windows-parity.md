@@ -1,6 +1,6 @@
 # Windows Parity
 
-Caliper is developed on macOS first. This page lists the work that brings Windows level with macOS: the instrument platform, Caliper Python wheels and notebook widgets, Caliper JS, Winsock streaming and Caliper API, Caliper C++, the Vulkan backend of `caliper_gfx`, the builder and its agents under MSVC, and scenes and recordings. Feature status and dependencies live in `roadmap/platforms.yml` and `docs/roadmap/milestones.md`. Linux waits on `PLT-14` and `PLT-15`.
+Caliper is developed on macOS first. This page lists the work that brings Windows level with macOS: the instrument platform, Caliper Py wheels and notebook widgets, Caliper JS, Winsock streaming and Caliper API, Caliper C++, the Vulkan backend of `caliper_gfx`, the builder and its agents under MSVC, and scenes and recordings. Feature status and dependencies live in `roadmap/platforms.yml` and `docs/roadmap/milestones.md`. Linux waits on `PLT-14` and `PLT-15`.
 
 On Windows the fast path is Vulkan with CUDA interoperability, where macOS uses Metal with MPS. The toolchain contract is MSVC with the dynamic CRT (`/MD`), as Compatibility and Epochs (`docs/development/compatibility-and-epochs.md`) describes.
 
@@ -11,7 +11,7 @@ On Windows the fast path is Vulkan with CUDA interoperability, where macOS uses 
 - **Core Windows details already in tree.** The loader opens instruments with `LoadLibraryA` (`<stem>.dll` with or without `lib`), `CALIPER_APPLET_PATH` uses `;`, the user instruments folder is `%APPDATA%\Caliper\instruments\`, and data-schema stamps lock with `LockFileEx`. `caliper shot` renders into the Vulkan offscreen canvas and reads pixels back without a window. The `caliper-embed` package installs `bin\caliper_embed.dll`, `lib\caliper_embed.lib`, headers, and CMake config files (omitting the macOS-only `caliper_live_*` shared-memory symbols).
 - **Pre-push header hygiene.** `scripts/check_windows_includes.py` preprocesses Windows translation units on macOS with Clang targeting MSVC and rejects POSIX-only or macOS-only headers before push.
 - **Streaming, hub, and Caliper API status on Windows:**
-  - **Compiled, socket tests skipped.** The WebSocket layer and hub (`src/host/net/`) and the Caliper Protocol codec compile under MSVC. Wire codec unit tests run on Windows, while socket process tests (`test_net_ws.cpp`, `test_net_hub.cpp`, `test_api.cpp`) are skipped until the Windows process runner lands.
+  - **Compiled, socket tests skipped.** The WebSocket layer and hub (`src/host/net/`) and the Caliper Net wire-protocol codec compile under MSVC. Wire codec unit tests run on Windows, while socket process tests (`test_net_ws.cpp`, `test_net_hub.cpp`, `test_api.cpp`) are skipped until the Windows process runner lands.
   - **Refused at the command line.** `caliper.exe` refuses `caliper serve`, `caliper build`, `--api`, and `--url` on Windows (`windows_unavailable` in `src/host/host_cli.h`) and ignores `CALIPER_API`, tested by `caliper_cli_windows_*` (`docs/reference/cli.md`).
   - **macOS-only live attachment.** `src/host/live/live_unsupported.cpp` stands in for shared-memory sessions and `NetSource` attachment on Windows.
 - **Builder and agents on Windows.** `CALIPER_WITH_BUILDER` defaults to `OFF` on Windows (`OFF_ON_WINDOWS` in `scripts/check_windows_includes.py`). In `src/builder/`, subprocess launch (`Process`), the `caliper-mcp` HTTP client, and `KeyStore` return unsupported errors until their Win32 implementations land in step 9.
@@ -37,7 +37,7 @@ Each step ends with verification on a Windows machine with an NVIDIA GPU in addi
 - **Subsystem split.** Build Caliper App for the Windows GUI subsystem and ship a console wrapper (`caliper.com`) for Caliper CLI subcommands to write to PowerShell and `cmd` without opening an extra console window from Explorer.
 - **`caliper build` on Windows.** Replace `posix_spawn` with `CreateProcess` and pipe redirection, lift the `windows_unavailable` refusal, and enable `tests/cli_build.cmake`.
 
-### 3. Caliper Python
+### 3. Caliper Py
 
 - **MSVC wheels.** Port `_native`, `_live`, and `_netio` from Objective-C++ to portable C++ on Windows, build wheels with MSVC, and replace the POSIX staging script with Python for native wheel builds on Windows.
 - **Named shared memory and CUDA slots.** Implement local sessions over `CreateFileMapping` and exportable CUDA memory imported through Vulkan external memory, including the multi-batch scene arena layout ([Scenes](scenes.md)).
@@ -74,7 +74,7 @@ Each step ends with verification on a Windows machine with an NVIDIA GPU in addi
 
 - Implement Win32 `Process` (`caliper_builder/acp/subprocess.h`) using `CreateProcessW` without a shell or console window and a Job Object to terminate the full child tree.
 - Implement the `caliper-mcp` loopback HTTP client on Winsock and the `KeyStore` backend on Windows Credential Manager (one local-machine entry per provider).
-- Enable `CALIPER_WITH_BUILDER=ON` on Windows, empty `OFF_ON_WINDOWS` in `scripts/check_windows_includes.py`, port the remaining POSIX calls (`acp_client.cpp` pipe polling, `gmtime_s` in `conformance_main.cpp`, `<unistd.h>` in `chat_shot_main.cpp`, and POSIX test helpers), and verify `Ctrl+K` Caliper Agent previews end-to-end with Claude and local Ollama on Windows.
+- Enable `CALIPER_WITH_BUILDER=ON` on Windows, empty `OFF_ON_WINDOWS` in `scripts/check_windows_includes.py`, port the remaining POSIX calls (`acp_client.cpp` pipe polling, `gmtime_s` in `conformance_main.cpp`, `<unistd.h>` in `chat_shot_main.cpp`, and POSIX test helpers), and verify `Ctrl+K` Caliper AI previews end-to-end with Claude and local Ollama on Windows.
 
 ### 10. Scenes and Recordings
 
@@ -83,4 +83,4 @@ Each step ends with verification on a Windows machine with an NVIDIA GPU in addi
 
 ## Order
 
-Steps 1 and 2 run first because every surface depends on the Windows build baseline and the Caliper CLI and instrument loader. Steps 3, 4, and 5 bring Caliper Python, loopback streaming, Caliper API, and Caliper JS and notebook views to Windows. Step 9's Win32 subprocess helper runs early alongside step 2 (`caliper build`) and step 4 (`caliper-mcp` and `caliper-agent`). Step 6 verifies the Caliper C++ view part, step 7 lands the `caliper_gfx` Vulkan+CUDA backend, step 10 completes scenes and recordings on top of steps 3, 7, and 9, and step 8 signs and packages the release. Each completed step updates Platform and Memory (`docs/development/platform-and-memory.md`).
+Steps 1 and 2 run first because every surface depends on the Windows build baseline and the Caliper CLI and instrument loader. Steps 3, 4, and 5 bring Caliper Py, loopback streaming, Caliper API, and Caliper JS and notebook views to Windows. Step 9's Win32 subprocess helper runs early alongside step 2 (`caliper build`) and step 4 (`caliper-mcp` and `caliper-agent`). Step 6 verifies the Caliper C++ view part, step 7 lands the `caliper_gfx` Vulkan+CUDA backend, step 10 completes scenes and recordings on top of steps 3, 7, and 9, and step 8 signs and packages the release. Each completed step updates Platform and Memory (`docs/development/platform-and-memory.md`).

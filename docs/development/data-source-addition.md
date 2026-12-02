@@ -50,6 +50,6 @@ To add an OS telemetry channel, register it on `FeedStore` inside `src/host/feed
 
 ## Named Tensor Publication
 
-Caliper Python scripts publish GPU-resident or CPU tensors into the `live:<name>` namespace through `caliper.interp.publish()` (`python/caliper/interp/_publish.py`). Publication detaches each tensor and updates `_TENSORS` atomically under `_programs._LOCK`.
+Caliper Py scripts publish GPU-resident or CPU tensors into the `live:<name>` namespace through `caliper.interp.publish()` (`python/caliper/interp/_publish.py`). Publication detaches each tensor and updates `_TENSORS` atomically under `_programs._LOCK`.
 
 Names must match `[A-Za-z0-9_][A-Za-z0-9_.-]*` and cannot collide with parameters, buffers, `.grad` tensors, or `.act` outputs of the watched model. `INTERPRETATION_TENSORS` lists internal groups (`trace.*`, `examples.*`, `output.*`, `patch.*`) so pieces can bind them before the first trace finishes. Every group write runs inside `_publication_scope()`, which verifies a `_WatchLease` epoch and raises `interpret.watch_changed` if the watched model changed.

@@ -2,11 +2,11 @@
 
 Caliper JS displays live model streams and recorded runs inside a web browser. It ships the browser package (`web/`) with three custom elements: `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>`. Use Caliper JS to watch a training script in a browser tab or embed live views in a custom page or notebook. You can also share a static recording with no server.
 
-Caliper JS works beside Caliper App and Caliper Python. Caliper Python publishes reduced tensor snapshots and run controls from a training script over [Caliper Protocol](../reference/wire-protocol.md). Caliper JS consumes those streams directly from `caliper.serve()` or through a `caliper serve` hub. Caliper App also serves a Caliper Web page at `/v0/blueprint` through [Caliper API](../agents/http-api.md#get-v0blueprint) to preview saved blueprint instruments in a browser.
+Caliper JS works beside Caliper App and Caliper Py. Caliper Py publishes reduced tensor snapshots and run controls from a training script over the [Caliper Net](../reference/wire-protocol.md). Caliper JS consumes those streams directly from `caliper.serve()` or through a `caliper serve` hub. Caliper App also serves a Caliper Web page at `/v0/blueprint` through [Caliper API](../agents/http-api.md#get-v0blueprint) to preview saved blueprint instruments in a browser.
 
 ```mermaid
 flowchart LR
-    script["Caliper Python Script"] -->|caliper.serve| page["Caliper Web Page"]
+    script["Caliper Py Script"] -->|caliper.serve| page["Caliper Web Page"]
     script -->|caliper.connect| hub["caliper serve Hub"]
     hub -->|WebSocket stream| page
     rec["Recording (.calrec)"] -->|static fetch| replay["caliper-replay"]
@@ -39,6 +39,6 @@ Each guide walks through one browser workflow with real commands and code:
 The element reference and protocol specifications document every attribute, method, event, and message:
 
 - [Caliper JS Elements](browser-elements.md): Attributes, properties, methods, events, renderer selection, and reconnection rules for `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>`.
-- [Caliper Protocol](../reference/wire-protocol.md): Binary frame format, handshake checks, subscriptions, controls, and linked selections on `/v3/stream`.
+- [Caliper Net](../reference/wire-protocol.md): Binary frame format, handshake checks, subscriptions, controls, and linked selections on `/v3/stream`.
 - [Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-serve): Command-line options and hub file layout for `caliper serve`.
 - [Caliper API](../agents/http-api.md#get-v0blueprint): Browser preview routes (`/v0/blueprint` and `/v0/blueprint/{file}`) served by Caliper App.

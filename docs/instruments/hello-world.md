@@ -212,7 +212,7 @@ On Windows and Linux, use `Ctrl` in place of `⌘`.
 
 ### Training Script Attachment
 
-A script that calls `caliper.show()` in Caliper Python opens a live session on macOS Metal. Press `F4` to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Caliper Viewer Attachment](../python/script-attachment.md)).
+A script that calls `caliper.show()` in Caliper Py opens a live session on macOS Metal. Press `F4` to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Caliper Viewer Attachment](../python/script-attachment.md)).
 
 | Column | Contents |
 |---|---|

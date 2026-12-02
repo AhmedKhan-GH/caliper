@@ -53,7 +53,7 @@ For non-contiguous MPS tensors, `from_torch()` calls `.contiguous()` once on the
 
 ## Lazy GPU Derive Programs
 
-A program publishes named tensors with `session.publish("fc1.weight", view)` and removes them with `session.unpublish("fc1.weight")`. When a viewer sends `PROGRAM` over Caliper Protocol 3.2, `libcaliper_cpp` loads `libcaliper_producer.dylib` and compiles the passes ([GPU Programs](../agents/gpu-programs.md)).
+A program publishes named tensors with `session.publish("fc1.weight", view)` and removes them with `session.unpublish("fc1.weight")`. When a viewer sends `PROGRAM` over the Caliper Net wire protocol 3.2, `libcaliper_cpp` loads `libcaliper_producer.dylib` and compiles the passes ([GPU Programs](../agents/gpu-programs.md)).
 
 At each `session.step()` checkpoint, the program manager invokes the optional callback from `session.set_pre_program_sync(fn)` before it runs due GPU passes. When you link LibTorch on macOS, `caliper::watch(model, optimizer)` installs `torch::mps::commit()`. Metal thus sees finished model writes before derive shaders execute.
 

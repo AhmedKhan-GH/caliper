@@ -355,7 +355,7 @@ entries:
   ids:
   - AGT-01
 - page: docs/agents/http-api.md#wire-protocol-stream
-  item: GET /v3/stream serves Caliper Protocol as a hub.
+  item: GET /v3/stream serves the Caliper Net wire protocol as a hub.
   ids:
   - AGT-01
   - STR-02
@@ -451,7 +451,7 @@ entries:
   - STR-07
   - STR-03
 - page: docs/reference/wire-protocol.md#roles-and-terms
-  item: Producer, hub and viewer roles of Caliper Protocol.
+  item: Producer, hub and viewer roles of the Caliper Net wire protocol.
   ids:
   - STR-02
 - page: docs/reference/wire-protocol.md#connection-setup
@@ -707,7 +707,7 @@ entries:
   ids:
   - AGT-05
 - page: docs/agents/inline-prompt.md#app-settings
-  item: The Caliper Agent settings popup holds provider, key and model.
+  item: The Caliper AI settings popup holds provider, key and model.
   ids:
   - AGT-05
 - page: docs/agents/widget-agent-conformance.md#task-lifecycle
@@ -900,7 +900,7 @@ entries:
   - COR-04
   - REN-01
 - page: docs/introduction/installation.md
-  item: Single installation guide for Caliper App, Caliper Python, and optional extras.
+  item: Single installation guide for Caliper App, Caliper Py, and optional extras.
   ids:
   - COR-01
   - STR-01
@@ -992,12 +992,12 @@ entries:
   - STR-06
   - COR-11
 - page: docs/agents/widget-agent-setup.md
-  item: Set up Caliper Agent with a provider, a key, a model and a local model.
+  item: Set up Caliper AI with a provider, a key, a model and a local model.
   ids:
   - AGT-05
   - AGT-04
 - page: docs/agents/agent-roles.md
-  item: Explains when to use the side chat and when to use Caliper Agent.
+  item: Explains when to use the side chat and when to use Caliper AI.
   ids:
   - AGT-03
   - AGT-05
@@ -1045,7 +1045,7 @@ entries:
   ids:
   - STR-04
 - page: docs/python/native-modules.md
-  item: The torch-free the Caliper C++ view part and native modules behind Caliper Python.
+  item: The torch-free the Caliper C++ view part and native modules behind Caliper Py.
   ids:
   - EMB-26
 - page: docs/python/tensor-views.md
@@ -1585,7 +1585,7 @@ entries:
   - PLT-02
   - PLT-03
 - page: docs/development/system-architecture.md
-  item: Execution surfaces across Caliper App, Caliper C++, headless builder, Caliper Python producer,
+  item: Execution surfaces across Caliper App, Caliper C++, headless builder, Caliper Py producer,
     and Caliper Web.
   ids:
   - COR-01
@@ -1595,7 +1595,7 @@ entries:
   - EMB-04
   - EMB-07
 - page: docs/development/module-map.md
-  item: Repository module map across C++ host and builder libraries, Caliper Python packages, and TypeScript/WebAssembly
+  item: Repository module map across C++ host and builder libraries, Caliper Py packages, and TypeScript/WebAssembly
     bundles.
   ids:
   - COR-01
@@ -1642,7 +1642,7 @@ entries:
   ids:
   - SPC-05
 - page: docs/development/control-kind-addition.md
-  item: Contributor extension guide for blueprint layout controls and Caliper Protocol 3.1 and 3.2 controls.
+  item: Contributor extension guide for blueprint layout controls and Caliper Net wire protocol 3.1 and 3.2 controls.
   ids:
   - SPC-12
 - page: docs/development/panel-primitive-addition.md
@@ -1707,7 +1707,7 @@ entries:
   - INT-38
   - INT-41
 - page: docs/python/interpretability-calls.md
-  item: Generated Caliper Python reference for caliper.interp functions and classes.
+  item: Generated Caliper Py reference for caliper.interp functions and classes.
   ids:
   - INT-35
   - INT-36
@@ -1781,7 +1781,7 @@ entries:
   ids:
   - PLT-21
 - page: docs/agents/widget-agent-setup.md#python-features
-  item: Automatic private Python environment discovery for Caliper Agent and optional feature install and
+  item: Automatic private Python environment discovery for Caliper AI and optional feature install and
     removal in the Settings Python Features section.
   ids:
   - AGT-10

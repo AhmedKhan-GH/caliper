@@ -1,6 +1,6 @@
-# Caliper Agent Conformance
+# Caliper AI Conformance
 
-The conformance suite runs the same widget tasks against a provider and a model. It checks each result against a pass criterion and writes a result file, thus you can evaluate how well models perform in Caliper Agent. [Caliper Agent](widget-agent.md) describes the widget sessions that the suite drives.
+The conformance suite runs the same widget tasks against a provider and a model. It checks each result against a pass criterion and writes a result file, thus you can evaluate how well models perform in Caliper AI. [Caliper AI](widget-agent.md) describes the widget sessions that the suite drives.
 
 The suite is the program `caliper-agent-conformance`. Automated tests run it only against scripted answers and a fake model server, thus a person executes every real run.
 
@@ -14,7 +14,7 @@ The suite builds a fixture workspace with three parts:
 
 For each run of a task, the suite mirrors what Caliper App does for ⌘K. It begins a preview of the target, builds the context bundle, starts `caliper-agent`, opens a widget session, and sends the bundle with the request. When the turn ends, the suite compares the preview with the open blueprint and resolves the data of any added panel. The panel image is a solid-color placeholder, because the suite has no renderer.
 
-A run passes when three conditions hold: the turn ends normally within the Caliper Agent budget, no tool outside the scope runs, and the task pass criterion holds.
+A run passes when three conditions hold: the turn ends normally within the Caliper AI budget, no tool outside the scope runs, and the task pass criterion holds.
 
 | # | Target | Request | Pass Criterion |
 |---|---|---|---|

@@ -103,4 +103,4 @@ view.vmax     = 1.0f;
 caliper_core_view_tensor(core, &view);
 ```
 
-To attach a core to a live Caliper Python session or WebSocket stream (`include/caliper/live.h`), attach after canvas setup. Use `caliper_core_live_attach()`, `caliper_core_live_attach_pid()`, or `caliper_core_live_attach_url()`. Then call `caliper_core_live_poll(core)` before each `caliper_core_frame(core)` call. On macOS, keep your frame timer active when your window hides so heartbeats stay fresh. See [Live Session Attachment](embedding-api.md#live-session-attachment) for every live-session call.
+To attach a core to a live Caliper Py session or WebSocket stream (`include/caliper/live.h`), attach after canvas setup. Use `caliper_core_live_attach()`, `caliper_core_live_attach_pid()`, or `caliper_core_live_attach_url()`. Then call `caliper_core_live_poll(core)` before each `caliper_core_frame(core)` call. On macOS, keep your frame timer active when your window hides so heartbeats stay fresh. See [Live Session Attachment](embedding-api.md#live-session-attachment) for every live-session call.

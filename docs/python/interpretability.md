@@ -4,7 +4,7 @@ kind: procedure
 
 # Model Interpretability
 
-The `caliper.interp` subpackage in Caliper Python connects live tensor publication, attribution graphs, feature inspection, logit steering, and activation patches to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Install the `caliper[interp]` extra as [Installation](../introduction/installation.md) describes, and read [Interpretability Layer](interpretability-layer.md) for the underlying architecture and tensor schemas.
+The `caliper.interp` subpackage in Caliper Py connects live tensor publication, attribution graphs, feature inspection, logit steering, and activation patches to `transformer-lens`, `circuit-tracer`, and `sae-lens`. Install the `caliper[interp]` extra as [Installation](../introduction/installation.md) describes, and read [Interpretability Layer](interpretability-layer.md) for the underlying architecture and tensor schemas.
 
 ## Backend and Dictionary Setup
 

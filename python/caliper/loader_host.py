@@ -1,10 +1,10 @@
-"""The host of a Caliper Python loader.
+"""The host of a Caliper Py loader.
 
 Caliper runs a Python loader out of its own process with this file:
 
     python -I loader_host.py --script <script.py> --input <file> --output <empty folder>
 
-and, when Caliper Python is installed, the same works as
+and, when Caliper Py is installed, the same works as
 ``python -m caliper.loader_host``. The file is self-contained: it needs only
 the standard library and numpy, so it runs by path without Caliper installed.
 
@@ -472,7 +472,7 @@ def _write_error(folder, kind, message, tb=""):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="loader_host",
-        description="Runs a Caliper Python loader script and writes its outputs and manifest.json.")
+        description="Runs a Caliper Py loader script and writes its outputs and manifest.json.")
     parser.add_argument("--script", required=True, help="the script that defines load(path, out)")
     parser.add_argument("--input", required=True, help="the file the script loads")
     parser.add_argument("--output", required=True, help="an empty folder for the outputs")

@@ -149,7 +149,7 @@ entries:
 - branch: sprint3
   state: on-main
   commits: 0 commits that main lacks (82 ahead of the merge base)
-  item: Work on the sprint 3 integration of the builder, side chat and Caliper Agent, which reached main
+  item: Work on the sprint 3 integration of the builder, side chat and Caliper AI, which reached main
     through a pull request (patch ids and subjects match).
   ids:
   - SPC-07
@@ -165,7 +165,7 @@ entries:
 - branch: sprint3-agent
   state: on-main
   commits: 0 commits that main lacks (66 ahead of the merge base)
-  item: Work on the BYOK Caliper Agent and its end-to-end test on the real command layer, which reached
+  item: Work on the BYOK Caliper AI and its end-to-end test on the real command layer, which reached
     main through a pull request (patch ids and subjects match).
   ids:
   - AGT-05
@@ -209,7 +209,7 @@ entries:
 - branch: sprint3-int-inline
   state: on-main
   commits: 0 commits that main lacks (238 ahead of the merge base)
-  item: Work on the inline surface of Caliper Agent, which reached main through a pull request (patch
+  item: Work on the inline surface of Caliper AI, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-05
@@ -247,7 +247,7 @@ entries:
 - branch: sprint3-int-pr2fix
   state: on-main
   commits: 0 commits that main lacks (7 ahead of the merge base)
-  item: Work on a fix of Caliper Agent settings, which reached main through a pull request (patch ids
+  item: Work on a fix of Caliper AI settings, which reached main through a pull request (patch ids
     and subjects match).
   ids:
   - AGT-05
@@ -325,7 +325,7 @@ entries:
 - branch: sprint3-pydantic-ai
   state: on-main
   commits: 0 commits that main lacks (82 ahead of the merge base)
-  item: Work on Pydantic AI as the Caliper Agent framework, which reached main through a pull request (patch
+  item: Work on Pydantic AI as the Caliper AI framework, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-05
@@ -345,7 +345,7 @@ entries:
 - branch: sprint3-roles
   state: on-main
   commits: 0 commits that main lacks (73 ahead of the merge base)
-  item: Work on naming the side chat and Caliper Agent, which reached main through a pull request (patch
+  item: Work on naming the side chat and Caliper AI, which reached main through a pull request (patch
     ids and subjects match).
   ids:
   - AGT-03
@@ -637,7 +637,7 @@ entries:
   - main
   wip: false
   commits: 1 commit, 6a86cf8c; the other 16 are on main
-  item: A roadmap edit that marks the controls of Caliper Protocol 3.1 as done through caliper.serve() and
+  item: A roadmap edit that marks the controls of Caliper Net wire protocol 3.1 as done through caliper.serve() and
     the hub on both senders, with interventions on a model as the next step.
   ids:
   - STR-03
@@ -990,7 +990,7 @@ entries:
   state: unique
   wip: true
   commits: '177 commits, 2 not in sprint4-integ3: 6273f1d1, ab10d6ea'
-  item: Timelines in Caliper Python on both senders; WIP hub forwarding of stamps.
+  item: Timelines in Caliper Py on both senders; WIP hub forwarding of stamps.
   ids:
   - STR-23
 - branch: sprint4-ts9
@@ -1174,7 +1174,7 @@ entries:
 - branch: sprint4-integ3
   state: unique
   commits: 5a69b9f4, 3a22baac, 4ad8fdc1, efc1aeed, 078cedde
-  item: Caliper Python caliper.scene, the first calls (scene.points, scene.lines, scene.mesh) on both senders,
+  item: Caliper Py caliper.scene, the first calls (scene.points, scene.lines, scene.mesh) on both senders,
     with a default budget gathered on the device, retained static items and rate limits, and a nothing-attached
     cost of about 2.5 to 3 microseconds.
   ids:
@@ -1342,7 +1342,7 @@ entries:
 - branch: sprint4-time
   state: unique
   commits: ab10d6ea
-  item: 'Timelines in Caliper Python: step, time and up to six timelines of the script''s own (caliper.step,
+  item: 'Timelines in Caliper Py: step, time and up to six timelines of the script''s own (caliper.step,
     caliper.timeline, caliper.set_time), stamped once at each call on both senders and sent only to peers
     that announced timelines, with a test that a frozen 3.1 codec decodes every frame.'
   ids:

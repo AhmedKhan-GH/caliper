@@ -4,7 +4,7 @@ kind: procedure
 
 # Tensor Views
 
-A training script publishes live heatmaps, scalar curves, 3-D point clouds, and histograms directly from PyTorch tensors. Install Caliper Python through [Installation](../introduction/installation.md). See [MNIST](../examples/mnist.md) for a complete script with the MNIST `Net` (`conv1`, `conv2`, `fc1`, `fc2`).
+A training script publishes live heatmaps, scalar curves, 3-D point clouds, and histograms directly from PyTorch tensors. Install Caliper Py through [Installation](../introduction/installation.md). See [MNIST](../examples/mnist.md) for a complete script with the MNIST `Net` (`conv1`, `conv2`, `fc1`, `fc2`).
 
 ## Filter Mosaics and Activations
 

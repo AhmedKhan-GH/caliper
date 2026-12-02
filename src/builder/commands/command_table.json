@@ -393,7 +393,7 @@
                       "type": "string"
                     },
                     "view": {
-                      "description": "The live view's name, as the training script published it with Caliper Python.",
+                      "description": "The live view's name, as the training script published it with Caliper Py.",
                       "type": "string"
                     },
                     "view_type": {
@@ -668,7 +668,7 @@
                     "type": "string"
                   },
                   "view": {
-                    "description": "The live view's name, as the training script published it with Caliper Python.",
+                    "description": "The live view's name, as the training script published it with Caliper Py.",
                     "type": "string"
                   },
                   "view_type": {

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=schema.json
-title: Caliper Protocol 3.2 draft plan page
+title: Caliper Net 3.2 draft plan page
 kind: page
 source: design/wire-protocol-3-2.md
 ref: sprint4

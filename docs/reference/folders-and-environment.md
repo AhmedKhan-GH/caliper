@@ -12,9 +12,9 @@ Caliper App stores all files that it writes under one folder.
 | Windows | `%APPDATA%\Caliper\` (the Roaming AppData known folder). If Windows cannot resolve it, `caliper-data/` under the current directory. |
 | Linux | `$XDG_DATA_HOME/caliper/` when `XDG_DATA_HOME` is set and not empty, otherwise `~/.local/share/caliper/`. The folder name is lowercase. |
 
-`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper C++, Caliper Viewer, and Caliper Python all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper C++ View Part Reference](../cpp/embedding-api.md#per-core-settings-and-limits).
+`CALIPER_DATA_DIR` moves the whole folder when it is set and not empty. Caliper App, Caliper CLI subcommands, Caliper C++, Caliper Viewer, and Caliper Py all read it once at the first lookup. An embedding host moves the folder for one core with `CaliperCoreDesc.data_dir`. That setting wins over `CALIPER_DATA_DIR`, except for files under `live/`. See [Caliper C++ View Part Reference](../cpp/embedding-api.md#per-core-settings-and-limits).
 
-A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. Caliper Python raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
+A test or hidden run never uses the folder of the OS. These runs are the app with `--hidden` or `CALIPER_HIDDEN=1`, every process with a `CALIPER_TEST_*` variable that is set and not empty, and the test binaries. If such a run would use the folder of the OS, it prints `caliper: <the run> has no data folder of its own and would use your app-data folder <folder>; set CALIPER_DATA_DIR to a folder of its own` on standard error. It then exits with code 1 before it creates anything. Caliper Py raises `caliper._net.AppDataRefused` with the same text from `caliper.serve()` and `caliper.connect()`. Thus a test never drives the app you are running. A folder given explicitly is used as given, even the folder of the OS.
 
 A visible app, the core of an embedding host and `caliper shot` are not test runs by themselves. Without `CALIPER_DATA_DIR`, `shot` keeps its stores and `api.json` in a temporary folder. It only reads the user instruments folder, so you can take a shot of your own instruments.
 
@@ -28,7 +28,7 @@ The folder holds these items:
 | `data/<id>/` | One folder per library instrument, named by the manifest `id`. Caliper App passes it to the instrument as `host.data_dir()`. For an instrument that declares `[data].schema`, `.caliper-data.toml` records the highest schema that has opened the folder. |
 | `hub.json` | The hub file, while `caliper serve` runs: the hub's port and session token, for producers on this machine (mode 0600). See [Shot and Serve Commands](shot-and-serve-commands.md#caliper-serve). |
 | `api.json` | The Caliper API file while the app or `caliper shot` serves [Caliper API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
-| `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper Agent sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
+| `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper AI sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
 | `live/` | The live session folder. A script that calls `caliper.show` writes `<pid>.json` here, and the viewer lists these files. See [Caliper Viewer Attachment](../python/script-attachment.md). |
 | `streams/` | One `<pid>.json` (mode 0600) for each script whose `caliper.serve()` listens: its stream link with the token. The server removes it when it closes. The app's `F4 Attach to process` lists these streams. See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
@@ -51,7 +51,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_HOME_AFTER` | `float` | Unset | Returns to the landing screen once for each page kind after the given number of seconds. |
 | `CALIPER_WINDOW_SIZE` | `string` | Unset | Sets window size in screen coordinates such as `1440x900` instead of 95 percent of the work area. |
 | `CALIPER_VIEWS_DEBUG` | `bool` | `0` | Set to `1` to show size, data type, device path, latency, and drop data under each view header. |
-| `CALIPER_DATA_DIR` | `path` | Unset | Moves the entire [App-Data Folder](#app-data-folder) for Caliper App, Caliper CLI, Caliper C++, Caliper Viewer, and Caliper Python. Settings file: `widget-agent.json, hub.json, api.json`. |
+| `CALIPER_DATA_DIR` | `path` | Unset | Moves the entire [App-Data Folder](#app-data-folder) for Caliper App, Caliper CLI, Caliper C++, Caliper Viewer, and Caliper Py. Settings file: `widget-agent.json, hub.json, api.json`. |
 | `CALIPER_WORKSPACE` | `path` | Unset | Sets the [Workspace](cli.md#workspace) folder in place of `workspace/` when `--workspace` is absent. |
 | `CALIPER_USER_INSTRUMENTS_DIR` | `path` | Unset | Sets the user instruments folder in place of `instruments/` under the app-data folder. |
 | `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
@@ -64,12 +64,12 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
 | `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper SDK and skips the shared-cache download. |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `path` | `~/.cache/caliper/libtorch` | Sets the shared LibTorch cache folder that CMake populates across checkouts and worktrees when `CALIPER_TORCH_DIR` is unset. |
-| `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper Agent to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
-| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper Agent. |
-| `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper Agent for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
+| `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper AI to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
+| `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper AI. |
+| `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper AI for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |
 | `CALIPER_RUN_PYTHON` | `path` | Unset | Sets the Python interpreter that the model runner in Caliper App uses for managed runs. |
 | `CALIPER_RUN_ID` | `string` | Unset | Carries the unique workspace run id from the model runner in Caliper App to a managed run. |
-| `CALIPER_RUN_DIR` | `path` | Unset | Carries the folder path of a managed run from Caliper App to Caliper Python and Caliper C++. |
+| `CALIPER_RUN_DIR` | `path` | Unset | Carries the folder path of a managed run from Caliper App to Caliper Py and Caliper C++. |
 | `CALIPER_RUN_LINK_FILE` | `path` | Unset | Sets the file path where a managed run writes the stream link of `caliper.serve()` or `Session::serve()`. |
 | `CALIPER_RUN_APP_PID` | `int` | Unset | Carries the process id of Caliper App. The managed run exits if Caliper App stops. |
 | `CALIPER_RUN_PROMPT` | `string` | Unset | Carries the initial prompt text from the model runner in Caliper App to a managed inference run. |
@@ -143,14 +143,14 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_TEST_OPEN_URL` | `path` | Unset | Names the output file where hidden Caliper App writes a browser viewer URL in place of a real browser launch. |
 | `CALIPER_COMMAND_SCRIPT` | `path` | Unset | Names a JSON Lines file of builder commands that hidden Caliper App or `caliper shot` runs when the workspace opens. |
 | `CALIPER_COMMAND_RESULTS` | `path` | Unset | Names the JSON Lines file where hidden Caliper App or `caliper shot` writes one result per `CALIPER_COMMAND_SCRIPT` command. |
-| `CALIPER_AGENT_OFFLINE` | `bool` | Unset | Blocks Caliper Agent and Caliper Python from non-loopback model or network requests when non-empty and not `0`. |
-| `CALIPER_AGENT_TEST_SCRIPT` | `path` | Unset | Names a JSON reply script for Caliper Agent in place of a live model provider in hidden test runs. |
+| `CALIPER_AGENT_OFFLINE` | `bool` | Unset | Blocks Caliper AI and Caliper Py from non-loopback model or network requests when non-empty and not `0`. |
+| `CALIPER_AGENT_TEST_SCRIPT` | `path` | Unset | Names a JSON reply script for Caliper AI in place of a live model provider in hidden test runs. |
 | `CALIPER_AGENT_CONFORMANCE` | `path` | Unset | Names the `caliper-agent-conformance` executable for `src/builder/agent/tests/test_conformance.py`. When unset or absent, pytest skips that suite. |
 | `CALIPER_CONFORMANCE_REAL` | `bool` | Unset | Permits `caliper-agent-conformance --real` to call a hosted model provider when equal to `1` outside CTest, pytest, and offline mode. |
 | `CALIPER_ACP_HARNESS` | `path` | Unset | Names the `caliper-acp-harness` executable for `src/builder/agent/tests/test_harness_e2e.py`. When unset or absent, pytest skips that test. |
-| `CALIPER_ACCEPTANCE_PYTHON` | `path` | Unset | Names the Python interpreter with PyTorch and Caliper Python for acceptance and runner test suites. |
+| `CALIPER_ACCEPTANCE_PYTHON` | `path` | Unset | Names the Python interpreter with PyTorch and Caliper Py for acceptance and runner test suites. |
 | `CALIPER_BUILDER_TEST_APP` | `path` | Unset | Names the `caliper` executable for the Caliper MCP test in `src/builder/mcp/tests/test_app_e2e.cpp`. |
-| `CALIPER_BUILDER_TEST_PYTHON` | `path` | Unset | Names the Python interpreter with NumPy, PyArrow, and Caliper Agent dependencies for builder CTest suites. |
+| `CALIPER_BUILDER_TEST_PYTHON` | `path` | Unset | Names the Python interpreter with NumPy, PyArrow, and Caliper AI dependencies for builder CTest suites. |
 | `CALIPER_BLUEPRINT_TEST_DUMP` | `path` | Unset | Sets the output folder where blueprint runtime tests write PNG images of drawn panels for inspection. |
 | `CALIPER_HISTORY_MEASURE` | `string` | Unset | Enables the step-history memory benchmark in `src/builder/session/tests/test_step_history.cpp`. Value `medium` uses 512 by 4096, and other values use 256 by 1024. |
 | `CALIPER_INTERPRET_PYTHON` | `path` | Unset | Overrides the Python interpreter path for interpretation cases in `src/host/runner/tests/test_model_runner.cpp`. |
@@ -158,7 +158,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_REQUIRE_GPU` | `bool` | Unset | Turns test skips without a GPU into test failures when equal to `1`. |
 | `CALIPER_REQUIRE_WEB_VIEWS` | `bool` | Unset | Fails wheel builds and `python/tests/test_assets.py` when equal to `1` and WebAssembly assets are absent. Value `0` turns CI errors into warnings. |
 | `CALIPER_TEST_RENDERER_FAIL` | `bool` | Unset | Causes Metal or Vulkan renderer startup to fail before device initialization when equal to `1`, for refusal tests on GPU machines. |
-| `CALIPER_TEST_CALIPER_EXE` | `path` | Unset | Names the `caliper` executable that C++ and Caliper Python tests launch. When unset, those tests skip. |
+| `CALIPER_TEST_CALIPER_EXE` | `path` | Unset | Names the `caliper` executable that C++ and Caliper Py tests launch. When unset, those tests skip. |
 | `CALIPER_TEST_PRODUCER_EXE` | `path` | Unset | Names the `caliper-attention-producer` executable that live integration tests launch alongside Caliper App. When unset, live tests skip. |
 | `CALIPER_TEST_INSTRUMENTS` | `path` | Unset | Names the folder of built test instruments that app integration tests pass to Caliper App. When unset, those tests skip. |
 | `CALIPER_TEST_INFERENCE_HOLD` | `path` | Unset | Names a sentinel file that pauses `src/host/runner/tests/inference_probe.py` until the native runner test deletes that file. |
@@ -207,23 +207,23 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | Variable | Type | Default | Summary |
 |---|---|---|---|
 | `CALIPER_SESSION` | `bool` | `1` | Set to `0` to prevent the first view call from automatic live-session creation. |
-| `CALIPER_VIEWER` | `path` | Unset | Sets the `caliper-viewer` executable path in place of the binary inside Caliper Python. |
+| `CALIPER_VIEWER` | `path` | Unset | Sets the `caliper-viewer` executable path in place of the binary inside Caliper Py. |
 | `CALIPER_PY_LOG` | `bool` | `0` | Set to any non-zero value to echo diagnostic lines from the in-process core of the Caliper C++ view part to stderr. |
 | `CALIPER_PY_LIVE_APPLY` | `bool` | `1` | Set to `0` to route heatmap and image snapshots through the direct tensor path of the Caliper C++ view part instead of `live_apply`. |
 | `CALIPER_WEB_DIR` | `path` | Unset | Sets the asset folder of Caliper JS in place of `caliper/_web/` for `serve()`, widgets, and Caliper App. |
 | `CALIPER_HUB_URL` | `string` | Unset | Sets the local `ws://` stream URL or `http://` viewer link for `caliper.connect()` instead of `hub.json`. Settings file: `hub.json: stream_url, url`. |
-| `CALIPER_NETIO` | `bool` | `1` | Set to `0` to force the pure-Python sender for Caliper Protocol instead of native `caliper._netio`. |
+| `CALIPER_NETIO` | `bool` | `1` | Set to `0` to force the pure-Python sender for the Caliper Net wire protocol instead of native `caliper._netio`. |
 | `CALIPER_FEATURE_INDEX` | `path` | Unset | Sets the path of the feature index for hosted interpretability runs in place of dictionary auto-resolution. |
 | `CALIPER_PRESET_MANIFEST` | `path` | Unset | Sets the path of the JSON intervention manifest that registers preset actions in hosted inference. |
 | `CALIPER_FIXTURE_DISPLAY_MPS` | `bool` | `0` | Set to `1` to copy `tiny-lm` CPU tensors onto MPS for display in hosted inference. |
 | `CALIPER_PROBE_SILENCE_S` | `string` | `30` | Sets the silence limit in seconds or duration syntax for `caliper-agent probe` requests between streamed tokens. |
 <!-- END generated env python -->
 
-`CALIPER_DATA_DIR` (under [Host Variables](#host-variables)) also sets the data folder for an in-process window or offscreen canvas when you omit the `data_dir` argument. Without either value, Caliper Python uses a private temporary folder. See [Caliper Python Reference](../python/caliper-lib-api.md) for the calls themselves.
+`CALIPER_DATA_DIR` (under [Host Variables](#host-variables)) also sets the data folder for an in-process window or offscreen canvas when you omit the `data_dir` argument. Without either value, Caliper Py uses a private temporary folder. See [Caliper Py Reference](../python/caliper-lib-api.md) for the calls themselves.
 
 ## Memory Budget Variables
 
-These expert variables override the default memory budgets and pressure level across Caliper App, the hub, and Caliper Python.
+These expert variables override the default memory budgets and pressure level across Caliper App, the hub, and Caliper Py.
 
 <!-- BEGIN generated env memory -->
 <!-- Generated by scripts/registry.py from registry/env.toml; do not edit by hand. -->
@@ -238,14 +238,14 @@ These expert variables override the default memory budgets and pressure level ac
 | `CALIPER_KEEP_BYTES` | `string` | Unset | Overrides the byte limit for kept checkpoints of a managed run. The default is 2 percent of physical RAM with a 1 GiB floor. |
 | `CALIPER_PROGRAM_OUTPUT_BYTES` | `string` | Unset | Overrides the byte limit for deferred program outputs. The default is 0.2 percent of physical RAM with a 64 MiB floor. |
 | `CALIPER_INTERP_MEMORY_BUDGET` | `string` | Unset | Overrides the byte budget of `MemoryGuard` in `caliper.interp` ([Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets)). |
-| `CALIPER_MACHINE_RAM_BYTES` | `string` | Unset | Overrides detected physical RAM in bytes across Caliper App and Caliper Python for testing and diagnosis. |
-| `CALIPER_GPU_MEMORY_BYTES` | `string` | Unset | Overrides detected active GPU memory capacity in bytes across Caliper App and Caliper Python for testing and diagnosis. |
+| `CALIPER_MACHINE_RAM_BYTES` | `string` | Unset | Overrides detected physical RAM in bytes across Caliper App and Caliper Py for testing and diagnosis. |
+| `CALIPER_GPU_MEMORY_BYTES` | `string` | Unset | Overrides detected active GPU memory capacity in bytes across Caliper App and Caliper Py for testing and diagnosis. |
 | `CALIPER_MEMORY_PRESSURE_OVERRIDE` | `string` | Unset | Forces the memory-pressure level to `normal`, `warning`, or `critical` for tests and diagnosis. |
 <!-- END generated env memory -->
 
 ## Progress Watchdog Variables
 
-Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, and Caliper Agent default to 30 seconds (three 10-second heartbeat intervals of Caliper Protocol). Each watchdog resets when output, tokens, or protocol events arrive. See `CALIPER_WATCHDOG_SILENCE_MS`, `CALIPER_ACP_SILENCE_MS`, `CALIPER_MCP_SILENCE_MS`, `CALIPER_QUERY_SILENCE_MS`, and `CALIPER_PROBE_SILENCE_MS` under [Host Variables](#host-variables), and `CALIPER_PROBE_SILENCE_S` under [Python Variables](#python-variables).
+Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, and Caliper AI default to 30 seconds (three 10-second heartbeat intervals of the Caliper Net wire protocol). Each watchdog resets when output, tokens, or protocol events arrive. See `CALIPER_WATCHDOG_SILENCE_MS`, `CALIPER_ACP_SILENCE_MS`, `CALIPER_MCP_SILENCE_MS`, `CALIPER_QUERY_SILENCE_MS`, and `CALIPER_PROBE_SILENCE_MS` under [Host Variables](#host-variables), and `CALIPER_PROBE_SILENCE_S` under [Python Variables](#python-variables).
 
 ## Startup Log Lines
 

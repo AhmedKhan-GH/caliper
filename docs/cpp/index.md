@@ -10,7 +10,7 @@ Install the `Caliper` CMake package (`0.1.0`) with `cmake --install <build> --pr
 
 ## Architecture
 
-Every call on `caliper::Session` accepts a `caliper::TensorView` and delivers snapshots across all active transports. A local live session writes into POSIX shared memory on macOS. A network transport speaks Caliper Protocol 3.2 over loopback WebSocket. A native program can also attach `caliper::embed::Core` (or `CaliperCore*` in C) to a live session or push tensors into an in-process canvas.
+Every call on `caliper::Session` accepts a `caliper::TensorView` and delivers snapshots across all active transports. A local live session writes into POSIX shared memory on macOS. A network transport speaks Caliper Net wire protocol 3.2 over loopback WebSocket. A native program can also attach `caliper::embed::Core` (or `CaliperCore*` in C) to a live session or push tensors into an in-process canvas.
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ The Caliper C++ view part packages the runtime core (`libcaliper`) as one shared
 
 An embedding program owns the process event loop and native window handle (`NSView*` or `HWND`), and it drives one frame per tick. The view part owns the instrument canvas, ImGui context, crash guard, and host services (metrics, jobs, data, and artifacts). One process holds at most one live `CaliperCore` at a time, and one core holds one attached canvas.
 
-The `caliper` executable of Caliper App is the first embedder of `libcaliper`. Caliper Python also links `libcaliper` inside its torch-free native extensions (`caliper._native` and `caliper._live`), so Python loads its own PyTorch runtime beside the core.
+The `caliper` executable of Caliper App is the first embedder of `libcaliper`. Caliper Py also links `libcaliper` inside its torch-free native extensions (`caliper._native` and `caliper._live`), so Python loads its own PyTorch runtime beside the core.
 
 ## Concepts
 
@@ -41,7 +41,7 @@ The concept pages explain the target layout, transports, zero-copy tensor views,
 - [Package Components](package-components.md): Boundaries between `Caliper::Caliper`, `Caliper::Embed`, `caliper::embed`, `<caliper/torch.hpp>`, and Caliper SDK.
 - [Live Sessions](live-streaming.md): `Session` and `default_session()`, POSIX shared memory on macOS, slot rings, and non-wait writes.
 - [Zero-Copy Tensors](zero-copy-tensors.md): `TensorView` factories for CPU and Metal buffers, `caliper::from_torch`, and lazy GPU derive programs.
-- [Network Streaming](network-streaming.md): Caliper Protocol 3.2 over WebSocket, direct servers, hub links, latest-wins snapshots, and series history.
+- [Network Streaming](network-streaming.md): Caliper Net wire protocol 3.2 over WebSocket, direct servers, hub links, latest-wins snapshots, and series history.
 - [Run Control](run-control.md): `step()` checkpoints, `pause()` and `resume()`, `ParamHandle<T>`, `ActionHandle`, `ItemSpace`, and disconnect grace.
 - [Embedded Views](embedded-views.md): In-process canvases through `caliper::embed::Core`, native windows, offscreen targets, and PNG export.
 

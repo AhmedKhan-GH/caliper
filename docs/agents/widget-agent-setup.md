@@ -1,10 +1,10 @@
-# Caliper Agent Setup
+# Caliper AI Setup
 
-Caliper Agent works inline on one panel in Caliper App and shows each change in place for you to accept or reject. It needs a model provider: Claude, OpenAI, Gemini, or OpenRouter with a provider key, a local model server such as Ollama or LM Studio without a key, or any server with an OpenAI-compatible endpoint. [Agent Roles](agent-roles.md) explains how Caliper Agent differs from the side chat.
+Caliper AI works inline on one panel in Caliper App and shows each change in place for you to accept or reject. It needs a model provider: Claude, OpenAI, Gemini, or OpenRouter with a provider key, a local model server such as Ollama or LM Studio without a key, or any server with an OpenAI-compatible endpoint. [Agent Roles](agent-roles.md) explains how Caliper AI differs from the side chat.
 
 ```mermaid
 flowchart LR
-    S["Settings"] -->|provider, key, and model| A["Caliper Agent"]
+    S["Settings"] -->|provider, key, and model| A["Caliper AI"]
     P["Panel"] -->|"⌘K request"| A
     A -->|preview| P
     P -->|Accept or Reject| W["Blueprint"]
@@ -12,7 +12,7 @@ flowchart LR
 
 Settings choose the provider, and a ⌘K request on a panel returns a preview that you accept or reject.
 
-In a packaged install, Caliper App locates Caliper Agent automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) after a disk-image install, open **Settings** (**⌘,**) to finish setup. Settings offer **Install** for the `caliper` command and **Set Up** for the private Python environment. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Python (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper API, thus start the app with `--api`.
+In a packaged install, Caliper App locates Caliper AI automatically in its private Python environment without `CALIPER_AGENT_PYTHON`. If you skip [First-Launch Setup](../introduction/installation.md#first-launch-setup) after a disk-image install, open **Settings** (**⌘,**) to finish setup. Settings offer **Install** for the `caliper` command and **Set Up** for the private Python environment. For source builds, `CALIPER_AGENT_PYTHON` remains an override that points to a Python interpreter with Caliper Py (`caliper[agent]`) installed (see [Installation](../introduction/installation.md)). The agent reaches your workspace through Caliper API, thus start the app with `--api`.
 
 ## Settings Access
 
@@ -65,7 +65,7 @@ For OpenAI, Gemini, and OpenRouter, create a key on the keys page of that servic
 
 Each provider keeps its own key, thus an OpenAI key leaves your Claude key unchanged. Ollama and LM Studio have no key row. A Custom server has an optional key stored per address.
 
-The app stores each key in the macOS Keychain under the service `caliper.agent-keys`. Your Mac must stay unlocked to read it, and the app never synchronizes it to other devices. Each item uses the preset name (`anthropic`, `openai`, `gemini`, or `openrouter`), or the address for a Custom server. The app never writes a key to a file, log, workspace, or journal. When the app starts Caliper Agent, it passes the key in the process environment, and the agent sends it only to the provider endpoint.
+The app stores each key in the macOS Keychain under the service `caliper.agent-keys`. Your Mac must stay unlocked to read it, and the app never synchronizes it to other devices. Each item uses the preset name (`anthropic`, `openai`, `gemini`, or `openrouter`), or the address for a Custom server. The app never writes a key to a file, log, workspace, or journal. When the app starts Caliper AI, it passes the key in the process environment, and the agent sends it only to the provider endpoint.
 
 ## Model Choice
 
@@ -83,7 +83,7 @@ Type the model id under **Model**, or choose one from the list under the field.
   **Effort** sets how much the model thinks before it acts: low (the default), medium, high, xhigh, or max. Higher effort runs slower and costs more.
 - **Other presets** have no default model. **List** asks the server for its models and shows them as choices when the server supports a list. A hosted service requires its key for this step.
 
-Caliper Agent has no review setting, because every change in its widget role appears as a preview for you to accept or reject.
+Caliper AI has no review setting, because every change in its widget role appears as a preview for you to accept or reject.
 
 ## Model Capabilities
 
@@ -92,7 +92,7 @@ Beside the model, **Capabilities** shows three entries, each with its source:
 | Capability | Meaning |
 |---|---|
 | `Tool calling` | Whether the model supports tool calls. A model without tool support cannot drive Caliper App |
-| Vision | Whether the model reads images. Without vision, Caliper Agent works without a panel image |
+| Vision | Whether the model reads images. Without vision, Caliper AI works without a panel image |
 | Context length | How many tokens the model accepts. The app budgets its context bundle to a quarter of this limit |
 
 **Probe** tests the model with two short requests. One asks the model to call a tool, and one asks it to name the color of a small image. For Claude, Probe queries the Anthropic models endpoint and spends no tokens. Context length comes from the server when it reports one. Otherwise, the app assumes 8,192 tokens. For Ollama, the preset sets 32,768 tokens (see [Local Models](#local-models)). The app caches probe results for 30 days.
@@ -101,7 +101,7 @@ Each row offers **Yes**, **No**, and **Auto**, and context length provides a tex
 
 When the model lacks tool support, settings show **`No tool calling`**, and ⌘K offers only Ask in chat. Other tags report missing items: **No provider**, **No key**, **No model**, or **Invalid address**. For a local server, **Context cache about N GB** warns that the context cache allocates that much memory on top of the model.
 
-## Caliper Agent Usage
+## Caliper AI Usage
 
 1. Focus a panel and press ⌘K (Ctrl+K on Windows).
 2. Type your request, for example "Use a linear y axis", and press Return. The prompt row shows the model.
@@ -133,7 +133,7 @@ When no provider is set up and Ollama answers on `http://localhost:11434`, Calip
 4. Choose **Probe**. If the model lacks tool support, choose another model.
 5. For LM Studio, type the loaded context length into the Context length field. Requests may fail to fit below 8,192 tokens.
 
-Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 32,768 tokens for ⌘K and 81,920 tokens for Caliper Agent (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
+Ollama loads a model with room for its full context length unless you ask for less. That context cache takes memory on top of the model. The app thus asks Ollama for 32,768 tokens for ⌘K and 81,920 tokens for Caliper AI (`caliper-agent`) in the side chat. Ollama unloads the model one minute after its last request.
 
 To change the length, type another value into the Context length field (for ⌘K) or pass `--context-length` to `caliper-agent` (for the side chat). The tag **Context cache about N GB** shows the memory cost of a large context. If a conversation does not fit, the agent refuses to send it and explains why.
 
@@ -142,7 +142,7 @@ If you reach Ollama through the Custom preset, the app cannot set the length, th
 - Start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`. This setting applies to every model.
 - Create a copy of the model with a Modelfile that holds `FROM <model>` and `PARAMETER num_ctx 32768`. Then run `ollama create <name> -f Modelfile`.
 
-[Caliper Agent Conformance](widget-agent-conformance.md) lists model results on the widget test tasks and explains how to test your own model. A server on another computer works through the Ollama, LM Studio, or Custom address. Your data then leaves your machine, and settings show Remote address.
+[Caliper AI Conformance](widget-agent-conformance.md) lists model results on the widget test tasks and explains how to test your own model. A server on another computer works through the Ollama, LM Studio, or Custom address. Your data then leaves your machine, and settings show Remote address.
 
 ## GPU Sharing
 
@@ -158,7 +158,7 @@ On a computer with a separate graphics card, model weights consume video memory 
 
 ## Side Chat Local Models
 
-The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper Agent (`caliper-agent`) can serve as that agent. When local Ollama answers on first run, or when settings select the Ollama preset with a model, the side chat offers **Use Ollama** directly. You can also enter the custom command in [Side Chat](side-chat.md#agents) manually. The chat then runs on the local model with no account.
+The side chat runs your own chat agent, thus it uses any model that your agent supports, local models included. Caliper AI (`caliper-agent`) can serve as that agent. When local Ollama answers on first run, or when settings select the Ollama preset with a model, the side chat offers **Use Ollama** directly. You can also enter the custom command in [Side Chat](side-chat.md#agents) manually. The chat then runs on the local model with no account.
 
 The app cannot detect where an external chat agent runs its model. When your chat agent uses a local model, choose **Local model** in the chat agent picker. While a training run attaches, the chat header then shows **Shared GPU**, and the advice above applies ([Side Chat](side-chat.md#local-models)).
 

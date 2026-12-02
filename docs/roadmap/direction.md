@@ -8,7 +8,7 @@ Caliper is for ML engineers and researchers who work in PyTorch on their own Mac
 
 ## Workflow
 
-The engineer connects a model with one line in Caliper Python (`caliper.watch(model)`) or opens the model directly in Caliper App. Caliper then reads the model's tensors on the GPU while it runs, without a copy and without slowing the training.
+The engineer connects a model with one line in Caliper Py (`caliper.watch(model)`) or opens the model directly in Caliper App. Caliper then reads the model's tensors on the GPU while it runs, without a copy and without slowing the training.
 
 The engineer asks a plain-language question in Caliper App or an external agent. Examples include "why does the loss spike?" and "what does this attention head look at?". The agent builds an instrument for that question in seconds. An instrument holds plots, 3-D views, visuals that the GPU computes from the model's tensors, and controls. The engineer can also build or change an instrument by hand.
 

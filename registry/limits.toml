@@ -47,7 +47,7 @@ copies = [
 
 [limit.ws_send_queue_budget]
 summary = "Outbound byte budget for one WebSocket connection send queue."
-source = "1 percent of physical RAM. The 512 MiB floor holds eight maximum 64 MiB frames of Caliper Protocol."
+source = "1 percent of physical RAM. The 512 MiB floor holds eight maximum 64 MiB frames of the Caliper Net wire protocol."
 status = "active"
 class = "memory_budget"
 floor = "512 MiB"
@@ -293,7 +293,7 @@ copies = [
 
 [limit.runner_series_retained_ring]
 summary = "Default series sample ring count retained per live series by ModelRunner."
-source = "Matches CALIPER_NET_SERIES_MAX_VALUES (262,144) in Caliper Protocol."
+source = "Matches CALIPER_NET_SERIES_MAX_VALUES (262,144) in the Caliper Net wire protocol."
 status = "active"
 class = "tuning"
 value = 262144
@@ -317,8 +317,8 @@ copies = [
 # ---------------------------------------------------------------------------
 
 [limit.progress_watchdog_default]
-summary = "Default silence window shared by progress watchdogs across C++ and Caliper Python."
-source = "Three missed 10 s heartbeats of Caliper Protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS."
+summary = "Default silence window shared by progress watchdogs across C++ and Caliper Py."
+source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -330,7 +330,7 @@ copies = [
 
 [limit.acp_silence_watchdog]
 summary = "Silence watchdog for ACP initialization, session setup, and active agent turns."
-source = "Three missed 10 s heartbeats of Caliper Protocol. Progress frames and stderr reset the timer."
+source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Progress frames and stderr reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -343,7 +343,7 @@ copies = [
 
 [limit.mcp_silence_watchdog]
 summary = "Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow."
-source = "Three missed 10 s heartbeats of Caliper Protocol. Socket reads and writes reset the timer."
+source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Socket reads and writes reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -356,7 +356,7 @@ copies = [
 
 [limit.query_silence_watchdog]
 summary = "Silence watchdog for workspace DuckDB queries while progress or chunks advance."
-source = "Three missed 10 s heartbeats of Caliper Protocol. DuckDB progress and fetched rows reset the timer."
+source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. DuckDB progress and fetched rows reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -369,7 +369,7 @@ copies = [
 
 [limit.probe_silence_watchdog]
 summary = "Silence watchdog for model capability probe subprocesses launched by Caliper App."
-source = "Three missed 10 s heartbeats of Caliper Protocol. Child stdout and stderr heartbeats reset the timer."
+source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Child stdout and stderr heartbeats reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -380,8 +380,8 @@ copies = [
 ]
 
 [limit.wire_handshake_timeout_ms]
-summary = "Maximum wait in milliseconds for a Caliper Protocol handshake to finish."
-source = "Caliper Protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Maximum wait in milliseconds for a Caliper Net wire-protocol handshake to finish."
+source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 10000
@@ -394,8 +394,8 @@ copies = [
 ]
 
 [limit.wire_ping_interval_ms]
-summary = "Silence interval in milliseconds before a peer sends a Caliper Protocol PING."
-source = "Caliper Protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Silence interval in milliseconds before a peer sends a Caliper Net wire-protocol PING."
+source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 10000
@@ -408,8 +408,8 @@ copies = [
 ]
 
 [limit.wire_idle_timeout_ms]
-summary = "Silence interval in milliseconds before a Caliper Protocol connection closes with code 4004."
-source = "Caliper Protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Silence interval in milliseconds before a Caliper Net wire-protocol connection closes with code 4004."
+source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 30000
@@ -422,7 +422,7 @@ copies = [
 
 [limit.wire_action_wait_ms]
 summary = "Maximum wait in milliseconds for a queued run control action to start."
-source = "Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md."
+source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 600000
@@ -433,7 +433,7 @@ copies = [
 
 [limit.wire_details_timeout_ms]
 summary = "Maximum wait in milliseconds for a script selection-details callback."
-source = "Caliper Protocol 3.1 selection specification in docs/reference/wire-protocol.md."
+source = "Caliper Net wire protocol 3.1 selection specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 2000
@@ -444,7 +444,7 @@ copies = [
 
 [limit.wire_reply_wait_ms]
 summary = "Maximum wait in milliseconds before a hub answers an unanswered CONTROL request with timeout."
-source = "Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md."
+source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 60000
@@ -456,7 +456,7 @@ copies = [
 
 [limit.wire_release_grace_ms]
 summary = "Grace period in milliseconds before a paused run with no controller resumes automatically."
-source = "Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md."
+source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 10000
@@ -467,7 +467,7 @@ copies = [
 
 [limit.wire_order_wait_ms]
 summary = "Maximum wait in milliseconds that a run state message holds for earlier data frames."
-source = "Caliper Protocol 3.1 controls specification in docs/reference/wire-protocol.md."
+source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"
 value = 2000
@@ -478,7 +478,7 @@ copies = [
 
 [limit.wire_recording_linger_ms]
 summary = "Duration in milliseconds that an opened recording remains listed after its last viewer leaves."
-source = "Caliper Protocol 3.2 recordings specification in docs/reference/wire-protocol-3-2.md."
+source = "Caliper Net wire protocol 3.2 recordings specification in docs/reference/wire-protocol-3-2.md."
 status = "active"
 class = "wait"
 value = 600000
@@ -987,7 +987,7 @@ copies = [
 
 [limit.agent_probe_cache_ttl_s]
 summary = "Cache lifetime in seconds for cached model capability probe results in Caliper App."
-source = "30-day probe cache TTL that matches the Caliper Agent sidecar cache."
+source = "30-day probe cache TTL that matches the Caliper AI sidecar cache."
 status = "active"
 class = "wait"
 value = 2592000
@@ -1006,12 +1006,12 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Input Safety: Caliper Protocol and Shared-Memory Protocol Bounds
+# Input Safety: Caliper Net Wire Protocol and Shared-Memory Protocol Bounds
 # ---------------------------------------------------------------------------
 
 [limit.wire_max_frame_bytes]
-summary = "Maximum byte size of any single Caliper Protocol frame."
-source = "Caliper Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md."
+summary = "Maximum byte size of any single Caliper Net frame."
+source = "Caliper Net wire protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md."
 status = "active"
 class = "input_safety"
 value = 67108864
@@ -1023,8 +1023,8 @@ copies = [
 ]
 
 [limit.wire_max_meta_bytes]
-summary = "Maximum byte size of JSON metadata in a Caliper Protocol frame."
-source = "Caliper Protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md."
+summary = "Maximum byte size of JSON metadata in a Caliper Net wire-protocol frame."
+source = "Caliper Net wire protocol v3 framing cap in include/caliper/live_net.h and docs/reference/wire-protocol.md."
 status = "active"
 class = "input_safety"
 value = 1048576
@@ -1035,8 +1035,8 @@ copies = [
 ]
 
 [limit.wire_max_sections]
-summary = "Maximum binary payload sections carried in one Caliper Protocol frame."
-source = "Caliper Protocol v3 framing cap in include/caliper/live_net.h."
+summary = "Maximum binary payload sections carried in one Caliper Net wire-protocol frame."
+source = "Caliper Net wire protocol v3 framing cap in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 8
@@ -1047,8 +1047,8 @@ copies = [
 ]
 
 [limit.wire_max_json_depth]
-summary = "Maximum JSON object and array nesting depth in Caliper Protocol metadata."
-source = "Caliper Protocol v3 parser guard in include/caliper/live_net.h and src/host/net/json.h."
+summary = "Maximum JSON object and array nesting depth in Caliper Net wire-protocol metadata."
+source = "Caliper Net wire protocol v3 parser guard in include/caliper/live_net.h and src/host/net/json.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1073,8 +1073,8 @@ copies = [
 ]
 
 [limit.wire_session_id_max]
-summary = "Maximum byte length of a Caliper Protocol session identifier."
-source = "Caliper Protocol v3 identifier limit in include/caliper/live_net.h."
+summary = "Maximum byte length of a Caliper Net wire-protocol session identifier."
+source = "Caliper Net wire protocol v3 identifier limit in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 63
@@ -1084,7 +1084,7 @@ copies = [
 ]
 
 [limit.wire_token_min]
-summary = "Minimum character length of a Caliper Protocol authentication token."
+summary = "Minimum character length of a Caliper Net wire-protocol authentication token."
 source = "Base64url encoding of 128 random bits requires at least 22 characters."
 status = "active"
 class = "input_safety"
@@ -1095,8 +1095,8 @@ copies = [
 ]
 
 [limit.wire_token_max]
-summary = "Maximum character length of a Caliper Protocol authentication token."
-source = "Caliper Protocol v3 token cap in include/caliper/live_net.h."
+summary = "Maximum character length of a Caliper Net wire-protocol authentication token."
+source = "Caliper Net wire protocol v3 token cap in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 128
@@ -1106,8 +1106,8 @@ copies = [
 ]
 
 [limit.wire_max_views]
-summary = "Maximum number of views that one Caliper Protocol session advertises."
-source = "Caliper Protocol v3 session bound in include/caliper/live_net.h."
+summary = "Maximum number of views that one Caliper Net wire-protocol session advertises."
+source = "Caliper Net wire protocol v3 session bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 256
@@ -1118,7 +1118,7 @@ copies = [
 
 [limit.wire_max_sources]
 summary = "Maximum number of tensor sources declared under one wire view."
-source = "Caliper Protocol v3 view bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 view bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1129,7 +1129,7 @@ copies = [
 ]
 
 [limit.wire_max_dims]
-summary = "Maximum tensor rank across Caliper Protocol, loaders, and blueprints."
+summary = "Maximum tensor rank across the Caliper Net wire protocol, loaders, and blueprints."
 source = "Eight-dimension cap shared by include/caliper/live_net.h, loaders/tensor.h, and blueprint/blueprint.h."
 status = "active"
 class = "input_safety"
@@ -1143,7 +1143,7 @@ copies = [
 
 [limit.wire_max_subscriptions]
 summary = "Maximum concurrent view subscriptions allowed on one wire connection."
-source = "Caliper Protocol v3 connection bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 connection bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 256
@@ -1154,7 +1154,7 @@ copies = [
 
 [limit.wire_max_stats]
 summary = "Maximum numeric entries in a snapshot stats array."
-source = "Caliper Protocol v3 snapshot bound that matches the 64 floats of shared-memory stats."
+source = "Caliper Net wire protocol v3 snapshot bound that matches the 64 floats of shared-memory stats."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1176,7 +1176,7 @@ copies = [
 
 [limit.wire_limit_max_extent]
 summary = "Upper bound on requested row and column extent for heatmap and image views."
-source = "Caliper Protocol v3 data-view cap in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 data-view cap in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1187,7 +1187,7 @@ copies = [
 
 [limit.wire_default_max_points]
 summary = "Default point-count budget for point-cloud data views."
-source = "Caliper Protocol v3 data-view default in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 data-view default in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 100000
@@ -1198,7 +1198,7 @@ copies = [
 
 [limit.wire_limit_max_points]
 summary = "Upper bound on requested point count for a point-cloud data view."
-source = "Caliper Protocol v3 data-view cap in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 data-view cap in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 1000000
@@ -1221,7 +1221,7 @@ copies = [
 
 [limit.wire_series_retain_min]
 summary = "Minimum retained value count that a producer keeps per live series view."
-source = "Caliper Protocol v3 retention floor in include/caliper/live_net.h."
+source = "Caliper Net wire protocol v3 retention floor in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1244,7 +1244,7 @@ copies = [
 
 [limit.wire_max_event_indices]
 summary = "Maximum item indices carried in one viewer EVENT selection list."
-source = "Caliper Protocol v3 event bound in include/caliper/live_net.h and live_views_draw.cpp."
+source = "Caliper Net wire protocol v3 event bound in include/caliper/live_net.h and live_views_draw.cpp."
 status = "active"
 class = "input_safety"
 value = 32768
@@ -1267,7 +1267,7 @@ copies = [
 ]
 
 [limit.wire_limit_rate_hz]
-summary = "Maximum subscription frame rate in hertz allowed by Caliper Protocol."
+summary = "Maximum subscription frame rate in hertz allowed by the Caliper Net wire protocol."
 source = "Matches high-refresh 240 Hz displays in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
@@ -1279,7 +1279,7 @@ copies = [
 
 [limit.wire_max_queued_events]
 summary = "Maximum unread viewer events a producer buffers per connection before oldest-event drop."
-source = "Caliper Protocol v3 event queue bound in include/caliper/live_net.h and python/src/_netio.cpp."
+source = "Caliper Net wire protocol v3 event queue bound in include/caliper/live_net.h and python/src/_netio.cpp."
 status = "active"
 class = "input_safety"
 value = 256
@@ -1291,7 +1291,7 @@ copies = [
 
 [limit.wire_max_params]
 summary = "Maximum mutable parameters advertised in one session CONTROLS message."
-source = "Caliper Protocol 3.1 controls bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 controls bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1303,7 +1303,7 @@ copies = [
 
 [limit.wire_max_actions]
 summary = "Maximum runnable actions advertised in one session CONTROLS message."
-source = "Caliper Protocol 3.1 controls bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 controls bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1315,7 +1315,7 @@ copies = [
 
 [limit.wire_max_choices]
 summary = "Maximum options in one choice-type run control parameter."
-source = "Caliper Protocol 3.1 controls bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 controls bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1353,7 +1353,7 @@ copies = [
 
 [limit.wire_control_rate_hz]
 summary = "Maximum parameter set requests per second sent per parameter."
-source = "Half of 60 Hz display refresh in Caliper Protocol 3.1."
+source = "Half of 60 Hz display refresh in Caliper Net wire protocol 3.1."
 status = "active"
 class = "input_safety"
 value = 30
@@ -1365,7 +1365,7 @@ copies = [
 
 [limit.wire_max_item_spaces]
 summary = "Maximum linked-selection item spaces declared by one session."
-source = "Caliper Protocol 3.1 selection bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 selection bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1377,7 +1377,7 @@ copies = [
 
 [limit.wire_max_detail_items]
 summary = "Maximum selected items returned in one SELECTION details payload."
-source = "Caliper Protocol 3.1 selection bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 selection bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 32
@@ -1389,7 +1389,7 @@ copies = [
 
 [limit.wire_max_detail_fields]
 summary = "Maximum fields per item returned in one SELECTION details payload."
-source = "Caliper Protocol 3.1 selection bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 selection bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1401,7 +1401,7 @@ copies = [
 
 [limit.wire_detail_text_max]
 summary = "Maximum byte length of one string field in a SELECTION details payload."
-source = "Caliper Protocol 3.1 selection bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.1 selection bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 256
@@ -1413,7 +1413,7 @@ copies = [
 
 [limit.scene_path_max]
 summary = "Maximum byte length of a scene entity path."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 255
@@ -1425,7 +1425,7 @@ copies = [
 
 [limit.scene_path_segments_max]
 summary = "Maximum slash-separated segments in a scene entity path."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1437,7 +1437,7 @@ copies = [
 
 [limit.scene_units_max]
 summary = "Maximum byte length of a scene physical unit label."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 15
@@ -1450,7 +1450,7 @@ copies = [
 
 [limit.scene_max_entities]
 summary = "Maximum entities allowed in one 2D or 3D scene."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 1024
@@ -1463,7 +1463,7 @@ copies = [
 
 [limit.scene_max_batches]
 summary = "Maximum geometry or image batches allowed in one scene."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 2048
@@ -1476,7 +1476,7 @@ copies = [
 
 [limit.scene_max_batch_points]
 summary = "Maximum points, vertices, edges, or triangles in one scene batch."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 4194304
@@ -1489,7 +1489,7 @@ copies = [
 
 [limit.scene_max_batch_items]
 summary = "Maximum boxes, arrows, or line strips in one scene batch."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 1048576
@@ -1502,7 +1502,7 @@ copies = [
 
 [limit.scene_max_labels]
 summary = "Maximum labels attached to one scene batch."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1515,7 +1515,7 @@ copies = [
 
 [limit.scene_max_classes]
 summary = "Maximum class table entries in one scene."
-source = "Caliper Protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
+source = "Caliper Net wire protocol 3.2 scene bound in include/caliper/live_net.h and scene.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1554,7 +1554,7 @@ copies = [
 
 [limit.scene_max_encoded_bytes]
 summary = "Maximum byte size of one JPEG or PNG encoded scene image."
-source = "16 MiB cap in Caliper Protocol 3.2 (include/caliper/live_net.h)."
+source = "16 MiB cap in Caliper Net wire protocol 3.2 (include/caliper/live_net.h)."
 status = "active"
 class = "input_safety"
 value = 16777216
@@ -1566,7 +1566,7 @@ copies = [
 
 [limit.scene_max_transforms]
 summary = "Maximum entity transforms carried in one SCENE_TRANSFORMS message."
-source = "Matches scene_max_entities (1,024) in Caliper Protocol 3.2."
+source = "Matches scene_max_entities (1,024) in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 1024
@@ -1577,8 +1577,8 @@ copies = [
 ]
 
 [limit.wire_max_timelines]
-summary = "Maximum timelines advertised by a Caliper Protocol session."
-source = "Caliper Protocol 3.2 timeline bound in include/caliper/live_net.h."
+summary = "Maximum timelines advertised by a Caliper Net wire-protocol session."
+source = "Caliper Net wire protocol 3.2 timeline bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 8
@@ -1590,7 +1590,7 @@ copies = [
 
 [limit.scene_default_max_items]
 summary = "Default item budget for a scene data view."
-source = "Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 scene budget default in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 100000
@@ -1601,7 +1601,7 @@ copies = [
 
 [limit.scene_limit_max_items]
 summary = "Upper item budget for a scene data view."
-source = "Matches scene_max_batch_items (1,048,576) in Caliper Protocol 3.2."
+source = "Matches scene_max_batch_items (1,048,576) in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 1048576
@@ -1612,7 +1612,7 @@ copies = [
 
 [limit.scene_default_max_vertices]
 summary = "Default vertex budget for a scene data view."
-source = "Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 scene budget default in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 1000000
@@ -1623,7 +1623,7 @@ copies = [
 
 [limit.scene_limit_max_vertices]
 summary = "Upper vertex budget for a scene data view."
-source = "Matches scene_max_batch_points (4,194,304) in Caliper Protocol 3.2."
+source = "Matches scene_max_batch_points (4,194,304) in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 4194304
@@ -1634,7 +1634,7 @@ copies = [
 
 [limit.scene_default_max_extent]
 summary = "Default image extent budget for a scene data view."
-source = "Caliper Protocol 3.2 scene budget default in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 scene budget default in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 1024
@@ -1645,7 +1645,7 @@ copies = [
 
 [limit.scene_limit_max_extent]
 summary = "Upper image extent budget for a scene data view."
-source = "Matches scene_max_image_side (8,192) in Caliper Protocol 3.2."
+source = "Matches scene_max_image_side (8,192) in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 8192
@@ -1668,7 +1668,7 @@ copies = [
 
 [limit.wire_max_pieces]
 summary = "Maximum pieces into which one split SCENE_UPDATE may be divided."
-source = "Caliper Protocol 3.2 split-update cap in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 split-update cap in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1680,7 +1680,7 @@ copies = [
 
 [limit.wire_max_update_bytes]
 summary = "Maximum total bytes across all pieces of one split scene update."
-source = "512 MiB split-update cap in Caliper Protocol 3.2 (include/caliper/live_net.h)."
+source = "512 MiB split-update cap in Caliper Net wire protocol 3.2 (include/caliper/live_net.h)."
 status = "active"
 class = "input_safety"
 value = 536870912
@@ -1692,7 +1692,7 @@ copies = [
 
 [limit.wire_max_incomplete_updates]
 summary = "Maximum incomplete split updates or split resources held concurrently per subscription."
-source = "Caliper Protocol 3.2 reassembly bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 reassembly bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 2
@@ -1704,7 +1704,7 @@ copies = [
 
 [limit.wire_text_line_max]
 summary = "Maximum UTF-8 bytes in one line of a wire TEXT message."
-source = "Caliper Protocol 3.2 text log bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 text log bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1716,7 +1716,7 @@ copies = [
 
 [limit.wire_text_max_lines]
 summary = "Maximum lines carried in one wire TEXT message."
-source = "Caliper Protocol 3.2 text log bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 text log bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 65536
@@ -1728,7 +1728,7 @@ copies = [
 
 [limit.wire_text_retain_min]
 summary = "Minimum retained lines that a producer keeps per text log view."
-source = "Caliper Protocol 3.2 text retention floor in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 text retention floor in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1740,7 +1740,7 @@ copies = [
 
 [limit.wire_max_bars]
 summary = "Maximum bars in one bar-chart snapshot."
-source = "Caliper Protocol 3.2 bar-chart bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 bar-chart bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1752,7 +1752,7 @@ copies = [
 
 [limit.wire_max_recordings]
 summary = "Maximum recordings listed in one RECORDINGS message."
-source = "Caliper Protocol 3.2 recordings bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 recordings bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 1024
@@ -1764,7 +1764,7 @@ copies = [
 
 [limit.wire_max_recorded]
 summary = "Maximum recorded data views advertised per view in VIEWS."
-source = "Caliper Protocol 3.2 recordings bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 recordings bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1776,7 +1776,7 @@ copies = [
 
 [limit.wire_max_cursor_step]
 summary = "Maximum step count in one CURSOR step message."
-source = "Caliper Protocol 3.2 cursor bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 cursor bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 1000
@@ -1788,7 +1788,7 @@ copies = [
 
 [limit.wire_cursor_rate_hz]
 summary = "Maximum CURSOR messages per second sent by a viewer."
-source = "Half of 60 Hz display refresh in Caliper Protocol 3.2."
+source = "Half of 60 Hz display refresh in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 30
@@ -1800,7 +1800,7 @@ copies = [
 
 [limit.wire_time_state_rate_hz]
 summary = "Maximum TIME_STATE messages per second sent during recording playback."
-source = "Half of 60 Hz display refresh in Caliper Protocol 3.2."
+source = "Half of 60 Hz display refresh in Caliper Net wire protocol 3.2."
 status = "active"
 class = "input_safety"
 value = 30
@@ -1812,7 +1812,7 @@ copies = [
 
 [limit.wire_max_speed]
 summary = "Maximum playback speed multiplier for recording cursor playback."
-source = "Caliper Protocol 3.2 playback bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 playback bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1824,7 +1824,7 @@ copies = [
 
 [limit.program_max_programs]
 summary = "Maximum GPU programs installed concurrently on one producer or in one blueprint."
-source = "Caliper Protocol 3.2 program bound shared by live_net.h and blueprint/program.h."
+source = "Caliper Net wire protocol 3.2 program bound shared by live_net.h and blueprint/program.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -1865,7 +1865,7 @@ copies = [
 
 [limit.program_state_rate_hz]
 summary = "Maximum unrequested PROGRAM_STATE messages per second from a producer."
-source = "Caliper Protocol 3.2 status cadence in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 status cadence in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 2
@@ -1877,7 +1877,7 @@ copies = [
 
 [limit.program_point_max]
 summary = "Maximum byte length of a model intervention point name."
-source = "Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 intervention bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 255
@@ -1889,7 +1889,7 @@ copies = [
 
 [limit.program_max_points_listed]
 summary = "Maximum intervention points listed in CONTROLS interventions."
-source = "Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 intervention bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 4096
@@ -1901,7 +1901,7 @@ copies = [
 
 [limit.program_max_interventions]
 summary = "Maximum active interventions carried in CONTROLS interventions."
-source = "Caliper Protocol 3.2 intervention bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 intervention bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 64
@@ -1928,7 +1928,7 @@ copies = [
 
 [limit.program_geometry_max_count]
 summary = "Maximum output elements declared for a one-pass geometry GPU program."
-source = "Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h."
+source = "Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h."
 status = "active"
 class = "input_safety"
 value = 1000000
@@ -1942,7 +1942,7 @@ copies = [
 
 [limit.program_side_max]
 summary = "Maximum pixel width or height declared for a one-pass pixels GPU program."
-source = "Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h."
+source = "Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h."
 status = "active"
 class = "input_safety"
 value = 2048
@@ -1956,7 +1956,7 @@ copies = [
 
 [limit.program_time_ms_max]
 summary = "Maximum configurable per-pass GPU time budget in milliseconds for a derive program."
-source = "Caliper Protocol 3.2 program bound in include/caliper/live_net.h and program.h."
+source = "Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h."
 status = "active"
 class = "input_safety"
 value = 50
@@ -1985,7 +1985,7 @@ copies = [
 
 [limit.program_every_max]
 summary = "Maximum step cadence interval declared in limits.every for a GPU program."
-source = "Caliper Protocol 3.2 cadence ceiling in include/caliper/live_net.h and program.h."
+source = "Caliper Net wire protocol 3.2 cadence ceiling in include/caliper/live_net.h and program.h."
 status = "active"
 class = "input_safety"
 value = 10000
@@ -2013,7 +2013,7 @@ copies = [
 
 [limit.program_params_max]
 summary = "Maximum named uniform parameters on one GPU program or piece."
-source = "Caliper Protocol 3.2 program parameter cap across wire_programs.cpp, Python, and TypeScript."
+source = "Caliper Net wire protocol 3.2 program parameter cap across wire_programs.cpp, Python, and TypeScript."
 status = "active"
 class = "input_safety"
 value = 16
@@ -2029,7 +2029,7 @@ copies = [
 
 [limit.program_builtin_max]
 summary = "Maximum byte length of a built-in operator tag on a PROGRAM declaration."
-source = "Caliper Protocol 3.2 program bound across wire_programs.cpp, Python, and TypeScript."
+source = "Caliper Net wire protocol 3.2 program bound across wire_programs.cpp, Python, and TypeScript."
 status = "active"
 class = "input_safety"
 value = 32
@@ -2041,7 +2041,7 @@ copies = [
 
 [limit.program_tensor_elements_max]
 summary = "Maximum tensor elements declared in a frozen Wire Protocol 3.2 PROGRAM frame."
-source = "Pinned to frozen Caliper Protocol 3.2 fixtures across wire_programs.cpp, Python, and TypeScript."
+source = "Pinned to frozen Caliper Net wire protocol 3.2 fixtures across wire_programs.cpp, Python, and TypeScript."
 status = "active"
 class = "input_safety"
 value = 1000000
@@ -2119,7 +2119,7 @@ copies = [
 
 [limit.wire_resource_part_wait]
 summary = "Maximum subsequent RESOURCE frames waited before discard of an incomplete multi-part resource."
-source = "Caliper Protocol 3.2 reassembly timeout in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 reassembly timeout in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 256
@@ -2131,7 +2131,7 @@ copies = [
 
 [limit.wire_resource_stride_max]
 summary = "Maximum element byte stride of one published piece buffer resource."
-source = "Caliper Protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm."
+source = "Caliper Net wire protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm."
 status = "active"
 class = "input_safety"
 value = 256
@@ -2172,7 +2172,7 @@ copies = [
 
 [limit.wire_piece_version_max]
 summary = "Maximum integer version number of a piece pin."
-source = "Caliper Protocol 3.2 piece version cap shared by live_net.h and blueprint/piece.h."
+source = "Caliper Net wire protocol 3.2 piece version cap shared by live_net.h and blueprint/piece.h."
 status = "active"
 class = "input_safety"
 value = 1000000
@@ -2197,7 +2197,7 @@ copies = [
 
 [limit.wire_piece_segments_max]
 summary = "Maximum source-map segments listed for a composed piece common section."
-source = "Caliper Protocol 3.2 piece bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 piece bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 16
@@ -2209,7 +2209,7 @@ copies = [
 
 [limit.wire_tensor_name_max]
 summary = "Maximum byte length of a GPU program tensor input source name."
-source = "Caliper Protocol 3.2 tensor name bound in include/caliper/live_net.h."
+source = "Caliper Net wire protocol 3.2 tensor name bound in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 255
@@ -4013,7 +4013,7 @@ copies = [
 
 [limit.keystore_max_key_bytes]
 summary = "Maximum byte length of a provider credential key stored in KeyStore."
-source = "1,024-byte printable ASCII credential limit in agent/key_store.h that matches Caliper Agent."
+source = "1,024-byte printable ASCII credential limit in agent/key_store.h that matches Caliper AI."
 status = "active"
 class = "input_safety"
 value = 1024
@@ -4113,7 +4113,7 @@ copies = [
 ]
 
 [limit.context_bundle_max_text_bytes]
-summary = "Maximum text bytes included in one Caliper Agent widget context bundle."
+summary = "Maximum text bytes included in one Caliper AI widget context bundle."
 source = "64 KiB text bound in ContextBundleOptions (session/context_bundle.h)."
 status = "active"
 class = "input_safety"
@@ -4393,7 +4393,7 @@ copies = [
 
 [limit.wire_min_speed]
 summary = "Minimum playback speed multiplier accepted for recording cursor playback."
-source = "One-sixteenth playback speed floor in Caliper Protocol 3.2 (include/caliper/live_net.h)."
+source = "One-sixteenth playback speed floor in Caliper Net wire protocol 3.2 (include/caliper/live_net.h)."
 status = "active"
 class = "tuning"
 value = 0.0625
@@ -5000,7 +5000,7 @@ copies = [
 ]
 
 [limit.agent_settings_max_rules_shown]
-summary = "Maximum saved permission rules displayed directly in the Caliper Agent settings pane."
+summary = "Maximum saved permission rules displayed directly in the Caliper AI settings pane."
 source = "8-row display cap before collapse in src/host/builder/agent_settings.h."
 status = "active"
 class = "tuning"
@@ -5150,15 +5150,15 @@ copies = [
 ]
 
 # ===========================================================================
-# Caliper Python, Caliper Agent, and Caliper JS Limits Slice
+# Caliper Py, Caliper AI, and Caliper JS Limits Slice
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
-# Memory Budgets (Caliper Python)
+# Memory Budgets (Caliper Py)
 # ---------------------------------------------------------------------------
 
 [limit.py_interp_memory_budget]
-summary = "Memory budget for interpretability jobs in Caliper Python."
+summary = "Memory budget for interpretability jobs in Caliper Py."
 source = "Uses Metal recommendedMaxWorkingSetSize on MPS, device total memory on CUDA, and 80 percent of physical RAM on CPU with a 1 GiB fallback."
 status = "active"
 class = "memory_budget"
@@ -5173,7 +5173,7 @@ copies = [
 ]
 
 [limit.py_program_output_budget]
-summary = "Byte budget for deferred GPU program output buffers in Caliper Python."
+summary = "Byte budget for deferred GPU program output buffers in Caliper Py."
 source = "Scales at 0.2 percent of physical RAM with a 64 MiB floor in `python/caliper/_machine_budget.py`."
 status = "active"
 class = "memory_budget"
@@ -5186,7 +5186,7 @@ copies = [
 ]
 
 [limit.py_managed_keep_bytes]
-summary = "Total byte budget for retained checkpoints during a managed run in Caliper Python."
+summary = "Total byte budget for retained checkpoints during a managed run in Caliper Py."
 source = "Scales at 2 percent of physical RAM with a 1 GiB floor in `python/caliper/_machine_budget.py`."
 status = "active"
 class = "memory_budget"
@@ -5199,7 +5199,7 @@ copies = [
 ]
 
 [limit.py_ring_pressure_shedding]
-summary = "OS memory-pressure shedding and cache shrinking policy in Caliper Python."
+summary = "OS memory-pressure shedding and cache shrinking policy in Caliper Py."
 source = "Reads macOS VM pressure, Linux PSI and cgroup events, or Windows memory notifications to shed snapshots and clear caches."
 status = "active"
 class = "memory_budget"
@@ -5213,7 +5213,7 @@ copies = [
 ]
 
 [limit.py_program_input_device_bound]
-summary = "Output tensor shape rule for GPU programs in Caliper Python."
+summary = "Output tensor shape rule for GPU programs in Caliper Py."
 source = "Replaced fixed axis and element caps with positive shapes bounded by GPU adapter storage limits and declared program memory."
 status = "active"
 class = "memory_budget"
@@ -5224,11 +5224,11 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Streaming and Paging (Caliper Python)
+# Streaming and Paging (Caliper Py)
 # ---------------------------------------------------------------------------
 
 [limit.py_scene_resource_parts]
-summary = "Chunk size for streaming large published scene and piece resources in Caliper Python."
+summary = "Chunk size for streaming large published scene and piece resources in Caliper Py."
 source = "Splits resource payloads into 8 MiB parts so each part plus header stays half of the 16 MiB control queue floor."
 status = "active"
 class = "result_cap"
@@ -5241,7 +5241,7 @@ copies = [
 ]
 
 [limit.py_scene_split_update]
-summary = "Row-wise multi-frame encoder for array-form scene updates in Caliper Python."
+summary = "Row-wise multi-frame encoder for array-form scene updates in Caliper Py."
 source = "Splits large scene updates up to 512 MiB across up to 16 frames within the 64 MiB frame size."
 status = "active"
 class = "result_cap"
@@ -5251,7 +5251,7 @@ copies = [
 ]
 
 [limit.py_series_retained_ring]
-summary = "Circular backfill sample count per scalar series in Caliper Python."
+summary = "Circular backfill sample count per scalar series in Caliper Py."
 source = "Retains 1,048,576 recent float32 samples (4 MiB per series) for late subscribers."
 status = "active"
 class = "tuning"
@@ -5267,7 +5267,7 @@ copies = [
 ]
 
 [limit.py_producer_broadcast_backpressure]
-summary = "In-place state coalescing and write-buffer drain backpressure in Caliper Python senders."
+summary = "In-place state coalescing and write-buffer drain backpressure in Caliper Py senders."
 source = "Coalesces latest-wins state broadcasts per link and pauses sends above 64 KiB queued socket bytes."
 status = "active"
 class = "result_cap"
@@ -5280,7 +5280,7 @@ copies = [
 ]
 
 [limit.py_program_resource_outbox]
-summary = "Per-viewer backlog gate for chunked GPU piece resources in Caliper Python."
+summary = "Per-viewer backlog gate for chunked GPU piece resources in Caliper Py."
 source = "Paces chunk delivery to one 8 MiB part plus 64 KiB header headroom per viewer link."
 status = "active"
 class = "result_cap"
@@ -5291,12 +5291,12 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Progress Watchdogs and Waits (Caliper Python, Caliper Agent, Caliper JS)
+# Progress Watchdogs and Waits (Caliper Py, Caliper AI, Caliper JS)
 # ---------------------------------------------------------------------------
 
 [limit.py_watchdog_default_silence]
-summary = "Default silence window for shared progress watchdogs in Caliper Python."
-source = "Equals three 10 s heartbeats of Caliper Protocol (`30 s`) and resets whenever work advances."
+summary = "Default silence window for shared progress watchdogs in Caliper Py."
+source = "Equals three 10 s heartbeats of the Caliper Net wire protocol (`30 s`) and resets whenever work advances."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default = "30 s", heartbeat = "10 s", missed_heartbeats = 3 }
@@ -5307,7 +5307,7 @@ copies = [
 ]
 
 [limit.py_net_reconnect_backoff]
-summary = "Exponential reconnect backoff for the native producer hub link in Caliper Python."
+summary = "Exponential reconnect backoff for the native producer hub link in Caliper Py."
 source = "Starts at 500 ms and doubles up to 30 s to match `docs/python/stream-links.md`."
 status = "active"
 class = "wait"
@@ -5329,7 +5329,7 @@ copies = [
 ]
 
 [limit.py_close_flush_timeout_s]
-summary = "Maximum flush wait in seconds during route shutdown in Caliper Python."
+summary = "Maximum flush wait in seconds during route shutdown in Caliper Py."
 source = "Bounds pending snapshot drain on close across live, window, and network routes."
 status = "active"
 class = "wait"
@@ -5362,7 +5362,7 @@ copies = [
 ]
 
 [limit.py_net_shutdown_wait_s]
-summary = "Maximum shutdown join wait in seconds for network sender threads in Caliper Python."
+summary = "Maximum shutdown join wait in seconds for network sender threads in Caliper Py."
 source = "Hang guard in `python/caliper/_net_native.py` and `python/caliper/_net.py` so a stuck peer cannot block process exit."
 status = "active"
 class = "wait"
@@ -5416,7 +5416,7 @@ copies = [
 ]
 
 [limit.py_programs_idle_poll_s]
-summary = "Idle queue wait in seconds for the GPU program worker thread in Caliper Python."
+summary = "Idle queue wait in seconds for the GPU program worker thread in Caliper Py."
 source = "Bounded idle poll in `python/caliper/_net_programs.py` while no program is installed."
 status = "active"
 class = "wait"
@@ -5426,7 +5426,7 @@ copies = [
 ]
 
 [limit.agent_probe_silence_watchdog]
-summary = "Silence watchdog window for model capability probe streams in Caliper Agent."
+summary = "Silence watchdog window for model capability probe streams in Caliper AI."
 source = "Inherits the 30 s default from `python/caliper/_watchdog.py` and resets on every streamed token or chunk."
 status = "active"
 class = "wait"
@@ -5438,7 +5438,7 @@ copies = [
 ]
 
 [limit.agent_acp_shutdown_grace_s]
-summary = "Shutdown grace wait in seconds for in-flight ACP tasks in Caliper Agent."
+summary = "Shutdown grace wait in seconds for in-flight ACP tasks in Caliper AI."
 source = "Bounds graceful sidecar shutdown in `python/caliper/agent/acp.py` when stdin closes."
 status = "active"
 class = "wait"
@@ -5458,7 +5458,7 @@ copies = [
 ]
 
 [limit.agent_api_call_timeout_s]
-summary = "HTTP read timeout in seconds for Caliper Agent calls to Caliper API."
+summary = "HTTP read timeout in seconds for Caliper AI calls to Caliper API."
 source = "Equals the 120 s user approval wait in Caliper App plus 10 s execution headroom."
 status = "active"
 class = "wait"
@@ -5468,7 +5468,7 @@ copies = [
 ]
 
 [limit.agent_api_connect_timeout_s]
-summary = "Loopback TCP connect timeout in seconds for Caliper Agent requests to Caliper API."
+summary = "Loopback TCP connect timeout in seconds for Caliper AI requests to Caliper API."
 source = "Bounds local connection setup in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "wait"
@@ -5478,7 +5478,7 @@ copies = [
 ]
 
 [limit.agent_probe_list_timeout_s]
-summary = "HTTP timeout in seconds when Caliper Agent lists models from a provider endpoint."
+summary = "HTTP timeout in seconds when Caliper AI lists models from a provider endpoint."
 source = "Bounds metadata listing calls in `python/caliper/agent/probe.py`."
 status = "active"
 class = "wait"
@@ -5488,7 +5488,7 @@ copies = [
 ]
 
 [limit.agent_probe_connect_timeout_s]
-summary = "TCP connect timeout in seconds for model capability probes in Caliper Agent."
+summary = "TCP connect timeout in seconds for model capability probes in Caliper AI."
 source = "Bounds initial socket connection in `python/caliper/agent/probe.py`."
 status = "active"
 class = "wait"
@@ -5498,7 +5498,7 @@ copies = [
 ]
 
 [limit.agent_retry_backoff_cap_s]
-summary = "Retry attempt count and backoff caps for transient model provider errors in Caliper Agent."
+summary = "Retry attempt count and backoff caps for transient model provider errors in Caliper AI."
 source = "Matches `docs/agents/widget-agent.md` retry policy of 5 attempts, 30 s backoff cap, and 60 s retry-after cap."
 status = "active"
 class = "wait"
@@ -5521,7 +5521,7 @@ copies = [
 ]
 
 [limit.agent_capability_cache_ttl_s]
-summary = "Expiry age for cached model capability probe results in Caliper Agent."
+summary = "Expiry age for cached model capability probe results in Caliper AI."
 source = "Matches the 30-day probe expiry documented in `design/widget-agent.md`."
 status = "active"
 class = "wait"
@@ -5531,7 +5531,7 @@ copies = [
 ]
 
 [limit.agent_ollama_keep_alive]
-summary = "Default Ollama model keep-alive duration sent by Caliper Agent."
+summary = "Default Ollama model keep-alive duration sent by Caliper AI."
 source = "Default unload delay in `python/caliper/agent/ollama_native.py`."
 status = "active"
 class = "wait"
@@ -5542,7 +5542,7 @@ copies = [
 
 [limit.web_viewer_reconnect_backoff]
 summary = "Exponential reconnect backoff for disconnected browser streams in Caliper JS."
-source = "Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()` and Caliper Protocol idle timeout."
+source = "Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()` and Caliper Net idle timeout."
 status = "active"
 class = "wait"
 derive = { rule = "exponential_backoff", base = "500 ms", cap = "30 s" }
@@ -5582,7 +5582,7 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Input Safety Limits (Caliper Python, Caliper Agent, Caliper JS)
+# Input Safety Limits (Caliper Py, Caliper AI, Caliper JS)
 # ---------------------------------------------------------------------------
 
 [limit.py_net_max_connections]
@@ -5609,7 +5609,7 @@ copies = [
 
 [limit.py_net_max_control_per_conn]
 summary = "Maximum inbound peer messages queued for Python processing per native connection."
-source = "Matches `CALIPER_NET_MAX_QUEUED_EVENTS` (`256`) in Caliper Protocol."
+source = "Matches `CALIPER_NET_MAX_QUEUED_EVENTS` (`256`) in the Caliper Net wire protocol."
 status = "active"
 class = "input_safety"
 value = 256
@@ -5618,7 +5618,7 @@ copies = [
 ]
 
 [limit.py_net_script_name_max]
-summary = "Maximum character length of the reported script name in Caliper Python stream sessions."
+summary = "Maximum character length of the reported script name in Caliper Py stream sessions."
 source = "Matches the fixed script field size in `python/caliper/_net.py`."
 status = "active"
 class = "input_safety"
@@ -5689,7 +5689,7 @@ copies = [
 ]
 
 [limit.py_ablate_max_source_bytes]
-summary = "Maximum cached activation bytes held for source-prompt patching in Caliper Python."
+summary = "Maximum cached activation bytes held for source-prompt patching in Caliper Py."
 source = "Bounds activation patch cache memory in `python/caliper/_ablate.py`."
 status = "active"
 class = "input_safety"
@@ -5699,7 +5699,7 @@ copies = [
 ]
 
 [limit.py_ablate_max_source_entries]
-summary = "Maximum cached source prompts held for activation patching in Caliper Python."
+summary = "Maximum cached source prompts held for activation patching in Caliper Py."
 source = "Bounds source-prompt entry count in `python/caliper/_ablate.py`."
 status = "active"
 class = "input_safety"
@@ -5800,7 +5800,7 @@ copies = [
 ]
 
 [limit.py_programs_output_control_slots]
-summary = "Maximum installed GPU programs and pending output removal callbacks in Caliper Python."
+summary = "Maximum installed GPU programs and pending output removal callbacks in Caliper Py."
 source = "Matches `CALIPER_NET_MAX_PROGRAMS` (`16`) in `python/caliper/_programs.py`."
 status = "active"
 class = "input_safety"
@@ -5841,7 +5841,7 @@ copies = [
 ]
 
 [limit.py_interp_checkpoint_bytes]
-summary = "Maximum JSON metadata size for a hosted inference checkpoint in Caliper Python."
+summary = "Maximum JSON metadata size for a hosted inference checkpoint in Caliper Py."
 source = "Bounds checkpoint metadata reads in `python/caliper/interp/_hosted_resources.py`."
 status = "active"
 class = "input_safety"
@@ -5902,7 +5902,7 @@ copies = [
 
 [limit.py_loader_host_max_rank]
 summary = "Maximum tensor rank accepted by the Python loader runner."
-source = "Matches the 8-dimension tensor rank bound of Caliper Protocol in `python/caliper/loader_host.py`."
+source = "Matches the 8-dimension tensor rank bound of the Caliper Net wire protocol in `python/caliper/loader_host.py`."
 status = "active"
 class = "input_safety"
 value = 8
@@ -5941,7 +5941,7 @@ copies = [
 ]
 
 [limit.py_scene_piece_pixels_max]
-summary = "Maximum decoded texels accepted for an encoded scene image in Caliper Python."
+summary = "Maximum decoded texels accepted for an encoded scene image in Caliper Py."
 source = "Equals 8,192 by 8,192 texels from WebGPU default 2D texture limits in `python/caliper/_scene_pieces.py`."
 status = "active"
 class = "input_safety"
@@ -5951,7 +5951,7 @@ copies = [
 ]
 
 [limit.agent_acp_max_line_bytes]
-summary = "Maximum JSON-RPC line length in bytes accepted over stdio by Caliper Agent."
+summary = "Maximum JSON-RPC line length in bytes accepted over stdio by Caliper AI."
 source = "Matches the 8 MiB ACP transport bound in `docs/agents/widget-agent.md`."
 status = "active"
 class = "input_safety"
@@ -5961,7 +5961,7 @@ copies = [
 ]
 
 [limit.agent_max_sessions]
-summary = "Maximum concurrent ACP sessions held by one Caliper Agent process."
+summary = "Maximum concurrent ACP sessions held by one Caliper AI process."
 source = "Matches the 16-session cap in `docs/agents/widget-agent.md`."
 status = "active"
 class = "input_safety"
@@ -5971,7 +5971,7 @@ copies = [
 ]
 
 [limit.agent_max_prompt_chars]
-summary = "Maximum prompt characters accepted in one `session/prompt` request by Caliper Agent."
+summary = "Maximum prompt characters accepted in one `session/prompt` request by Caliper AI."
 source = "Input length bound in `python/caliper/agent/agent.py`."
 status = "active"
 class = "input_safety"
@@ -5981,7 +5981,7 @@ copies = [
 ]
 
 [limit.agent_api_file_max_bytes]
-summary = "Maximum byte size of the `api.json` endpoint file read by Caliper Agent."
+summary = "Maximum byte size of the `api.json` endpoint file read by Caliper AI."
 source = "Treats the local endpoint file as untrusted input in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "input_safety"
@@ -5991,7 +5991,7 @@ copies = [
 ]
 
 [limit.agent_api_args_max_bytes]
-summary = "Maximum JSON request body size sent by Caliper Agent to Caliper API."
+summary = "Maximum JSON request body size sent by Caliper AI to Caliper API."
 source = "Matches the 1 MiB request body cap of Caliper API."
 status = "active"
 class = "input_safety"
@@ -6001,7 +6001,7 @@ copies = [
 ]
 
 [limit.agent_api_response_max_bytes]
-summary = "Maximum HTTP response body size accepted by Caliper Agent from Caliper API."
+summary = "Maximum HTTP response body size accepted by Caliper AI from Caliper API."
 source = "Bounds response reads in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "input_safety"
@@ -6011,7 +6011,7 @@ copies = [
 ]
 
 [limit.agent_api_image_max_bytes]
-summary = "Maximum raw PNG image size forwarded to a vision model by Caliper Agent."
+summary = "Maximum raw PNG image size forwarded to a vision model by Caliper AI."
 source = "Equals 3/4 of 5 MB so base64 encoding stays under the 5 MB image limit of the Anthropic Claude endpoint."
 status = "active"
 class = "input_safety"
@@ -6022,7 +6022,7 @@ copies = [
 ]
 
 [limit.agent_api_result_max_text]
-summary = "Maximum UTF-8 tool result size returned to the model by Caliper Agent."
+summary = "Maximum UTF-8 tool result size returned to the model by Caliper AI."
 source = "Bounds serialized tool output in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "input_safety"
@@ -6043,7 +6043,7 @@ copies = [
 ]
 
 [limit.agent_api_max_path_chars]
-summary = "Maximum path length accepted for `--api-file` arguments in Caliper Agent."
+summary = "Maximum path length accepted for `--api-file` arguments in Caliper AI."
 source = "Bounds filesystem path strings in `python/caliper/agent/caliper_api.py`."
 status = "active"
 class = "input_safety"
@@ -6053,7 +6053,7 @@ copies = [
 ]
 
 [limit.agent_capability_cache_max_entries]
-summary = "Maximum model entries stored in the capability cache file of Caliper Agent."
+summary = "Maximum model entries stored in the capability cache file of Caliper AI."
 source = "Evicts least recently used entries past 256 in `python/caliper/agent/capabilities.py`."
 status = "active"
 class = "input_safety"
@@ -6063,7 +6063,7 @@ copies = [
 ]
 
 [limit.agent_capability_cache_max_bytes]
-summary = "Maximum byte size of `model-capabilities.json` loaded by Caliper Agent."
+summary = "Maximum byte size of `model-capabilities.json` loaded by Caliper AI."
 source = "Rejects oversized cache files as corrupt in `python/caliper/agent/capabilities.py`."
 status = "active"
 class = "input_safety"
@@ -6073,7 +6073,7 @@ copies = [
 ]
 
 [limit.agent_base_url_max_chars]
-summary = "Maximum character length of a provider base URL accepted by Caliper Agent."
+summary = "Maximum character length of a provider base URL accepted by Caliper AI."
 source = "Hostile-input URL length check in `python/caliper/agent/presets.py` and `python/caliper/agent/capabilities.py`."
 status = "active"
 class = "input_safety"
@@ -6084,7 +6084,7 @@ copies = [
 ]
 
 [limit.agent_max_context_length]
-summary = "Maximum reported model context length accepted by Caliper Agent."
+summary = "Maximum reported model context length accepted by Caliper AI."
 source = "Upper sanity bound on external server metadata in `python/caliper/agent/capabilities.py`."
 status = "active"
 class = "input_safety"
@@ -6094,7 +6094,7 @@ copies = [
 ]
 
 [limit.agent_probe_max_tokens]
-summary = "Maximum output tokens requested during a model capability probe in Caliper Agent."
+summary = "Maximum output tokens requested during a model capability probe in Caliper AI."
 source = "Bounds probe cost to a short thought and one tool call in `python/caliper/agent/probe.py`."
 status = "active"
 class = "input_safety"
@@ -6104,7 +6104,7 @@ copies = [
 ]
 
 [limit.agent_probe_max_listed_models]
-summary = "Maximum models read from a provider model listing in Caliper Agent."
+summary = "Maximum models read from a provider model listing in Caliper AI."
 source = "Bounds untrusted provider listing responses in `python/caliper/agent/probe.py`."
 status = "active"
 class = "input_safety"
@@ -6114,7 +6114,7 @@ copies = [
 ]
 
 [limit.agent_probe_max_id_chars]
-summary = "Maximum character length of one model identifier accepted by Caliper Agent."
+summary = "Maximum character length of one model identifier accepted by Caliper AI."
 source = "Bounds model identifier strings in `python/caliper/agent/probe.py`."
 status = "active"
 class = "input_safety"
@@ -6124,7 +6124,7 @@ copies = [
 ]
 
 [limit.agent_probe_max_error_chars]
-summary = "Maximum characters retained from a provider error detail in Caliper Agent probes."
+summary = "Maximum characters retained from a provider error detail in Caliper AI probes."
 source = "Bounds scrubbed probe failure summaries in `python/caliper/agent/probe.py`."
 status = "active"
 class = "input_safety"
@@ -6134,7 +6134,7 @@ copies = [
 ]
 
 [limit.agent_probe_max_stream_chars]
-summary = "Maximum streamed characters read from one capability probe reply in Caliper Agent."
+summary = "Maximum streamed characters read from one capability probe reply in Caliper AI."
 source = "Bounds streamed reply accumulation in `python/caliper/agent/probe.py`."
 status = "active"
 class = "input_safety"
@@ -6144,7 +6144,7 @@ copies = [
 ]
 
 [limit.agent_schema_max_depth]
-summary = "Maximum JSON nesting depth validated in tool inputs by Caliper Agent."
+summary = "Maximum JSON nesting depth validated in tool inputs by Caliper AI."
 source = "Matches the 64-level JSON depth bound of Caliper API in `python/caliper/agent/schema.py`."
 status = "active"
 class = "input_safety"
@@ -6154,7 +6154,7 @@ copies = [
 ]
 
 [limit.agent_schema_max_values]
-summary = "Maximum total JSON values walked during tool-input validation in Caliper Agent."
+summary = "Maximum total JSON values walked during tool-input validation in Caliper AI."
 source = "Prevents excessive validator work on model output in `python/caliper/agent/schema.py`."
 status = "active"
 class = "input_safety"
@@ -6164,7 +6164,7 @@ copies = [
 ]
 
 [limit.agent_schema_max_schema_depth]
-summary = "Maximum JSON Schema nesting depth accepted for command descriptors in Caliper Agent."
+summary = "Maximum JSON Schema nesting depth accepted for command descriptors in Caliper AI."
 source = "Bounds schema recursion in `python/caliper/agent/schema.py` and `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6175,7 +6175,7 @@ copies = [
 ]
 
 [limit.agent_schema_pattern_max_bytes]
-summary = "Maximum string byte length matched against regex patterns in Caliper Agent."
+summary = "Maximum string byte length matched against regex patterns in Caliper AI."
 source = "Limits regular-expression runtime on untrusted tool strings in `python/caliper/agent/schema.py`."
 status = "active"
 class = "input_safety"
@@ -6185,7 +6185,7 @@ copies = [
 ]
 
 [limit.agent_tools_table_max_bytes]
-summary = "Maximum byte size of `command_table.json` loaded by Caliper Agent."
+summary = "Maximum byte size of `command_table.json` loaded by Caliper AI."
 source = "Bounds command descriptor file reads in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6195,7 +6195,7 @@ copies = [
 ]
 
 [limit.agent_tools_max_commands]
-summary = "Maximum commands accepted from `command_table.json` by Caliper Agent."
+summary = "Maximum commands accepted from `command_table.json` by Caliper AI."
 source = "Bounds tool list construction in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6205,7 +6205,7 @@ copies = [
 ]
 
 [limit.agent_tools_max_summary_chars]
-summary = "Maximum summary length in characters for one command descriptor in Caliper Agent."
+summary = "Maximum summary length in characters for one command descriptor in Caliper AI."
 source = "Bounds tool description strings in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6215,7 +6215,7 @@ copies = [
 ]
 
 [limit.agent_tools_max_strict_tools]
-summary = "Maximum strict tool schemas enabled per request in Caliper Agent."
+summary = "Maximum strict tool schemas enabled per request in Caliper AI."
 source = "Matches provider strict-schema tool limits in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6225,7 +6225,7 @@ copies = [
 ]
 
 [limit.agent_tools_max_strict_optional]
-summary = "Maximum optional parameters counted across strict tool schemas in Caliper Agent."
+summary = "Maximum optional parameters counted across strict tool schemas in Caliper AI."
 source = "Matches provider strict-schema optional parameter limits in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6235,7 +6235,7 @@ copies = [
 ]
 
 [limit.agent_tools_max_strict_union]
-summary = "Maximum union-typed parameters counted across strict tool schemas in Caliper Agent."
+summary = "Maximum union-typed parameters counted across strict tool schemas in Caliper AI."
 source = "Matches provider strict-schema union limits in `python/caliper/agent/tools.py`."
 status = "active"
 class = "input_safety"
@@ -6245,7 +6245,7 @@ copies = [
 ]
 
 [limit.agent_key_max_length]
-summary = "Maximum character length of a provider key accepted by Caliper Agent."
+summary = "Maximum character length of a provider key accepted by Caliper AI."
 source = "Mirrors the 1,024-byte key bound in `src/builder/include/caliper_builder/agent/key_store.h`."
 status = "active"
 class = "input_safety"
@@ -6255,7 +6255,7 @@ copies = [
 ]
 
 [limit.agent_presets_max_bytes]
-summary = "Maximum byte size of `presets.json` loaded by Caliper Agent."
+summary = "Maximum byte size of `presets.json` loaded by Caliper AI."
 source = "Bounds preset file reads in `python/caliper/agent/presets.py`."
 status = "active"
 class = "input_safety"
@@ -6265,7 +6265,7 @@ copies = [
 ]
 
 [limit.agent_diff_max_chars]
-summary = "Maximum unified diff length in characters applied by Caliper Agent."
+summary = "Maximum unified diff length in characters applied by Caliper AI."
 source = "Bounds preview diff application in `python/caliper/agent/udiff.py`."
 status = "active"
 class = "input_safety"
@@ -6275,7 +6275,7 @@ copies = [
 ]
 
 [limit.agent_script_max_bytes]
-summary = "Maximum byte size of a scripted test file loaded by Caliper Agent."
+summary = "Maximum byte size of a scripted test file loaded by Caliper AI."
 source = "Bounds test script reads in `python/caliper/agent/scripted.py`."
 status = "active"
 class = "input_safety"
@@ -6285,7 +6285,7 @@ copies = [
 ]
 
 [limit.agent_widget_meta_max_bytes]
-summary = "Maximum byte size for widget scope files and session metadata in Caliper Agent."
+summary = "Maximum byte size for widget scope files and session metadata in Caliper AI."
 source = "Bounds untrusted widget metadata in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6296,7 +6296,7 @@ copies = [
 ]
 
 [limit.agent_widget_meta_max_depth]
-summary = "Maximum JSON nesting depth accepted in widget session metadata by Caliper Agent."
+summary = "Maximum JSON nesting depth accepted in widget session metadata by Caliper AI."
 source = "Bounds recursive metadata validation in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6306,7 +6306,7 @@ copies = [
 ]
 
 [limit.agent_widget_max_scope]
-summary = "Maximum tool names allowed in one widget session scope in Caliper Agent."
+summary = "Maximum tool names allowed in one widget session scope in Caliper AI."
 source = "Bounds scoped tool lists in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6316,7 +6316,7 @@ copies = [
 ]
 
 [limit.agent_widget_max_catalog_ids]
-summary = "Maximum catalog identifiers attached to one widget session target in Caliper Agent."
+summary = "Maximum catalog identifiers attached to one widget session target in Caliper AI."
 source = "Bounds target context references in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6326,7 +6326,7 @@ copies = [
 ]
 
 [limit.agent_widget_max_prompt_images]
-summary = "Maximum images accepted in one widget prompt by Caliper Agent."
+summary = "Maximum images accepted in one widget prompt by Caliper AI."
 source = "Bounds prompt image attachments in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6336,7 +6336,7 @@ copies = [
 ]
 
 [limit.agent_widget_max_handoff_reason]
-summary = "Maximum character length of a widget handoff reason in Caliper Agent."
+summary = "Maximum character length of a widget handoff reason in Caliper AI."
 source = "Bounds handoff messages shown in Caliper App in `python/caliper/agent/widget.py`."
 status = "active"
 class = "input_safety"
@@ -6346,7 +6346,7 @@ copies = [
 ]
 
 [limit.agent_error_max_chars]
-summary = "Maximum characters retained in model error summaries by Caliper Agent."
+summary = "Maximum characters retained in model error summaries by Caliper AI."
 source = "Bounds scrubbed provider error text in `python/caliper/agent/loop.py` and `python/caliper/agent/ollama_native.py`."
 status = "active"
 class = "input_safety"
@@ -6357,7 +6357,7 @@ copies = [
 ]
 
 [limit.agent_pane_max_text]
-summary = "Maximum text characters shown per tool summary in the chat pane by Caliper Agent."
+summary = "Maximum text characters shown per tool summary in the chat pane by Caliper AI."
 source = "Bounds pane update size in `python/caliper/agent/loop.py`."
 status = "active"
 class = "input_safety"
@@ -6387,11 +6387,11 @@ copies = [
 ]
 
 # ---------------------------------------------------------------------------
-# Tuning Constants (Caliper Python, Caliper Agent, Caliper JS)
+# Tuning Constants (Caliper Py, Caliper AI, Caliper JS)
 # ---------------------------------------------------------------------------
 
 [limit.py_default_rate_hz]
-summary = "Default snapshot publication rate in hertz for Caliper Python views and scenes."
+summary = "Default snapshot publication rate in hertz for Caliper Py views and scenes."
 source = "Matches a 60 Hz display refresh rate and `CALIPER_NET_DEFAULT_RATE_HZ` in `docs/reference/wire-protocol.md`."
 status = "active"
 class = "tuning"
@@ -6404,7 +6404,7 @@ copies = [
 ]
 
 [limit.py_cadence_program_share]
-summary = "Target share of training step time allocated to GPU programs in Caliper Python."
+summary = "Target share of training step time allocated to GPU programs in Caliper Py."
 source = "Allocates 4 percent of the 5 percent training overhead budget measured in `docs/agents/gpu-programs.md`."
 status = "active"
 class = "tuning"
@@ -6434,7 +6434,7 @@ copies = [
 ]
 
 [limit.py_cadence_n_min]
-summary = "Minimum training steps between two cadence passes in Caliper Python."
+summary = "Minimum training steps between two cadence passes in Caliper Py."
 source = "Keeps two non-pass steps per cycle so `python/caliper/_programs_cadence.py` measures base step time."
 status = "active"
 class = "tuning"
@@ -6444,7 +6444,7 @@ copies = [
 ]
 
 [limit.py_cadence_base_samples]
-summary = "Rolling cycle window for the median base step time in Caliper Python."
+summary = "Rolling cycle window for the median base step time in Caliper Py."
 source = "Documented in `docs/agents/gpu-programs.md` for base step estimation in `python/caliper/_programs.py`."
 status = "active"
 class = "tuning"
@@ -6645,7 +6645,7 @@ copies = [
 ]
 
 [limit.py_controls_poll_cadence]
-summary = "Polling and status reporting intervals for run controls in Caliper Python."
+summary = "Polling and status reporting intervals for run controls in Caliper Py."
 source = "Pacing intervals in `python/caliper/_controls.py` and `python/caliper/_net_controls.py`, including 0.25 s linger checks from `docs/agents/gpu-programs.md`."
 status = "active"
 class = "tuning"
@@ -6715,7 +6715,7 @@ copies = [
 ]
 
 [limit.py_interp_node_cap]
-summary = "Default display node cap for pruned attribution graphs in Caliper Python."
+summary = "Default display node cap for pruned attribution graphs in Caliper Py."
 source = "Matches `docs/python/interpretability.md` in `python/caliper/interp/_graph.py`."
 status = "active"
 class = "tuning"
@@ -6725,7 +6725,7 @@ copies = [
 ]
 
 [limit.py_interp_edge_cap]
-summary = "Default display edge cap for pruned attribution graphs in Caliper Python."
+summary = "Default display edge cap for pruned attribution graphs in Caliper Py."
 source = "Matches `docs/python/interpretability.md` in `python/caliper/interp/_graph.py`."
 status = "active"
 class = "tuning"
@@ -6735,7 +6735,7 @@ copies = [
 ]
 
 [limit.py_interp_large_node_cap]
-summary = "Expanded display node cap for large attribution graphs in Caliper Python."
+summary = "Expanded display node cap for large attribution graphs in Caliper Py."
 source = "Matches `docs/python/interpretability.md` in `python/caliper/interp/_graph.py`."
 status = "active"
 class = "tuning"
@@ -6745,7 +6745,7 @@ copies = [
 ]
 
 [limit.py_interp_large_edge_cap]
-summary = "Expanded display edge cap for large attribution graphs in Caliper Python."
+summary = "Expanded display edge cap for large attribution graphs in Caliper Py."
 source = "Matches `docs/python/interpretability.md` in `python/caliper/interp/_graph.py`."
 status = "active"
 class = "tuning"
@@ -6755,7 +6755,7 @@ copies = [
 ]
 
 [limit.py_interp_token_cap]
-summary = "Maximum prompt tokens supported in one attribution trace graph in Caliper Python."
+summary = "Maximum prompt tokens supported in one attribution trace graph in Caliper Py."
 source = "Matches `docs/python/interpretability.md` in `python/caliper/interp/_graph.py`."
 status = "active"
 class = "tuning"
@@ -6883,7 +6883,7 @@ copies = [
 ]
 
 [limit.agent_claude_max_tokens]
-summary = "Maximum output tokens requested per Anthropic Claude turn in Caliper Agent."
+summary = "Maximum output tokens requested per Anthropic Claude turn in Caliper AI."
 source = "Matches the streamed agentic turn budget in `docs/agents/widget-agent.md`."
 status = "active"
 class = "tuning"
@@ -6893,7 +6893,7 @@ copies = [
 ]
 
 [limit.agent_openai_compat_max_tokens]
-summary = "Default maximum output tokens requested from OpenAI-compatible servers in Caliper Agent."
+summary = "Default maximum output tokens requested from OpenAI-compatible servers in Caliper AI."
 source = "Matches the widget-role Ollama preset context budget in `docs/agents/widget-agent.md`."
 status = "active"
 class = "tuning"
@@ -6923,7 +6923,7 @@ copies = [
 ]
 
 [limit.agent_turn_max_requests]
-summary = "Maximum model requests allowed in one general chat turn in Caliper Agent."
+summary = "Maximum model requests allowed in one general chat turn in Caliper AI."
 source = "Matches `docs/agents/widget-agent.md` turn cap in `python/caliper/agent/loop.py`."
 status = "active"
 class = "tuning"
@@ -6933,7 +6933,7 @@ copies = [
 ]
 
 [limit.agent_tool_retries]
-summary = "Maximum unknown-tool retries permitted inside one Pydantic AI run in Caliper Agent."
+summary = "Maximum unknown-tool retries permitted inside one Pydantic AI run in Caliper AI."
 source = "Configured in `python/caliper/agent/toolset.py` and `python/caliper/agent/loop.py`."
 status = "active"
 class = "tuning"
@@ -6944,7 +6944,7 @@ copies = [
 ]
 
 [limit.agent_output_retries]
-summary = "Maximum output validation retries permitted inside one Pydantic AI run in Caliper Agent."
+summary = "Maximum output validation retries permitted inside one Pydantic AI run in Caliper AI."
 source = "Configured in `python/caliper/agent/loop.py`."
 status = "active"
 class = "tuning"
@@ -6954,7 +6954,7 @@ copies = [
 ]
 
 [limit.agent_context_reserve_tokens]
-summary = "Maximum reply token reserve held back by the context estimator in Caliper Agent."
+summary = "Maximum reply token reserve held back by the context estimator in Caliper AI."
 source = "Leaves room for model replies in `python/caliper/agent/loop.py`."
 status = "active"
 class = "tuning"
@@ -6964,7 +6964,7 @@ copies = [
 ]
 
 [limit.agent_context_chars_per_token]
-summary = "Measured character-per-token and overhead constants for context estimation in Caliper Agent."
+summary = "Measured character-per-token and overhead constants for context estimation in Caliper AI."
 source = "Calibrated against real Ollama `prompt_eval_count` runs and verified within 30 percent by `test_context_estimate.py`."
 status = "active"
 class = "tuning"
@@ -6978,7 +6978,7 @@ copies = [
 ]
 
 [limit.agent_widget_turn_requests]
-summary = "Default maximum model requests per inline widget prompt in Caliper Agent."
+summary = "Default maximum model requests per inline widget prompt in Caliper AI."
 source = "Sized in `design/widget-agent.md` for three edits, a check, and a final reply."
 status = "active"
 class = "tuning"
@@ -6988,7 +6988,7 @@ copies = [
 ]
 
 [limit.agent_widget_turn_tool_calls]
-summary = "Default maximum tool calls per inline widget prompt in Caliper Agent."
+summary = "Default maximum tool calls per inline widget prompt in Caliper AI."
 source = "Matches the widget turn budget in `design/widget-agent.md`."
 status = "active"
 class = "tuning"
@@ -6998,7 +6998,7 @@ copies = [
 ]
 
 [limit.agent_widget_turn_tokens]
-summary = "Default maximum output tokens per inline widget prompt in Caliper Agent."
+summary = "Default maximum output tokens per inline widget prompt in Caliper AI."
 source = "Matches the widget turn budget in `design/widget-agent.md`."
 status = "active"
 class = "tuning"
@@ -7118,7 +7118,7 @@ class = "memory_budget"
 copies = []
 
 [limit.retired_program_tensor_shape_cap]
-summary = "Former 4-axis and 1,000,000-element cap on GPU program tensor outputs in Caliper Python."
+summary = "Former 4-axis and 1,000,000-element cap on GPU program tensor outputs in Caliper Py."
 source = "Replaced by positive integer shapes bounded by GPU adapter storage limits and declared memory."
 status = "retired"
 replaced_by = "py_program_input_device_bound"

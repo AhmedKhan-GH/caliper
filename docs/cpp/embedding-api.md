@@ -132,7 +132,7 @@ A host pushes parameters, and an instrument worker produces device tensors. One 
 
 ## Built-In Tensor Views
 
-The view section of `caliper/embed.h` lets a host hand the core a `CaliperTensor` and have the **core** draw it. The core makes a texture through the process tensor bridge and adds an ImGui window titled with the view name. It composites the window in `caliper_core_frame` after the draw of the loaded instrument. Views work with no instrument loaded and alongside one. No ImGui, renderer, or texture type crosses the seam, because the caller only names views and passes tensors. The `caliper.show` call of Caliper Python uses this surface.
+The view section of `caliper/embed.h` lets a host hand the core a `CaliperTensor` and have the **core** draw it. The core makes a texture through the process tensor bridge and adds an ImGui window titled with the view name. It composites the window in `caliper_core_frame` after the draw of the loaded instrument. Views work with no instrument loaded and alongside one. No ImGui, renderer, or texture type crosses the seam, because the caller only names views and passes tensors. The `caliper.show` call of Caliper Py uses this surface.
 
 `CALIPER_EMBED_HAVE_VIEWS` is defined as 1, so a host can test for views at compile time.
 
@@ -184,7 +184,7 @@ Every view function except `caliper_core_colormap_lut` is **frame-thread only**.
 
 ### Typed Live Views
 
-The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the Caliper Protocol `version 3.2` draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views draw through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count`, and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` defines the shared-memory session protocol, with the client and viewer C interface that feeds it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
+The header `caliper/live_views.h` builds on this section. `caliper_core_live_apply` takes a `CaliperLiveSnapshot` of one of five kinds (heatmap, image, points, series, histogram) and keeps a typed view of that name. A sixth kind, scene (6), belongs to the Caliper Net wire protocol `version 3.2` draft and is not applied as a snapshot: `caliper_core_live_apply` refuses it. A stream attached with `caliper_core_live_attach_url` opens and feeds a scene view itself, which `caliper_core_live_view_info` (path `copied-from-host`) and `caliper_core_live_view_readback` then answer for. Heatmap and image live views draw through the tensor view of the same name, so `caliper_core_view_info`, `_readback`, `_count`, and `_remove` keep working for them. The header documents the payload contract for each kind in `CaliperLiveSnapshot`, the claim rule that `caliper_core_live_view_read_done` reports for each kind, and the pause flag of each core. The header `caliper/live.h` defines the shared-memory session protocol, with the client and viewer C interface that feeds it from another process. Both work on macOS with Metal only. The design is in [Live Streaming](../python/live-streaming.md).
 
 All typed live-view calls run on the frame thread, between frames and after `attach_canvas`. `caliper_core_shutdown` destroys the views.
 
@@ -294,7 +294,7 @@ The test `caliper_embed_install` (label `embed`) runs this whole path in a work 
 
 ## Torch-Free Build
 
-`libcaliper` (core, Metal renderer, the Caliper C++ view part C interface) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process hosts the Caliper C++ view part next to a **different** torch, such as the torch that a Python script imports beside the Caliper Python extension.
+`libcaliper` (core, Metal renderer, the Caliper C++ view part C interface) includes no torch header. The renderers read `CaliperTensor.data` as a raw `id<MTLBuffer>` (Metal) or a CUDA device pointer (Vulkan). The options below make that boundary buildable, so one process hosts the Caliper C++ view part next to a **different** torch, such as the torch that a Python script imports beside the Caliper Py extension.
 
 In a torch-free build the core carries no libtorch at all. The libtorch row of the [ownership table](#ownership) thus describes torch builds only, and the embedding process is free to load its own torch.
 

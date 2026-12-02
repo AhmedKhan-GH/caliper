@@ -17,8 +17,8 @@ status = "active"
 copies = []
 
 [prefixes.agent]
-title = "Caliper Agent Runtime"
-summary = "Caliper Agent emits these codes for provider authentication, model API, scope, and offline refusals."
+title = "Caliper AI Runtime"
+summary = "Caliper AI emits these codes for provider authentication, model API, scope, and offline refusals."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = []
@@ -60,7 +60,7 @@ copies = []
 
 [prefixes.caliper]
 title = "Caliper HTTP Client"
-summary = "The Caliper Agent client emits these codes for API file, transport, response, and capture failures."
+summary = "The Caliper AI client emits these codes for API file, transport, response, and capture failures."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -76,7 +76,7 @@ copies = []
 
 [prefixes.capture]
 title = "Frame Capture"
-summary = "Caliper App, Caliper MCP, and Caliper Agent emit these codes when frame capture fails or times out."
+summary = "Caliper App, Caliper MCP, and Caliper AI emit these codes when frame capture fails or times out."
 source = "src/host/builder/app_session.cpp"
 status = "active"
 copies = []
@@ -169,14 +169,14 @@ copies = []
 
 [prefixes.interpret]
 title = "Interpretability Service"
-summary = "Caliper Python and Caliper App emit these codes for interpretability transport, capability, resource, and trace refusals."
+summary = "Caliper Py and Caliper App emit these codes for interpretability transport, capability, resource, and trace refusals."
 source = "python/caliper/interp/_service.py"
 status = "active"
 copies = []
 
 [prefixes.intervene]
 title = "Model Interventions"
-summary = "Caliper App and Caliper Python emit these codes for intervention capability, hook point, range, and dictionary refusals."
+summary = "Caliper App and Caliper Py emit these codes for intervention capability, hook point, range, and dictionary refusals."
 source = "src/builder/include/caliper_builder/session/run_control.h"
 status = "active"
 copies = []
@@ -258,7 +258,7 @@ copies = []
 
 [prefixes.probe]
 title = "Provider Probes"
-summary = "Caliper Agent emits these codes when provider connectivity, authentication, truncation, or HTTP status probes fail."
+summary = "Caliper AI emits these codes when provider connectivity, authentication, truncation, or HTTP status probes fail."
 source = "python/caliper/agent/probe.py"
 status = "active"
 copies = []
@@ -373,7 +373,7 @@ copies = [
 [false_positives]
 "blueprint.description" = "UI gesture identifier for blueprint description edits in src/host/builder/builder_pane.cpp."
 "blueprint.title" = "UI gesture identifier for blueprint title edits in src/host/builder/builder_pane.cpp."
-"caliper.agent" = "Python module name passed to the interpreter when Caliper App launches Caliper Agent."
+"caliper.agent" = "Python module name passed to the interpreter when Caliper App launches Caliper AI."
 "caliper.checkpoint" = "Built-in run action name for managed run checkpoints in model_runner.cpp and _managed.py."
 "caliper.cmap" = "WebGPU bind group label for colormap rendering in src/host/renderer/webgpu_renderer.cpp."
 "caliper.cmap_f32" = "WebGPU shader pipeline label for float32 colormaps in src/host/renderer/webgpu_programs.h."
@@ -381,7 +381,7 @@ copies = [
 "caliper.details" = "Python worker thread name for selection detail callbacks in python/caliper/_controls_selection.py."
 "caliper.events" = "Python worker thread name for live event callbacks in python/caliper/_net.py."
 "caliper.inference" = "Hosted inference checkpoint format identifier in python/caliper/interp/_hosted_resources.py."
-"caliper.net" = "Python logger and pump thread name for Caliper Protocol in python/caliper/_net.py."
+"caliper.net" = "Python logger and pump thread name for the Caliper Net wire protocol in python/caliper/_net.py."
 "caliper.programs" = "Python worker thread name for GPU program execution in python/caliper/_net_programs.py."
 "caliper.publish" = "Python worker thread name for shared-memory publication in python/caliper/_ring.py."
 "caliper.render" = "Render thread and heartbeat view name in python/src/_native.mm."
@@ -586,7 +586,7 @@ copies = [
 # --- agent.* ---
 
 [entries."agent.api_error"]
-summary = "The upstream model provider returns an API error to Caliper Agent."
+summary = "The upstream model provider returns an API error to Caliper AI."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -594,7 +594,7 @@ copies = [
 ]
 
 [entries."agent.bad_key"]
-summary = "The configured provider API key fails Caliper Agent key format validation."
+summary = "The configured provider API key fails Caliper AI key format validation."
 source = "python/caliper/agent/agent.py"
 status = "active"
 copies = [
@@ -602,7 +602,7 @@ copies = [
 ]
 
 [entries."agent.bad_request"]
-summary = "The upstream model provider rejects the request from Caliper Agent with HTTP 400."
+summary = "The upstream model provider rejects the request from Caliper AI with HTTP 400."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -610,7 +610,7 @@ copies = [
 ]
 
 [entries."agent.bad_widget"]
-summary = "Caliper Agent rejects an invalid or incomplete widget session descriptor."
+summary = "Caliper AI rejects an invalid or incomplete widget session descriptor."
 source = "python/caliper/agent/agent.py"
 status = "active"
 copies = [
@@ -618,7 +618,7 @@ copies = [
 ]
 
 [entries."agent.billing"]
-summary = "The model provider refuses the Caliper Agent request because of billing or quota limits."
+summary = "The model provider refuses the Caliper AI request because of billing or quota limits."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -626,7 +626,7 @@ copies = [
 ]
 
 [entries."agent.denied"]
-summary = "The user or active permission mode denies a Caliper Agent tool call."
+summary = "The user or active permission mode denies a Caliper AI tool call."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -634,7 +634,7 @@ copies = [
 ]
 
 [entries."agent.forbidden"]
-summary = "The model provider refuses the Caliper Agent request with HTTP 403."
+summary = "The model provider refuses the Caliper AI request with HTTP 403."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -642,7 +642,7 @@ copies = [
 ]
 
 [entries."agent.internal"]
-summary = "Caliper Agent encounters an unexpected internal error during turn execution."
+summary = "Caliper AI encounters an unexpected internal error during turn execution."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -650,7 +650,7 @@ copies = [
 ]
 
 [entries."agent.key_rejected"]
-summary = "The model provider rejects the Caliper Agent API key with HTTP 401."
+summary = "The model provider rejects the Caliper AI API key with HTTP 401."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -658,7 +658,7 @@ copies = [
 ]
 
 [entries."agent.model_error"]
-summary = "The upstream model provider emits a stream error event during a Caliper Agent turn."
+summary = "The upstream model provider emits a stream error event during a Caliper AI turn."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -674,7 +674,7 @@ copies = [
 ]
 
 [entries."agent.no_key"]
-summary = "Caliper Agent finds no API key for a provider that requires one."
+summary = "Caliper AI finds no API key for a provider that requires one."
 source = "python/caliper/agent/agent.py"
 status = "active"
 copies = [
@@ -682,7 +682,7 @@ copies = [
 ]
 
 [entries."agent.no_session_api_file"]
-summary = "Caliper Agent finds no session API file for the widget session."
+summary = "Caliper AI finds no session API file for the widget session."
 source = "python/caliper/agent/agent.py"
 status = "active"
 copies = [
@@ -690,7 +690,7 @@ copies = [
 ]
 
 [entries."agent.no_tools"]
-summary = "The selected model lacks tool support required by Caliper Agent."
+summary = "The selected model lacks tool support required by Caliper AI."
 source = "python/caliper/agent/agent.py"
 status = "active"
 copies = [
@@ -698,7 +698,7 @@ copies = [
 ]
 
 [entries."agent.offline"]
-summary = "Caliper Agent runs in offline mode and refuses network model or probe calls."
+summary = "Caliper AI runs in offline mode and refuses network model or probe calls."
 source = "python/caliper/agent/offline.py"
 status = "active"
 copies = [
@@ -708,7 +708,7 @@ copies = [
 ]
 
 [entries."agent.out_of_scope"]
-summary = "Caliper Agent refuses a command outside the active widget session tool scope."
+summary = "Caliper AI refuses a command outside the active widget session tool scope."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -716,7 +716,7 @@ copies = [
 ]
 
 [entries."agent.request_too_large"]
-summary = "The model provider rejects the Caliper Agent request payload with HTTP 413."
+summary = "The model provider rejects the Caliper AI request payload with HTTP 413."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -724,7 +724,7 @@ copies = [
 ]
 
 [entries."agent.retries_exhausted"]
-summary = "Caliper Agent exhausts the retry budget after repeated transient provider failures."
+summary = "Caliper AI exhausts the retry budget after repeated transient provider failures."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -732,7 +732,7 @@ copies = [
 ]
 
 [entries."agent.stream_interrupted"]
-summary = "The upstream model response stream closes before Caliper Agent receives a complete reply."
+summary = "The upstream model response stream closes before Caliper AI receives a complete reply."
 source = "python/caliper/agent/loop.py"
 status = "active"
 copies = [
@@ -1356,7 +1356,7 @@ copies = [
 # --- caliper.* ---
 
 [entries."caliper.bad_api_file"]
-summary = "The Caliper Agent client cannot read `api.json` or rejects the connection schema."
+summary = "The Caliper AI client cannot read `api.json` or rejects the connection schema."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1364,7 +1364,7 @@ copies = [
 ]
 
 [entries."caliper.bad_image"]
-summary = "The Caliper Agent client receives an invalid PNG payload from frame capture."
+summary = "The Caliper AI client receives an invalid PNG payload from frame capture."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1372,7 +1372,7 @@ copies = [
 ]
 
 [entries."caliper.bad_response"]
-summary = "The Caliper Agent client receives malformed JSON or a non-object command reply."
+summary = "The Caliper AI client receives malformed JSON or a non-object command reply."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1380,7 +1380,7 @@ copies = [
 ]
 
 [entries."caliper.image_too_large"]
-summary = "The captured PNG image exceeds the Caliper Agent client size cap."
+summary = "The captured PNG image exceeds the Caliper AI client size cap."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1388,7 +1388,7 @@ copies = [
 ]
 
 [entries."caliper.no_api_file"]
-summary = "The Caliper Agent client finds no `api.json` file on disk."
+summary = "The Caliper AI client finds no `api.json` file on disk."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1412,7 +1412,7 @@ copies = [
 ]
 
 [entries."caliper.response_too_large"]
-summary = "The HTTP response body exceeds the Caliper Agent client byte cap."
+summary = "The HTTP response body exceeds the Caliper AI client byte cap."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1420,7 +1420,7 @@ copies = [
 ]
 
 [entries."caliper.timeout"]
-summary = "The HTTP request from the Caliper Agent client exceeds the response deadline."
+summary = "The HTTP request from the Caliper AI client exceeds the response deadline."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1428,7 +1428,7 @@ copies = [
 ]
 
 [entries."caliper.transport"]
-summary = "The Caliper Agent client encounters a low-level HTTP transport failure."
+summary = "The Caliper AI client encounters a low-level HTTP transport failure."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1436,7 +1436,7 @@ copies = [
 ]
 
 [entries."caliper.unreachable"]
-summary = "The Caliper Agent client cannot connect to Caliper API on the loopback address."
+summary = "The Caliper AI client cannot connect to Caliper API on the loopback address."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -1473,7 +1473,7 @@ copies = [
 # --- capture.* ---
 
 [entries."capture.timeout"]
-summary = "The Caliper Agent client maps HTTP 504 when frame capture times out in Caliper App."
+summary = "The Caliper AI client maps HTTP 504 when frame capture times out in Caliper App."
 source = "python/caliper/agent/caliper_api.py"
 status = "active"
 copies = [
@@ -2329,7 +2329,7 @@ copies = [
 ]
 
 [entries."intervene.configuration_changed"]
-summary = "The intervention configuration changes while Caliper Python processes the request."
+summary = "The intervention configuration changes while Caliper Py processes the request."
 source = "python/caliper/_controls_interventions.py"
 status = "active"
 copies = [
@@ -3474,7 +3474,7 @@ copies = [
 ]
 
 [entries."probe.no_key"]
-summary = "No API key exists for the provider that Caliper Agent probes."
+summary = "No API key exists for the provider that Caliper AI probes."
 source = "python/caliper/agent/probe.py"
 status = "active"
 copies = [
@@ -3501,7 +3501,7 @@ copies = [
 ]
 
 [entries."probe.unreachable"]
-summary = "Caliper Agent cannot reach the model provider endpoint over the network."
+summary = "Caliper AI cannot reach the model provider endpoint over the network."
 source = "python/caliper/agent/probe.py"
 status = "active"
 copies = [

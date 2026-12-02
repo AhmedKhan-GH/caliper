@@ -147,7 +147,7 @@ Record the commit SHA, preset, tree cleanliness, GPU model, driver version, Wind
 [](){#live-session-layout}
 ## Live Shared-Memory Session Layout
 
-A local macOS live session connects a Caliper Python producer and a viewer through one JSON session file and POSIX shared-memory segments. Every process wraps each mapped segment into one shared-storage `MTLBuffer` with `newBufferWithBytesNoCopy` for zero-copy GPU reads.
+A local macOS live session connects a Caliper Py producer and a viewer through one JSON session file and POSIX shared-memory segments. Every process wraps each mapped segment into one shared-storage `MTLBuffer` with `newBufferWithBytesNoCopy` for zero-copy GPU reads.
 
 ```mermaid
 flowchart TB

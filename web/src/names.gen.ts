@@ -8,7 +8,7 @@ export interface ProductSurface {
 export const PRODUCTS = {
   app: { title: "Caliper App", codeNames: ["caliper"] },
   cli: { title: "Caliper CLI", codeNames: ["caliper <verb>"] },
-  python: { title: "Caliper Python", codeNames: ["import caliper"] },
+  python: { title: "Caliper Py", codeNames: ["import caliper"] },
   sdk: { title: "Caliper SDK", codeNames: ["caliper-sdk"] },
   instrument_abi: { title: "Instrument ABI", codeNames: [] },
   cpp: { title: "Caliper C++", codeNames: ["Caliper::Caliper", "Caliper::Embed", "caliper/embed.h"] },
@@ -16,9 +16,9 @@ export const PRODUCTS = {
   js: { title: "Caliper JS", codeNames: ["<caliper-view>"] },
   mcp: { title: "Caliper MCP", codeNames: ["caliper-mcp"] },
   http_api: { title: "Caliper API", codeNames: ["/v0/…"] },
-  wire_protocol: { title: "Caliper Protocol", codeNames: [] },
+  wire_protocol: { title: "Caliper Net", codeNames: [] },
   viewer: { title: "Caliper Viewer", codeNames: ["caliper-viewer"] },
-  agent: { title: "Caliper Agent", codeNames: ["caliper-agent", "caliper.agent"] },
+  agent: { title: "Caliper AI", codeNames: ["caliper-agent", "caliper.agent"] },
 } as const satisfies Readonly<Record<string, ProductSurface>>;
 
 export const FIXED = {

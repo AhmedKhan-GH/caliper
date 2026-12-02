@@ -35,7 +35,7 @@ entries:
   - COR-12
   - EMB-07
 - pr: 14
-  item: 'Pull request 14 (merged) delivers sprint 2: Caliper Protocol v3 and 3.1, Caliper Python serving, data
+  item: 'Pull request 14 (merged) delivers sprint 2: Caliper Net wire protocol v3 and 3.1, Caliper Py serving, data
     views, Caliper Web, the hub, the app attaching to a stream, interactive controls, Caliper API,
     macOS 14 target and CI for Caliper JS.'
   ids:
@@ -106,7 +106,7 @@ entries:
   reason: docs
 - pr: 17
   item: 'Pull request 17 (merged) delivers sprint 3: the builder libraries, blueprint format, loaders, catalog,
-    command layer and session, caliper-mcp, the side chat, Caliper Agent, command endpoints of Caliper API,
+    command layer and session, caliper-mcp, the side chat, Caliper AI, command endpoints of Caliper API,
     the blueprint runtime and instruments, the builder pane, drag and drop, approval cards and the first slice
     of the browser blueprint page.'
   ids:
@@ -143,8 +143,8 @@ entries:
   - AGT-01
   - AGT-11
 - pr: 18
-  item: Pull request 18 (merged) delivers Caliper Agent settings in the app, three more entry points
-    for the Caliper Agent prompt (a selection on a panel, a dropped file, a property), and the Shared GPU
+  item: Pull request 18 (merged) delivers Caliper AI settings in the app, three more entry points
+    for the Caliper AI prompt (a selection on a panel, a dropped file, a property), and the Shared GPU
     note.
   ids:
   - AGT-05
@@ -158,7 +158,7 @@ entries:
   - AGT-10
 - pr: 19
   item: Pull request 19 (merged) delivers the build-a-dashboard walk-through on a real training run, local
-    models for Caliper Agent and the side chat (Ollama preset, context lengths), launches that carry
+    models for Caliper AI and the side chat (Ollama preset, context lengths), launches that carry
     the caller's origin, unsaved-changes prompts, a live session that stays attached, and Open in browser.
   ids:
   - AGT-04

@@ -53,7 +53,7 @@ Caliper organizes its desktop application, libraries, web components, and automa
 |---|---|---|
 | **Caliper App** | Native desktop application (`caliper`) that displays live runs and opens instruments | [Installation](docs/introduction/installation.md) |
 | **Caliper CLI** | Subcommands of the `caliper` executable (`caliper <verb>`) | [Caliper CLI](docs/reference/cli.md) |
-| **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
+| **Caliper Py** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Py](docs/python/index.md) |
 | **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
 | **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
 | **Caliper C++** | C++ package (`Caliper`, targets `Caliper::Caliper` and `Caliper::Embed`) and C view library (`caliper-embed`) for native programs | [Caliper C++](docs/cpp/index.md) |
@@ -61,9 +61,9 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper JS** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper JS](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |
 | **Caliper API** | Local HTTP interface (`/v0/...`) to a running Caliper App instance | [Caliper API](docs/agents/http-api.md) |
-| **Caliper Protocol** | Stream format (`version 3.2`, `/v3/stream`) between producers, hubs, and viewers | [Caliper Protocol](docs/reference/wire-protocol.md) |
+| **Caliper Net** | Compute node layer for the planned Sternbild compute network; today it exists only as its WebSocket wire protocol (`version 3.2`, `/v3/stream`) | [Caliper Net](docs/reference/wire-protocol.md) |
 | **Caliper Viewer** | Standalone live viewer window (`caliper-viewer`) | [Caliper Viewer](docs/python/viewer.md) |
-| **Caliper Agent** | Agent executable (`caliper-agent`) for inline widget sessions and side chat | [Caliper Agent](docs/agents/widget-agent.md) |
+| **Caliper AI** | Agent executable (`caliper-agent`) for inline widget sessions and side chat | [Caliper AI](docs/agents/widget-agent.md) |
 
 ## Quick Start
 
@@ -92,7 +92,7 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 - **Git** (for submodule management)
 - **CMake 3.25 or later** and **Ninja** (the presets use the Ninja generator; configuring without a preset needs CMake 3.20)
 - **A C++20 compiler** for Caliper App and the instruments
-- **Rust (`cargo`) and Python 3**. The configure presets set `CALIPER_WGSL_FROM_SOURCE=ON` to build the runtime WGSL compiler. Pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` to build the CMake targets without Rust. The Caliper Python build always needs Rust, because `caliper._producer` links the compiler.
+- **Rust (`cargo`) and Python 3**. The configure presets set `CALIPER_WGSL_FROM_SOURCE=ON` to build the runtime WGSL compiler. Pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` to build the CMake targets without Rust. The Caliper Py build always needs Rust, because `caliper._producer` links the compiler.
 
 ### Windows
 - **Visual Studio 2022** (MSVC v143)
@@ -115,11 +115,11 @@ The `release-notorch` preset builds Caliper App without LibTorch in `cmake-build
 | `CALIPER_TORCH_DIR` | Unset | Use a local LibTorch root or CMake prefix (for example `torch.utils.cmake_prefix_path` from pip, conda, or a source build) and skip all downloads |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` | Move the shared LibTorch cache folder shared across checkouts and worktrees |
 | `CALIPER_BUILD_INSTRUMENTS` | OFF | Also build the example instruments (`examples/hello_world` and, with LibTorch, `examples/mnist`) inside the core build |
-| `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Python extension (nanobind) |
+| `CALIPER_BUILD_PYTHON` | OFF | Build the Caliper Py extension (nanobind) |
 | `CALIPER_WGSL_FROM_SOURCE` | OFF | Build the runtime WGSL compiler from source with cargo. The `release`, `debug`, and `release-notorch` presets set it ON unless `CALIPER_WGSL_LIBRARY` is set. |
 | `CALIPER_BUILD_VIEWER` | ON | Build Caliper Viewer (`caliper-viewer`), the live viewer process (macOS) |
 | `CALIPER_BUILD_EXAMPLES` | ON | Build the Caliper C++ view part example, `examples/embed_host`. The example instruments build with the tests instead. |
-| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, Caliper MCP as `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host`, and their tests) and link DuckDB's json extension into the app's DuckDB. The Caliper Python wheel sets it OFF. |
+| `CALIPER_WITH_BUILDER` | ON, but OFF on Windows | Build the builder under `src/builder/` (its libraries, Caliper MCP as `caliper-mcp`, `caliper-acp-harness`, `caliper-builder-host`, and their tests) and link DuckDB's json extension into the app's DuckDB. The Caliper Py wheel sets it OFF. |
 | `CALIPER_STATIC_CRT` | OFF | Use the static MSVC runtime (`/MT`) instead of the dynamic one |
 
 **Examples:**
@@ -164,9 +164,9 @@ To build without LibTorch, use the `release-notorch` preset or set `CALIPER_WITH
 
 At run time LibTorch chooses the device. The same archive runs on the CPU when no GPU backend is available, and a CUDA archive on a machine without a usable GPU or driver falls back to the CPU.
 
-## Caliper Python
+## Caliper Py
 
-Caliper Python (`python/caliper`) opens a live session from a script. Calls such as `caliper.show` stream tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Python Reference](docs/python/caliper-lib-api.md). Build the package from source with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. See [Installation](docs/introduction/installation.md) to install the package and extras for Caliper Agent and the MNIST examples (`python -m caliper.examples.mnist` and `examples/mnist/train.ipynb`).
+Caliper Py (`python/caliper`) opens a live session from a script. Calls such as `caliper.show` stream tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Py Reference](docs/python/caliper-lib-api.md). Build the package from source with `CALIPER_BUILD_PYTHON=ON` or as a wheel through `pyproject.toml`. See [Installation](docs/introduction/installation.md) to install the package and extras for Caliper AI and the MNIST examples (`python -m caliper.examples.mnist` and `examples/mnist/train.ipynb`).
 
 ## Project Structure
 
@@ -181,7 +181,7 @@ caliper/
 ├── sdk/                        # Caliper SDK: Instrument ABI headers, CMake package, test fixtures
 ├── include/caliper/            # Caliper C++ view part and live-session C headers
 ├── examples/                   # hello_world, embed_host, and the MNIST examples
-├── python/                     # Caliper Python and its extension
+├── python/                     # Caliper Py and its extension
 ├── web/                        # Caliper JS custom elements and WebAssembly views
 ├── tests/                      # Test suites
 ├── scripts/                    # Helper scripts
@@ -216,7 +216,7 @@ caliper/
 - [doctest](https://github.com/doctest/doctest) - Tests
 - zlib and curl - Windows only, built in-tree
 - Vulkan-Headers, volk and glslang - Windows only
-- [nanobind](https://github.com/wjakob/nanobind) - Caliper Python extension (a Python build requirement)
+- [nanobind](https://github.com/wjakob/nanobind) - Caliper Py extension (a Python build requirement)
 
 **Downloaded:**
 - [LibTorch](https://pytorch.org) - Prebuilt archive for every platform

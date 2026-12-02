@@ -1,6 +1,6 @@
 # Setup and Build
 
-This guide takes a contributor from a fresh clone through every Caliper build target. It covers submodules, toolchains, CMake presets, Caliper Python extensions, Caliper JS bundles, WebAssembly views, shader generation, reference generators, and local documentation builds.
+This guide takes a contributor from a fresh clone through every Caliper build target. It covers submodules, toolchains, CMake presets, Caliper Py extensions, Caliper JS bundles, WebAssembly views, shader generation, reference generators, and local documentation builds.
 
 ## Submodule Setup
 
@@ -40,11 +40,11 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 
 | Tool or Runtime | Minimum or Pin | Scope |
 |---|---|---|
-| CMake | 3.25 or later (3.20 without presets) | Caliper App, Caliper SDK, headless builder, and Caliper Python extensions |
+| CMake | 3.25 or later (3.20 without presets) | Caliper App, Caliper SDK, headless builder, and Caliper Py extensions |
 | Ninja | Current release | Preset build generator and WebAssembly build |
 | Xcode and Metal | macOS 14.0 or later on Apple Silicon | Native macOS app, Metal renderer, and MPS |
 | Visual Studio 2022 | MSVC v143, x64 developer prompt | Native Windows app and Vulkan backend |
-| Python and `uv` | Python 3.12 or later | Caliper Python, scripts, tests, and docs |
+| Python and `uv` | Python 3.12 or later | Caliper Py, scripts, tests, and docs |
 | Rust (`cargo`, `rustc`) | Stable toolchain | Runtime WGSL library and Naga shader generator |
 | Node.js and `npm` | Node 26 in CI | Caliper JS bundles and Playwright suites |
 | Emscripten | `6.0.13` (`web/wasm/emscripten-version.txt`) | WebAssembly views for Caliper JS |
@@ -52,7 +52,7 @@ Python 3.12 or later (`pyproject.toml`) and `uv` run Python tests, build scripts
 
 ### Python Environments
 
-Users who want to install Caliper Python and optional extras follow [Installation](../introduction/installation.md). Contributors declare all Python dependencies and extras in the root `pyproject.toml` file. See [Packages and Dependencies](../reference/packages-and-dependencies.md) for the complete generated list.
+Users who want to install Caliper Py and optional extras follow [Installation](../introduction/installation.md). Contributors declare all Python dependencies and extras in the root `pyproject.toml` file. See [Packages and Dependencies](../reference/packages-and-dependencies.md) for the complete generated list.
 
 Create a Python 3.12 virtual environment at the repository root with `uv`. Install the base packages and the `[test]` extra from `pyproject.toml`, which covers both `[agent]` and `[interp]`. Add `torchvision` and `nanobind` for native extensions and MNIST acceptance suites:
 
@@ -94,7 +94,7 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WGSL_LIBRARY` | Empty | Uses a prebuilt `libcaliper_wgsl.a` or `caliper_wgsl.lib` directly |
 | `CALIPER_WGSL_DOWNLOAD` | `OFF` | Downloads the SHA-256 pinned `caliper_wgsl` archive from `CALIPER_WGSL_URL` |
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
-| `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Python extensions under `python/` |
+| `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Py extensions under `python/` |
 | `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
 | `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
 | `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
@@ -105,8 +105,8 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `USE_CUDA` | `ON` | Enables CUDA support when a toolkit exists (turns `OFF` otherwise) |
 | `USE_MPS` | `ON` on macOS with Metal | Enables Apple Silicon MPS support |
 | `BUILD_TESTS` | `OFF` (`ON` in presets) | Registers the doctest, Python, and boundary suites in CTest |
-| `CALIPER_BUILDER_TEST_PYTHON` | Auto-detected | Python interpreter for loader, session, and Caliper Agent (`caliper-agent`) tests |
-| `CALIPER_ACCEPTANCE_PYTHON` | Empty | Python interpreter with `torch` and Caliper Python for acceptance and runner tests |
+| `CALIPER_BUILDER_TEST_PYTHON` | Auto-detected | Python interpreter for loader, session, and Caliper AI (`caliper-agent`) tests |
+| `CALIPER_ACCEPTANCE_PYTHON` | Empty | Python interpreter with `torch` and Caliper Py for acceptance and runner tests |
 
 When `CALIPER_BUILDER_TEST_PYTHON` is empty, `src/builder/CMakeLists.txt` probes `src/builder/agent/.venv`, `.venv`, and `CALIPER_ACCEPTANCE_PYTHON` in order. It selects the first interpreter that imports `numpy`, `pydantic_ai`, `anthropic`, `openai`, `pytest`, and `acp.schema`. When you pass `-DCALIPER_BUILDER_TEST_PYTHON` explicitly, CMake stops at configure time if any package is absent. Pass both variables together to match the macOS CI lane.
 
@@ -140,7 +140,7 @@ CMake fetches extra source packages with `FetchContent` at configure time: `doct
 
 `cmake/SternbildTokens.cmake` fetches the Sternbild design token package (`packages/sternbild-tokens-c`), pinned to tag `design-v2.1.0` and commit `2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99`. On the first configure of a build directory, CMake verifies that the remote tag points to that exact commit. It then clones the package and provides `sternbild::tokens` plus the house fonts. Later configures reuse the cached checkout offline. For an offline initial configure, pass `-DFETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS=<path>` to a local checkout at that exact commit.
 
-## Caliper Python Extensions and Caliper Viewer
+## Caliper Py Extensions and Caliper Viewer
 
 `python/CMakeLists.txt` builds four nanobind extensions (`_native`, `_live`, `_netio`, and `_producer`) beside `caliper-viewer`. Every Python extension builds with `CALIPER_WITH_TORCH=OFF` so `libcaliper` coexists with Python's PyTorch in one process. On macOS, each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
 
@@ -161,7 +161,7 @@ scripts/py_stage.sh cmake-build-notorch
 PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 ```
 
-When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Python Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
+When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Py Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
 
 ## Caliper JS, WebAssembly, and Shader Builds
 

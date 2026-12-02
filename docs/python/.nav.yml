@@ -16,7 +16,7 @@ nav:
       - Script Control: script-control.md
       - Model Interpretability: interpretability.md
   - Reference:
-      - Caliper Python Reference: caliper-lib-api.md
+      - Caliper Py Reference: caliper-lib-api.md
       - View Calls: view-calls.md
       - Routes and Inspection: routes-and-inspection.md
       - Network Streaming Calls: network-streaming-calls.md

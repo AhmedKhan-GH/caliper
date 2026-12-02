@@ -83,7 +83,7 @@ With a panel focused, Properties shows:
 - **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the blueprint's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
 - **Options:** exactly the options of the primitive. These are labels, ranges, the log flags, the colormap as four swatches, bins, a table's columns as one flag each, and a text panel's text. A range is empty until set, and the data's extent shows dimmed as a placeholder.
 
-With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the Caliper Agent prompt for that property ([Caliper Agent](../agents/widget-agent.md)).
+With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the Caliper AI prompt for that property ([Caliper AI](../agents/widget-agent.md)).
 
 A slice's or a reduce's axis is a choice of every axis of the step's input, each with its index range, such as `axis 1 · 0–3` for an axis of 4. Where the source carries names, the axis also has its name, as in `axis 0 layer · 0–3`. A tensor from a safetensors file has no names. While the shape is not known, as for a live view before its first snapshot, the axis is a number. A slice takes one axis. A reduce takes a list of axes, and a click on an axis adds it or takes it out. The last axis stays, because a reduce over no axis is not a reduce.
 
@@ -115,7 +115,7 @@ If you started the app without `--api`, the button starts Caliper API as the sid
 | ⌘O | Open the saved dashboard in a browser |
 | ⏎ | Add the selection, in Sources |
 | ⌫, Delete | Remove the focused panel; on the dashboard page too |
-| ⌘K | The inline prompt in the focused panel ([Caliper Agent](../agents/widget-agent.md)) |
+| ⌘K | The inline prompt in the focused panel ([Caliper AI](../agents/widget-agent.md)) |
 | ⌘L | The side chat ([Side chat](../agents/side-chat.md)) |
 | Esc | Cancels a drag, leaves the editor, gives up a source's focus, then a panel's, then goes Home |
 

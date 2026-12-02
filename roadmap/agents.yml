@@ -2,7 +2,7 @@
 prefix: AGT
 title: Agents and Automation
 order: 5
-summary: This pillar covers how programs and agents drive Caliper App, through Caliper API, Caliper MCP for outside agents, the side chat for the user's own agent, and Caliper Agent that edits one panel.
+summary: This pillar covers how programs and agents drive Caliper App, through Caliper API, Caliper MCP for outside agents, the side chat for the user's own agent, and Caliper AI that edits one panel.
 features:
   - id: AGT-01
     title: Caliper API
@@ -41,10 +41,10 @@ features:
     issue: null
 
   - id: AGT-05
-    title: Caliper Agent
+    title: Caliper AI
     status: shipped
     scope: supporting
-    summary: Caliper Agent (caliper-agent) in its inline role works on one panel, selection, dropped file, or property, using the user's own provider key or a local model, and its changes wait in a preview for approval.
+    summary: Caliper AI (caliper-agent) in its inline role works on one panel, selection, dropped file, or property, using the user's own provider key or a local model, and its changes wait in a preview for approval.
     depends_on: [AGT-01]
     docs: docs/agents/widget-agent.md
     issue: null
@@ -62,7 +62,7 @@ features:
     title: Ollama Preset on First Run
     status: planned
     scope: supporting
-    summary: Caliper Agent settings offer the Ollama preset when Ollama is running on the machine, and a first run can then use a local model with no key.
+    summary: Caliper AI settings offer the Ollama preset when Ollama is running on the machine, and a first run can then use a local model with no key.
     depends_on: [AGT-05]
     sprint: "3.2"
     issue: null
@@ -121,7 +121,7 @@ features:
     issue: null
 
   - id: AGT-14
-    title: Caliper Agent Conformance Suite
+    title: Caliper AI Conformance Suite
     status: shipped
     scope: supporting
     summary: The conformance suite runs a set of widget tasks against a provider and a model, checks each result and writes a result file with a verdict.
@@ -133,7 +133,7 @@ features:
     title: Provider Presets
     status: shipped
     scope: supporting
-    summary: Caliper Agent offers presets for hosted providers, for Ollama and LM Studio, and for any OpenAI-compatible server, each with its own key in the system credential store.
+    summary: Caliper AI offers presets for hosted providers, for Ollama and LM Studio, and for any OpenAI-compatible server, each with its own key in the system credential store.
     depends_on: [AGT-05]
     docs: docs/agents/widget-agent-startup.md#presets
     issue: null
@@ -160,7 +160,7 @@ features:
     title: Ask in Chat
     status: shipped
     scope: supporting
-    summary: From the Caliper Agent prompt, Ask in chat sends the request with its context to the side chat as a draft that the user reviews and sends.
+    summary: From the Caliper AI prompt, Ask in chat sends the request with its context to the side chat as a draft that the user reviews and sends.
     depends_on: [AGT-03, AGT-05]
     docs: docs/agents/side-chat.md#ask-in-chat-action
     issue: null
@@ -249,7 +249,7 @@ features:
     title: Source Edit Previews
     status: planned
     scope: supporting
-    summary: A Caliper Agent edit of a source draws in the panels that read it before the user accepts it.
+    summary: A Caliper AI edit of a source draws in the panels that read it before the user accepts it.
     depends_on: [AGT-05]
     design: design/widget-agent.md#open-items
     issue: null

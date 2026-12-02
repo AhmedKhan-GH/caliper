@@ -44,7 +44,7 @@ features:
     title: Caliper JS Elements
     status: shipped
     scope: core
-    summary: Caliper JS defines the custom elements caliper-view and caliper-controls, which read a Caliper Protocol stream and share one WebSocket per source.
+    summary: Caliper JS defines the custom elements caliper-view and caliper-controls, which read a Caliper Net stream and share one WebSocket per source.
     depends_on: [STR-02]
     docs: docs/web/browser-elements.md
     issue: null

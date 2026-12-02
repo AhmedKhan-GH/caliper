@@ -42,13 +42,13 @@ if (bg === 'panel') {
   document.body.insertAdjacentHTML('beforeend', `
     <div class="unet-panel preview-panel">
       <div class="unet-head"><span class="unet-title">Model 3D</span><span class="unet-meta">Stable Diffusion 1.5 U-Net · 18 slabs · 16 cross-attention</span></div>
-      <div class="unet-bar"><span>Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Python</span><span class="unet-key">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</span></div>
+      <div class="unet-bar"><span>Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Py</span><span class="unet-key">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</span></div>
       <div class="unet-view" data-view></div>
     </div>`);
 } else {
   document.body.insertAdjacentHTML('beforeend', `
     <div class="preview-water" data-view></div>
-    <p class="legend is-left">Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Python</p>
+    <p class="legend is-left">Stable Diffusion 1.5 generating a coral reef · recorded with Caliper Py</p>
     <p class="legend is-right">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</p>`);
 }
 const el = document.querySelector('[data-view]');

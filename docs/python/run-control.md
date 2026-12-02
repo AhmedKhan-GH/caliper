@@ -4,7 +4,7 @@ kind: concept
 
 # Run Control
 
-Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over Caliper Protocol version 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
+Run control lets viewers pause a training script, step it one batch at a time, update registered parameters, invoke registered actions, and apply live model interventions without breaking step atomicity. Every control request travels over the Caliper Net wire protocol version 3.1 or 3.2 and takes effect only at explicit checkpoints on the training thread.
 
 ```mermaid
 flowchart LR
@@ -81,4 +81,4 @@ Control permissions follow explicit opt-in rules enforced by the transport layer
 | `caliper serve` hub | Denied (`forbidden`) for all viewers | Start hub with `caliper serve --allow-control` |
 | Caliper App `--api` hub | Denied (`forbidden`) for all viewers | Start the app with `--api --allow-control` |
 
-Every stream connection requires a loopback host and a valid session token. When control is disabled, viewers still inspect the run state, parameter values, actions, and interventions in read-only mode, and any mutation request receives `forbidden`. Linked selection (`caliper.items`) is observational rather than mutating, so viewers can select items regardless of `--allow-control`. Wire details appear in [Run Control Messages](../reference/run-control-messages.md), and Caliper Python call details appear in [Run Control Calls](run-control-calls.md).
+Every stream connection requires a loopback host and a valid session token. When control is disabled, viewers still inspect the run state, parameter values, actions, and interventions in read-only mode, and any mutation request receives `forbidden`. Linked selection (`caliper.items`) is observational rather than mutating, so viewers can select items regardless of `--allow-control`. Wire details appear in [Run Control Messages](../reference/run-control-messages.md), and Caliper Py call details appear in [Run Control Calls](run-control-calls.md).

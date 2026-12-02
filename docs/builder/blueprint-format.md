@@ -83,7 +83,7 @@ The array `control` holds the controls of the blueprint. A control acts on one t
 
 The `bind` string has one of these forms:
 
-- `param:<name>` is a parameter that the script registered with `caliper.param` in Caliper Python.
+- `param:<name>` is a parameter that the script registered with `caliper.param` in Caliper Py.
 - `action:<name>` is an action that the script registered with `caliper.action`.
 - `run:pause` is the pause and the resume of the run.
 - `value` is a value that the blueprint holds.

@@ -29,7 +29,7 @@ A reduced snapshot travels from the training thread through the pump and the nat
 | Pump | The `caliper.net` Python thread that polls GPU copy events and hands completed bytes to the sender. |
 | Native Sender | The `caliper._netio` C++ module that serves browser assets and sends wire frames without the GIL. |
 
-Multiple producers can stream to one hub, and multiple viewers can watch that hub simultaneously. The hub outlives individual scripts and keeps each ended session inspectable. Any viewer built for `caliper.serve()` connects to a hub unchanged ([Roles and Terms](../reference/wire-protocol.md#roles-and-terms)). [Caliper Protocol](../reference/wire-protocol.md) defines every version 3 message on the wire.
+Multiple producers can stream to one hub, and multiple viewers can watch that hub simultaneously. The hub outlives individual scripts and keeps each ended session inspectable. Any viewer built for `caliper.serve()` connects to a hub unchanged ([Roles and Terms](../reference/wire-protocol.md#roles-and-terms)). [Caliper Net](../reference/wire-protocol.md) defines every version 3 message on the wire.
 
 ## Calls and Transports
 
@@ -73,7 +73,7 @@ Network streaming delivers reduced snapshots over loopback on one machine with t
 
 | Limit | Value |
 |---|---|
-| Platform | macOS only. Caliper Python and the server build and test on macOS. |
+| Platform | macOS only. Caliper Py and the server build and test on macOS. |
 | Machine | The browser must run on the producer host because widgets connect to `127.0.0.1`. |
 | Copies | Every network snapshot copies off the device after device-side reduction. |
 | Browser Work | Browsers draw snapshots and run no model code or library Instruments. |

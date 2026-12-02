@@ -4,7 +4,7 @@ kind: concept
 
 # Live Sessions
 
-A C++ program publishes live tensors at full speed because each view call avoids display waits and socket stalls. Unlike Caliper Python, a C++ program opens transports explicitly on a `caliper::Session` or on the process default session.
+A C++ program publishes live tensors at full speed because each view call avoids display waits and socket stalls. Unlike Caliper Py, a C++ program opens transports explicitly on a `caliper::Session` or on the process default session.
 
 ```mermaid
 flowchart TD

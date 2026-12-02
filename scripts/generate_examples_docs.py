@@ -109,8 +109,8 @@ def render_index(entries: list[dict[str, Any]]) -> str:
         "# Examples",
         "",
         (
-            "This section documents runnable workflows built on Caliper Python. "
-            "Install Caliper App and Caliper Python on [Installation](../introduction/installation.md) "
+            "This section documents runnable workflows built on Caliper Py. "
+            "Install Caliper App and Caliper Py on [Installation](../introduction/installation.md) "
             "before you run an example. "
             "For the C++ instrument that trains the same network with LibTorch, "
             "see [MNIST Example](../instruments/mnist-example.md)."
@@ -173,7 +173,7 @@ def render_example_page(
             f"This example uses instrument ID `{entry['id']}` from {repo_link} "
             f"at commit `{entry['commit']}`. "
             f"It requires {caliper_min}. "
-            "Install Caliper App and Caliper Python on [Installation](../introduction/installation.md) first."
+            "Install Caliper App and Caliper Py on [Installation](../introduction/installation.md) first."
         ),
         "",
         f"![{link_title}](assets/{poster_name})",

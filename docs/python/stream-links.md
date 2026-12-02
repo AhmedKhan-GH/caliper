@@ -4,7 +4,7 @@ kind: procedure
 
 # Network Streams
 
-A script streams live views over a loopback WebSocket directly with `caliper.serve()` or routes multiple runs through a persistent `caliper serve` hub with `caliper.connect()`. Caliper Python setup lives in [Installation](../introduction/installation.md), and the network transport design lives in [Network Streaming](network-streaming.md).
+A script streams live views over a loopback WebSocket directly with `caliper.serve()` or routes multiple runs through a persistent `caliper serve` hub with `caliper.connect()`. Caliper Py setup lives in [Installation](../introduction/installation.md), and the network transport design lives in [Network Streaming](network-streaming.md).
 
 ```mermaid
 sequenceDiagram
@@ -18,7 +18,7 @@ sequenceDiagram
     S->>F: remove file at close
 ```
 
-Viewers attach to a single script or a hub with the same Caliper Protocol links and command-line flags.
+Viewers attach to a single script or a hub with the same Caliper Net links and command-line flags.
 
 ## Single-Script Server
 
@@ -98,7 +98,7 @@ chmod 600 ~/.caliper-hub-token
 caliper serve --token-file ~/.caliper-hub-token
 ```
 
-To serve the Caliper Web page from the hub, pass `--assets` with the `_web` folder inside Caliper Python:
+To serve the Caliper Web page from the hub, pass `--assets` with the `_web` folder inside Caliper Py:
 
 ```sh
 caliper serve --assets "$(python3 -c 'import caliper, os; print(os.path.join(os.path.dirname(caliper.__file__), "_web"))')"
@@ -158,7 +158,7 @@ Slow viewers do not disconnect with close code 1008 when producer data or state 
 
 ### Wire Protocol 3.3 Backpressure
 
-Caliper Protocol 3.2 handles backpressure locally through socket drain waits, latest-wins state updates, and retained rings. Wire-level flow control requires a new protocol minor version and stays deferred to Caliper Protocol 3.3:
+Caliper Net wire protocol 3.2 handles backpressure locally through socket drain waits, latest-wins state updates, and retained rings. Wire-level flow control requires a new protocol minor version and stays deferred to Caliper Net wire protocol 3.3:
 
 - Receiver-granted flow-control credits per subscription that let a viewer pace multi-frame bundles before transmission.
 - Loss-free producer pause handshakes when a slow subscriber falls behind the retained series or text ring capacity.

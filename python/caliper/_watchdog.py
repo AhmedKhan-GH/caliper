@@ -1,4 +1,4 @@
-"""Silence-based progress watchdog shared across Caliper Python components.
+"""Silence-based progress watchdog shared across Caliper Py components.
 
 Long operations are bounded by the time elapsed since their last observed
 progress rather than by a fixed total wall-clock cap. The default silence

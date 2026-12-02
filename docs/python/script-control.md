@@ -4,7 +4,7 @@ kind: procedure
 
 # Script Control
 
-A training script that streams over `caliper.serve()` or `caliper.connect()` accepts live parameter changes, actions, pauses, and linked selections from viewers. Install Caliper Python through [Installation](../introduction/installation.md), read [Run Control](run-control.md) for the architecture, and see [MNIST](../examples/mnist.md) for a complete script.
+A training script that streams over `caliper.serve()` or `caliper.connect()` accepts live parameter changes, actions, pauses, and linked selections from viewers. Install Caliper Py through [Installation](../introduction/installation.md), read [Run Control](run-control.md) for the architecture, and see [MNIST](../examples/mnist.md) for a complete script.
 
 ```mermaid
 flowchart LR

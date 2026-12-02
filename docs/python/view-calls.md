@@ -5,7 +5,7 @@ figure: none
 
 # View Calls
 
-The view calls of Caliper Python turn tensors into live views that every open route receives.
+The view calls of Caliper Py turn tensors into live views that every open route receives.
 
 ## Call Cost
 

@@ -1,6 +1,6 @@
 # Data Flow and Threads
 
-Caliper coordinates three concurrent runtime pipelines across Caliper App, agent sidecars, Caliper Python model runs, and Caliper Web. Each pipeline separates GPU rendering and UI interaction from slow I/O and model compute. Explicit thread ownership rules and narrow locks prevent frame stalls and Python GIL contention.
+Caliper coordinates three concurrent runtime pipelines across Caliper App, agent sidecars, Caliper Py model runs, and Caliper Web. Each pipeline separates GPU rendering and UI interaction from slow I/O and model compute. Explicit thread ownership rules and narrow locks prevent frame stalls and Python GIL contention.
 
 ## Live View, Scene, and Piece Pipeline
 
@@ -8,7 +8,7 @@ Live instrumentation starts in the user's Python script when it calls `caliper.s
 
 When a viewer installs a GPU program or piece derive half, `python/caliper/_programs.py` loads `caliper._producer` (`python/src/_producer.mm` over `src/host/producer/`) on demand. At each due step under the adaptive cadence, the producer runtime waits on the step mark and runs WGSL passes on its own queue. It then waits for completion and hands output resources to the publish path.
 
-Snapshots, series chunks, scene updates, and piece resources leave Python over one of two transports. On the local shared-memory route, `python/caliper/_ring.py` (`SnapshotRing`) writes tensor data into shared-memory slots mapped by `caliper._live`. On the network route, `python/caliper/_net_ring.py` (`NetRing`) stages asynchronous copies into pinned host memory. The `caliper.net` pump thread polls GPU completion events and hands finished payloads to `python/src/_netio.cpp`. That native sender encodes and transmits Caliper Protocol (version 3.2) frames over loopback WebSockets on a C++ thread that never acquires the Python GIL.
+Snapshots, series chunks, scene updates, and piece resources leave Python over one of two transports. On the local shared-memory route, `python/caliper/_ring.py` (`SnapshotRing`) writes tensor data into shared-memory slots mapped by `caliper._live`. On the network route, `python/caliper/_net_ring.py` (`NetRing`) stages asynchronous copies into pinned host memory. The `caliper.net` pump thread polls GPU completion events and hands finished payloads to `python/src/_netio.cpp`. That native sender encodes and transmits the Caliper Net wire protocol (version 3.2) frames over loopback WebSockets on a C++ thread that never acquires the Python GIL.
 
 On the viewer side, frames travel either directly from the producer or through `Hub` in `src/host/net/` (`hub.cpp`, `hub_flow.cpp`, `hub_scene.cpp`). The hub shares snapshot payloads across viewers without per-viewer copies and enforces latest-wins flow control per subscription. It keeps scene resource bundles intact before it drains other frames. Inside the app, `NetSource` (`src/host/live/live_net_source.h`) copies wire payloads into a four-slot ring of shared-storage Metal buffers, while `ShmSource` (`src/host/live/live_session.mm`) reads shared-memory slots directly.
 
@@ -16,7 +16,7 @@ On the frame thread, `SceneView` (`src/host/live/live_scene.h`) updates `SceneTr
 
 ## Command and Blueprint Pipeline
 
-Interactive edits, queries, and automation flow through one typed command pipeline regardless of origin. Four clients submit commands: external agents through Caliper MCP (`caliper-mcp`), Caliper Agent (`caliper-agent`), user-installed ACP agents in `SideChat`, and direct gestures in `BuilderPane` (`src/host/builder/builder_pane.h`). Remote and sidecar clients send Caliper API `POST /v0/commands/{name}` requests to `ApiServer` (`src/host/api/api_server.h`) over loopback `127.0.0.1`. `ApiServer` binds each bearer token to a fixed origin (`api`, `mcp`, `agent`, or `viewer`) and ignores any client-supplied origin header. It also validates `Host` and `Origin` headers, enforces a 1 MiB body cap, and holds `mcp` and `agent` commands that need user approval.
+Interactive edits, queries, and automation flow through one typed command pipeline regardless of origin. Four clients submit commands: external agents through Caliper MCP (`caliper-mcp`), Caliper AI (`caliper-agent`), user-installed ACP agents in `SideChat`, and direct gestures in `BuilderPane` (`src/host/builder/builder_pane.h`). Remote and sidecar clients send Caliper API `POST /v0/commands/{name}` requests to `ApiServer` (`src/host/api/api_server.h`) over loopback `127.0.0.1`. `ApiServer` binds each bearer token to a fixed origin (`api`, `mcp`, `agent`, or `viewer`) and ignores any client-supplied origin header. It also validates `Host` and `Origin` headers, enforces a 1 MiB body cap, and holds `mcp` and `agent` commands that need user approval.
 
 `ApiServer` and UI panels push invocations into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Once per frame, `AppSession::frame()` (`src/host/builder/app_session.cpp`) drains queued commands inside a 4 ms time budget and a 256-command cap. It runs at least one command per frame so the queue always advances. Fast commands run on the frame thread against `caliper_builder::Session` (`src/builder/session/session.cpp`), which updates the open blueprint, stacked preview, event ring, undo history, and journal. Slow file or query commands (`data.import`, `data.query`, `loader.run`, and `loader.create` or `loader.update` with `run = true`) dispatch to the `JobSystem` worker thread. While `worker_busy()` is true, the frame thread skips the queue, registry, store, and catalog so frame display never waits on DuckDB or file I/O.
 
@@ -33,11 +33,11 @@ sequenceDiagram
     participant Link as "RunConnection and Hub"
     participant Controls as "Python Controls"
     participant Service as "InterpretationService"
-    participant Pub as "Publish and Caliper Protocol"
+    participant Pub as "Publish and Caliper Net"
 
     Client->>Session: "trace.run or feature.examples"
     Session->>Link: "CONTROL op interpret (<= 256 KiB)"
-    Link->>Controls: "Caliper Protocol CONTROL frame"
+    Link->>Controls: "Caliper Net wire-protocol CONTROL frame"
     Controls->>Service: "submit() into 32-slot queue"
     Service-->>Controls: "Immediate status queued"
     Controls-->>Link: "CONTROL_REPLY queued (request_id)"

@@ -59,6 +59,6 @@ status = "planned"
 id = "caliper-router"
 order = 7
 title = "Caliper Router"
-summary = "Enroll a GPU cluster over the Caliper Protocol and get paid for the compute that Caliper sessions use."
+summary = "Enroll a GPU cluster over Caliper Net and get paid for the compute that Caliper sessions use."
 menu_summary = "Enroll a GPU cluster"
 status = "planned"

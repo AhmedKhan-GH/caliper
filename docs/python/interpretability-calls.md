@@ -1,6 +1,6 @@
 # Interpretability Calls
 
-The `caliper.interp` subpackage in Caliper Python exports functions and classes for backend setup, dictionary queries, feature indexes, attribution graphs, patch sweeps, and tensor publication. [Interpretability Layer](interpretability-layer.md) describes the system design, and [Model Interpretability](interpretability.md) provides task examples.
+The `caliper.interp` subpackage in Caliper Py exports functions and classes for backend setup, dictionary queries, feature indexes, attribution graphs, patch sweeps, and tensor publication. [Interpretability Layer](interpretability-layer.md) describes the system design, and [Model Interpretability](interpretability.md) provides task examples.
 
 [](){#caliper.interp.publish}
 ## `publish`

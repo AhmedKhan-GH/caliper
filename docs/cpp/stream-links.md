@@ -19,7 +19,7 @@ sequenceDiagram
     Hub->>App: forwarded requests
 ```
 
-Both direct servers and hubs speak Caliper Protocol 3.2 on `/v3/stream` and accept the same viewer flags.
+Both direct servers and hubs speak Caliper Net wire protocol 3.2 on `/v3/stream` and accept the same viewer flags.
 
 ## Direct Loopback Server
 

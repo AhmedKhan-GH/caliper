@@ -49,7 +49,7 @@ nb::dict stats_to_dict(const NetSender::Stats& st) {
 }  // namespace
 
 NB_MODULE(_netio, m) {
-    m.doc() = "The native sender of caliper.serve() (Caliper Protocol v3); internal.";
+    m.doc() = "The native sender of caliper.serve() (Caliper Net wire protocol v3); internal.";
     m.attr("MAX_CONTROL_PER_CONNECTION") = caliper_net::kMaxControlPerConn;
     m.attr("MAX_CONTROL_FRAMES") = caliper_net::kMaxControlFrames;
     m.attr("MAX_CONTROL_BYTES") = caliper_net::max_control_bytes();

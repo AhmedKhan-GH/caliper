@@ -1,6 +1,6 @@
 # Control Kind Addition
 
-Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document. Track 2 covers live script parameters and control operations over Caliper Protocol (versions 3.1 and 3.2).
+Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document. Track 2 covers live script parameters and control operations over the Caliper Net wire protocol (versions 3.1 and 3.2).
 
 ## Track 1 Blueprint Controls
 
@@ -27,7 +27,7 @@ Follow these steps to add a Track 2 parameter type or `CONTROL` operation:
 1. Define wire constants, limits, and the capability name in `include/caliper/live_net.h`.
 2. Update all three wire codecs: `src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/controls.ts`.
 3. Update `web/src/protocol/param-text.ts` and `web/src/protocol/messages.ts` if the change adds a value format.
-4. Update Caliper Python control modules: `python/caliper/_controls.py`, `_controls_blueprint.py`, `_controls_selection.py`, and `_controls_interventions.py`.
+4. Update Caliper Py control modules: `python/caliper/_controls.py`, `_controls_blueprint.py`, `_controls_selection.py`, and `_controls_interventions.py`.
 5. Update Caliper App controls in `src/host/live/live_controls.cpp`, `src/host/builder/app_session.cpp`, and `src/builder/session/run_commands.cpp`.
 6. Update the Caliper JS `<caliper-controls>` element in `web/src/controls.ts` and `web/src/controls/run.ts`.
 
