@@ -636,9 +636,8 @@ caliper_net::Json RunControls::interpret(
             outbound.eval_section = std::move(sec);
             outbound.eval_section_owner = section_bytes;
         }
-        std::vector<uint8_t> bytes;
         std::string reason;
-        if (!caliper_net::wire::encode(outbound, &bytes, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
+        if (!caliper_net::wire::validate(outbound, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
         if (!src_->supports_interpretation())
             return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         if (method == "run.eval" && in_flight_eval_id_ != 0) {

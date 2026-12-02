@@ -741,6 +741,8 @@ bool encode_frame(uint16_t type, const Json& meta_in, const std::vector<Section>
     }
     if (pos > CALIPER_NET_MAX_FRAME_BYTES)
         return fail(CALIPER_NET_CLOSE_TOO_BIG, "too_big", "frame of " + std::to_string(pos) + " bytes");
+    if (!out)
+        return true;
     out->assign((size_t)pos, 0);
     uint8_t* b = out->data();
     wr32(b, CALIPER_NET_MAGIC);
@@ -852,7 +854,7 @@ DecodeResult decode(const uint8_t* buf, size_t n, Message* out) {
 bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err, uint16_t minor) {
     const auto refuse = [&](const char* reason) {
         if (err) *err = reason;
-        out->clear();
+        if (out) out->clear();
         return false;
     };
     if (const auto* c = std::get_if<Control>(&m);
@@ -875,7 +877,7 @@ bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err, uint1
         if (!interpretation_request(c->interpretation, sec_ptr)) {
             if (err) *err = "Use a version 1 interpretation request with valid parameters and UTF-8 text without NUL; "
                             "each string must fit " + std::to_string(CALIPER_NET_INTERPRET_STRING_MAX) + " bytes.";
-            out->clear();
+            if (out) out->clear();
             return false;
         }
     }
@@ -894,6 +896,10 @@ bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err, uint1
         return false;
     }
     return true;
+}
+
+bool validate(const Message& m, std::string* err, uint16_t minor) {
+    return encode(m, nullptr, err, minor);
 }
 
 uint16_t message_type(const Message& m) {

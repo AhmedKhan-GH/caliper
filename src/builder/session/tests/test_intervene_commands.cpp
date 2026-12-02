@@ -659,7 +659,37 @@ TEST_CASE("interpretation: run.eval and intervene.set accept 3x512x512 buffer or
         CHECK(run.sets.back().specification["vector"] == json::array({1.0, -2.0, 3.0, 0.5}));
     }
 
-    // 4. Inspect CommandJournal file: every recorded line (including 3 MiB buffer ok/err) is < 300 B!
+    // Early run.eval rejections with huge values arrays must also record compact args in CommandJournal.
+    {
+        json huge_vals = json::array();
+        huge_vals.get_ref<json::array_t&>().assign(4096, 0.5);
+        const CommandResult r_req =
+            invoke(*session, "run.eval", {{"request_id", 7}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_req.ok);
+        CHECK(r_req.error.code == "command.invalid_args");
+
+        const CommandResult r_unk =
+            invoke(*session, "run.eval", {{"bogus", true}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_unk.ok);
+        CHECK(r_unk.error.code == "command.invalid_args");
+
+        CommandInvocation bad_buf_inv;
+        bad_buf_inv.name = "run.eval";
+        bad_buf_inv.args = {{"values", huge_vals}};
+        bad_buf_inv.buffers["bogus"] = std::make_shared<std::vector<std::uint8_t>>(16, 0);
+        bad_buf_inv.origin = CommandOrigin::agent;
+        bad_buf_inv.client = "piece";
+        const CommandResult r_bad_buf = session->registry().invoke(bad_buf_inv);
+        CHECK_FALSE(r_bad_buf.ok);
+        CHECK(r_bad_buf.error.code == "command.invalid_args");
+
+        const CommandResult r_both =
+            invoke(*session, "run.eval", {{"source", "rgb_512"}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_both.ok);
+        CHECK(r_both.error.code == "command.invalid_args");
+    }
+
+    // 4. Inspect CommandJournal file: every recorded line (including 3 MiB buffer ok/err and early rejections) is < 512 B!
     const std::string journal_path = dir + "/workspace/journal/commands.jsonl";
     std::ifstream jf(journal_path);
     REQUIRE(jf.good());
@@ -677,7 +707,7 @@ TEST_CASE("interpretation: run.eval and intervene.set accept 3x512x512 buffer or
             CHECK_FALSE(entry["args"].contains("data_b64"));
         }
     }
-    CHECK(eval_lines == 4);
+    CHECK(eval_lines == 7);
     CHECK(max_line_bytes < 512u);
     MESSAGE("3x512x512 run.eval buffer invoke+journal: " << buf_ms << " ms, max journal line: " << max_line_bytes << " B");
     session->set_run_control(nullptr);

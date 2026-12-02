@@ -1048,6 +1048,7 @@ TEST_CASE("net/wire: run.eval validates shape, chunked base64 length, and finite
 
         std::vector<uint8_t> wire_bytes;
         std::string err;
+        REQUIRE_MESSAGE(validate(req, &err), err);
         REQUIRE_MESSAGE(encode(req, &wire_bytes, &err), err);
         Message decoded;
         REQUIRE(decode_bytes(wire_bytes, &decoded).ok());
@@ -1061,9 +1062,10 @@ TEST_CASE("net/wire: run.eval validates shape, chunked base64 length, and finite
         CHECK(df0 == doctest::Approx(0.25f));
         CHECK(dfl == doctest::Approx(0.75f));
 
-        // Mismatched section shape or NaN value must be rejected.
+        // Mismatched section shape or NaN value must be rejected by both validate() and encode().
         Control bad_shape = req;
         bad_shape.eval_section->shape = {3, 512, 511};
+        CHECK_FALSE(validate(bad_shape));
         CHECK_FALSE(accepts(bad_shape));
 
         auto nan_raw = std::make_shared<std::vector<uint8_t>>(*raw);
@@ -1072,6 +1074,7 @@ TEST_CASE("net/wire: run.eval validates shape, chunked base64 length, and finite
         Control bad_nan = req;
         bad_nan.eval_section->data = nan_raw->data();
         bad_nan.eval_section_owner = nan_raw;
+        CHECK_FALSE(validate(bad_nan));
         CHECK_FALSE(accepts(bad_nan));
     }
     CHECK_FALSE(accepts(make_eval({1}, encode_f32_chunks({std::numeric_limits<float>::infinity()}))));

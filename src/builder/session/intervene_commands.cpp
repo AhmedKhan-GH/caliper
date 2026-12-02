@@ -433,16 +433,61 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
 
 CommandOutput interpretation_command(const CommandContext& context, RunControl* control,
                                      const CommandSourceContext* source_ctx) {
-    auto fail_with_recorded = [](Error e, json recorded = json()) {
+    const auto& name = context.invocation.name;
+    json error_recorded_args;
+    if (name == "run.eval") {
+        json summary = json::object();
+        if (context.invocation.args.is_object()) {
+            const auto& raw_args = context.invocation.args;
+            if (auto it = raw_args.find("request_id"); it != raw_args.end() && it->is_number_integer())
+                summary["request_id"] = *it;
+            if (auto it = raw_args.find("source"); it != raw_args.end() && it->is_string() &&
+                it->get_ref<const std::string&>().size() <= 256) {
+                summary["source"] = *it;
+            }
+            if (auto it = raw_args.find("shape"); it != raw_args.end() && it->is_array()) {
+                bool small_int_shape = it->size() <= kEvalInputRankMax;
+                if (small_int_shape) {
+                    for (const auto& dim : *it) {
+                        if (!dim.is_number_integer()) {
+                            small_int_shape = false;
+                            break;
+                        }
+                    }
+                }
+                if (small_int_shape) summary["shape"] = *it;
+                else summary["shape_count"] = it->size();
+            }
+            if (auto it = raw_args.find("values"); it != raw_args.end()) {
+                if (it->is_array()) {
+                    summary["values_count"] = it->size();
+                } else if (it->is_object()) {
+                    if (auto sit = it->find("source"); sit != it->end() && sit->is_string() &&
+                        sit->get_ref<const std::string&>().size() <= 256) {
+                        summary["source"] = *sit;
+                    }
+                }
+            }
+        }
+        if (!context.invocation.buffers.empty()) {
+            std::size_t total_bytes = 0;
+            for (const auto& [_, bytes] : context.invocation.buffers) {
+                if (bytes) total_bytes += bytes->size();
+            }
+            summary["buffer_bytes"] = total_bytes;
+        }
+        error_recorded_args = std::move(summary);
+    }
+    auto fail_with_recorded = [&](Error e, json recorded = json()) {
         auto out = CommandOutput::fail(std::move(e));
         if (!recorded.is_null()) out.recorded_args = std::move(recorded);
+        else if (!error_recorded_args.is_null()) out.recorded_args = error_recorded_args;
         return out;
     };
     if (!control)
-        return CommandOutput::fail(fail(caliper_codes::kInterpretUnsupported, "This session has no run transport."));
+        return fail_with_recorded(fail(caliper_codes::kInterpretUnsupported, "This session has no run transport."));
     const auto state = control->state();
-    if (!state.attached) return CommandOutput::fail(fail(kRunNotAttached, "No run is attached."));
-    const auto& name = context.invocation.name;
+    if (!state.attached) return fail_with_recorded(fail(kRunNotAttached, "No run is attached."));
     const bool change = name == "trace.run" || name == "trace.validate" || name == "patch.sweep";
     if (change && !state.control) return CommandOutput::fail(fail(kRunControlNotAllowed, state.why_not));
     json params = context.invocation.args;
@@ -451,7 +496,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     const auto request = params.value("request_id", std::uint32_t(0));
     params.erase("request_id");
     if (request && (!params.empty() || !context.invocation.buffers.empty()))
-        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
+        return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
     if (!request && (name == "feature.show" || name == "feature.examples")) {
         const bool node = params.contains("node"), layer = params.contains("layer"), feature = params.contains("feature");
         if (!((node && !layer && !feature) || (!node && layer && feature)))
@@ -480,12 +525,12 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     if (!request && name == "run.eval") {
         for (auto it = params.begin(); it != params.end(); ++it) {
             if (it.key() != "values" && it.key() != "shape" && it.key() != "source")
-                return CommandOutput::fail(
+                return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
         }
         for (const auto& [bkey, _] : context.invocation.buffers) {
             if (bkey != "buffer" && bkey != "values") {
-                return CommandOutput::fail(
+                return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown binary buffer for run.eval.", "args." + bkey));
             }
         }
@@ -496,8 +541,8 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             input_buffer = bit->second;
         if (auto vit = context.invocation.buffers.find("values"); vit != context.invocation.buffers.end()) {
             if (input_buffer) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "Supply only one binary buffer (buffer or values).", "args"));
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "Supply only one binary buffer (buffer or values).", "args"));
             }
             input_buffer = vit->second;
         }
@@ -508,36 +553,36 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         bool has_values_array = false;
         if (source_it != params.end()) {
             if (!source_it->is_string() || source_it->get_ref<const std::string&>().empty()) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "source must be a non-empty slot or source name.", "args.source"));
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "source must be a non-empty slot or source name.", "args.source"));
             }
             source_slot = source_it->get<std::string>();
         }
         if (values_it != params.end()) {
             if (values_it->is_object()) {
                 if (!source_slot.empty()) {
-                    return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                    "Supply only one of source, buffer, or values.", "args"));
+                    return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                                   "Supply only one of source, buffer, or values.", "args"));
                 }
                 if (values_it->size() != 1 || !values_it->contains("source") || !(*values_it)["source"].is_string() ||
                     (*values_it)["source"].get_ref<const std::string&>().empty()) {
-                    return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                    "A values source reference must be {\"source\": \"<slot>\"}.",
-                                                    "args.values"));
+                    return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                                   "A values source reference must be {\"source\": \"<slot>\"}.",
+                                                   "args.values"));
                 }
                 source_slot = (*values_it)["source"].get<std::string>();
             } else if (values_it->is_array()) {
                 has_values_array = true;
             } else {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "values must be a number array or {\"source\": \"<slot>\"}.",
-                                                "args.values"));
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "values must be a number array or {\"source\": \"<slot>\"}.",
+                                               "args.values"));
             }
         }
 
         const int input_kinds = int(input_buffer != nullptr) + int(!source_slot.empty()) + int(has_values_array);
         if (input_kinds != 1) {
-            return CommandOutput::fail(fail(
+            return fail_with_recorded(fail(
                 caliper_codes::kCommandInvalidArgs,
                 "Supply exactly one of values, source, or a binary buffer for run.eval.",
                 "args"));

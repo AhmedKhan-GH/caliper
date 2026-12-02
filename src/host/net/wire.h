@@ -658,6 +658,10 @@ DecodeResult decode(const uint8_t* buf, size_t n, Message* out);
 bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err = nullptr,
             uint16_t minor = CALIPER_NET_PROTOCOL_MINOR);
 
+// Validates a message and its frame limits without allocating or copying section bytes.
+bool validate(const Message& m, std::string* err = nullptr,
+              uint16_t minor = CALIPER_NET_PROTOCOL_MINOR);
+
 // The message type of a variant alternative, and a type's name ("snapshot", "?").
 uint16_t message_type(const Message& m);
 const char* type_name(uint16_t type);

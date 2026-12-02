@@ -175,6 +175,7 @@ Controls parse_controls(const wire::Controls& c) {
 struct Outgoing {
     enum class Kind { Control, Event, ViewRequest, Unsubscribe, Program } kind = Kind::Control;
     wire::Control control;
+    std::shared_ptr<const Bytes> encoded_control;  // pre-encoded once on the caller thread
     wire::Program program;     // Program
     uint64_t key = 0;          // Event, ViewRequest: the view
     std::string type;          // Event
@@ -424,8 +425,11 @@ public:
             }
         }
         if (op == CALIPER_NET_OP_INTERPRET || op == CALIPER_NET_OP_SET) {
-            std::vector<uint8_t> bytes;
-            if (!wire::encode(o.control, &bytes, err)) return 0;
+            auto bytes = std::make_shared<Bytes>();
+            if (!wire::encode(o.control, bytes.get(), err)) return 0;
+            o.encoded_control = std::move(bytes);
+            o.control.eval_section.reset();
+            o.control.eval_section_owner.reset();
         }
         const uint32_t id = o.control.request_id;
         if (!enqueue(std::move(o))) {
@@ -1195,7 +1199,10 @@ private:
                         push_reply(std::move(r));
                         break;
                     }
-                    send(o.control);
+                    if (o.encoded_control)
+                        client_->send(std::move(o.encoded_control));
+                    else
+                        send(o.control);
                     break;
                 }
                 case Outgoing::Kind::Program: {   // 3.2 draft
