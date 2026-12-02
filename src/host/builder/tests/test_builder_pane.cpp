@@ -1139,21 +1139,28 @@ TEST_CASE("builder pane: the rows of piece.list") {
     const json list = {{"pieces",
                         {{{"name", "points"}, {"version", 1}, {"from", "library"}, {"description", "Points"},
                           {"draws", true}, {"inputs", json::array()}},
+                         {{"name", "control_slider"}, {"version", 1}, {"from", "library"},
+                          {"description", "Slider control"}},
+                         {{"name", "panel_series"}, {"version", 1}, {"from", "library"},
+                          {"description", "Series panel"}},
+                         {{"name", "control_slider"}, {"version", 1}, {"from", "workspace"},
+                          {"description", "Forked slider"}},
                          {{"version", 2}, {"from", "workspace"}},
                          {{"name", "bars"}, {"version", 3}, {"from", "workspace"}, {"description", 7},
                           {"draws", "yes"}, {"inputs", {"w", 2, "v"}}}}}};
     const std::vector<PaneSource> rows = pane_piece_rows(list);
-    REQUIRE(rows.size() == 2);
+    REQUIRE(rows.size() == 3);
     CHECK(rows[0].group == PaneSource::Group::piece);
     CHECK(rows[0].key == "piece:library/points@1");
     CHECK(rows[0].name == "points@1");
     CHECK(rows[0].shape_text == "library \xc2\xb7 Points");
     CHECK(rows[0].piece == json{{"name", "points"}, {"version", 1}, {"from", "library"}});
     CHECK(rows[0].draws);
-    CHECK(rows[1].key == "piece:workspace/bars@3");
-    CHECK(rows[1].shape_text == "workspace");
-    CHECK(rows[1].inputs == std::vector<std::string>{"w", "v"});
-    CHECK_FALSE(rows[1].draws);
+    CHECK(rows[1].key == "piece:workspace/control_slider@1");
+    CHECK(rows[2].key == "piece:workspace/bars@3");
+    CHECK(rows[2].shape_text == "workspace");
+    CHECK(rows[2].inputs == std::vector<std::string>{"w", "v"});
+    CHECK_FALSE(rows[2].draws);
     CHECK(std::string(pane_group_label(PaneSource::Group::piece)) == "Pieces");
     blueprint::Blueprint s;
     CHECK(pane_program_id("glow", s) == "glow");
