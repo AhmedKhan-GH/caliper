@@ -3067,9 +3067,11 @@ int l_scene_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_scene_open(state, self, "finish");
 
+    const auto gpu_t0 = std::chrono::steady_clock::now();
     self->notify_scene_pre_render();
     self->scene_open = false;
     const UiSceneInput inp = self->active_backend->scene_finish();
+    self->host_gpu_duration += (std::chrono::steady_clock::now() - gpu_t0);
     push_scene_input_table(state, inp);
     return 1;
 }

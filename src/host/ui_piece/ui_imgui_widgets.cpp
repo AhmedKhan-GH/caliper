@@ -182,6 +182,210 @@ void ImGuiUiBackend::scroll_end() {
     ImGui::EndChild();
 }
 
+namespace {
+
+void apply_area_child_z_order(std::vector<ImGuiUiBackend::AreaChildEntry>& entries) {
+    if (entries.size() < 2)
+        return;
+
+    std::vector<ImGuiUiBackend::AreaChildEntry> unique;
+    unique.reserve(entries.size());
+    for (const auto& e : entries) {
+        if (!e.window)
+            continue;
+        bool replaced = false;
+        for (auto& u : unique) {
+            if (u.window == e.window) {
+                u = e;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            unique.push_back(e);
+    }
+    if (unique.size() < 2)
+        return;
+
+    std::vector<short> slots;
+    slots.reserve(unique.size());
+    for (const auto& e : unique)
+        slots.push_back(e.window->BeginOrderWithinParent);
+    std::sort(slots.begin(), slots.end());
+
+    std::stable_sort(
+        unique.begin(),
+        unique.end(),
+        [](const ImGuiUiBackend::AreaChildEntry& a, const ImGuiUiBackend::AreaChildEntry& b) {
+            if (a.order != b.order)
+                return a.order < b.order;
+            return a.seq < b.seq;
+        });
+
+    for (std::size_t i = 0; i < unique.size(); ++i)
+        unique[i].window->BeginOrderWithinParent = slots[i];
+}
+
+}  // namespace
+
+bool ImGuiUiBackend::area_begin(
+    std::string_view id,
+    float x,
+    float y,
+    float w,
+    float h,
+    const UiAreaOptions& opts) {
+    finish_open_canvas_for_imgui();
+
+    const float pw = std::max(1.0f, panel_max_.x - panel_min_.x);
+    const float ph = std::max(1.0f, panel_max_.y - panel_min_.y);
+    const float fx = std::clamp(x, 0.0f, 1.0f);
+    const float fy = std::clamp(y, 0.0f, 1.0f);
+    const float fw = std::clamp(w, 0.0f, 1.0f - fx);
+    const float fh = std::clamp(h, 0.0f, 1.0f - fy);
+
+    float ax0 = std::floor(panel_min_.x + fx * pw);
+    float ay0 = std::floor(panel_min_.y + fy * ph);
+    const float ax1 = std::floor(panel_min_.x + (fx + fw) * pw);
+    const float ay1 = std::floor(panel_min_.y + (fy + fh) * ph);
+    const float aw = std::max(1.0f, ax1 - ax0);
+    const float ah = std::max(1.0f, ay1 - ay0);
+    if (ax0 + aw > panel_max_.x)
+        ax0 = std::max(panel_min_.x, panel_max_.x - aw);
+    if (ay0 + ah > panel_max_.y)
+        ay0 = std::max(panel_min_.y, panel_max_.y - ah);
+
+    const ImVec2 area_min(ax0, ay0);
+    const ImVec2 area_max(ax0 + aw, ay0 + ah);
+
+    AreaScope scope;
+    scope.parent_window = ImGui::GetCurrentWindow();
+    if (scope.parent_window) {
+        scope.saved_cursor_pos = scope.parent_window->DC.CursorPos;
+        scope.saved_cursor_pos_prev_line = scope.parent_window->DC.CursorPosPrevLine;
+        scope.saved_cursor_max_pos = scope.parent_window->DC.CursorMaxPos;
+        scope.saved_ideal_max_pos = scope.parent_window->DC.IdealMaxPos;
+        scope.saved_prev_line_size = scope.parent_window->DC.PrevLineSize;
+        scope.saved_curr_line_size = scope.parent_window->DC.CurrLineSize;
+        scope.saved_is_same_line = scope.parent_window->DC.IsSameLine;
+        scope.saved_is_set_pos = scope.parent_window->DC.IsSetPos;
+    }
+    scope.saved_panel_min = panel_min_;
+    scope.saved_panel_max = panel_max_;
+    scope.saved_flow_stack = std::move(flow_stack_);
+    flow_stack_.clear();
+    scope.saved_manual_same_line_pending = manual_same_line_pending_;
+    manual_same_line_pending_ = false;
+    scope.area_min = area_min;
+    scope.area_max = area_max;
+    scope.order = opts.order;
+    scope.seq = next_area_seq_++;
+    scope.border = opts.border;
+    scope.scroll = opts.scroll;
+
+    const float pad = std::max(0.0f, opts.padding);
+    const std::string id_label(id);
+    const std::string child_id = id.empty() ? std::string("##area") : ("##area_" + id_label);
+
+    ImGui::SetCursorScreenPos(area_min);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+
+    const ImGuiChildFlags child_flags =
+        pad > 0.0f ? ImGuiChildFlags_AlwaysUseWindowPadding : ImGuiChildFlags_None;
+    ImGuiWindowFlags win_flags = ImGuiWindowFlags_NoBackground;
+    if (!opts.scroll)
+        win_flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    if (!opts.interactive)
+        win_flags |= ImGuiWindowFlags_NoInputs;
+
+    const bool vis = ImGui::BeginChild(child_id.c_str(), ImVec2(aw, ah), child_flags, win_flags);
+    ImGui::PopStyleVar(3);
+
+    scope.child_window = ImGui::GetCurrentWindow();
+    scope.visible = vis;
+    if (vis && opts.bg.has_value()) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            dl->AddRectFilled(area_min, area_max, static_cast<ImU32>(*opts.bg));
+        }
+    }
+
+    panel_min_ = area_min;
+    panel_max_ = area_max;
+    window_region_stack_.push_back(next_region_id_++);
+    if (opts.scroll)
+        ++scroll_depth_;
+
+    record_rect_item("area", id_label.empty() ? child_id : id_label, area_min, area_max);
+    area_stack_.push_back(std::move(scope));
+    return vis;
+}
+
+void ImGuiUiBackend::area_end() {
+    finish_open_canvas_for_imgui();
+    if (area_stack_.empty())
+        return;
+
+    AreaScope scope = std::move(area_stack_.back());
+    area_stack_.pop_back();
+
+    if (scope.visible && scope.border) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            const ImU32 border_col = look_.rule ? look_.rule : sternbild::col::rule;
+            dl->AddRect(scope.area_min, scope.area_max, border_col, 0.0f, ImDrawFlags_None, 1.0f);
+        }
+    }
+
+    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
+        ImGui::SetCursorScreenPos(scope.area_min);
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
+
+    ImGui::EndChild();
+
+    if (ImGuiWindow* parent = ImGui::GetCurrentWindow(); parent && parent == scope.parent_window) {
+        parent->DC.CursorPos = scope.saved_cursor_pos;
+        parent->DC.CursorPosPrevLine = scope.saved_cursor_pos_prev_line;
+        parent->DC.CursorMaxPos = scope.saved_cursor_max_pos;
+        parent->DC.IdealMaxPos = scope.saved_ideal_max_pos;
+        parent->DC.PrevLineSize = scope.saved_prev_line_size;
+        parent->DC.CurrLineSize = scope.saved_curr_line_size;
+        parent->DC.IsSameLine = scope.saved_is_same_line;
+        parent->DC.IsSetPos = scope.saved_is_set_pos;
+    }
+
+    panel_min_ = scope.saved_panel_min;
+    panel_max_ = scope.saved_panel_max;
+    flow_stack_ = std::move(scope.saved_flow_stack);
+    manual_same_line_pending_ = scope.saved_manual_same_line_pending;
+    if (window_region_stack_.size() > 1)
+        window_region_stack_.pop_back();
+    if (scope.scroll && scroll_depth_ > 0)
+        --scroll_depth_;
+
+    if (scope.parent_window && scope.child_window) {
+        const AreaChildEntry entry{scope.child_window, scope.order, scope.seq};
+        bool appended = false;
+        for (auto& bucket : area_children_by_parent_) {
+            if (bucket.first == scope.parent_window) {
+                bucket.second.push_back(entry);
+                appended = true;
+                break;
+            }
+        }
+        if (!appended) {
+            area_children_by_parent_.push_back({scope.parent_window, {entry}});
+        }
+    }
+}
+
+void ImGuiUiBackend::finalize_areas() {
+    for (auto& bucket : area_children_by_parent_) {
+        apply_area_child_z_order(bucket.second);
+    }
+}
+
 bool ImGuiUiBackend::begin_table(std::string_view id, int cols, const UiTableOptions& opts) {
     before_item();
     if (cols <= 0 || cols >= IMGUI_TABLE_MAX_COLUMNS)

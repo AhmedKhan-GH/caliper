@@ -30,6 +30,7 @@ inline constexpr std::size_t kCmdArrayValuesMax = 16384;
 inline constexpr std::size_t kSceneViewsMax = 8;
 inline constexpr std::size_t kScenePointsMax = 65536;
 inline constexpr std::size_t kAnimChannelsMax = 8192;
+inline constexpr std::size_t kAreaDepthMax = 8;
 
 // Static UI lint thresholds (docs/agents/instrument-design.md).
 inline constexpr double kLintTextSizeMinPx = 9.0;

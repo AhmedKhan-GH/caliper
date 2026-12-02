@@ -117,6 +117,7 @@ Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a
 | `ui` (Layout) | `ui.dummy(w, h)` | Reserves an empty layout box of width `w` and height `h` |
 | `ui` (Layout) | `ui.indent(w, fn)` | Indents child calls by `w` logical pixels and restores indent on return |
 | `ui` (Layout) | `ui.scroll(id, w, h, fn)` | Opens a clipped scrollable child region with scoped ID `id` |
+| `ui` (Layout) | `ui.area(id, x, y, w, h, opts?, fn)` | Places a clipped child region by panel fractions with optional z-order and style |
 | `ui` (Layout) | `ui.begin_table(id, cols, flags?) -> boolean` | Starts a Sternbild booktabs table with `cols` columns |
 | `ui` (Layout) | `ui.table_setup_column(label, width?)` | Configures a column header and optional width inside an open table |
 | `ui` (Layout) | `ui.table_headers_row()` | Draws the header row for configured table columns |
@@ -334,6 +335,49 @@ return {
 }
 ```
 
+### Free Fractional Layout
+
+`ui.area(id, x, y, w, h, opts?, fn)` places a child region by fractions of the active panel or parent area. The runtime maps `x`, `y`, `w`, and `h` to pixel bounds and clamps each extent to at least `1` pixel. The callback runs synchronously in a clipped child window of Dear ImGui, thus local variables and `state.set` calls update in the same frame. Before the child window opens, the backend saves the parent cursor state, and after the window closes, it restores that state. As a result, a `(0, 0, 1, 1)` area adds no scrollbars to the parent panel.
+
+Inside `fn`, `ui.avail_size()` reports the inner area dimensions after padding, and nested `ui.area` calls use the parent area as their coordinate box. The optional `AreaOpts` table sets draw order, background fill, border stroke, inner padding, scroll mode, and pointer input. At the end of the panel draw, the runtime sorts sibling areas by `(order, sequence)` and writes `BeginOrderWithinParent` on each child window. Both draw submission and pointer hit tests then follow `order`, with later calls placed above earlier calls on equal `order`. When `interactive` is `false`, the runtime passes `ImGuiWindowFlags_NoInputs`, thus pointer events pass through the area to lower regions.
+
+An area can hold widgets, a `canvas`, a `plot`, or a GPU `scene`, thus a `scene` or `plot` can sit over a `canvas`. Because every child window draws above the base panel, two stacked surfaces both sit inside `ui.area` blocks with explicit `order` values. The runtime rejects `ui.area` inside an open `canvas.begin`, `plot.begin`, or `scene.begin` scope with `program.ui_error`. The runtime also rejects unclosed `canvas`, `plot`, `scene`, table, or tab scopes on exit and caps area depth at `8` levels (`piece_ui_area_depth_max`). Each area pushes its own text region, thus layout checks verify text overlap inside each region without false alerts across layers.
+
+| Option | Type | Default | Behavior |
+|---|---|---|---|
+| `order` | `number?` | `0` | Sets sibling draw order and pointer hit priority (higher values sit in front) |
+| `bg` | `number?` | `nil` | Fills the area rectangle with a packed `RGBA8` color before `fn` runs |
+| `border` | `boolean?` | `false` | Draws a 1 px border in Sternbild `rule` color around the area bounds |
+| `padding` | `number?` | `0` | Applies uniform inner padding to the child window in logical pixels |
+| `scroll` | `boolean?` | `false` | Enables scrollbars and wheel scroll inside the area when `true` |
+| `interactive` | `boolean?` | `true` | Passes pointer and keyboard input through to lower areas when `false` |
+
+```luau
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.area("bg", 0, 0, 1, 1, { order = 0 }, function()
+            local aw, ah = ui.avail_size()
+            canvas.begin("stage", aw, ah)
+            canvas.rect_filled(0, 0, aw, ah, theme.deep)
+            canvas.finish()
+        end)
+        ui.area("inset_scene", 0.56, 0.04, 0.41, 0.46, {
+            order = 10,
+            bg = theme.with_alpha(theme.plate, 235),
+            border = true,
+            padding = 8,
+        }, function()
+            local sw, sh = ui.avail_size()
+            if scene.begin("mini", sw, sh, { camera = "orbit" }) then
+                scene.points("pts", { xs = { -0.4, 0.4 }, ys = { -0.2, 0.3 }, zs = { 0.0, 0.2 }, size = 6 })
+                scene.finish()
+            end
+        end)
+    end,
+}
+```
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
@@ -398,6 +442,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
 | `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
+| `AreaOpts` | `order: number?`, `bg: number?`, `border: boolean?`, `padding: number?`, `scroll: boolean?`, `interactive: boolean?` |
 | `PlotOpts` | `width: number?`, `height: number?`, `x_label: string?`, `y_label: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `x_log: boolean?`, `y_log: boolean?`, `legend: boolean?` |
 | `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?` |
 | `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
@@ -491,7 +536,7 @@ Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`,
 
 A Luau error inside a widget or layout callback can stop `draw(ctx)` while Dear ImGui or ImPlot scopes remain open. Unclosed windows, child regions, groups, tables, IDs, styles, or plots would corrupt later frames or trip Dear ImGui assertions.
 
-Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` and `VectorSurface::unwind` restore all open scopes and clip rectangles.
+Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.area`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error, memory refusal, step-budget interrupt, or watchdog timeout, `UiCheckpoint` and `VectorSurface::unwind` restore all open scopes and clip rectangles.
 
 After stack unwind, the runtime draws a framed Sternbild error card inside the panel rectangle. The card uses a `plate` fill and a 1 px `status_error` border. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
@@ -530,6 +575,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
 | Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | `limits::kAnimChannelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`, measured `1.36 MiB` heap and `0.26 ms` active 8,192-channel update on `arm64`) |
+| Area depth cap | `8` levels | Counter checked on every `ui.area` call | `limits::kAreaDepthMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_area_depth_max` in `registry/limits.toml`, quarter of `kMaxLayoutDepth` (`32`) to cap `BeginChild` depth and clip-rect stack below `LUAI_MAXCCALLS` (`200`)) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
@@ -557,7 +603,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `AreaOpts`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):

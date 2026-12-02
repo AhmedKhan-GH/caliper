@@ -44,6 +44,7 @@ struct UiVm::Impl {
     // Active frame execution state.
     std::uint64_t steps = 0;
     std::chrono::steady_clock::time_point frame_start{};
+    std::chrono::steady_clock::duration host_gpu_duration{};
     bool steps_exceeded = false;
     bool time_exceeded = false;
     bool limits_exceeded = false;
@@ -71,6 +72,7 @@ struct UiVm::Impl {
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
     int disabled_depth = 0;
+    int area_depth = 0;
 
     const UiFrameInput* active_input = nullptr;
     UiBackend* active_backend = nullptr;

@@ -943,6 +943,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    backend.finalize_areas();
     backend.analyze_text_layout(out.clipped_text, out.overlapping_text);
 
     if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {

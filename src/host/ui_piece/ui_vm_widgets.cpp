@@ -46,6 +46,80 @@ int clamp_to_int(double v) {
     return static_cast<int>(clamped);
 }
 
+std::uint32_t double_to_color_u32(double d) {
+    constexpr double kExactIntLimit = 4503599627370496.0;  // 2^52
+    if (d <= -kExactIntLimit || d >= kExactIntLimit) {
+        const double wrapped = std::fmod(d, 4294967296.0);
+        return static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(static_cast<std::int64_t>(std::llround(wrapped))) & 0xffffffffull);
+    }
+    return static_cast<std::uint32_t>(
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(std::llround(d))) & 0xffffffffull);
+}
+
+void parse_area_opts(lua_State* state, int idx, UiAreaOptions& opts) {
+    luaL_checktype(state, idx, LUA_TTABLE);
+    const int abs_idx = lua_absindex(state, idx);
+    lua_pushnil(state);
+    while (lua_next(state, abs_idx) != 0) {
+        if (lua_type(state, -2) != LUA_TSTRING) {
+            lua_pop(state, 2);
+            luaL_error(state, "area options table keys must be strings");
+        }
+        std::size_t klen = 0;
+        const char* ks = lua_tolstring(state, -2, &klen);
+        const std::string_view key(ks, klen);
+        if (key == "order") {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            if (!isnum || !std::isfinite(v)) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'order' must be a finite number");
+            }
+            opts.order = std::clamp(v, -1e6, 1e6);
+        } else if (key == "bg") {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            if (!isnum || !std::isfinite(v)) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'bg' must be a finite color number");
+            }
+            opts.bg = double_to_color_u32(v);
+        } else if (key == "border") {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'border' must be a boolean");
+            }
+            opts.border = (lua_toboolean(state, -1) != 0);
+        } else if (key == "padding") {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            if (!isnum || !std::isfinite(v) || v < 0.0) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'padding' must be a non-negative finite number");
+            }
+            opts.padding = static_cast<float>(std::clamp(v, 0.0, 1024.0));
+        } else if (key == "scroll") {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'scroll' must be a boolean");
+            }
+            opts.scroll = (lua_toboolean(state, -1) != 0);
+        } else if (key == "interactive") {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 2);
+                luaL_error(state, "area option 'interactive' must be a boolean");
+            }
+            opts.interactive = (lua_toboolean(state, -1) != 0);
+        } else {
+            const std::string bad_key(key);
+            lua_pop(state, 2);
+            luaL_error(state, "unknown area option '%s'", bad_key.c_str());
+        }
+        lua_pop(state, 1);
+    }
+}
+
 void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts, bool is_int = false) {
     luaL_checktype(state, idx, LUA_TTABLE);
 
@@ -206,6 +280,7 @@ struct LayoutScopeGuard {
     int saved_tab_bar_depth;
     int saved_tab_item_depth;
     int saved_disabled_depth;
+    int saved_area_depth;
     EndFn end_fn;
 
     LayoutScopeGuard(UiVm::Impl* impl, EndFn fn)
@@ -217,6 +292,7 @@ struct LayoutScopeGuard {
           saved_tab_bar_depth(impl->tab_bar_depth),
           saved_tab_item_depth(impl->tab_item_depth),
           saved_disabled_depth(impl->disabled_depth),
+          saved_area_depth(impl->area_depth),
           end_fn(std::move(fn)) {
         ++g_layout_depth;
     }
@@ -235,7 +311,8 @@ struct LayoutScopeGuard {
             self->table_depth == saved_table_depth &&
             self->tab_bar_depth == saved_tab_bar_depth &&
             self->tab_item_depth == saved_tab_item_depth &&
-            self->disabled_depth == saved_disabled_depth) {
+            self->disabled_depth == saved_disabled_depth &&
+            self->area_depth == saved_area_depth) {
             end_fn();
         }
     }
@@ -462,6 +539,83 @@ int l_ui_scroll(lua_State* state) {
         lua_pushvalue(state, 4);
         lua_call(state, 0, 0);
         self->before_ui_or_plot_call(state);
+    }
+    return 0;
+}
+
+int l_ui_area(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    if (self->canvas_reserved && self->canvas_explicit_scope)
+        luaL_error(state, "ui.area cannot be called inside canvas.begin");
+    if (self->plot_open)
+        luaL_error(state, "ui.area cannot be called inside plot.begin");
+    if (self->scene_open)
+        luaL_error(state, "ui.area cannot be called inside scene.begin");
+    self->before_ui_or_plot_call(state);
+    self->consume_widget(state);
+
+    std::size_t len = 0;
+    const char* id = luaL_checklstring(state, 1, &len);
+    const double x = check_finite_number(state, 2, "area x");
+    const double y = check_finite_number(state, 3, "area y");
+    const double w = check_finite_number(state, 4, "area width");
+    const double h = check_finite_number(state, 5, "area height");
+    if (w < 0.0 || h < 0.0)
+        luaL_error(state, "area width and height must be non-negative");
+
+    UiAreaOptions opts;
+    int fn_idx = 6;
+    const int arg6_type = lua_type(state, 6);
+    if (arg6_type == LUA_TFUNCTION) {
+        fn_idx = 6;
+    } else if (arg6_type == LUA_TTABLE) {
+        parse_area_opts(state, 6, opts);
+        luaL_checktype(state, 7, LUA_TFUNCTION);
+        fn_idx = 7;
+    } else if (arg6_type == LUA_TNIL) {
+        luaL_checktype(state, 7, LUA_TFUNCTION);
+        fn_idx = 7;
+    } else {
+        luaL_error(state, "ui.area expects a callback function or options table as argument 6");
+    }
+
+    if (static_cast<std::size_t>(self->area_depth) >= limits::kAreaDepthMax)
+        luaL_error(state, "ui.area nesting depth exceeds maximum (%zu)", limits::kAreaDepthMax);
+    if (g_layout_depth >= kMaxLayoutDepth)
+        luaL_error(state, "UI layout nesting depth exceeds maximum (%d)", kMaxLayoutDepth);
+
+    const bool vis = self->active_backend->area_begin(
+        std::string_view(id, len),
+        static_cast<float>(std::clamp(x, 0.0, 1.0)),
+        static_cast<float>(std::clamp(y, 0.0, 1.0)),
+        static_cast<float>(std::clamp(w, 0.0, 1.0)),
+        static_cast<float>(std::clamp(h, 0.0, 1.0)),
+        opts);
+    ++self->area_depth;
+    const int entry_table_depth = self->table_depth;
+    const int entry_tab_bar_depth = self->tab_bar_depth;
+    const int entry_tab_item_depth = self->tab_item_depth;
+    const int entry_disabled_depth = self->disabled_depth;
+    auto guard = make_layout_guard(self, [self]() {
+        if (self->area_depth > 0)
+            --self->area_depth;
+        self->active_backend->area_end();
+    });
+    if (vis) {
+        lua_pushvalue(state, fn_idx);
+        lua_call(state, 0, 0);
+        self->before_ui_or_plot_call(state);
+        if (self->plot_open)
+            luaL_error(state, "call plot.finish() before exiting ui.area");
+        if (self->scene_open)
+            luaL_error(state, "call scene.finish() before exiting ui.area");
+        if (self->table_depth != entry_table_depth ||
+            self->tab_bar_depth != entry_tab_bar_depth ||
+            self->tab_item_depth != entry_tab_item_depth ||
+            self->disabled_depth != entry_disabled_depth) {
+            luaL_error(state, "unclosed table, tab, or disabled scope inside ui.area");
+        }
     }
     return 0;
 }
@@ -989,6 +1143,7 @@ void register_ui_module(lua_State* L) {
         {"item_hovered", &l_ui_item_hovered},
         {"item_deactivated_after_edit", &l_ui_item_deactivated_after_edit},
         {"scroll", &l_ui_scroll},
+        {"area", &l_ui_area},
         {"begin_table", &l_ui_begin_table},
         {"table_setup_column", &l_ui_table_setup_column},
         {"table_headers_row", &l_ui_table_headers_row},
