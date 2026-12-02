@@ -62,9 +62,25 @@ summary = "The machine learning models in a chip-design and hardware research pi
 menu_summary = "Chip design and hardware pipelines"
 status = "planned"
 
+[entries.quant]
+id = "caliper-quant"
+order = 7
+title = "Caliper Quant"
+summary = "The models in a quantitative finance research pipeline, beside the market data, backtests and risk measures they are trained and judged on."
+menu_summary = "Quantitative finance models"
+status = "planned"
+
+[entries.cyber]
+id = "caliper-cyber"
+order = 8
+title = "Caliper Cyber"
+summary = "Models for cryptography, network security and network performance, beside the traffic, timing and protocol data they work on."
+menu_summary = "Cryptography and network models"
+status = "planned"
+
 [entries.hub]
 id = "caliper-hub"
-order = 7
+order = 9
 title = "Caliper Hub"
 summary = "An exchange where authors publish instruments and widgets."
 menu_summary = "Exchange for instruments and widgets"
@@ -72,7 +88,7 @@ status = "planned"
 
 [entries.node]
 id = "caliper-node"
-order = 8
+order = 10
 title = "Caliper Node"
 summary = "Runs your own compute node: enroll a GPU machine or cluster over Caliper Net, use it for your own sessions, and get paid when others use it."
 menu_summary = "Run your own compute node"
@@ -80,7 +96,7 @@ status = "planned"
 
 [entries.router]
 id = "caliper-router"
-order = 9
+order = 11
 title = "Caliper Router"
 summary = "Runs your Caliper sessions on compute nodes that other people operate."
 menu_summary = "Use other people's compute nodes"
