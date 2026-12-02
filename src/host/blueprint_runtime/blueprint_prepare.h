@@ -216,6 +216,10 @@ PreparedPanel prepare_panel(const caliper_builder::blueprint::Blueprint& bluepri
 // "sql" for a query, or the id itself when the blueprint does not have it.
 std::string blueprint_source_origin(const caliper_builder::blueprint::Blueprint& blueprint, const std::string& source_id);
 
+// The canonical root blueprint source id reached by walking `from` links (stripping any
+// trailing `.column` suffix), or the base id itself when not found in `blueprint.sources`.
+std::string blueprint_root_source_id(const caliper_builder::blueprint::Blueprint& blueprint, const std::string& source_id);
+
 // Four significant digits, as the live views' headers write numbers.
 std::string blueprint_fmt4(double v);
 
@@ -239,6 +243,7 @@ struct EntityBox {
 struct EntityDraw {
     std::string entity;                       // the entity's path
     std::string path;                         // "blueprint/<path>" in the panel's scene
+    std::string key_space;                    // canonical root source id for linked hover/selection
     caliper_builder::blueprint::DrawKind draw = caliper_builder::blueprint::DrawKind::points;
     caliper_builder::Error error;             // entity.shape, entity.length, entity.limit or the resolve error
     std::vector<float> positions;             // (N, 3), scene units
@@ -274,7 +279,9 @@ struct EntityScene {
 // Builds the entities of a scene panel from their resolved arrays (PanelData::entities). An
 // entity with an error, a wrong shape or a length that differs between its slots draws nothing
 // and keeps its error. Literal options apply; a reference takes its default.
-EntityScene build_entity_scene(const caliper_builder::blueprint::Panel& panel, const caliper_builder::PanelData& data);
+EntityScene build_entity_scene(const caliper_builder::blueprint::Panel& panel,
+                               const caliper_builder::PanelData& data,
+                               const caliper_builder::blueprint::Blueprint* blueprint = nullptr);
 
 // The pick fields of a hit on item `item` of the entity part at `path` ("blueprint/<entity path>"): a
 // point or a line vertex, or a vertex of a surface's cell. Empty when `path` is no entity.

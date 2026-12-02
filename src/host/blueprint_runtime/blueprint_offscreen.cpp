@@ -593,7 +593,8 @@ std::set<caliper_builder::InputKey> diff_mutated_inputs(
     return out;
 }
 
-std::string format_mutated_keys(const std::set<caliper_builder::InputKey>& keys) {
+std::string format_mutated_keys(const std::set<caliper_builder::InputKey>& keys,
+                                const std::set<std::string>& spaces = {}) {
     std::string out;
     for (const caliper_builder::InputKey& k : keys) {
         if (!out.empty()) out += ", ";
@@ -605,11 +606,16 @@ std::string format_mutated_keys(const std::set<caliper_builder::InputKey>& keys)
             case caliper_builder::InputKey::Kind::source: out += "source." + k.id; break;
         }
     }
+    for (const std::string& sp : spaces) {
+        if (!out.empty()) out += ", ";
+        out += "key_space." + sp;
+    }
     return out;
 }
 
 struct PanelLinkDeps {
     std::set<caliper_builder::InputKey> inputs;
+    std::set<std::string> key_spaces;
     bool reads_any_selection = false;
     bool reads_cursor = false;
 };
@@ -703,12 +709,17 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
         for (const auto& [k, ref] : panel.options.references) add_ref_dep(deps, ref, bp);
         if (panel.options.bound_text) add_bound_text_deps(deps, *panel.options.bound_text, bp);
         for (const blueprint::Entity& ent : panel.entities) {
-            if (ent.source) add_source_deps(deps, bp, *ent.source);
+            if (ent.source) {
+                add_source_deps(deps, bp, *ent.source);
+                deps.key_spaces.insert(blueprint_root_source_id(bp, *ent.source));
+            }
             for (const auto& [slot, val] : ent.slots) {
                 if (const auto* r = std::get_if<blueprint::Reference>(&val)) {
                     add_ref_dep(deps, *r, bp);
                 } else if (const auto* b = std::get_if<std::string>(&val)) {
-                    add_source_deps(deps, bp, binding_root_source(*b));
+                    const std::string root_src = binding_root_source(*b);
+                    add_source_deps(deps, bp, root_src);
+                    if (!root_src.empty()) deps.key_spaces.insert(blueprint_root_source_id(bp, root_src));
                 }
             }
             walk_json_refs(deps, ent.options, bp);
@@ -740,14 +751,41 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
             if (!fp.error && fp.piece.ui) {
                 const auto ui_it = fp.piece.files.find("ui.luau");
                 if (ui_it != fp.piece.files.end() && !ui_it->second.empty()) {
+                    const blueprint::Panel* panel_ptr = bp.find_panel(target_panel);
+                    auto resolve_ui_space = [&](const std::string& raw) -> std::string {
+                        if (raw.empty()) return {};
+                        if (panel_ptr) {
+                            if (const auto pit = panel_ptr->bind.find(raw);
+                                pit != panel_ptr->bind.end() && !pit->second.bindings.empty()) {
+                                return blueprint_root_source_id(bp, binding_root_source(pit->second.bindings.front()));
+                            }
+                        }
+                        if (const auto bit = prog.bind.find(raw); bit != prog.bind.end()) {
+                            if (bit->second.rfind("program:", 0) == 0)
+                                return bit->second.substr(8);
+                            return blueprint_root_source_id(bp, binding_root_source(bit->second));
+                        }
+                        return blueprint_root_source_id(bp, raw);
+                    };
                     const caliper_ui::UiPieceAnalysis an = caliper_ui::analyze_ui_piece(ui_it->second);
                     for (const std::string& st : an.state_keys_read) deps.inputs.insert({K::state, st});
                     for (const std::string& slot : an.sources_read) {
+                        if (panel_ptr) {
+                            if (const auto pit = panel_ptr->bind.find(slot);
+                                pit != panel_ptr->bind.end() && !pit->second.bindings.empty()) {
+                                add_source_deps(deps, bp, binding_root_source(pit->second.bindings.front()));
+                                continue;
+                            }
+                        }
                         if (const auto bit = prog.bind.find(slot); bit != prog.bind.end()) {
                             add_source_deps(deps, bp, binding_root_source(bit->second));
                         } else if (bp.find_source(slot) != nullptr) {
                             add_source_deps(deps, bp, slot);
                         }
+                    }
+                    for (const std::string& ks : an.key_spaces_used) {
+                        const std::string resolved = resolve_ui_space(ks);
+                        if (!resolved.empty()) deps.key_spaces.insert(resolved);
                     }
                     if (an.reads_cursor) {
                         deps.reads_cursor = true;
@@ -761,12 +799,20 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
     return out;
 }
 
-bool panel_depends_on_mutated(const PanelLinkDeps& deps, const std::set<caliper_builder::InputKey>& mutated) {
+bool panel_depends_on_mutated(const PanelLinkDeps& deps,
+                              const std::set<caliper_builder::InputKey>& mutated,
+                              const std::set<std::string>& mutated_spaces) {
     using K = caliper_builder::InputKey::Kind;
     for (const caliper_builder::InputKey& k : mutated) {
         if (deps.inputs.count(k)) return true;
         if (deps.reads_cursor && k.kind == K::cursor) return true;
         if (deps.reads_any_selection && k.kind == K::selection) return true;
+    }
+    if (!mutated_spaces.empty()) {
+        if (deps.reads_any_selection) return true;
+        for (const std::string& sp : mutated_spaces) {
+            if (deps.key_spaces.count(sp)) return true;
+        }
     }
     return false;
 }
@@ -1518,12 +1564,15 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             bool any_sibling_changed_on_mutated_frame = false;
             bool broken_on_single_frame = false;
             std::set<caliper_builder::InputKey> step_mutated_keys;
+            std::set<std::string> step_mutated_spaces;
             std::set<std::string> last_broken_siblings;
             std::set<caliper_builder::InputKey> last_broken_keys;
+            std::set<std::string> last_broken_spaces;
 
             auto run_frame = [&](float dt, const std::function<void(ImGuiIO&)>& input) -> bool {
                 const auto before_ver = rv->version_snapshot();
                 const caliper_builder::CursorState before_cur = rh->cursor();
+                const auto before_ks = rt->key_space_versions();
                 std::vector<uint8_t> prev_rgba = curr_rgba;
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
@@ -1542,10 +1591,21 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 }
                 const auto after_ver = rv->version_snapshot();
                 const caliper_builder::CursorState after_cur = rh->cursor();
+                const auto after_ks = rt->key_space_versions();
                 const auto mutated = diff_mutated_inputs(before_ver, after_ver, before_cur, after_cur);
-                if (!mutated.empty()) {
+                std::set<std::string> mutated_spaces;
+                for (const auto& [sp, v] : after_ks) {
+                    const auto it = before_ks.find(sp);
+                    if (it == before_ks.end() || it->second != v) mutated_spaces.insert(sp);
+                }
+                for (const auto& [sp, v] : before_ks) {
+                    (void)v;
+                    if (after_ks.find(sp) == after_ks.end()) mutated_spaces.insert(sp);
+                }
+                if (!mutated.empty() || !mutated_spaces.empty()) {
                     step_mutated_links = true;
                     step_mutated_keys.insert(mutated.begin(), mutated.end());
+                    step_mutated_spaces.insert(mutated_spaces.begin(), mutated_spaces.end());
                     const auto& links = rt->last_draw_links();
 
                     std::set<std::string> frame_writers;
@@ -1569,7 +1629,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     for (const auto& [pid, prect] : links.panel_rects) {
                         if (frame_writers.count(pid)) continue;
                         const auto dep_it = panel_deps.find(pid);
-                        if (dep_it != panel_deps.end() && panel_depends_on_mutated(dep_it->second, mutated)) {
+                        if (dep_it != panel_deps.end() &&
+                            panel_depends_on_mutated(dep_it->second, mutated, mutated_spaces)) {
                             expected_siblings.insert(pid);
                         }
                     }
@@ -1592,6 +1653,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                         } else {
                             last_broken_siblings = expected_siblings;
                             last_broken_keys = mutated;
+                            last_broken_spaces = mutated_spaces;
                             if (st.op != "drag") broken_on_single_frame = true;
                         }
                     }
@@ -1742,17 +1804,18 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     sibs += sid;
                 }
                 broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
-                                format_mutated_keys(last_broken_keys) + ", but linked sibling panel(s) [" + sibs +
+                                format_mutated_keys(last_broken_keys, last_broken_spaces) +
+                                ", but linked sibling panel(s) [" + sibs +
                                 "] did not change rendered pixels on the same frame.";
             } else if (st.expect_linked_change) {
                 if (!step_mutated_links) {
                     linked_ok = false;
                     broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op +
-                                    ") expected a linked update, but no state, pick, or cursor write occurred.";
+                                    ") expected a linked update, but no state, pick, hover, or cursor write occurred.";
                 } else if (!any_sibling_changed_on_mutated_frame) {
                     linked_ok = false;
                     broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
-                                    format_mutated_keys(step_mutated_keys) +
+                                    format_mutated_keys(step_mutated_keys, step_mutated_spaces) +
                                     ", but no sibling panel changed rendered pixels on the same frame.";
                 }
             }

@@ -468,8 +468,14 @@ void ImGuiUiBackend::plot_scatter(
         ImU32 ring = 0;
         ImU32 halo = 0;
         mark_highlight_colors(is_hov, is_sel, &ring, &halo);
-        pdl->AddCircleFilled(px, marker_r + 5.5f, halo, 24);
-        pdl->AddCircle(px, marker_r + 3.5f, ring, 24, 2.0f);
+        if (is_sel) {
+            pdl->AddCircleFilled(px, marker_r + 7.5f, halo, 24);
+            pdl->AddCircle(px, marker_r + 5.0f, ring, 24, 2.6f);
+            pdl->AddCircle(px, marker_r + 7.5f, sternbild::with_alpha(sternbild::col::parchment, 215), 24, 1.2f);
+        } else {
+            pdl->AddCircleFilled(px, marker_r + 5.0f, halo, 24);
+            pdl->AddCircle(px, marker_r + 3.0f, ring, 24, 1.8f);
+        }
     }
     ImPlot::PopPlotClipRect();
 }
@@ -636,14 +642,24 @@ void ImGuiUiBackend::plot_bars(
         ImU32 ring = 0;
         ImU32 halo = 0;
         mark_highlight_colors(is_hov, is_sel, &ring, &halo);
+        const float pad = is_sel ? 2.5f : 1.5f;
         pdl->AddRect(
-            ImVec2(rmin.x - 1.5f, rmin.y - 1.5f),
-            ImVec2(rmax.x + 1.5f, rmax.y + 1.5f),
+            ImVec2(rmin.x - pad, rmin.y - pad),
+            ImVec2(rmax.x + pad, rmax.y + pad),
             halo,
             0.0f,
-            4.5f,
-            ImDrawFlags_None);
-        pdl->AddRect(rmin, rmax, ring, 0.0f, 2.0f, ImDrawFlags_None);
+            ImDrawFlags_None,
+            is_sel ? 6.0f : 4.0f);
+        pdl->AddRect(rmin, rmax, ring, 0.0f, ImDrawFlags_None, is_sel ? 2.6f : 1.8f);
+        if (is_sel) {
+            pdl->AddRect(
+                ImVec2(rmin.x - 3.5f, rmin.y - 3.5f),
+                ImVec2(rmax.x + 3.5f, rmax.y + 3.5f),
+                sternbild::with_alpha(sternbild::col::parchment, 210),
+                0.0f,
+                ImDrawFlags_None,
+                1.2f);
+        }
     }
     ImPlot::PopPlotClipRect();
 }
@@ -1452,7 +1468,11 @@ void ImGuiUiBackend::record_canvas_mark_hit_and_highlight(
             ImU32 ring = 0;
             ImU32 halo = 0;
             mark_highlight_colors(is_hov, is_sel, &ring, &halo);
-            vector_surface_.emit_highlight_last(ring, halo, 2.0f, 5.5f);
+            vector_surface_.emit_highlight_last(ring, halo, is_sel ? 2.8f : 1.8f, is_sel ? 7.5f : 4.8f);
+            if (is_sel) {
+                vector_surface_.emit_highlight_last(
+                    sternbild::with_alpha(sternbild::col::parchment, 210), 0u, 1.0f, 0.0f);
+            }
         }
     }
 }

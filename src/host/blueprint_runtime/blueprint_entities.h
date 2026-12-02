@@ -34,7 +34,9 @@ public:
 
     // Writes the batches of the panel's entities from their resolved arrays
     // (PanelData::entities); an entity with an error shows nothing.
-    void set_entities(const caliper_builder::blueprint::Panel& panel, const caliper_builder::PanelData& data);
+    void set_entities(const caliper_builder::blueprint::Panel& panel,
+                      const caliper_builder::PanelData& data,
+                      const caliper_builder::blueprint::Blueprint* blueprint = nullptr);
     // An overlay batch at "blueprint-overlay/<path>": the outline of a threshold's
     // plane or a band's slab on the data box (blueprint_annotations.h).
     void set_overlay_batch(const std::string& path, const caliper_scene::Batch& batch);

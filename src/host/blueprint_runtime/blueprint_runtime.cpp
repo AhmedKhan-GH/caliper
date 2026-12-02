@@ -1571,13 +1571,17 @@ bool raw_source_from_kept_resource(
     return true;
 }
 
-caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown, const std::string& panel_id,
-                                              const blueprint::Program& prog, const ResolvedUiProgram& resolved,
-                                              const ImRect& content, std::uint64_t frame, bool viewer_only,
-                                              const caliper_builder::ValueStore* values,
-                                              const caliper_builder::StepHistory* history,
-                                              const PreparedUi& ui_data,
-                                              const nlohmann::json* hovered = nullptr) {
+caliper_ui::UiFrameInput build_ui_frame_input(
+    const blueprint::Blueprint& shown, const std::string& panel_id,
+    const blueprint::Program& prog, const ResolvedUiProgram& resolved,
+    const ImRect& content, std::uint64_t frame, bool viewer_only,
+    const caliper_builder::ValueStore* values,
+    const caliper_builder::StepHistory* history,
+    const PreparedUi& ui_data,
+    const nlohmann::json* hovered = nullptr,
+    const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* key_spaces = nullptr,
+    std::uint64_t picks_global_version = 0,
+    std::uint64_t picks_next_seq = 0) {
     caliper_ui::UiFrameInput input;
     input.panel_id = panel_id;
     input.width = content.GetWidth();
@@ -1646,11 +1650,37 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
     input.tensors = ui_data.tensors;
     input.tables = ui_data.tables;
 
+    for (const auto& kv : ui_data.raw_sources) {
+        const std::string& slot = kv.first;
+        const PreparedUiRawSource& rs = kv.second;
+        input.slot_to_source[slot] = blueprint_root_source_id(shown, rs.source_id.empty() ? slot : rs.source_id);
+    }
+    if (const blueprint::Panel* bp_panel = shown.find_panel(panel_id)) {
+        for (const auto& kv : bp_panel->bind) {
+            if (!kv.second.bindings.empty()) {
+                input.slot_to_source.emplace(
+                    kv.first, blueprint_root_source_id(shown, kv.second.bindings.front()));
+            }
+        }
+    }
+    for (const auto& kv : prog.bind) {
+        if (kv.second.rfind("program:", 0) == 0) {
+            input.slot_to_source.emplace(kv.first, kv.second.substr(8));
+        } else {
+            input.slot_to_source.emplace(kv.first, blueprint_root_source_id(shown, kv.second));
+        }
+    }
+    for (const blueprint::Source& src : shown.sources) {
+        if (src.from && !src.from->empty()) {
+            input.slot_to_source.emplace(src.id, blueprint_root_source_id(shown, src.id));
+        }
+    }
+
     const std::int64_t active_step = input.step.value_or(0);
     const std::int64_t rstep =
         (history && !history->cursor().live) ? history->cursor().step : std::numeric_limits<std::int64_t>::max();
     input.source_resolver =
-        [&ui_data, &prog, history, active_step, rstep](
+        [&shown, &ui_data, &prog, history, active_step, rstep](
             std::string_view slot_name,
             caliper_ui::UiRawSource* out) -> bool {
         if (!out)
@@ -1659,7 +1689,7 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
         if (const auto it = ui_data.raw_sources.find(key); it != ui_data.raw_sources.end()) {
             const PreparedUiRawSource& rs = it->second;
             *out = caliper_ui::UiRawSource{};
-            out->source_id = rs.source_id.empty() ? key : rs.source_id;
+            out->source_id = blueprint_root_source_id(shown, rs.source_id.empty() ? key : rs.source_id);
             out->serial = rs.serial;
             out->step = rs.step.value_or(active_step);
             if (rs.tensor.valid()) {
@@ -1708,6 +1738,11 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
         }
     }
     input.hovered = (hovered && hovered->is_object()) ? *hovered : nlohmann::json(nullptr);
+    if (key_spaces) {
+        input.key_spaces = *key_spaces;
+        input.picks_global_version = picks_global_version;
+        input.picks_next_seq = picks_next_seq;
+    }
     return input;
 }
 
@@ -2373,6 +2408,240 @@ struct BlueprintRuntime::UiPanelStates {
         std::string sha256;
         caliper_ui::UiForeignReviewInfo info;
     };
+    struct KeySpaceMeta {
+        std::string hover_owner_panel;
+        bool hover_explicit = false;
+        std::string selection_owner_panel;
+    };
+    struct KeySpaceStore {
+        std::map<std::string, caliper_ui::UiKeySpaceSnapshot> snapshots;
+        std::map<std::string, KeySpaceMeta> meta;
+        std::uint64_t global_version = 0;
+        std::uint64_t next_seq = 0;
+
+        void clear() {
+            snapshots.clear();
+            meta.clear();
+            global_version = 0;
+            next_seq = 0;
+        }
+
+        static bool same_pick_key_set(const caliper_ui::UiPickData& a, const caliper_ui::UiPickData& b) {
+            if (a.key != b.key) return false;
+            if (a.keys != b.keys) return false;
+            if (a.index != b.index) return false;
+            if (!a.key.has_value() && a.keys.empty() && !a.index.has_value()) {
+                return a.entity == b.entity && a.row == b.row && a.column == b.column;
+            }
+            return true;
+        }
+
+        bool apply_pick_write(const std::string& panel_id, const caliper_ui::UiPickWrite& w) {
+            bool changed = false;
+            if (w.clear) {
+                if (w.space.empty()) {
+                    for (auto& kv : snapshots) {
+                        if (kv.second.selection.has_value()) {
+                            kv.second.selection.reset();
+                            ++kv.second.version;
+                            meta[kv.first].selection_owner_panel.clear();
+                            changed = true;
+                        }
+                    }
+                    if (changed) ++global_version;
+                } else {
+                    caliper_ui::UiKeySpaceSnapshot& snap = snapshots[w.space];
+                    if (snap.selection.has_value()) {
+                        snap.selection.reset();
+                        ++snap.version;
+                        ++global_version;
+                        meta[w.space].selection_owner_panel.clear();
+                        changed = true;
+                    }
+                }
+                return changed;
+            }
+            const std::string sp = w.space.empty() ? std::string("default") : w.space;
+            caliper_ui::UiPickData pk = caliper_ui::ui_pick_data_from_json(w.fields);
+            pk.space = sp;
+            if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = panel_id;
+            caliper_ui::normalize_ui_pick_data(pk, sp);
+            if (pk.key.has_value() && pk.keys.empty()) pk.keys.push_back(*pk.key);
+            caliper_ui::UiKeySpaceSnapshot& snap = snapshots[sp];
+            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk)) {
+                ++snap.version;
+                ++global_version;
+                snap.selection_seq = ++next_seq;
+                changed = true;
+            }
+            pk.version = snap.version;
+            snap.selection = std::move(pk);
+            meta[sp].selection_owner_panel = panel_id;
+            return changed;
+        }
+
+        bool apply_hover_writes(const std::string& panel_id,
+                                const std::vector<caliper_ui::UiHoverWrite>& writes,
+                                std::size_t start_idx,
+                                bool is_final_frame_flush) {
+            bool changed = false;
+            // Coalesce consecutive implicit hover writes for the same space so overlapping
+            // keyed marks apply only the topmost hit without spurious version bumps.
+            std::vector<const caliper_ui::UiHoverWrite*> ordered;
+            ordered.reserve(writes.size() > start_idx ? writes.size() - start_idx : 0);
+            for (std::size_t i = start_idx; i < writes.size(); ++i) {
+                const caliper_ui::UiHoverWrite& hw = writes[i];
+                if (!hw.explicit_write && !hw.clear) {
+                    const std::string sp = hw.space.empty() ? std::string("default") : hw.space;
+                    bool replaced = false;
+                    for (std::size_t j = ordered.size(); j > 0; --j) {
+                        const caliper_ui::UiHoverWrite* prev = ordered[j - 1];
+                        if (prev->explicit_write || prev->clear) break;
+                        const std::string prev_sp = prev->space.empty() ? std::string("default") : prev->space;
+                        if (prev_sp == sp) {
+                            ordered[j - 1] = &hw;
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) ordered.push_back(&hw);
+                } else {
+                    ordered.push_back(&hw);
+                }
+            }
+
+            for (const caliper_ui::UiHoverWrite* hwp : ordered) {
+                const caliper_ui::UiHoverWrite& hw = *hwp;
+                if (hw.clear || !hw.pick.has_value()) {
+                    if (hw.space.empty()) {
+                        bool any_cleared = false;
+                        for (auto& kv : snapshots) {
+                            if (kv.second.hovered.has_value()) {
+                                kv.second.hovered.reset();
+                                ++kv.second.version;
+                                meta[kv.first].hover_owner_panel.clear();
+                                meta[kv.first].hover_explicit = false;
+                                any_cleared = true;
+                            }
+                        }
+                        if (any_cleared) {
+                            ++global_version;
+                            changed = true;
+                        }
+                    } else {
+                        caliper_ui::UiKeySpaceSnapshot& snap = snapshots[hw.space];
+                        if (snap.hovered.has_value()) {
+                            snap.hovered.reset();
+                            ++snap.version;
+                            ++global_version;
+                            meta[hw.space].hover_owner_panel.clear();
+                            meta[hw.space].hover_explicit = false;
+                            changed = true;
+                        }
+                    }
+                    continue;
+                }
+                const std::string sp = hw.space.empty() ? std::string("default") : hw.space;
+                caliper_ui::UiPickData pk = *hw.pick;
+                pk.space = sp;
+                if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = panel_id;
+                caliper_ui::normalize_ui_pick_data(pk, sp);
+                caliper_ui::UiKeySpaceSnapshot& snap = snapshots[sp];
+                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk)) {
+                    ++snap.version;
+                    ++global_version;
+                    snap.hover_seq = ++next_seq;
+                    changed = true;
+                }
+                pk.version = snap.version;
+                snap.hovered = std::move(pk);
+                meta[sp].hover_owner_panel = panel_id;
+                meta[sp].hover_explicit = hw.explicit_write;
+            }
+
+            if (is_final_frame_flush) {
+                std::set<std::string> touched_spaces;
+                for (const caliper_ui::UiHoverWrite& hw : writes) {
+                    if (!hw.clear && hw.pick.has_value()) {
+                        touched_spaces.insert(hw.space.empty() ? std::string("default") : hw.space);
+                    }
+                }
+                bool any_auto_cleared = false;
+                for (auto& kv : snapshots) {
+                    const std::string& sp = kv.first;
+                    caliper_ui::UiKeySpaceSnapshot& snap = kv.second;
+                    KeySpaceMeta& m = meta[sp];
+                    if (snap.hovered.has_value() && !m.hover_explicit && m.hover_owner_panel == panel_id &&
+                        touched_spaces.count(sp) == 0) {
+                        snap.hovered.reset();
+                        ++snap.version;
+                        m.hover_owner_panel.clear();
+                        any_auto_cleared = true;
+                    }
+                }
+                if (any_auto_cleared) {
+                    ++global_version;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        // Clears implicit hovers owned by any UI panel that does not currently hold the pointer
+        // (nor an active drag), returning the owning panel ids cleared so hover-leave reaches
+        // every sibling panel on the exact same frame.
+        std::vector<std::string> clear_stale_implicit_hovers(
+            const std::function<bool(const std::string&)>& panel_can_hover) {
+            std::vector<std::string> cleared_owners;
+            bool any_cleared = false;
+            for (auto& kv : snapshots) {
+                const std::string& sp = kv.first;
+                caliper_ui::UiKeySpaceSnapshot& snap = kv.second;
+                KeySpaceMeta& m = meta[sp];
+                if (!snap.hovered.has_value() || m.hover_explicit || m.hover_owner_panel.empty())
+                    continue;
+                if (panel_can_hover(m.hover_owner_panel))
+                    continue;
+                const std::string owner = m.hover_owner_panel;
+                snap.hovered.reset();
+                ++snap.version;
+                m.hover_owner_panel.clear();
+                any_cleared = true;
+                if (std::find(cleared_owners.begin(), cleared_owners.end(), owner) == cleared_owners.end()) {
+                    cleared_owners.push_back(owner);
+                }
+            }
+            if (any_cleared) ++global_version;
+            return cleared_owners;
+        }
+
+        std::map<std::string, std::vector<int64_t>> linked_int_keys() const {
+            std::map<std::string, std::vector<int64_t>> out;
+            auto collect = [](const std::optional<caliper_ui::UiPickData>& d, std::vector<int64_t>& dst) {
+                if (!d.has_value()) return;
+                if (!d->keys.empty()) {
+                    for (const auto& k : d->keys) {
+                        if (auto iv = k.as_int(); iv.has_value()) dst.push_back(*iv);
+                    }
+                } else if (d->key.has_value()) {
+                    if (auto iv = d->key->as_int(); iv.has_value()) dst.push_back(*iv);
+                } else if (d->index.has_value()) {
+                    dst.push_back(*d->index);
+                }
+            };
+            for (const auto& kv : snapshots) {
+                std::vector<int64_t> ids;
+                collect(kv.second.hovered, ids);
+                collect(kv.second.selection, ids);
+                if (!ids.empty()) {
+                    std::sort(ids.begin(), ids.end());
+                    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+                    out[kv.first] = std::move(ids);
+                }
+            }
+            return out;
+        }
+    };
     // isolated_host and scene_backend MUST be declared before scene_host so owned
     // SceneViews release their DrawFeed and Backend handles before teardown.
     std::unique_ptr<ProgramHost> isolated_host;
@@ -2384,6 +2653,7 @@ struct BlueprintRuntime::UiPanelStates {
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
     std::map<std::string, nlohmann::json> last_hovered;
+    KeySpaceStore key_spaces;
     std::map<std::string, ImRect> foreign_approve_rects;
     std::vector<caliper_ui::UiStateWrite> pending_writes;
     std::vector<UiPanelPickWrite> pending_picks;
@@ -2479,6 +2749,19 @@ bool BlueprintRuntime::has_pending_scene_pick() const {
 const BlueprintRuntime::DrawLinkEvents& BlueprintRuntime::last_draw_links() const {
     static const DrawLinkEvents kEmpty;
     return ui_states_ ? ui_states_->last_draw_links : kEmpty;
+}
+
+std::map<std::string, std::uint64_t> BlueprintRuntime::key_space_versions() const {
+    std::map<std::string, std::uint64_t> out;
+    if (!ui_states_) return out;
+    for (const auto& kv : ui_states_->key_spaces.snapshots) {
+        out[kv.first] = kv.second.version;
+    }
+    return out;
+}
+
+std::uint64_t BlueprintRuntime::picks_version() const {
+    return ui_states_ ? ui_states_->key_spaces.global_version : 0;
 }
 
 void BlueprintRuntime::set_scene_layer(SceneLayer layer) {
@@ -2636,17 +2919,54 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
         caliper_live_views::SceneView* view = entity_view(panel);
         EntityPanel& ep = scenes_->entity(panel);
         if (!view) return false;   // no backend here: the panel shows its source as offline
+        view->set_all_linked(ui_states_->key_spaces.linked_int_keys());
         caliper_live_views::SceneRectOptions so = o;
         const std::string id = "##blueprint.entities." + panel;
         auto sink = [this, &panel, &ep](const char* type, const std::string& detail) {
             caliper_builder::Event ev;
-            if (!events_ || !blueprint_scene_event(type, panel, "", detail, &ev)) return;
+            if (!blueprint_scene_event(type, panel, "", detail, &ev)) return;
             const bool pick = ev.kind == caliper_builder::EventKind::pick;
+            const bool cleared = ev.kind == caliper_builder::EventKind::select &&
+                                 ev.fields.value("entities", nlohmann::json::array()).empty();
+            std::string hit_space;
             if (pick && ev.fields.contains("entity") && ev.fields["entity"].is_string() &&
-                ev.fields.contains("index") && ev.fields["index"].is_number_integer())
-                if (auto f = ep.scene.pick_fields(ev.fields["entity"].get<std::string>(),
-                                                  ev.fields["index"].get<std::uint64_t>()))
+                ev.fields.contains("index") && ev.fields["index"].is_number_integer()) {
+                const std::string epath = ev.fields["entity"].get<std::string>();
+                const std::uint64_t idx = ev.fields["index"].get<std::uint64_t>();
+                if (auto f = ep.scene.pick_fields(epath, idx))
                     ev.fields["fields"] = caliper_builder::pick_fields_json(*f);
+                for (const EntityDraw& d : blueprint_scene_content(ep.scene).draws) {
+                    if (d.path == epath || d.entity == epath) {
+                        hit_space = d.key_space;
+                        break;
+                    }
+                }
+                if (!hit_space.empty()) {
+                    caliper_ui::UiPickData pk;
+                    pk.entity = epath;
+                    pk.panel = panel;
+                    pk.space = hit_space;
+                    pk.key = caliper_ui::UiPickKey::from_int(static_cast<std::int64_t>(idx));
+                    pk.keys = {*pk.key};
+                    pk.index = static_cast<std::int64_t>(idx);
+                    pk.row = static_cast<std::int64_t>(idx);
+                    caliper_ui::UiPickWrite pw;
+                    pw.clear = false;
+                    pw.space = hit_space;
+                    pw.fields = caliper_ui::ui_pick_data_to_json(pk);
+                    ui_states_->key_spaces.apply_pick_write(panel, pw);
+                }
+            } else if (cleared) {
+                for (const EntityDraw& d : blueprint_scene_content(ep.scene).draws) {
+                    if (!d.key_space.empty()) {
+                        caliper_ui::UiPickWrite pw;
+                        pw.clear = true;
+                        pw.space = d.key_space;
+                        ui_states_->key_spaces.apply_pick_write(panel, pw);
+                    }
+                }
+            }
+            if (!events_) return;
             caliper_builder::Event kept = pick ? ev : caliper_builder::Event{};
             note_program_pick(ui_states_->active_program_host(), panel, ev);
             events_->push(std::move(ev));
@@ -2768,6 +3088,7 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->cache.clear();
     ui_states_->scene_review_cache.clear();
     ui_states_->last_hovered.clear();
+    ui_states_->key_spaces.clear();
     ui_states_->foreign_approve_rects.clear();
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
@@ -2834,7 +3155,8 @@ void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const bluepr
     e.generation = data.generation;
     if (own_scene(e.panel)) {
         EntityPanel& ep = scenes_->entity(e.panel.id);
-        ep.scene.set_entities(shown, data);
+        const blueprint::Blueprint* bp_ptr = blueprint ? blueprint : (blueprint_ ? &*blueprint_ : nullptr);
+        ep.scene.set_entities(shown, data, bp_ptr);
         ep.dirty = true;
         const caliper_scene::StartingCamera start = blueprint_starting_camera(e.panel);
         if (!ep.start_set || !same_starting(start, ep.start)) {
@@ -3357,14 +3679,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         hovered = &hit->second;
                     const caliper_ui::UiFrameInput input = build_ui_frame_input(
                         shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
-                        /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered);
+                        /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
+                        &ui_states_->key_spaces.snapshots, ui_states_->key_spaces.global_version,
+                        ui_states_->key_spaces.next_seq);
 
-                    // Flush same-frame state.set / picks.select / cursor.* writes before
-                    // scene.finish() renders any [draw] programs on this UI panel so WGSL
-                    // params/cursor/selection uniforms reflect same-frame updates immediately.
+                    // Flush same-frame state.set / picks.* / cursor.* writes before
+                    // scene.finish() renders any [draw] programs or keyed scene marks on
+                    // this UI panel so uniforms and auto-highlights reflect same-frame updates.
+                    ui_states_->scene_host.set_key_spaces(&ui_states_->key_spaces.snapshots);
                     std::size_t pre_flushed_states = 0;
-                    bool pre_flushed_pick = false;
-                    std::optional<caliper_ui::UiPickWrite> last_flushed_pick;
+                    std::size_t pre_flushed_picks = 0;
+                    std::size_t pre_flushed_hovers = 0;
                     std::optional<caliper_ui::UiCursorWrite> last_flushed_cursor;
                     auto same_cursor_write = [](const caliper_ui::UiCursorWrite& a, const caliper_ui::UiCursorWrite& b) {
                         return a.kind == b.kind &&
@@ -3380,13 +3705,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         sync_program_pick(ph, panel_id, values_);
                     });
                     if (!input.viewer_only) {
-                        ui_states_->scene_host.set_pre_render_writes_hook(
+                        ui_states_->scene_host.set_pre_render_writes_ex_hook(
                             [this, &shown, panel_id, out_changed, out_cursor_changed,
-                             &pre_flushed_states, &pre_flushed_pick, &last_flushed_pick,
+                             &pre_flushed_states, &pre_flushed_picks, &pre_flushed_hovers,
                              &last_flushed_cursor, same_cursor_write](
                                 const std::string& /*pid*/,
                                 const std::vector<caliper_ui::UiStateWrite>& sws,
-                                const std::optional<caliper_ui::UiPickWrite>& pw,
+                                const std::vector<caliper_ui::UiPickWrite>& pws,
+                                const std::vector<caliper_ui::UiHoverWrite>& hws,
                                 const std::vector<caliper_ui::UiCursorWrite>& cws) {
                                 if (values_ != nullptr && sws.size() > pre_flushed_states) {
                                     std::vector<caliper_ui::UiStateWrite> slice(
@@ -3395,17 +3721,24 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         *out_changed = true;
                                     pre_flushed_states = sws.size();
                                 }
-                                if (values_ != nullptr && pw.has_value()) {
-                                    const bool same_as_last =
-                                        pre_flushed_pick && last_flushed_pick.has_value() &&
-                                        last_flushed_pick->clear == pw->clear &&
-                                        last_flushed_pick->fields == pw->fields;
-                                    if (!same_as_last) {
-                                        if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *pw, values_, events_) && out_changed)
+                                if (pws.size() > pre_flushed_picks) {
+                                    for (std::size_t i = pre_flushed_picks; i < pws.size(); ++i) {
+                                        if (ui_states_->key_spaces.apply_pick_write(panel_id, pws[i]) && out_changed)
                                             *out_changed = true;
-                                        pre_flushed_pick = true;
-                                        last_flushed_pick = *pw;
+                                        if (values_ != nullptr &&
+                                            apply_ui_pick_write(ui_states_->active_program_host(), panel_id, pws[i], values_, events_) &&
+                                            out_changed)
+                                            *out_changed = true;
                                     }
+                                    pre_flushed_picks = pws.size();
+                                }
+                                if (hws.size() > pre_flushed_hovers) {
+                                    if (ui_states_->key_spaces.apply_hover_writes(
+                                            panel_id, hws, pre_flushed_hovers, /*is_final_frame_flush=*/false) &&
+                                        out_changed) {
+                                        *out_changed = true;
+                                    }
+                                    pre_flushed_hovers = hws.size();
                                 }
                                 if (history_ != nullptr && !cws.empty()) {
                                     const caliper_ui::UiCursorWrite& latest = cws.back();
@@ -3421,10 +3754,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 }
                             });
                     } else {
-                        ui_states_->scene_host.set_pre_render_writes_hook(nullptr);
+                        ui_states_->scene_host.set_pre_render_writes_ex_hook(nullptr);
                     }
+                    ui_states_->scene_host.set_pre_render_writes_hook(nullptr);
 
                     caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
+                    ui_states_->scene_host.set_pre_render_writes_ex_hook(nullptr);
                     ui_states_->scene_host.set_pre_render_writes_hook(nullptr);
 
                     if (ce.resolved.foreign_review.has_value()) {
@@ -3448,18 +3783,37 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 if (apply_ui_state_writes(&shown, tail, values_, events_) && out_changed)
                                     *out_changed = true;
                             }
-                            if (out.pick_write.has_value()) {
-                                const bool already =
-                                    pre_flushed_pick && last_flushed_pick.has_value() &&
-                                    last_flushed_pick->clear == out.pick_write->clear &&
-                                    last_flushed_pick->fields == out.pick_write->fields;
-                                if (!already && apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *out.pick_write, values_, events_) && out_changed)
-                                    *out_changed = true;
-                            }
                         } else {
                             for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
-                            if (out.pick_write.has_value())
+                        }
+                        if (out.pick_writes.size() > pre_flushed_picks) {
+                            for (std::size_t i = pre_flushed_picks; i < out.pick_writes.size(); ++i) {
+                                const caliper_ui::UiPickWrite& pw = out.pick_writes[i];
+                                if (ui_states_->key_spaces.apply_pick_write(panel_id, pw) && out_changed)
+                                    *out_changed = true;
+                                if (values_ != nullptr) {
+                                    if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, pw, values_, events_) &&
+                                        out_changed)
+                                        *out_changed = true;
+                                } else {
+                                    ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, pw});
+                                }
+                            }
+                        } else if (out.pick_writes.empty() && pre_flushed_picks == 0 && out.pick_write.has_value()) {
+                            if (ui_states_->key_spaces.apply_pick_write(panel_id, *out.pick_write) && out_changed)
+                                *out_changed = true;
+                            if (values_ != nullptr) {
+                                if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *out.pick_write, values_, events_) &&
+                                    out_changed)
+                                    *out_changed = true;
+                            } else {
                                 ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
+                            }
+                        }
+                        if (ui_states_->key_spaces.apply_hover_writes(
+                                panel_id, out.hover_writes, pre_flushed_hovers, /*is_final_frame_flush=*/true) &&
+                            out_changed) {
+                            *out_changed = true;
                         }
                         if (history_ != nullptr) {
                             if (!out.cursor_writes.empty()) {
@@ -3624,7 +3978,22 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
     }
 
-    bool needs_update = false;
+    // Clear any stale implicit hover owned by a UI panel that no longer holds the pointer
+    // (or active drag) so hover-leave reaches every sibling panel on the exact same frame.
+    const std::vector<std::string> stale_hover_owners = ui_states_->key_spaces.clear_stale_implicit_hovers(
+        [&](const std::string& owner_id) -> bool {
+            if (holding_ui_panel && ui_states_->last_interacted_ui_panel == owner_id)
+                return true;
+            for (std::size_t idx : ui_indices) {
+                if (layout_.panels[idx].id == owner_id)
+                    return rect_contains_mouse(layout_.panels[idx].rect);
+            }
+            return false;
+        });
+    bool needs_update = !stale_hover_owners.empty();
+    for (const std::string& owner : stale_hover_owners) {
+        ui_states_->last_draw_links.ui_writers.push_back(owner);
+    }
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
         bool panel_changed = false;

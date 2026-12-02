@@ -1661,8 +1661,14 @@ struct UiSceneHost::Impl {
                     ImU32 ring = 0;
                     ImU32 halo = 0;
                     pick_colors(is_hov, is_sel, &ring, &halo);
-                    dl->AddCircleFilled(sp, r + 6.5f, halo, 24);
-                    dl->AddCircle(sp, r + 4.0f, ring, 24, 2.2f);
+                    if (is_sel) {
+                        dl->AddCircleFilled(sp, r + 8.5f, sternbild::with_alpha(ring, 150), 24);
+                        dl->AddCircle(sp, r + 5.5f, ring, 24, 2.8f);
+                        dl->AddCircle(sp, r + 8.0f, sternbild::with_alpha(sternbild::col::parchment, 220), 24, 1.2f);
+                    } else {
+                        dl->AddCircleFilled(sp, r + 6.0f, halo, 24);
+                        dl->AddCircle(sp, r + 3.5f, ring, 24, 2.0f);
+                    }
                 }
             } else {
                 const float w = std::max(2.0f, part.size_px);
@@ -1681,8 +1687,12 @@ struct UiSceneHost::Impl {
                         const auto b = part.read_pos(i1);
                         ImVec2 sa, sb;
                         if (proj_screen(a[0], a[1], a[2], &sa) && proj_screen(b[0], b[1], b[2], &sb)) {
-                            dl->AddLine(sa, sb, halo, w + 6.0f);
-                            dl->AddLine(sa, sb, ring, w + 2.0f);
+                            dl->AddLine(sa, sb, is_sel ? sternbild::with_alpha(ring, 150) : halo,
+                                        is_sel ? (w + 8.0f) : (w + 5.5f));
+                            dl->AddLine(sa, sb, ring, is_sel ? (w + 3.0f) : (w + 1.8f));
+                            if (is_sel) {
+                                dl->AddLine(sa, sb, sternbild::with_alpha(sternbild::col::parchment, 210), 1.2f);
+                            }
                         }
                     } else if (idx < part.count) {
                         const auto a = part.read_pos(idx);

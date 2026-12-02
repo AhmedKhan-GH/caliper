@@ -277,7 +277,8 @@ void normal_at(const std::vector<float>& p, int64_t R, int64_t C, int64_t r, int
 
 // ---- Building --------------------------------------------------------------------------------------
 
-EntityScene build_entity_scene(const blueprint::Panel& panel, const PanelData& data) {
+EntityScene build_entity_scene(const blueprint::Panel& panel, const PanelData& data,
+                               const blueprint::Blueprint* blueprint) {
     EntityScene scene;
     scene.up = panel.options.scene.up.value_or("+z");
     scene.walls = panel.options.scene.axes.value_or(true);
@@ -287,6 +288,18 @@ EntityScene build_entity_scene(const blueprint::Panel& panel, const PanelData& d
         st.out.entity = e.path;
         st.out.path = std::string(blueprint::kBlueprintEntityRoot) + e.path;
         st.out.draw = e.draw;
+        std::string raw_src;
+        if (e.source && !e.source->empty()) {
+            raw_src = *e.source;
+        } else {
+            for (const auto& kv : e.slots) {
+                if (const auto* s = std::get_if<std::string>(&kv.second); s && !s->empty()) {
+                    const std::size_t dot = s->find('.');
+                    raw_src = (dot == std::string::npos) ? *s : s->substr(0, dot);
+                    break;
+                }
+            }
+        }
         st.style = blueprint::entity_style(e);
         const blueprint::EntityStyle& sy = st.style;
         st.out.visible = literal_bool(sy.visible, true);
@@ -304,6 +317,17 @@ EntityScene build_entity_scene(const blueprint::Panel& panel, const PanelData& d
         const EntityData* d = nullptr;
         for (const EntityData& x : data.entities)
             if (x.path == e.path) d = &x;
+        if (raw_src.empty() && d) {
+            for (const SlotData& sd : d->slots) {
+                if (!sd.source.empty()) {
+                    raw_src = sd.source;
+                    break;
+                }
+            }
+        }
+        if (!raw_src.empty()) {
+            st.out.key_space = blueprint ? blueprint_root_source_id(*blueprint, raw_src) : raw_src;
+        }
         if (!d) {
             st.out.error = Error(caliper_codes::kEntityNoData, "The entity " + e.path + " has no data yet.");
         } else if (d->error) {
@@ -660,6 +684,7 @@ void apply_entity_scene(caliper_live_views::SceneView& view, const EntityScene& 
         std::vector<float> values(d.values.begin(), d.values.end());
         wire::SceneUpdate u;
         u.path = d.path;
+        if (!d.key_space.empty()) u.items = d.key_space;
         u.params = caliper_net::Json::object();
         u.arrays.push_back(section("positions", CALIPER_NET_DTYPE_F32, d.positions, {n, 3}));
         if (!d.colors.empty())
@@ -894,8 +919,9 @@ struct BlueprintScene::Impl {
 BlueprintScene::BlueprintScene() : impl_(std::make_unique<Impl>()) { registry()[this] = &impl_->scene; }
 BlueprintScene::~BlueprintScene() { registry().erase(this); }
 
-void BlueprintScene::set_entities(const blueprint::Panel& panel, const PanelData& data) {
-    impl_->scene = build_entity_scene(panel, data);
+void BlueprintScene::set_entities(const blueprint::Panel& panel, const PanelData& data,
+                                  const blueprint::Blueprint* blueprint) {
+    impl_->scene = build_entity_scene(panel, data, blueprint);
 }
 
 void BlueprintScene::set_overlay_batch(const std::string& path, const caliper_scene::Batch& batch) {

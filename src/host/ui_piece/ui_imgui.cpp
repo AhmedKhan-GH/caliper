@@ -986,13 +986,13 @@ void ImGuiUiBackend::mark_highlight_colors(
     const ImU32 focus = sternbild::col::focus;
     if (selected && hovered) {
         if (ring_out) *ring_out = accent;
-        if (halo_out) *halo_out = sternbild::with_alpha(focus, 110);
+        if (halo_out) *halo_out = sternbild::with_alpha(accent, 150);
     } else if (selected) {
         if (ring_out) *ring_out = accent;
-        if (halo_out) *halo_out = sternbild::with_alpha(accent, 84);
+        if (halo_out) *halo_out = sternbild::with_alpha(accent, 130);
     } else {
         if (ring_out) *ring_out = focus;
-        if (halo_out) *halo_out = sternbild::with_alpha(focus, 88);
+        if (halo_out) *halo_out = sternbild::with_alpha(focus, 72);
     }
 }
 
@@ -1044,14 +1044,26 @@ void ImGuiUiBackend::draw_image_rect_highlights(
         ImU32 ring = 0;
         ImU32 halo = 0;
         mark_highlight_colors(hov, sel, &ring, &halo);
+        const float halo_pad = sel ? 2.5f : 1.5f;
+        const float halo_w = sel ? 6.0f : 4.0f;
+        const float ring_w = sel ? 2.6f : 1.8f;
         dl->AddRect(
-            ImVec2(bmin.x - 1.5f, bmin.y - 1.5f),
-            ImVec2(bmax.x + 1.5f, bmax.y + 1.5f),
+            ImVec2(bmin.x - halo_pad, bmin.y - halo_pad),
+            ImVec2(bmax.x + halo_pad, bmax.y + halo_pad),
             halo,
             0.0f,
-            4.5f,
-            ImDrawFlags_None);
-        dl->AddRect(bmin, bmax, ring, 0.0f, 2.0f, ImDrawFlags_None);
+            ImDrawFlags_None,
+            halo_w);
+        dl->AddRect(bmin, bmax, ring, 0.0f, ImDrawFlags_None, ring_w);
+        if (sel) {
+            dl->AddRect(
+                ImVec2(bmin.x - 3.5f, bmin.y - 3.5f),
+                ImVec2(bmax.x + 3.5f, bmax.y + 3.5f),
+                sternbild::with_alpha(sternbild::col::parchment, 210),
+                0.0f,
+                ImDrawFlags_None,
+                1.2f);
+        }
     };
 
     if (single_key.has_value()) {
@@ -1148,8 +1160,11 @@ void ImGuiUiBackend::draw_image_quad_highlights(
         ImU32 ring = 0;
         ImU32 halo = 0;
         mark_highlight_colors(hov, sel, &ring, &halo);
-        dl->AddQuad(q0, q1, q2, q3, halo, 5.0f);
-        dl->AddQuad(q0, q1, q2, q3, ring, 2.0f);
+        dl->AddQuad(q0, q1, q2, q3, halo, sel ? 7.0f : 4.5f);
+        dl->AddQuad(q0, q1, q2, q3, ring, sel ? 2.6f : 1.8f);
+        if (sel) {
+            dl->AddQuad(q0, q1, q2, q3, sternbild::with_alpha(sternbild::col::parchment, 200), 1.0f);
+        }
     };
 
     if (single_key.has_value()) {

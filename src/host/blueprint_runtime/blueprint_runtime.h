@@ -396,6 +396,10 @@ public:
         std::map<std::string, ImRect> control_rects;
     };
     const DrawLinkEvents& last_draw_links() const;
+    // Per-key-space monotonic versions for linked hover and selection state.
+    std::map<std::string, std::uint64_t> key_space_versions() const;
+    // Global monotonic version bumped on any key-space hover or selection change.
+    std::uint64_t picks_version() const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
     caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
