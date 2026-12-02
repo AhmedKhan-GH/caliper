@@ -26,6 +26,12 @@
   --s-demo: 1;
   /* The Caliper header: 60 px and its 1 px rule, zoomed with the text. */
   --head-h: 61px;
+  /* Caliper brand aqua from the rim of the Minerals icon, reserved for quiet non-interactive details. */
+  --caliper-aqua-light: #56c6bd;
+  --caliper-aqua: #2c9f97;
+  --caliper-aqua-dark: #027b74;
+  --caliper-aqua-rule: rgba(86, 198, 189, 0.20);
+  --caliper-aqua-faint: rgba(44, 159, 151, 0.12);
 }
 @supports (width: calc(1px * tan(atan2(1px, 1px)))) {
   :root {
