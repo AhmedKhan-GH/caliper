@@ -5684,7 +5684,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5706,6 +5706,7 @@ TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pie
     const fs::path repo_root = find_repo_root();
     const fs::path mnist_dir = repo_root / "examples" / "mnist";
     const fs::path pieces_root = mnist_dir / "pieces";
+    const fs::path grand_tour_dir = mnist_dir / "instruments" / "grand_tour";
     const fs::path draw_dir = mnist_dir / "instruments" / "draw";
     const fs::path morph_dir = mnist_dir / "instruments" / "morph";
 
@@ -5717,6 +5718,13 @@ TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pie
         std::size_t expected_piece_count;
     };
     const InstrumentCheck instruments[] = {
+        {
+            "grand_tour",
+            grand_tour_dir / "grand_tour.caliper.toml",
+            grand_tour_dir / "grand_tour.blueprint.toml",
+            "grand_tour.blueprint.toml",
+            2u,
+        },
         {
             "draw",
             draw_dir / "draw.caliper.toml",
@@ -5797,7 +5805,7 @@ TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pie
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 6u);
+    CHECK(disk_pieces.size() == 8u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -5945,6 +5953,65 @@ TEST_CASE("ui_piece: examples/mnist Draw and Morph instruments and workspace pie
                 {"plot_mode", 1},
                 {"zoom_flip", false},
             };
+        } else if (piece_name == "mnist_class_axes" || piece_name == "mnist_digit_inspector") {
+            std::vector<double> labels(512u, 0.0);
+            std::vector<double> logits(512u * 10u, -2.0);
+            for (std::size_t i = 0; i < 512u; ++i) {
+                const std::size_t true_cls = i % 10u;
+                labels[i] = static_cast<double>(true_cls);
+                const std::size_t pred_cls = (i % 25u == 0u) ? ((true_cls + 1u) % 10u) : true_cls;
+                for (std::size_t c = 0; c < 10u; ++c) {
+                    const double base = (c == pred_cls) ? 4.2 : ((c == true_cls) ? 1.8 : -2.2);
+                    logits[i * 10u + c] = base + 0.1 * std::sin(static_cast<double>(i + c));
+                }
+            }
+            std::vector<double> traj(12u * 10u, -1.5);
+            for (std::size_t s = 0; s < 12u; ++s) {
+                const double t = static_cast<double>(s) / 11.0;
+                for (std::size_t c = 0; c < 10u; ++c) {
+                    traj[s * 10u + c] = (c == 6u) ? (4.0 * t) : ((c == 5u) ? (1.2 - 0.5 * t) : (-2.0 * t));
+                }
+            }
+            in.tensors["labels"] = make_tensor({512}, std::move(labels));
+            in.tensors["logits"] = make_tensor({512, 10}, std::move(logits));
+            in.tensors["trajectory"] = make_tensor({12, 10}, std::move(traj));
+            in.cursor.step = 80;
+            in.cursor.first = 2;
+            in.cursor.latest = 80;
+            in.cursor.live = false;
+            in.cursor.playing = false;
+            in.cursor.speed = 25.0;
+            in.cursor.has_history = true;
+            in.cursor.steps = {2, 10, 20, 40, 60, 80};
+            in.states = nlohmann::json{
+                {"selected_digit", 25},
+                {"projection_space", "probs"},
+            };
+            if (piece_name == "mnist_digit_inspector") {
+                std::vector<double> top_half(392u, 0.0);
+                std::vector<double> bot_half(392u, 0.0);
+                for (int py = 0; py < 28; ++py) {
+                    for (int px = 0; px < 28; ++px) {
+                        const double dx = static_cast<double>(px) - 14.0;
+                        const double dy = static_cast<double>(py) - 14.0;
+                        const double val = std::exp(-(dx * dx + dy * dy) / 36.0);
+                        if (py < 14)
+                            top_half[static_cast<std::size_t>(py * 28 + px)] = val;
+                        else
+                            bot_half[static_cast<std::size_t>((py - 14) * 28 + px)] = val;
+                    }
+                }
+                in.tensors["image_top"] = make_tensor({392}, std::move(top_half));
+                in.tensors["image_bot"] = make_tensor({392}, std::move(bot_half));
+                in.series["accuracy"] = caliper_ui::UiSeriesData{
+                    {2.0, 20.0, 40.0, 80.0},
+                    {0.32, 0.78, 0.91, 0.96},
+                };
+                in.series["loss"] = caliper_ui::UiSeriesData{
+                    {2.0, 20.0, 40.0, 80.0},
+                    {2.15, 0.68, 0.28, 0.12},
+                };
+            }
         }
         return in;
     };

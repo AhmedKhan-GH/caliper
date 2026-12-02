@@ -50,8 +50,11 @@
 // overview first / details on demand (Shneiderman), honest disabled actions.
 // ============================================================================
 
+#include "demo_workspace.h"
+
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -78,6 +81,17 @@ public:
         std::string session;   // its session id, as the session list names its row
         std::string script;
         bool ended = false;    // the script has exited; its last frames stay
+    };
+
+    // A built-in demo shown in Projects above dashboards / Way in, with its
+    // non-blocking Python feature readiness state.
+    struct DemoEntry {
+        caliper_host::BuiltInDemo demo;
+        bool checking = false;                      // background feature probe in flight
+        std::vector<std::string> missing_features;  // missing Python features (e.g. "examples")
+        std::string installing_feature;             // non-empty while installing a feature
+        bool can_install = false;                   // in-app install is available for missing_features
+        std::string install_note;                   // optional diagnostic from the last install
     };
 
     // Everything the screen reads each frame. The loader is read live so
@@ -130,6 +144,14 @@ public:
         // (builder/agent_settings.h), at the command bar's right end. Null
         // leaves the button out.
         std::function<void()> agent_settings;
+        // Built-in demos discovered from shipped_examples_dir(), with live
+        // Python feature readiness. Empty leaves the Demos table out.
+        std::vector<DemoEntry> demos;
+        // Launch a ready built-in demo by demo.id (materializes its workspace,
+        // switches workspace, opens its default instrument, and starts [run]).
+        std::function<void(const std::string& demo_id)> launch_demo;
+        // Install a missing Python feature (e.g. "examples") in the background.
+        std::function<void(const std::string& feature_id)> install_feature;
     };
 
     // Draws one frame of the landing page. Owns its windows and dock space;
@@ -153,11 +175,32 @@ public:
     // so Home still returns to it); kept in view on the next draw.
     void select(int index) {
         selected_ = index;
+        if (index >= 0) selected_demo_.clear();
+        scroll_to_selected_ = true;
+    }
+    // Selected built-in demo id, or "" when an instrument or dashboard is selected.
+    const std::string& selected_demo() const { return selected_demo_; }
+    void select_demo(const std::string& id) {
+        selected_demo_ = id;
+        if (!id.empty()) selected_ = -1;
         scroll_to_selected_ = true;
     }
     // The dashboards Projects listed in the last frame, by loader index, in
     // their order (the hidden input driver's `landing projects` step).
     const std::vector<int>& project_rows() const { return project_rows_; }
+    // The built-in demos Projects listed in the last frame, by demo id.
+    const std::vector<std::string>& demo_rows() const { return demo_row_ids_; }
+    // Named screen rectangles recorded on the last frame ("demo:<id>", "inspector:primary").
+    bool item_rect(const std::string& name, float rect[4]) const;
+    // The most recent Activity entry's detail text, or "" when Activity is empty.
+    std::string last_activity_detail() const { return log_.empty() ? std::string() : log_.back().detail; }
+    // Plain-text requirement line shown in Inspector for the currently selected
+    // built-in demo when a Python feature is missing, or "" otherwise.
+    const std::string& inspector_requires_text() const { return inspector_requires_text_; }
+
+    // Formats the missing-feature guidance message for a built-in demo.
+    static std::string demo_missing_feature_message(const std::string& title,
+                                                    const std::vector<std::string>& missing_features);
 
 private:
     struct LogLine {
@@ -171,6 +214,7 @@ private:
     void draw_command_bar();
     void draw_dock_space();
     void draw_projects(const Context& ctx);
+    void draw_demos(const Context& ctx, float height);        // Projects' table of built-in demos
     void draw_dashboards(const Context& ctx, float height);   // Projects' table of dashboards
     void draw_sessions(const Context& ctx);   // Projects in attach mode (F4)
     // The session list's row of the attached live session.
@@ -178,12 +222,18 @@ private:
     void draw_instruments(const Context& ctx);
     void draw_inspector(const Context& ctx);
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);
+    void draw_demo_inspector(const DemoEntry& entry, const Context& ctx);
     void draw_activity();
     void draw_status_bar(const Context& ctx);
     // Filters the loader by command_ and sorts by the table's sort spec.
     void rebuild_rows(const caliper_host::InstrumentLoader& loader);
+    void rebuild_demo_rows(const Context& ctx);
+    const DemoEntry* find_selected_demo(const Context& ctx) const;
+    void apply_selection_step(int step);
+    void activate_demo(const DemoEntry& entry, const Context& ctx);
 
     int selected_ = -1;
+    std::string selected_demo_;      // built-in demo id when a demo row is selected
     std::function<void()> agent_settings_;   // Context::agent_settings, for the command bar
     bool has_live_ = false;          // Context::live was set this frame ...
     LiveSession live_;               // ... and is this, for the command bar
@@ -200,6 +250,8 @@ private:
 
     std::vector<int> rows_;          // visible loader indices, filtered + sorted
     std::vector<int> project_rows_;  // of which the workspace's dashboards, under Projects
+    std::vector<size_t> demo_rows_;  // visible indices into Context::demos, filtered
+    std::vector<std::string> demo_row_ids_;  // visible built-in demo ids, in order
     int dashboards_ = 0;             // the workspace's dashboards, filtered or not
     int sort_column_ = 3;            // Instruments sort column (TAG) ...
     bool sort_descending_ = false;   // ... and direction, from the table spec
@@ -211,8 +263,13 @@ private:
     const char* focus_pane_ = nullptr;  // ⌘1–⌘4: pane to focus after the frame
     int pending_launch_ = -1;        // activation, run after the frame is drawn
     int pending_restart_ = -1;       // Restart, run after the frame like a launch
+    std::string pending_demo_launch_;      // ready built-in demo id to launch after frame
+    std::string pending_install_feature_;  // missing Python feature id to install after frame
     bool pending_new_ = false;       // F3 / "new <title>": a new blueprint after the frame
     std::string pending_new_title_;
+    std::string inspector_requires_text_;
+    struct Rect4 { float v[4] = {0, 0, 0, 0}; };
+    std::map<std::string, Rect4> item_rects_;
     // F4 Attach to process: Projects lists the live sessions instead of the
     // ways in. The selection is the session token, so a relist keeps it.
     bool attach_mode_ = false;

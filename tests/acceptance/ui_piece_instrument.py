@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent-built MNIST training-control & confusion-matrix UI piece instrument via caliper-mcp.
+"""Agent-built MNIST dashboard UI piece instrument via caliper-mcp (fixture: tests/fixtures/mnist_dashboard/).
 
 Drives the hidden Caliper App exclusively through ``caliper-mcp`` on a managed run of canonical
 ``python/caliper/examples/mnist.py`` (with no person involved and no edits to ``mnist.py``):
@@ -80,7 +80,7 @@ PLACES = {"caliper": "caliper", "caliper-mcp": "src/builder/mcp/caliper-mcp"}
 META = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientCapabilities": {},
-    "io.modelcontextprotocol/clientInfo": {"name": "mnist-ui-piece-instrument", "version": "2"},
+    "io.modelcontextprotocol/clientInfo": {"name": "mnist-dashboard-instrument", "version": "2"},
 }
 MCP_CARDS = {
     "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",

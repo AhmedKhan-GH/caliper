@@ -1,0 +1,636 @@
+// Unit and headless UI tests for built-in demo discovery, workspace
+// materialization, and start-screen missing-feature offer / launch flow.
+#include <doctest/doctest.h>
+
+#include "app_paths.h"
+#include "demo_workspace.h"
+#include "pages/landing_screen.h"
+#include "ui/sternbild_fonts.h"
+#include "ui/sternbild_theme.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <string>
+#include <vector>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using caliper_host::BuiltInDemo;
+using caliper_host::discover_builtin_demos;
+using caliper_host::is_valid_demo_id;
+using caliper_host::materialize_demo_workspace;
+
+namespace {
+
+struct TempDir {
+    fs::path path;
+
+    explicit TempDir(const std::string& name) {
+        static std::atomic<unsigned long long> seq{0};
+#ifdef _WIN32
+        const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+        const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+        const unsigned long long n = ++seq;
+        path = fs::temp_directory_path() /
+               ("caliper_demo_workspace_tests_" + std::to_string(pid) + "_" + std::to_string(n) + "_" + name);
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path);
+    }
+
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+
+    ~TempDir() {
+        if (path.empty()) return;
+        std::error_code ec;
+        if (fs::exists(path, ec) && !ec) {
+            for (const auto& entry : fs::recursive_directory_iterator(
+                     path, fs::directory_options::skip_permission_denied, ec)) {
+                std::error_code st_ec;
+                const fs::file_status st = fs::symlink_status(entry.path(), st_ec);
+                if (!st_ec && !fs::is_symlink(st)) {
+                    std::error_code perm_ec;
+                    fs::permissions(entry.path(), fs::perms::owner_write, fs::perm_options::add, perm_ec);
+                }
+            }
+        }
+        ec.clear();
+        fs::remove_all(path, ec);
+    }
+};
+
+void set_readonly_0444(const fs::path& p) {
+    std::error_code ec;
+    fs::permissions(p,
+                    fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read,
+                    fs::perm_options::replace,
+                    ec);
+    REQUIRE_FALSE(ec);
+}
+
+void write_text_file(const fs::path& path, const std::string& text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out << text;
+    out.close();
+    REQUIRE(out.good());
+}
+
+std::string read_text_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+void require_regular_non_symlink(const fs::path& path) {
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(path, ec);
+    REQUIRE_FALSE(ec);
+    CHECK_FALSE(fs::is_symlink(st));
+    CHECK(fs::is_regular_file(st));
+}
+
+struct HeadlessLandingUi {
+    ImGuiContext* ctx = nullptr;
+    static constexpr float kWidth = 1440.0f;
+    static constexpr float kHeight = 900.0f;
+
+    HeadlessLandingUi() {
+        ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.DisplaySize = ImVec2(kWidth, kHeight);
+        io.DeltaTime = 1.0f / 60.0f;
+        sternbild::FontPaths fonts = sternbild::default_font_paths();
+        fonts.display_font.clear();
+        sternbild::load_fonts(fonts);
+        sternbild::apply_style();
+    }
+
+    ~HeadlessLandingUi() {
+        ImGui::DestroyContext(ctx);
+    }
+
+    void frame(const std::function<void()>& draw_fn) {
+        ImGui::NewFrame();
+        draw_fn();
+        ImGui::Render();
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate ||
+                tex->Status == ImTextureStatus_WantUpdates) {
+                tex->SetTexID(static_cast<ImTextureID>(1));
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+
+    void click_center(const float rect[4], const std::function<void()>& draw_fn) {
+        ImGuiIO& io = ImGui::GetIO();
+        const float cx = rect[0] + rect[2] * 0.5f;
+        const float cy = rect[1] + rect[3] * 0.5f;
+        io.AddMousePosEvent(cx, cy);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, true);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, false);
+        frame(draw_fn);
+    }
+
+    void double_click_center(const float rect[4], const std::function<void()>& draw_fn) {
+        ImGuiIO& io = ImGui::GetIO();
+        const float cx = rect[0] + rect[2] * 0.5f;
+        const float cy = rect[1] + rect[3] * 0.5f;
+        io.AddMousePosEvent(cx, cy);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, true);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, false);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, true);
+        frame(draw_fn);
+        io.AddMouseButtonEvent(0, false);
+        frame(draw_fn);
+    }
+};
+
+BuiltInDemo make_sample_demo() {
+    BuiltInDemo d;
+    d.id = "mnist";
+    d.title = "MNIST";
+    d.summary = "Handwritten digit training and live inspection on the published PyTorch MNIST network.";
+    d.default_instrument = "grand_tour";
+    d.python_features = {"examples"};
+    d.run_script = "mnist.py";
+    d.run_args = {"--mode", "app", "--steps", "400"};
+    d.part_names = {"Grand Tour"};
+    return d;
+}
+
+}  // namespace
+
+TEST_CASE("demo workspace: is_valid_demo_id accepts safe ids and rejects unsafe ones") {
+    CHECK(is_valid_demo_id("mnist"));
+    CHECK(is_valid_demo_id("grand_tour-2"));
+    CHECK_FALSE(is_valid_demo_id(""));
+    CHECK_FALSE(is_valid_demo_id("MNIST"));
+    CHECK_FALSE(is_valid_demo_id("../escape"));
+    CHECK_FALSE(is_valid_demo_id("a/b"));
+    CHECK_FALSE(is_valid_demo_id("with space"));
+}
+
+TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
+    const fs::path repo_examples = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples";
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(repo_examples.string());
+
+    auto it = std::find_if(demos.begin(), demos.end(), [](const BuiltInDemo& d) {
+        return d.id == "mnist";
+    });
+    REQUIRE(it != demos.end());
+    CHECK(it->id == "mnist");
+    CHECK(it->title == "MNIST");
+    CHECK_FALSE(it->summary.empty());
+    CHECK(it->python_features == std::vector<std::string>{"examples"});
+    CHECK(it->default_instrument == "grand_tour");
+    REQUIRE(it->part_names.size() == 3u);
+    CHECK(it->part_names.front() == "Grand Tour");
+    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Draw", "Morph"});
+    CHECK(it->run_script == "mnist.py");
+    CHECK_FALSE(it->run_args.empty());
+
+    // Walking up from the test binary inside the build directory finds <repo>/examples.
+    const std::string discovered_root = caliper::shipped_examples_dir();
+    REQUIRE_FALSE(discovered_root.empty());
+    std::error_code ec;
+    CHECK(fs::equivalent(fs::path(discovered_root), repo_examples, ec));
+    CHECK_FALSE(ec);
+}
+
+TEST_CASE("demo workspace: discover_builtin_demos orders default instrument first and skips invalid manifests") {
+    TempDir tmp("discover_synthetic");
+    const fs::path& root = tmp.path;
+    write_text_file(root / "alpha" / "demo.toml",
+                    "caliper_demo = 1\n"
+                    "id = \"alpha\"\n"
+                    "title = \"Alpha\"\n"
+                    "default_instrument = \"zeta\"\n");
+    write_text_file(root / "alpha" / "instruments" / "beta" / "beta.caliper.toml",
+                    "[instrument]\nid = \"local.beta\"\nname = \"Beta View\"\n");
+    write_text_file(root / "alpha" / "instruments" / "zeta" / "zeta.caliper.toml",
+                    "[instrument]\nid = \"local.zeta\"\nname = \"Zeta Primary\"\n");
+    write_text_file(root / "bad_version" / "demo.toml",
+                    "caliper_demo = 2\nid = \"bad\"\ntitle = \"Bad\"\n");
+    write_text_file(root / "bad_id" / "demo.toml",
+                    "caliper_demo = 1\nid = \"../bad\"\ntitle = \"Bad\"\n");
+
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(root.string());
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].id == "alpha");
+    REQUIRE(demos[0].part_names.size() == 2);
+    CHECK(demos[0].part_names[0] == "Zeta Primary");
+    CHECK(demos[0].part_names[1] == "Beta View");
+}
+
+TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {
+    const fs::path repo_examples = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples";
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(repo_examples.string());
+    auto it = std::find_if(demos.begin(), demos.end(), [](const BuiltInDemo& d) {
+        return d.id == "mnist";
+    });
+    REQUIRE(it != demos.end());
+
+    TempDir tmp("materialize_mnist");
+    const fs::path& demos_root = tmp.path;
+    std::string workspace_str;
+    std::string err;
+    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str, &err));
+    CHECK(err.empty());
+
+    const fs::path ws(workspace_str);
+    CHECK(ws == (demos_root / "mnist" / "workspace").lexically_normal());
+    require_regular_non_symlink(ws / "demo.toml");
+    require_regular_non_symlink(ws / "mnist.py");
+    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.blueprint.toml");
+
+    // Verify pieces/ contents were copied as regular non-symlink files (all 8 workspace pieces).
+    const fs::path pieces_dir = ws / "pieces";
+    REQUIRE(fs::is_directory(pieces_dir));
+    int piece_dirs = 0;
+    for (const auto& entry : fs::directory_iterator(pieces_dir)) {
+        if (entry.is_directory()) ++piece_dirs;
+    }
+    CHECK(piece_dirs == 8);
+    int piece_files = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(entry.path(), ec);
+        REQUIRE_FALSE(ec);
+        CHECK_FALSE(fs::is_symlink(st));
+        if (fs::is_regular_file(st)) ++piece_files;
+    }
+    CHECK(piece_files >= 16);
+
+    // Modify a bundled file and add an extra user file, then re-materialize:
+    // bundled files update cleanly while user files remain intact.
+    const std::string original_manifest = read_text_file(ws / "demo.toml");
+    write_text_file(ws / "demo.toml", "# stale bundled copy\n");
+    write_text_file(ws / "user_notes.txt", "keep my notes\n");
+
+    std::string workspace_str_2;
+    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err));
+    CHECK(workspace_str_2 == workspace_str);
+    CHECK(read_text_file(ws / "demo.toml") == original_manifest);
+    CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
+}
+
+TEST_CASE("demo workspace: materialize_demo_workspace skips symbolic links inside demo source") {
+    TempDir tmp("materialize_symlink");
+    const fs::path& root = tmp.path;
+    const fs::path src = root / "src_demo";
+    const fs::path outside = root / "secret.txt";
+    write_text_file(outside, "do not copy\n");
+    write_text_file(src / "demo.toml", "caliper_demo = 1\nid = \"sym\"\ntitle = \"Sym\"\n");
+    write_text_file(src / "pieces" / "ok" / "1" / "piece.toml", "name = \"ok\"\n");
+
+    std::error_code sym_ec;
+    fs::create_symlink(outside, src / "pieces" / "ok" / "1" / "link.txt", sym_ec);
+
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(root.string());
+    REQUIRE(demos.size() == 1);
+
+    std::string ws_out;
+    std::string err;
+    REQUIRE(materialize_demo_workspace(demos[0], (root / "demos").string(), &ws_out, &err));
+    require_regular_non_symlink(fs::path(ws_out) / "pieces" / "ok" / "1" / "piece.toml");
+    if (!sym_ec) {
+        CHECK_FALSE(fs::exists(fs::path(ws_out) / "pieces" / "ok" / "1" / "link.txt"));
+    }
+}
+
+TEST_CASE("demo workspace: materialize_demo_workspace refuses symlinked source and destination directories") {
+    TempDir tmp("materialize_symlink_refusal");
+    const fs::path& root = tmp.path;
+    const fs::path src = root / "examples" / "symdest";
+    write_text_file(src / "demo.toml",
+                    "caliper_demo = 1\n"
+                    "id = \"symdest\"\n"
+                    "title = \"SymDest\"\n"
+                    "[run]\n"
+                    "script = \"sub/run.py\"\n");
+    write_text_file(src / "sub" / "run.py", "print('hi')\n");
+    write_text_file(src / "instruments" / "g" / "g.caliper.toml", "[instrument]\nid = \"local.g\"\nname = \"G\"\n");
+    write_text_file(src / "pieces" / "p" / "1" / "piece.toml", "name = \"p\"\n");
+
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos((root / "examples").string());
+    REQUIRE(demos.size() == 1);
+    const BuiltInDemo& demo = demos[0];
+
+    // (a) Symlinked demo.source_dir is refused.
+    {
+        const fs::path src_link = root / "src_link";
+        std::error_code sym_ec;
+        fs::create_directory_symlink(src, src_link, sym_ec);
+        if (!sym_ec) {
+            BuiltInDemo linked_demo = demo;
+            linked_demo.source_dir = src_link.string();
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(linked_demo, (root / "demos_src_link").string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+        }
+    }
+
+    // (b) Symlinked <demos_root>/<id> is refused and outside target stays untouched.
+    {
+        const fs::path demos_root = root / "demos_id_link";
+        const fs::path outside = root / "outside_id";
+        fs::create_directories(demos_root);
+        fs::create_directories(outside);
+        std::error_code sym_ec;
+        fs::create_directory_symlink(outside, demos_root / "symdest", sym_ec);
+        if (!sym_ec) {
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(demo, demos_root.string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+            CHECK_FALSE(fs::exists(outside / "workspace"));
+        }
+    }
+
+    // (c) Symlinked <demos_root>/<id>/workspace is refused and outside target stays untouched.
+    {
+        const fs::path demos_root = root / "demos_ws_link";
+        const fs::path outside = root / "outside_ws";
+        fs::create_directories(demos_root / "symdest");
+        fs::create_directories(outside);
+        std::error_code sym_ec;
+        fs::create_directory_symlink(outside, demos_root / "symdest" / "workspace", sym_ec);
+        if (!sym_ec) {
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(demo, demos_root.string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+            CHECK_FALSE(fs::exists(outside / "demo.toml"));
+        }
+    }
+
+    // (d) Symlinked <workspace>/instruments is refused and outside target stays untouched.
+    {
+        const fs::path demos_root = root / "demos_inst_link";
+        const fs::path outside = root / "outside_inst";
+        fs::create_directories(demos_root / "symdest" / "workspace");
+        fs::create_directories(outside);
+        std::error_code sym_ec;
+        fs::create_directory_symlink(outside, demos_root / "symdest" / "workspace" / "instruments", sym_ec);
+        if (!sym_ec) {
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(demo, demos_root.string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+            CHECK_FALSE(fs::exists(outside / "g"));
+        }
+    }
+
+    // (e) Symlinked intermediate parent directory of demo.run_script in destination is refused.
+    {
+        const fs::path demos_root = root / "demos_sub_link";
+        const fs::path outside = root / "outside_sub";
+        fs::create_directories(demos_root / "symdest" / "workspace");
+        fs::create_directories(outside);
+        std::error_code sym_ec;
+        fs::create_directory_symlink(outside, demos_root / "symdest" / "workspace" / "sub", sym_ec);
+        if (!sym_ec) {
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(demo, demos_root.string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+            CHECK_FALSE(fs::exists(outside / "run.py"));
+        }
+    }
+
+    // (f) Symlinked intermediate parent directory of demo.run_script in source is refused.
+    {
+        const fs::path bad_src = root / "examples_bad" / "symrun";
+        const fs::path outside_sub = root / "outside_src_sub";
+        write_text_file(bad_src / "demo.toml",
+                        "caliper_demo = 1\nid = \"symrun\"\ntitle = \"SymRun\"\n[run]\nscript = \"sub/run.py\"\n");
+        write_text_file(outside_sub / "run.py", "print('escape')\n");
+        std::error_code sym_ec;
+        fs::create_directory_symlink(outside_sub, bad_src / "sub", sym_ec);
+        if (!sym_ec) {
+            const std::vector<BuiltInDemo> bad_demos = discover_builtin_demos((root / "examples_bad").string());
+            REQUIRE(bad_demos.size() == 1);
+            std::string ws_out;
+            std::string err;
+            CHECK_FALSE(materialize_demo_workspace(bad_demos[0], (root / "demos_bad_src_sub").string(), &ws_out, &err));
+            CHECK(err.find("symbolic link") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("demo workspace: re-materializes cleanly over 0444 read-only files and copies generic .ipynb") {
+    TempDir tmp("materialize_readonly");
+    const fs::path& root = tmp.path;
+    const fs::path src = root / "examples" / "ro";
+    write_text_file(src / "demo.toml",
+                    "caliper_demo = 1\nid = \"ro\"\ntitle = \"ReadOnly\"\n[run]\nscript = \"entry.py\"\n");
+    write_text_file(src / "entry.py", "print('v1')\n");
+    write_text_file(src / "explore.ipynb", "{\"cells\":[]}\n");
+    write_text_file(src / "instruments" / "g" / "g.caliper.toml", "[instrument]\nid = \"local.g\"\nname = \"G\"\n");
+    write_text_file(src / "pieces" / "p" / "1" / "piece.toml", "name = \"p\"\n");
+
+    const std::vector<fs::path> src_files = {
+        src / "demo.toml",
+        src / "entry.py",
+        src / "explore.ipynb",
+        src / "instruments" / "g" / "g.caliper.toml",
+        src / "pieces" / "p" / "1" / "piece.toml",
+    };
+    for (const fs::path& f : src_files) set_readonly_0444(f);
+
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos((root / "examples").string());
+    REQUIRE(demos.size() == 1);
+
+    const fs::path demos_root = root / "demos";
+    std::string ws1;
+    std::string err;
+    REQUIRE(materialize_demo_workspace(demos[0], demos_root.string(), &ws1, &err));
+    CHECK(err.empty());
+
+    const fs::path ws(ws1);
+    require_regular_non_symlink(ws / "demo.toml");
+    require_regular_non_symlink(ws / "entry.py");
+    require_regular_non_symlink(ws / "explore.ipynb");
+    require_regular_non_symlink(ws / "instruments" / "g" / "g.caliper.toml");
+    require_regular_non_symlink(ws / "pieces" / "p" / "1" / "piece.toml");
+
+    // Materialized copies must have owner_write set even when bundle sources are 0444.
+    for (const fs::path& dst : {ws / "demo.toml", ws / "entry.py", ws / "explore.ipynb",
+                                ws / "instruments" / "g" / "g.caliper.toml",
+                                ws / "pieces" / "p" / "1" / "piece.toml"}) {
+        std::error_code ec;
+        const fs::perms p = fs::symlink_status(dst, ec).permissions();
+        REQUIRE_FALSE(ec);
+        CHECK((p & fs::perms::owner_write) != fs::perms::none);
+    }
+
+    // Even if destination files are explicitly locked 0444, a second materialization succeeds.
+    for (const fs::path& dst : {ws / "demo.toml", ws / "entry.py", ws / "explore.ipynb",
+                                ws / "instruments" / "g" / "g.caliper.toml",
+                                ws / "pieces" / "p" / "1" / "piece.toml"}) {
+        set_readonly_0444(dst);
+    }
+
+    std::string ws2;
+    REQUIRE(materialize_demo_workspace(demos[0], demos_root.string(), &ws2, &err));
+    CHECK(err.empty());
+    CHECK(ws2 == ws1);
+    CHECK(read_text_file(ws / "explore.ipynb") == "{\"cells\":[]}\n");
+}
+
+TEST_CASE("demo workspace: unsafe run_script paths with backslashes or control characters are rejected") {
+    TempDir tmp("unsafe_relpath");
+    const fs::path& root = tmp.path;
+    const fs::path src = root / "examples" / "unsafe";
+    write_text_file(src / "demo.toml",
+                    "caliper_demo = 1\nid = \"unsafe\"\ntitle = \"Unsafe\"\n[run]\nscript = \"sub\\\\run.py\"\n");
+
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos((root / "examples").string());
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].run_script.empty());
+
+    BuiltInDemo bad = demos[0];
+    bad.run_script = "sub\\run.py";
+    std::string ws_out;
+    std::string err;
+    CHECK_FALSE(materialize_demo_workspace(bad, (root / "demos").string(), &ws_out, &err));
+    CHECK(err.find("safe relative path") != std::string::npos);
+
+    bad.run_script = "sub/\x01run.py";
+    err.clear();
+    CHECK_FALSE(materialize_demo_workspace(bad, (root / "demos").string(), &ws_out, &err));
+    CHECK(err.find("safe relative path") != std::string::npos);
+}
+
+TEST_CASE("landing screen: missing examples feature offers install and blocks launch") {
+    HeadlessLandingUi ui;
+    LandingScreen landing;
+
+    std::vector<std::string> launched;
+    std::vector<std::string> installed;
+
+    LandingScreen::Context ctx;
+    ctx.renderer_name = "metal";
+    LandingScreen::DemoEntry entry;
+    entry.demo = make_sample_demo();
+    entry.missing_features = {"examples"};
+    entry.can_install = true;
+    ctx.demos = {entry};
+    ctx.launch_demo = [&](const std::string& id) { launched.push_back(id); };
+    ctx.install_feature = [&](const std::string& feat) { installed.push_back(feat); };
+
+    auto draw = [&] { landing.draw(ctx); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+
+    REQUIRE(landing.demo_rows() == std::vector<std::string>{"mnist"});
+
+    float row_rect[4] = {};
+    REQUIRE(landing.item_rect("demo:mnist", row_rect));
+    CHECK(row_rect[2] > 0.0f);
+    CHECK(row_rect[3] > 0.0f);
+
+    // Click the demo row to select it and verify Inspector missing-feature text.
+    ui.click_center(row_rect, draw);
+    CHECK(landing.selected_demo() == "mnist");
+    CHECK(landing.inspector_requires_text().find("examples") != std::string::npos);
+    CHECK(landing.inspector_requires_text().find("caliper setup examples") != std::string::npos);
+
+    // Double-clicking while missing examples logs guidance and does NOT launch.
+    ui.double_click_center(row_rect, draw);
+    CHECK(launched.empty());
+    CHECK(landing.last_activity_detail().find("caliper setup examples") != std::string::npos);
+
+    // Clicking the Inspector primary button ("Install Examples") invokes install_feature.
+    float btn_rect[4] = {};
+    REQUIRE(landing.item_rect("inspector:primary", btn_rect));
+    CHECK(btn_rect[2] > 0.0f);
+    CHECK(btn_rect[3] > 0.0f);
+    ui.click_center(btn_rect, draw);
+    CHECK(installed == std::vector<std::string>{"examples"});
+    CHECK(launched.empty());
+
+    // When automatic install is unavailable, clicking the disabled button does nothing.
+    installed.clear();
+    ctx.demos[0].can_install = false;
+    ui.frame(draw);
+    REQUIRE(landing.item_rect("inspector:primary", btn_rect));
+    ui.click_center(btn_rect, draw);
+    CHECK(installed.empty());
+    CHECK(launched.empty());
+}
+
+TEST_CASE("landing screen: ready built-in demo launches on Launch click and double-click") {
+    HeadlessLandingUi ui;
+    LandingScreen landing;
+
+    std::vector<std::string> launched;
+    std::vector<std::string> installed;
+
+    LandingScreen::Context ctx;
+    ctx.renderer_name = "metal";
+    LandingScreen::DemoEntry entry;
+    entry.demo = make_sample_demo();
+    entry.missing_features.clear();
+    entry.can_install = false;
+    ctx.demos = {entry};
+    ctx.launch_demo = [&](const std::string& id) { launched.push_back(id); };
+    ctx.install_feature = [&](const std::string& feat) { installed.push_back(feat); };
+
+    auto draw = [&] { landing.draw(ctx); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+
+    float row_rect[4] = {};
+    REQUIRE(landing.item_rect("demo:mnist", row_rect));
+    ui.click_center(row_rect, draw);
+    CHECK(landing.selected_demo() == "mnist");
+    CHECK(landing.inspector_requires_text().empty());
+
+    // Clicking Launch in Inspector triggers launch_demo("mnist").
+    float btn_rect[4] = {};
+    REQUIRE(landing.item_rect("inspector:primary", btn_rect));
+    ui.click_center(btn_rect, draw);
+    CHECK(launched == std::vector<std::string>{"mnist"});
+    CHECK(installed.empty());
+
+    // Double-clicking the demo row also triggers launch_demo("mnist").
+    launched.clear();
+    ui.double_click_center(row_rect, draw);
+    CHECK(launched == std::vector<std::string>{"mnist"});
+}

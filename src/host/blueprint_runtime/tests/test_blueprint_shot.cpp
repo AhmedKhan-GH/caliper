@@ -206,7 +206,7 @@ TEST_CASE("caliper-blueprint-shot and caliper shot render workspace UI pieces wi
         s.close();
     }
 
-    // External blueprint-based instrument with sibling pieces/ directory (like examples/mnist_ui_piece).
+    // External blueprint-based instrument with sibling pieces/ directory (like tests/fixtures/mnist_dashboard).
     const fs::path ext_root = fs::path(root) / "ext_instruments";
     const fs::path ext_dir = ext_root / "ext_ui_shot";
     write_text_file(ext_dir / "ext_ui_shot.caliper.toml",
@@ -281,7 +281,7 @@ TEST_CASE("caliper-blueprint-shot and caliper shot render workspace UI pieces wi
     check_ui_png(cli_ext_png);
 }
 
-TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer fixture and mnist_ui_piece example cleanly") {
+TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer, mnist_dashboard fixtures and mnist grand_tour demo cleanly") {
     if (!canvas()) return;
     const std::string root = fresh_dir("shot-ui-piece-blueprints");
 
@@ -297,17 +297,41 @@ TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer fixture and mnist
     CHECK(fix_img.count(near(sternbild::col::status_error, 4)).n == 0);
     CHECK(fix_img.count(bright).n > 200);
 
-    const std::string example_bp =
-        std::string(CALIPER_EXAMPLES_DIR) + "/mnist_ui_piece/mnist_ui_piece.blueprint.toml";
-    const std::string example_png = root + "/mnist-ui-piece.png";
-    const auto ex_res = run_shot({"--blueprint", example_bp, "--size", "1280x800", "--out", example_png});
-    INFO(ex_res.err);
-    REQUIRE(ex_res.status.success());
-    const Image ex_img = load(example_png);
-    CHECK(ex_img.w == 1280);
-    CHECK(ex_img.h == 800);
-    CHECK(ex_img.count(near(sternbild::col::status_error, 4)).n == 0);
-    CHECK(ex_img.count(bright).n > 200);
+    const std::string dashboard_bp =
+        std::string(CALIPER_TEST_FIXTURES) + "/mnist_dashboard/mnist_dashboard.blueprint.toml";
+    const std::string dashboard_png = root + "/mnist-dashboard.png";
+    const auto dash_res = run_shot({"--blueprint", dashboard_bp, "--size", "1280x800", "--out", dashboard_png});
+    INFO(dash_res.err);
+    REQUIRE(dash_res.status.success());
+    const Image dash_img = load(dashboard_png);
+    CHECK(dash_img.w == 1280);
+    CHECK(dash_img.h == 800);
+    CHECK(dash_img.count(near(sternbild::col::status_error, 4)).n == 0);
+    CHECK(dash_img.count(bright).n > 200);
+
+    // Copy the examples/mnist workspace assets into a temp directory so Session::open
+    // does not write workspace.duckdb or journal/ into the repository tree.
+    const fs::path mnist_src = fs::path(CALIPER_EXAMPLES_DIR) / "mnist";
+    const fs::path mnist_ws = fs::path(root) / "mnist-demo";
+    REQUIRE(fs::is_regular_file(mnist_src / "demo.toml"));
+    REQUIRE(fs::is_regular_file(mnist_src / "mnist.py"));
+    fs::create_directories(mnist_ws);
+    fs::copy_file(mnist_src / "demo.toml", mnist_ws / "demo.toml", fs::copy_options::overwrite_existing);
+    fs::copy_file(mnist_src / "mnist.py", mnist_ws / "mnist.py", fs::copy_options::overwrite_existing);
+    fs::copy(mnist_src / "instruments", mnist_ws / "instruments", fs::copy_options::recursive);
+    fs::copy(mnist_src / "pieces", mnist_ws / "pieces", fs::copy_options::recursive);
+
+    const std::string grand_tour_png = root + "/mnist-grand-tour.png";
+    const auto gt_res =
+        run_shot({"--workspace", mnist_ws.string(), "--instrument", "grand_tour", "--size", "1280x800", "--out", grand_tour_png});
+    INFO(gt_res.err);
+    REQUIRE(gt_res.status.success());
+    CHECK(gt_res.out.find("1280x800") != std::string::npos);
+    const Image gt_img = load(grand_tour_png);
+    CHECK(gt_img.w == 1280);
+    CHECK(gt_img.h == 800);
+    CHECK(gt_img.count(near(sternbild::col::status_error, 4)).n == 0);
+    CHECK(gt_img.count(bright).n > 200);
 }
 
 #if defined(__APPLE__)

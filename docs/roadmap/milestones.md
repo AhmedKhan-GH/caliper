@@ -81,7 +81,7 @@ M7 and M8 delivered live tensor publication and controls for TransformerLens, ci
 
 M9 delivered Phases 1 and 2 of Luau UI pieces in Caliper App and Caliper JS ([UI Pieces](../development/ui-pieces.md)). Each UI piece adds a `ui.luau` script that draws an immediate-mode panel over Dear ImGui, ImPlot, and a clipped 2-D canvas. The same script runs on Metal, Vulkan, and WebAssembly because both native core and `caliper-views.wasm` embed Luau `0.748`. Phase 1 ([#110](https://github.com/AhmedKhan-GH/caliper/pull/110), [#111](https://github.com/AhmedKhan-GH/caliper/pull/111), [#113](https://github.com/AhmedKhan-GH/caliper/pull/113)) shipped the architecture, strict type checker, sandbox budgets, `UiCheckpoint` stack recovery, and panel error card. The strict checker validates every script before load, while per-frame memory, step, and time caps stop runaway code without OS access.
 
-Phase 2 ([#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), [#128](https://github.com/AhmedKhan-GH/caliper/pull/128)) completed the v1 `ui`, `plot`, `canvas`, and `theme` modules. Scripts read `state`, `params`, `sources`, and `picks`, and they send reviewed, undoable actions through `cmd`. Phase 2 also added `plot.heatmap`, interactive plot handles, canvas pointer input, and colormapped small-tensor images through `ui.image` and `canvas.image`. Builder schemas and Caliper MCP let agents author UI pieces directly, and foreign-piece review cards gate untrusted scripts in both viewers. An interactive MNIST instrument (`examples/mnist_ui_piece/mnist_ui_piece.blueprint.toml`) verifies the runtime across Caliper App, Caliper Web, and `caliper shot`. The earlier Phase 3 and Phase 4 items leave M9 and move to M15, M17, and the deferred list below.
+Phase 2 ([#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), [#128](https://github.com/AhmedKhan-GH/caliper/pull/128)) completed the v1 `ui`, `plot`, `canvas`, and `theme` modules. Scripts read `state`, `params`, `sources`, and `picks`, and they send reviewed, undoable actions through `cmd`. Phase 2 also added `plot.heatmap`, interactive plot handles, canvas pointer input, and colormapped small-tensor images through `ui.image` and `canvas.image`. Builder schemas and Caliper MCP let agents author UI pieces directly, and foreign-piece review cards gate untrusted scripts in both viewers. A test fixture verifies the runtime across Caliper App, Caliper Web, and `caliper shot`. The earlier Phase 3 and Phase 4 items leave M9 and move to M15, M17, and the deferred list below.
 
 ## Packaged Install
 
@@ -122,7 +122,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 
 | Feature | Demo | Part | Milestone | Status |
 |---|---|---|---|---|
-| Live linked views | MNIST | Grand Tour | M11 | Planned |
+| Live linked views | MNIST | Grand Tour | M11 | Done |
 | Free-form drawing and model input | MNIST | Draw and Morph | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Planned |
 | Demo Manager | Stable Diffusion | Demo Manager (started early) | M16 | In progress |

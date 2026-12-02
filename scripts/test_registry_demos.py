@@ -667,7 +667,9 @@ class DemosRegistryTest(unittest.TestCase):
         self.assertEqual(by_id["mnist"]["kind"], "built in")
         self.assertEqual(by_id["circuit-trace"]["kind"], "external")
         self.assertEqual(by_id["stable-diffusion"]["kind"], "external")
-        self.assertFalse((staged_app / "Contents" / "Resources" / "examples").exists())
+        self.assertTrue((staged_app / "Contents" / "Resources" / "examples" / "mnist" / "demo.toml").is_file())
+        self.assertFalse((staged_app / "Contents" / "Resources" / "examples" / "circuit_trace").exists())
+        self.assertFalse((staged_app / "Contents" / "Resources" / "examples" / "stable_diffusion").exists())
 
 
 if __name__ == "__main__":

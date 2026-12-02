@@ -703,6 +703,7 @@ struct Server::Impl {
                 return;
         }
         std::string busy;
+        bool no_layer = false;
         {
             std::lock_guard<std::mutex> g(mu);
             const size_t waiting = pending.size() - held;
@@ -711,6 +712,8 @@ struct Server::Impl {
                 if (!l.lookup) ++commands;
             if (stopping) {
                 busy = "the app is closing";
+            } else if (to_layer && !gateway) {
+                no_layer = true;
             } else if (waiting >= opt.max_pending) {
                 busy = "the app is busy: " + std::to_string(waiting) + " requests are waiting for it";
             } else if (to_layer && !layer.lookup && commands >= opt.max_commands) {
@@ -733,7 +736,8 @@ struct Server::Impl {
                 publish_counts();
             }
         }
-        if (!busy.empty()) answer_error(c, 503, busy, {{"Retry-After", "1"}});
+        if (no_layer) answer_error(c, 404, "this app has no command layer");
+        else if (!busy.empty()) answer_error(c, 503, busy, {{"Retry-After", "1"}});
     }
 
     // Answers the held commands that the command layer has answered. Called on
@@ -1042,8 +1046,27 @@ void Server::reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<
 void Server::set_command_gateway(std::shared_ptr<CommandGateway> gateway) {
     gateway_ = gateway;
     if (!impl_) return;
-    std::lock_guard<std::mutex> g(impl_->mu);
-    impl_->gateway = std::move(gateway);
+    std::vector<ConnId> dropped;
+    {
+        std::lock_guard<std::mutex> g(impl_->mu);
+        const bool changed = impl_->gateway != gateway;
+        impl_->gateway = std::move(gateway);
+        if (changed && !impl_->layer_queue.empty()) {
+            // Command and approval requests waiting in layer_queue were accepted
+            // for the previous gateway; refuse them now so they are never routed
+            // to a replacement workspace's command layer.
+            for (const Impl::LayerCall& l : impl_->layer_queue) {
+                auto it = impl_->pending.find(l.ticket);
+                if (it != impl_->pending.end()) {
+                    dropped.push_back(it->second.conn);
+                    impl_->pending.erase(it);
+                }
+            }
+            impl_->layer_queue.clear();
+            impl_->publish_counts();
+        }
+    }
+    for (ConnId c : dropped) impl_->answer_error(c, 404, "this app has no command layer");
 }
 
 Stats Server::stats() const {

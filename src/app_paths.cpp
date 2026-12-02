@@ -267,6 +267,57 @@ std::string bundle_resources_dir() {
     return {};
 }
 
+namespace {
+
+bool has_demo_manifest(const fs::path& examples_dir) {
+    std::error_code ec;
+    if (!fs::is_directory(examples_dir, ec) || ec) return false;
+    fs::directory_iterator it(examples_dir, ec);
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        std::error_code sec;
+        const fs::file_status st = fs::symlink_status(it->path(), sec);
+        if (sec || fs::is_symlink(st) || !fs::is_directory(st)) continue;
+        const fs::path manifest = it->path() / "demo.toml";
+        std::error_code mec;
+        const fs::file_status mst = fs::symlink_status(manifest, mec);
+        if (!mec && !fs::is_symlink(mst) && fs::is_regular_file(mst)) return true;
+    }
+    return false;
+}
+
+} // anonymous namespace
+
+std::string shipped_examples_dir() {
+    const std::string res = bundle_resources_dir();
+    if (!res.empty()) {
+        const fs::path bundled = (fs::path(res) / "examples").lexically_normal();
+        std::error_code ec;
+        if (fs::is_directory(bundled, ec) && !ec) return bundled.string();
+        return {};
+    }
+
+    const std::string exe = executable_dir();
+    if (exe.empty()) return {};
+    fs::path base(exe);
+    for (int depth = 0; depth <= 3; ++depth) {
+        const fs::path candidate = (base / "examples").lexically_normal();
+        if (has_demo_manifest(candidate)) {
+            std::error_code can_ec;
+            const fs::path canon = fs::canonical(candidate, can_ec);
+            return (can_ec ? candidate : canon).string();
+        }
+        if (!base.has_parent_path()) break;
+        const fs::path parent = base.parent_path();
+        if (parent == base) break;
+        base = parent;
+    }
+    return {};
+}
+
+std::string demo_workspaces_root() {
+    return (fs::path(app_data_location()) / "demos").string();
+}
+
 std::string managed_runtime_dir() {
     // Calling app_data_location() in a guarded run without an explicit safe
     // CALIPER_DATA_DIR (or embed override) terminates the process.

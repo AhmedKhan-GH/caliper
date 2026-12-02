@@ -1001,6 +1001,14 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/mnist-ui-piece-work" --ctest)
     set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    add_test(NAME caliper_grand_tour_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/grand_tour_instrument.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-work" --ctest)
+    set_tests_properties(caliper_grand_tour_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 # The tests of programmable graphics (design/programmable-graphics.md), each
@@ -1014,3 +1022,22 @@ foreach(_caliper_pg_dir programmable_graphics points_match draw_parity surface_m
         add_subdirectory(${_caliper_pg_dir})
     endif()
 endforeach()
+
+# Built-in demo discovery, workspace materialization, and start-screen missing-feature offer
+# (src/host/demo_workspace.h, src/host/pages/landing_screen.h), headless with no GPU.
+add_executable(caliper_demo_workspace_tests
+    test_main.cpp
+    test_demo_workspace.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/pages/landing_screen.cpp
+)
+target_include_directories(caliper_demo_workspace_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
+target_link_libraries(caliper_demo_workspace_tests PRIVATE
+    doctest::doctest libcaliper caliper_sternbild_ui caliper::sdk caliper_test_run_marker)
+target_compile_definitions(caliper_demo_workspace_tests PRIVATE
+    CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+set_target_properties(caliper_demo_workspace_tests PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_demo_workspace_tests COMMAND caliper_demo_workspace_tests)
+set_tests_properties(caliper_demo_workspace_tests PROPERTIES
+    LABELS "unit;landing"
+    ENVIRONMENT "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_demo_workspace_tests")

@@ -1,0 +1,561 @@
+--!strict
+
+local CLASS_RGB: { { number } } = {
+	{ 78, 154, 241 },  -- 0 Steel Blue
+	{ 239, 98, 98 },   -- 1 Coral Red
+	{ 64, 196, 170 },  -- 2 Mint Teal
+	{ 176, 122, 238 }, -- 3 Violet
+	{ 146, 204, 82 },  -- 4 Lime Olive
+	{ 235, 118, 178 }, -- 5 Rose Pink
+	{ 72, 196, 232 },  -- 6 Sky Cyan
+	{ 244, 152, 86 },  -- 7 Warm Peach
+	{ 124, 138, 240 }, -- 8 Periwinkle
+	{ 224, 206, 92 },  -- 9 Sand Gold
+}
+
+local MAX_DIGITS = 512
+
+local function class_color(c: number, alpha: number): number
+	local idx = math.clamp(math.floor(c) + 1, 1, 10)
+	local rgb = CLASS_RGB[idx]
+	return theme.rgba(rgb[1], rgb[2], rgb[3], alpha)
+end
+
+-- Preallocated module-local caches (zero GC churn on steady frames)
+local labels_loaded = false
+local cached_labels: { number } = table.create(MAX_DIGITS, 0)
+local last_logits_step = -1
+local last_logits_poll_frame = -1000
+local logits_refresh_countdown = 0
+local cached_n = 0
+local cached_logits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local cached_preds: { number } = table.create(MAX_DIGITS, 0)
+local cached_errors: { number } = {}
+local cached_cm_counts: { number } = table.create(100, 0)
+local cached_row_totals: { number } = table.create(10, 0)
+local cached_cm_norm: { number } = table.create(100, 0.0)
+local cached_cm_tensor: TensorData = {
+	shape = { 10, 10 },
+	dtype = "f32",
+	values = cached_cm_norm,
+}
+local sel_logits: { number } = table.create(10, 0.0)
+local sel_probs: { number } = table.create(10, 0.1)
+
+-- Cached stitched 28x28 digit image
+local last_img_sel = -1
+local img_refresh_countdown = 0
+local cached_img_vals: { number } = table.create(784, 0.0)
+local cached_img_tensor: TensorData = {
+	shape = { 28, 28 },
+	dtype = "f32",
+	values = cached_img_vals,
+}
+local has_stitched_img = false
+
+-- Cached selected digit trajectory
+local last_latest_step = 0
+local last_traj_step = -1
+local last_traj_sel = -1
+local last_traj_poll_frame = -1000
+local traj_refresh_countdown = 0
+local cached_traj_vals: { number } = {}
+local cached_traj_steps = 0
+local traj_ver = 0
+local trace_cache_key = ""
+local cached_trace_xs: { number } = {}
+local cached_trace_ys_true: { number } = {}
+local cached_trace_ys_pred: { number } = {}
+
+local curve_tab = 1
+local CURVE_TABS: { string } = { "Accuracy", "Loss", "Digit Trace" }
+local cell_cursor_idx = 0
+
+local function recompute_confusion(logits: { number }, n: number): ()
+	cached_n = n
+	table.clear(cached_errors)
+	for k = 1, 100 do
+		cached_cm_counts[k] = 0
+	end
+	for c = 1, 10 do
+		cached_row_totals[c] = 0
+	end
+
+	for i = 0, n - 1 do
+		local base = i * 10
+		local z1 = logits[base + 1] or 0.0
+		local mz = z1
+		local pred = 0
+		cached_logits[base + 1] = z1
+		for c = 1, 9 do
+			local v = logits[base + c + 1] or 0.0
+			cached_logits[base + c + 1] = v
+			if v > mz then
+				mz = v
+				pred = c
+			end
+		end
+		local lbl = cached_labels[i + 1]
+		cached_preds[i + 1] = pred
+		if pred ~= lbl then
+			table.insert(cached_errors, i)
+		end
+		cached_row_totals[lbl + 1] += 1
+		cached_cm_counts[lbl * 10 + pred + 1] += 1
+	end
+
+	for r = 0, 9 do
+		local tot = cached_row_totals[r + 1]
+		local inv = if tot > 0 then 1.0 / tot else 0.0
+		for c = 0, 9 do
+			cached_cm_norm[r * 10 + c + 1] = cached_cm_counts[r * 10 + c + 1] * inv
+		end
+	end
+end
+
+return {
+	draw = function(ctx: UiContext): ()
+		local raw_sel = state.get("selected_digit")
+		local sel_idx = if type(raw_sel) == "number" then math.clamp(math.floor(raw_sel + 0.5), 0, 511) else 0
+		local raw_space = state.get("projection_space")
+		local use_logits = raw_space == "logits"
+
+		local cur_info = cursor.get()
+
+		-- Reset cached per-run state if a new run started in the same session
+		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
+			labels_loaded = false
+			cached_n = 0
+			last_logits_step = -1
+			logits_refresh_countdown = 2
+			last_img_sel = -1
+			has_stitched_img = false
+			img_refresh_countdown = 4
+			last_traj_step = -1
+			last_traj_sel = -1
+			cached_traj_vals = {}
+			cached_traj_steps = 0
+			traj_refresh_countdown = 3
+			traj_ver += 1
+			trace_cache_key = ""
+		end
+		if cur_info.latest > 0 then
+			last_latest_step = cur_info.latest
+		end
+
+		-- Lazy load static labels once
+		if not labels_loaded then
+			local labels_t = sources.tensor("labels")
+			if labels_t ~= nil and #labels_t.values >= 1 then
+				local n_lbl = math.min(#labels_t.values, MAX_DIGITS)
+				for i = 1, n_lbl do
+					cached_labels[i] = math.clamp(math.floor((labels_t.values[i] or 0) + 0.5), 0, 9)
+				end
+				labels_loaded = true
+			end
+		end
+
+		-- Lazy load logits when step changes (with 2-frame settle) or periodically while live
+		if cur_info.step ~= last_logits_step then
+			last_logits_step = cur_info.step
+			logits_refresh_countdown = 2
+		end
+		local need_logits = (cached_n == 0)
+			or (logits_refresh_countdown > 0)
+			or (cur_info.live and (ctx.frame - last_logits_poll_frame) >= 15)
+		if labels_loaded and need_logits then
+			if logits_refresh_countdown > 0 then
+				logits_refresh_countdown -= 1
+			end
+			last_logits_poll_frame = ctx.frame
+			local logits_t = sources.tensor("logits")
+			if logits_t ~= nil and #logits_t.values >= 10 then
+				local n = math.min(math.floor(#logits_t.values / 10), MAX_DIGITS)
+				recompute_confusion(logits_t.values, n)
+			end
+		end
+
+		-- Lazy stitch 28x28 digit image when selected digit changes
+		if sel_idx ~= last_img_sel then
+			last_img_sel = sel_idx
+			img_refresh_countdown = 4
+		end
+		if not has_stitched_img or img_refresh_countdown > 0 then
+			if img_refresh_countdown > 0 then
+				img_refresh_countdown -= 1
+			end
+			local img_top_t = sources.tensor("image_top")
+			local img_bot_t = sources.tensor("image_bot")
+			if img_top_t ~= nil and img_bot_t ~= nil and #img_top_t.values >= 392 and #img_bot_t.values >= 392 then
+				local top_v = img_top_t.values
+				local bot_v = img_bot_t.values
+				for k = 1, 392 do
+					cached_img_vals[k] = top_v[k] or 0.0
+					cached_img_vals[392 + k] = bot_v[k] or 0.0
+				end
+				has_stitched_img = true
+			end
+		end
+
+		-- Lazy load selected digit trajectory when step or selected digit changes
+		if sel_idx ~= last_traj_sel or cur_info.step ~= last_traj_step then
+			last_traj_sel = sel_idx
+			last_traj_step = cur_info.step
+			traj_refresh_countdown = 3
+		end
+		if traj_refresh_countdown > 0 or (cur_info.live and (cached_traj_steps == 0 or (ctx.frame - last_traj_poll_frame) >= 20)) then
+			if traj_refresh_countdown > 0 then
+				traj_refresh_countdown -= 1
+			end
+			last_traj_poll_frame = ctx.frame
+			local traj_t = sources.tensor("trajectory")
+			if traj_t ~= nil and #traj_t.values >= 10 then
+				cached_traj_vals = traj_t.values
+				cached_traj_steps = math.floor(#traj_t.values / 10)
+			else
+				cached_traj_vals = {}
+				cached_traj_steps = 0
+			end
+			traj_ver += 1
+		end
+
+		local max_digit = math.max(0, cached_n - 1)
+		if cached_n > 0 and sel_idx > max_digit then
+			sel_idx = max_digit
+		end
+
+		local true_lbl = if cached_n > 0 then cached_labels[sel_idx + 1] else 0
+		local pred_lbl = if cached_n > 0 then cached_preds[sel_idx + 1] else 0
+		local conf = 0.0
+		local margin = 0.0
+		local has_digit = cached_n > 0 and sel_idx < cached_n
+
+		if has_digit then
+			local base = sel_idx * 10
+			local top1 = -math.huge
+			local top2 = -math.huge
+			for c = 1, 10 do
+				local v = cached_logits[base + c]
+				sel_logits[c] = v
+				if v > top1 then
+					top2 = top1
+					top1 = v
+				elseif v > top2 then
+					top2 = v
+				end
+			end
+			margin = top1 - top2
+			local sum_e = 0.0
+			for c = 1, 10 do
+				local e = math.exp(sel_logits[c] - top1)
+				sel_probs[c] = e
+				sum_e += e
+			end
+			local inv = if sum_e > 0.0 then 1.0 / sum_e else 0.1
+			for c = 1, 10 do
+				sel_probs[c] *= inv
+			end
+			conf = sel_probs[pred_lbl + 1]
+		else
+			for c = 1, 10 do
+				sel_logits[c] = 0.0
+				sel_probs[c] = 0.1
+			end
+		end
+
+		-- Section 1: Selected Test Digit Header & Navigation
+		ui.row(function()
+			ui.text_mono(string.format("Digit #%d", sel_idx))
+			if ui.small_button("<") and cached_n > 0 then
+				local prev_i = (sel_idx - 1 + cached_n) % cached_n
+				state.set("selected_digit", prev_i)
+			end
+			if ui.small_button(">") and cached_n > 0 then
+				local next_i = (sel_idx + 1) % cached_n
+				state.set("selected_digit", next_i)
+			end
+			if ui.small_button("Next Error") and #cached_errors > 0 then
+				local chosen = cached_errors[1]
+				for _, ei in cached_errors do
+					if ei > sel_idx then
+						chosen = ei
+						break
+					end
+				end
+				state.set("selected_digit", chosen)
+			end
+		end)
+
+		-- Image + Metadata
+		ui.row(function()
+			if has_stitched_img then
+				ui.image("selected_digit_img", cached_img_tensor, {
+					width = 96,
+					height = 96,
+					colormap = "greys",
+					min = 0.0,
+					max = 1.0,
+					border = true,
+				})
+			else
+				ui.dummy(96, 96)
+			end
+
+			ui.column(function()
+				if has_digit then
+					local status = if pred_lbl == true_lbl then "Correct" else "Misclassified"
+					ui.row(function()
+						local r1, _i1 = canvas.reserve("sw_true", 10, 14)
+						canvas.rect_filled(r1.x + 1, r1.y + 3, 8, 8, class_color(true_lbl, 255))
+						ui.text_mono(string.format("True  %d", true_lbl))
+					end)
+					ui.row(function()
+						local r2, _i2 = canvas.reserve("sw_pred", 10, 14)
+						canvas.rect_filled(r2.x + 1, r2.y + 3, 8, 8, class_color(pred_lbl, 255))
+						ui.text_mono(string.format("Pred  %d  (%s)", pred_lbl, status))
+					end)
+					ui.text_mono(string.format("Conf  %.1f%%", conf * 100.0))
+					ui.text_mono(string.format("Margin  %.2f", margin))
+					ui.text_muted(string.format("Trail  %d steps", cached_traj_steps))
+				else
+					ui.text_muted("Waiting for probe batch")
+				end
+			end)
+		end)
+
+		-- Section 2: 10-Class Output Bars
+		local bar_title = if use_logits then string.format("Digit #%d Logits###bars", sel_idx) else string.format("Digit #%d Probabilities###bars", sel_idx)
+		local bar_opts: PlotOpts = if use_logits
+			then { height = 132, x_label = "Class", y_label = "Logit", x_min = -0.6, x_max = 9.6, legend = false }
+			else { height = 132, x_label = "Class", y_label = "Prob", x_min = -0.6, x_max = 9.6, y_min = 0.0, y_max = 1.05, legend = false }
+
+		if plot.begin(bar_title, bar_opts) then
+			if use_logits then
+				plot.hline("zero", { 0.0 }, { color = theme.rule, line_weight = 1.0 })
+			end
+			for c = 0, 9 do
+				local val = if use_logits then sel_logits[c + 1] else sel_probs[c + 1]
+				local alpha = if c == true_lbl or c == pred_lbl then 245 else 175
+				plot.bars(string.format("c%d", c), { c }, { val }, {
+					color = class_color(c, alpha),
+					bar_size = 0.72,
+				})
+			end
+			plot.finish()
+		end
+
+		ui.separator()
+
+		-- Section 3: Confusion Matrix at Active Cursor Step
+		local cm_title = string.format("Confusion  step %d  [T:%d P:%d]###confusion", cur_info.step, true_lbl, pred_lbl)
+		if plot.begin(cm_title, {
+			height = 195,
+			x_label = "Predicted (0..9)",
+			y_label = "True (0 top..9)",
+			x_min = 0.0,
+			x_max = 10.0,
+			y_min = 0.0,
+			y_max = 10.0,
+			legend = false,
+		}) then
+			plot.heatmap("cm", cached_cm_tensor, {
+				colormap = "viridis",
+				scale_min = 0.0,
+				scale_max = 1.0,
+				x_min = 0.0,
+				x_max = 10.0,
+				y_min = 0.0,
+				y_max = 10.0,
+			})
+
+			for d = 0, 9 do
+				local dx, dy = plot.plot_to_pixels(d + 0.5, 9.5 - d)
+				local diag_val = cached_cm_norm[d * 10 + d + 1]
+				local lbl_col = if diag_val > 0.45 then theme.ground else theme.text
+				plot.draw_text(dx - 3.5, dy - 6.0, string.format("%d", d), lbl_col, true)
+			end
+
+			if has_digit then
+				local rx1, ry1 = plot.plot_to_pixels(pred_lbl, 10 - true_lbl)
+				local rx2, ry2 = plot.plot_to_pixels(pred_lbl + 1, 9 - true_lbl)
+				plot.draw_rect(rx1, ry1, rx2 - rx1, ry2 - ry1, theme.accent, 2.0)
+			end
+
+			local clicked, cx, cy = plot.clicked(0)
+			if clicked and cached_n > 0 then
+				local p_col = math.floor(cx)
+				local t_row = 9 - math.floor(cy)
+				if p_col >= 0 and p_col <= 9 and t_row >= 0 and t_row <= 9 then
+					local matches: { number } = {}
+					for i = 0, cached_n - 1 do
+						if cached_labels[i + 1] == t_row and cached_preds[i + 1] == p_col then
+							table.insert(matches, i)
+						end
+					end
+					if #matches > 0 then
+						cell_cursor_idx = (cell_cursor_idx % #matches) + 1
+						state.set("selected_digit", matches[cell_cursor_idx])
+					end
+				end
+			end
+
+			if plot.hovered() then
+				local mx, my = plot.mouse_pos()
+				local p_col = math.floor(mx)
+				local t_row = 9 - math.floor(my)
+				if p_col >= 0 and p_col <= 9 and t_row >= 0 and t_row <= 9 then
+					local cnt = cached_cm_counts[t_row * 10 + p_col + 1]
+					local tot = cached_row_totals[t_row + 1]
+					local pct = if tot > 0 then (cnt / tot) * 100.0 else 0.0
+					ui.tooltip(string.format("True %d  Pred %d  %d/%d (%.1f%%)", t_row, p_col, cnt, tot, pct))
+				end
+			end
+
+			plot.finish()
+		end
+
+		ui.separator()
+
+		-- Section 4: Training Curves & Selected Digit Evolution
+		local next_tab, tab_changed = ui.tabs("train_tabs", CURVE_TABS, curve_tab)
+		if tab_changed then
+			curve_tab = next_tab
+		end
+
+		local _aw, rem_h = ui.avail_size()
+		local plot_h = math.max(120, rem_h - 6)
+
+		if curve_tab == 1 then
+			local acc_s = sources.series("accuracy")
+			if acc_s ~= nil and #acc_s.x > 0 then
+				if plot.begin("Batch Accuracy###acc_plot", {
+					height = plot_h,
+					x_label = "Step",
+					y_label = "Accuracy",
+					y_min = 0.0,
+					y_max = 1.02,
+					legend = false,
+				}) then
+					plot.line("accuracy", acc_s.x, acc_s.y, { color = theme.line, line_weight = 1.6 })
+					if cur_info.has_history then
+						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+					end
+					local clicked, cx, _cy = plot.clicked(0)
+					if clicked and cur_info.has_history then
+						cursor.set(math.max(0, math.floor(cx + 0.5)))
+					end
+					plot.finish()
+				end
+			else
+				ui.text_muted("Waiting for accuracy series")
+			end
+		elseif curve_tab == 2 then
+			local loss_s = sources.series("loss")
+			if loss_s ~= nil and #loss_s.x > 0 then
+				if plot.begin("Training Loss###loss_plot", {
+					height = plot_h,
+					x_label = "Step",
+					y_label = "NLL Loss",
+					legend = false,
+				}) then
+					plot.line("loss", loss_s.x, loss_s.y, { color = theme.line, line_weight = 1.6 })
+					if cur_info.has_history then
+						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+					end
+					local clicked, cx, _cy = plot.clicked(0)
+					if clicked and cur_info.has_history then
+						cursor.set(math.max(0, math.floor(cx + 0.5)))
+					end
+					plot.finish()
+				end
+			else
+				ui.text_muted("Waiting for loss series")
+			end
+		else
+			if cached_traj_steps >= 2 then
+				local trace_key = string.format(
+					"%d:%d:%d:%d:%d:%d:%d",
+					sel_idx,
+					cur_info.latest,
+					cur_info.step,
+					#cached_traj_vals,
+					traj_ver,
+					true_lbl,
+					pred_lbl
+				)
+				if trace_key ~= trace_cache_key then
+					trace_cache_key = trace_key
+					local w_steps = cached_traj_steps
+					local xs: { number } = table.create(w_steps, 0.0)
+					local ys_true: { number } = table.create(w_steps, 0.0)
+					local ys_pred: { number } = table.create(w_steps, 0.0)
+					local vals = cached_traj_vals
+					local kept_steps = cur_info.steps
+					local step_offset = 0
+					if #kept_steps >= w_steps then
+						local cur_idx = #kept_steps
+						for k = 1, #kept_steps do
+							if kept_steps[k] <= cur_info.step then
+								cur_idx = k
+							end
+						end
+						step_offset = math.max(0, cur_idx - w_steps)
+					end
+
+					for s = 0, w_steps - 1 do
+						local base = s * 10
+						local mz = -math.huge
+						for c = 1, 10 do
+							local v = vals[base + c] or 0.0
+							if v > mz then
+								mz = v
+							end
+						end
+						local sum_e = 0.0
+						for c = 1, 10 do
+							sum_e += math.exp((vals[base + c] or 0.0) - mz)
+						end
+						local inv = if sum_e > 0.0 then 1.0 / sum_e else 0.1
+						local step_x = if step_offset + s + 1 <= #kept_steps then kept_steps[step_offset + s + 1] else (s + 1)
+						xs[s + 1] = step_x
+						ys_true[s + 1] = math.exp((vals[base + true_lbl + 1] or 0.0) - mz) * inv
+						ys_pred[s + 1] = math.exp((vals[base + pred_lbl + 1] or 0.0) - mz) * inv
+					end
+					cached_trace_xs = xs
+					cached_trace_ys_true = ys_true
+					cached_trace_ys_pred = ys_pred
+				end
+
+				if plot.begin(string.format("Digit #%d Probability###trace_plot", sel_idx), {
+					height = plot_h,
+					x_label = "Step",
+					y_label = "Prob",
+					y_min = 0.0,
+					y_max = 1.05,
+					legend = true,
+				}) then
+					plot.line(string.format("True %d", true_lbl), cached_trace_xs, cached_trace_ys_true, {
+						color = class_color(true_lbl, 240),
+						line_weight = 2.0,
+					})
+					if pred_lbl ~= true_lbl then
+						plot.line(string.format("Pred %d", pred_lbl), cached_trace_xs, cached_trace_ys_pred, {
+							color = class_color(pred_lbl, 220),
+							line_weight = 1.6,
+						})
+					end
+					if cur_info.has_history then
+						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+					end
+					local clicked, cx, _cy = plot.clicked(0)
+					if clicked and cur_info.has_history then
+						cursor.set(math.max(0, math.floor(cx + 0.5)))
+					end
+					plot.finish()
+				end
+			else
+				ui.text_muted("Waiting for training history")
+			end
+		end
+	end,
+}

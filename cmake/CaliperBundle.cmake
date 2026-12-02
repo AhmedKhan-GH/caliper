@@ -116,6 +116,63 @@ if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/docs")
     )
 endif()
 
+set(_bundle_mnist_files)
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/examples/mnist")
+    set(_bundle_mnist_src "${CMAKE_SOURCE_DIR}/examples/mnist")
+    set(_bundle_mnist_dst "${_bundle_contents}/Resources/examples/mnist")
+    set(_bundle_mnist_top_files
+        demo.toml
+        mnist.py
+        mnist.caliper.toml
+        mnist.cpp
+        CMakeLists.txt
+        train.ipynb
+    )
+    set(_bundle_mnist_subdirs
+        instruments
+        pieces
+        recording
+    )
+    list(APPEND _bundle_commands
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_mnist_dst}"
+    )
+    foreach(_mnist_item IN LISTS _bundle_mnist_top_files)
+        if(EXISTS "${_bundle_mnist_src}/${_mnist_item}")
+            list(APPEND _bundle_mnist_files "${_bundle_mnist_src}/${_mnist_item}")
+            list(APPEND _bundle_commands
+                COMMAND "${CMAKE_COMMAND}" -E copy
+                    "${_bundle_mnist_src}/${_mnist_item}" "${_bundle_mnist_dst}/${_mnist_item}"
+            )
+        endif()
+    endforeach()
+    foreach(_mnist_dir IN LISTS _bundle_mnist_subdirs)
+        if(IS_DIRECTORY "${_bundle_mnist_src}/${_mnist_dir}")
+            file(GLOB_RECURSE _bundle_mnist_sub_raw CONFIGURE_DEPENDS
+                "${_bundle_mnist_src}/${_mnist_dir}/*"
+            )
+            foreach(_mnist_file IN LISTS _bundle_mnist_sub_raw)
+                if(NOT _mnist_file MATCHES "(\\.DS_Store|__pycache__|\\.pyc$)")
+                    list(APPEND _bundle_mnist_files "${_mnist_file}")
+                endif()
+            endforeach()
+            unset(_bundle_mnist_sub_raw)
+            list(APPEND _bundle_commands
+                COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                    "${_bundle_mnist_src}/${_mnist_dir}" "${_bundle_mnist_dst}/${_mnist_dir}"
+            )
+        endif()
+    endforeach()
+    list(APPEND _bundle_commands
+        COMMAND /usr/bin/find "${_bundle_mnist_dst}"
+            "(" -name ".DS_Store" -o -name "__pycache__" -o -name "*.pyc" ")"
+            -prune -exec /bin/rm -rf "{}" "+"
+    )
+    unset(_bundle_mnist_src)
+    unset(_bundle_mnist_dst)
+    unset(_bundle_mnist_top_files)
+    unset(_bundle_mnist_subdirs)
+endif()
+
 set(_bundle_agent_locks)
 foreach(_lock_file IN ITEMS
         "${CMAKE_SOURCE_DIR}/src/builder/agent/uv.lock"
@@ -181,6 +238,9 @@ set(_bundle_deps
 if(TARGET caliper-mcp)
     list(APPEND _bundle_deps caliper-mcp)
 endif()
+if(_bundle_mnist_files)
+    list(APPEND _bundle_deps ${_bundle_mnist_files})
+endif()
 
 add_custom_command(
     OUTPUT "${_bundle_stage}/Caliper.app.stamp"
@@ -234,4 +294,5 @@ unset(_bundle_icon_512)
 unset(_bundle_icon_1024)
 unset(_bundle_font_files)
 unset(_bundle_web_files)
+unset(_bundle_mnist_files)
 unset(_bundle_commands)
