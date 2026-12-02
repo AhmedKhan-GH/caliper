@@ -42,7 +42,7 @@ entries:
   - STR-12
   - STR-13
   - STR-14
-- heading: Caliper Cloud and Caliper Web
+- heading: Caliper Cloud, Caliper Compute, and Caliper Web
   item: A hosted product, which is outside the public registry.
   reason: out-of-scope
 - heading: Security

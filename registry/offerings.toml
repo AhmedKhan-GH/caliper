@@ -15,17 +15,25 @@ menu_summary = "On your own machine and GPU"
 status = "available"
 doc = "docs/introduction/installation.md"
 
-[entries.cloud]
-id = "caliper-cloud"
+[entries.compute]
+id = "caliper-compute"
 order = 2
-title = "Caliper Cloud"
+title = "Caliper Compute"
 summary = "Caliper sessions on Sternbild's GPUs, opened from the app or a browser."
 menu_summary = "Sessions on Sternbild's GPUs"
 status = "planned"
 
+[entries.cloud]
+id = "caliper-cloud"
+order = 3
+title = "Caliper Cloud"
+summary = "Stores your own instruments, blueprints and workflows in the cloud and keeps them in sync across your machines. It runs no compute."
+menu_summary = "Your workflows stored in the cloud"
+status = "planned"
+
 [entries.bench]
 id = "caliper-bench"
-order = 3
+order = 4
 title = "Caliper Bench"
 summary = "Live robot and instrument telemetry beside the predictions of the model trained on it."
 menu_summary = "Robot and instrument telemetry"
@@ -33,7 +41,7 @@ status = "planned"
 
 [entries.lab]
 id = "caliper-lab"
-order = 4
+order = 5
 title = "Caliper Lab"
 summary = "Biological models beside laboratory instrument data, installed on site."
 menu_summary = "Biological models and lab data"
@@ -41,7 +49,7 @@ status = "planned"
 
 [entries.fab]
 id = "caliper-fab"
-order = 5
+order = 6
 title = "Caliper Fab"
 summary = "The machine learning models in a chip-design and hardware research pipeline, beside the design, simulation and test data."
 menu_summary = "Chip design and hardware pipelines"
@@ -49,7 +57,7 @@ status = "planned"
 
 [entries.hub]
 id = "caliper-hub"
-order = 6
+order = 7
 title = "Caliper Hub"
 summary = "An exchange where authors publish instruments and widgets."
 menu_summary = "Exchange for instruments and widgets"
@@ -57,7 +65,7 @@ status = "planned"
 
 [entries.router]
 id = "caliper-router"
-order = 7
+order = 8
 title = "Caliper Router"
 summary = "Enroll a GPU cluster over Caliper Net and get paid for the compute that Caliper sessions use."
 menu_summary = "Enroll a GPU cluster"
