@@ -38,14 +38,14 @@ html { overflow-x: clip; }
    93 px at 760 px and narrower), with its content centered, so reaching it by scroll or by #download frames it as one page. */
 .download { --dock-top: var(--head-h, 61px); box-sizing: border-box; min-height: calc(100svh - var(--dock-top)); display: flex; flex-direction: column;
   justify-content: center; padding: 64px 0 72px; scroll-margin-top: var(--dock-top); }
-.dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
+.dl-lead { max-width: 62ch; margin: -10px 0 28px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
 .dl-rows { display: flex; flex-direction: column; gap: 20px; }
 .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 /* The language packages share one row: Python, and C++ while it is in preparation. */
 .dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 /* Platforms not out yet are greyed. */
 .dl-card.is-soon { opacity: .62; }
-.dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(27, 31, 30, .88); border: 1px solid rgba(150, 205, 205, .22); box-shadow: 0 0 36px rgba(60, 200, 210, .07); }
+.dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(27, 31, 30, .88); border: 1px solid rgba(86, 198, 189, 0.22); box-shadow: 0 0 36px rgba(44, 159, 151, 0.08); }
 .dl-card h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
 .dl-card p { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
 .dl-card .dl-file { font: 12.5px/1.45 "Plex Mono", ui-monospace, monospace; color: var(--secondary); overflow-wrap: anywhere; }

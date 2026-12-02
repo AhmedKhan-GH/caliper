@@ -1,0 +1,42 @@
+/* Caliper aqua structural accents for the documentation site.
+   sternbild-docs loads extra_css before sternbild.css and sternbild-docs.css,
+   so each selector uses html body to hold specificity without modifying the shared theme.
+   Interactive elements and links stay in the shared accent palette. */
+
+html body .md-typeset h2 {
+  border-top-color: rgba(86, 198, 189, 0.22);
+}
+
+html body .md-typeset hr {
+  border-bottom-color: rgba(86, 198, 189, 0.18);
+}
+
+html body .md-footer,
+html body .md-footer-meta {
+  border-top-color: rgba(86, 198, 189, 0.18);
+}
+
+html body .md-typeset .sb-toc {
+  border-left: 2px solid rgba(44, 159, 151, 0.45);
+  padding-left: 14px;
+}
+
+html body .md-nav--primary .md-nav__item--active:not(.md-nav__item--nested) {
+  position: relative;
+}
+
+html body .md-nav--primary .md-nav__item--active:not(.md-nav__item--nested)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.15em;
+  bottom: 0.15em;
+  width: 2px;
+  background: #2c9f97;
+}
+
+@media screen and (min-width: 76.25em) {
+  html body .md-nav--primary .md-nav__item--active:not(.md-nav__item--nested) {
+    padding-left: 10px;
+  }
+}

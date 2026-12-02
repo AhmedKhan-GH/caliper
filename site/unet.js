@@ -123,7 +123,8 @@ const STYLE = `
 .unet-label { position: absolute; left: 0; top: 0; white-space: nowrap; font: 12px/1 "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .02em; color: #a5a4a2; }
 .unet-label.is-attn { color: #d5d4d0; }
 .unet-label.is-selected { color: #b38b59; }
-.unet-label .tag { margin-left: .6em; letter-spacing: .06em; }
+.unet-label .tag { margin-left: .6em; letter-spacing: .06em; color: #56c6bd; }
+.unet-label.is-selected .tag { color: inherit; }
 .unet-gizmo { position: absolute; top: 14px; right: 18px; width: 112px; height: 112px; pointer-events: none; }
 @media (max-width: 600px) { .unet-gizmo { top: 10px; right: 10px; width: 84px; height: 84px; } }
 .unet-view.is-interactive { cursor: grab; touch-action: pan-y; -webkit-user-select: none; user-select: none; }

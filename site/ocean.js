@@ -22,7 +22,7 @@ const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A 
 // Section presets. Values blend between section anchors while scrolling.
 const PRESETS = {
   hero:  { density: 1.0,  twinkle: 0.8, curX: 0.035, curY: 0.004, swell: 1.0, light: 1.0, patch: 0.2, sens: 1.0, glow: 0.0 },
-  stir:  { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006, swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3, glow: 0.0 },
+  stir:  { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006, swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3, glow: 0.12 },
   start: { density: 0.3,  twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9, glow: 1.0 },
   floor: { density: 0.22, twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9, glow: 0.8 },
 };
@@ -445,7 +445,7 @@ void main() {
   if (uGlow > 0.0) {
     vec2 g = vec2((vUv.x - 0.45) * uAspect, vUv.y - 0.5 + 0.03 * sin(uTime * 0.11));
     float body = exp(-dot(g, g * vec2(0.55, 2.2)) * 2.2);
-    col += vec3(0.045, 0.30, 0.33) * (0.35 + 0.65 * body) * 0.55 * uGlow;
+    col += vec3(0.024, 0.34, 0.32) * (0.35 + 0.65 * body) * 0.55 * uGlow;
   }
 
   // The sea surface seen from below: one plane above the camera, a rippled normal, no reflections.
