@@ -1,5 +1,5 @@
 [instrument]
-id = "local.slider-showcase"
+id = "ai.caliperapp.component-kit"
 name = "Slider Control Showcase"
 version = "0.1.0"
 kind = "blueprint"
