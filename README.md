@@ -270,7 +270,7 @@ model.to(device);
 
 ## License
 
-Caliper is licensed under the [Apache License 2.0](LICENSE), Caliper App and Caliper SDK alike. Copyright 2026 Ahmed Khan; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
+Caliper is licensed under the [Apache License 2.0](LICENSE), Caliper App and Caliper SDK alike. Copyright © 2026 Sternbild Organization, Inc.; `NOTICE` holds the copyright line. Instrument authors need a permissive licence, and Apache 2.0 is as permissive as the MIT licence of ImGui and ImPlot, adds an explicit patent grant and gives no rights to the Caliper name.
 
 ## Third-Party Licenses
 
