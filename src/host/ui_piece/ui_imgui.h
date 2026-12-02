@@ -116,6 +116,7 @@ struct UiPanelDrawOutput {
     bool kept_last_good_frame = false;
     bool retried_after_gc = false;
     bool recovered_after_gc = false;
+    std::map<std::string, UiGuardEntry> guard_usage;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

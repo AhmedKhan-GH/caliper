@@ -68,6 +68,19 @@ public:
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
     void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
 
+    std::size_t peak_vector_primitives() const {
+        return std::max(peak_vector_primitives_, vector_surface_.primitives_emitted());
+    }
+    std::size_t peak_vector_path_points() const {
+        return std::max(peak_vector_path_points_, vector_surface_.peak_path_points());
+    }
+    std::size_t peak_vector_subpaths() const {
+        return std::max(peak_vector_subpaths_, vector_surface_.peak_subpaths());
+    }
+    std::size_t peak_vector_transform_depth() const {
+        return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
+    }
+
     // Implemented in ui_imgui_widgets.cpp
     void row_begin() override;
     void row_end() override;
@@ -556,6 +569,7 @@ public:
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
+    void record_vector_high_water();
     void finish_open_canvas_for_imgui();
     void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
@@ -729,6 +743,10 @@ public:
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
     VectorSurface vector_surface_;
+    std::size_t peak_vector_primitives_ = 0;
+    std::size_t peak_vector_path_points_ = 0;
+    std::size_t peak_vector_subpaths_ = 0;
+    std::size_t peak_vector_transform_depth_ = 0;
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;

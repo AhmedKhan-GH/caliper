@@ -546,6 +546,9 @@ public:
     const caliper_ui::UiPanelDrawOutput& last_output() const;
     double frame_ms_cap() const;
     bool has_program() const;
+    std::size_t collect_garbage();
+    std::size_t current_memory_bytes() const;
+    std::size_t peak_memory_bytes() const;
 
 private:
     struct Impl;

@@ -675,6 +675,8 @@ int l_sources_tensor(lua_State* state) {
     const UiTensorData& entry = *entry_ptr;
     const std::size_t nshape = entry.shape.size();
     const std::size_t nvals = std::min<std::size_t>(entry.values.size(), self->limits.max_tensor_values);
+    if (nvals > self->tensor_values_max_used)
+        self->tensor_values_max_used = nvals;
     const bool truncated = entry.truncated || (entry.values.size() > nvals);
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
@@ -752,6 +754,8 @@ int l_sources_table(lua_State* state) {
     const std::size_t nrows = entry.rows.is_array()
         ? std::min<std::size_t>(entry.rows.size(), self->limits.max_table_rows)
         : 0;
+    if (nrows > self->table_rows_max_used)
+        self->table_rows_max_used = nrows;
     const bool truncated = entry.truncated || (entry.rows.is_array() && entry.rows.size() > nrows);
     if (nrows == 0)
         self->record_empty_source("sources.table(" + slot_name + ")");
@@ -822,6 +826,8 @@ int l_sources_resource(lua_State* state) {
     const std::size_t nvals = entry.values.is_array()
         ? std::min<std::size_t>(entry.values.size(), self->limits.max_resource_elements)
         : 0;
+    if (nvals > self->resource_elements_max_used)
+        self->resource_elements_max_used = nvals;
     const bool truncated = entry.truncated || (entry.values.is_array() && entry.values.size() > nvals);
     if (entry.count == 0 && nvals == 0)
         self->record_empty_source("sources.resource(" + res_name + ")");
@@ -3016,6 +3022,9 @@ void UiVm::Impl::close() {
     commands_count = 0;
     cmd_array_values_max_used = 0;
     cmd_buffer_bytes_used = 0;
+    tensor_values_max_used = 0;
+    table_rows_max_used = 0;
+    resource_elements_max_used = 0;
     heatmap_cells_drawn = 0;
     image_pixels_drawn = 0;
     scene_views_drawn = 0;
@@ -3314,6 +3323,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->diagnostic = UiDiagnostic{};
     impl_->limits = lim;
     impl_->anim.set_max_channels(lim.max_anim_channels);
+    impl_->loaded_source_bytes = source.size();
     impl_->memory.peak_bytes = impl_->memory.current_bytes;
     impl_->memory.max_bytes = lim.max_memory_bytes;
     impl_->memory.last_collected_live_bytes = 0;
@@ -3450,6 +3460,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->commands_count = 0;
     impl_->cmd_array_values_max_used = 0;
     impl_->cmd_buffer_bytes_used = 0;
+    impl_->tensor_values_max_used = 0;
+    impl_->table_rows_max_used = 0;
+    impl_->resource_elements_max_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
     impl_->canvas_reserved = false;
@@ -3519,13 +3532,44 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     const int rc = lua_pcall(impl_->T, 0, 0, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
 
+    auto fill_guard_usage = [&](UiFrameResult& dst) {
+        auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
+            const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
+            dst.guard_usage[key] = UiGuardEntry{used, limit, ratio};
+        };
+        rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
+        rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
+        rec("steps", dst.steps_used, impl_->limits.max_steps);
+        rec("widgets", dst.widgets_drawn, impl_->limits.max_widgets);
+        rec("canvas_primitives", dst.canvas_primitives_drawn, impl_->limits.max_canvas_primitives);
+        rec("plot_points", dst.plot_points_drawn, impl_->limits.max_plot_points);
+        rec("heatmap_cells", dst.heatmap_cells_drawn, impl_->limits.max_heatmap_cells);
+        rec("image_pixels", dst.image_pixels_drawn, impl_->limits.max_image_pixels);
+        rec("scene_views", dst.scene_views_drawn, impl_->limits.max_scene_views);
+        rec("scene_points", dst.scene_points_drawn, impl_->limits.max_scene_points);
+        rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
+        rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
+        rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
+        rec("commands", impl_->commands_count, impl_->limits.max_commands);
+        rec("cmd_array_values", dst.cmd_array_values_max_used, impl_->limits.max_cmd_array_values);
+        rec("cmd_buffer_bytes", dst.cmd_buffer_bytes_used, impl_->limits.max_cmd_buffer_bytes);
+    };
+
     out.steps_used = impl_->steps;
     out.memory_bytes = impl_->memory.current_bytes;
     out.peak_memory_bytes = impl_->memory.peak_bytes;
     out.widgets_drawn = impl_->widgets_drawn;
     out.plot_points_drawn = impl_->plot_points_drawn;
     out.canvas_primitives_drawn = impl_->canvas_primitives_drawn;
+    out.heatmap_cells_drawn = impl_->heatmap_cells_drawn;
+    out.image_pixels_drawn = impl_->image_pixels_drawn;
     out.scene_views_drawn = impl_->scene_views_drawn;
+    out.scene_points_drawn = impl_->scene_points_drawn;
+    out.tensor_values_max_used = impl_->tensor_values_max_used;
+    out.table_rows_max_used = impl_->table_rows_max_used;
+    out.resource_elements_max_used = impl_->resource_elements_max_used;
+    out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
+    out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
@@ -3570,6 +3614,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         out.frame_ms = std::chrono::duration<double, std::milli>(
                            std::chrono::steady_clock::now() - impl_->frame_start)
                            .count();
+        fill_guard_usage(out);
         out.missing_sources = std::move(impl_->missing_sources);
         out.empty_sources = std::move(impl_->empty_sources);
         out.nan_sources = std::move(impl_->nan_sources);
@@ -3686,6 +3731,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
                        .count();
     out.anim_settled = impl_->anim.all_settled_current_frame();
     out.slow_frame = (impl_->limits.quality_frame_ms > 0.0 && out.frame_ms > impl_->limits.quality_frame_ms);
+    fill_guard_usage(out);
     out.missing_sources = std::move(impl_->missing_sources);
     out.empty_sources = std::move(impl_->empty_sources);
     out.nan_sources = std::move(impl_->nan_sources);
@@ -3771,7 +3817,9 @@ bool UiVm::collect_garbage_and_recover() {
 }
 
 const UiDiagnostic& UiVm::diagnostic() const { return impl_->diagnostic; }
+const UiFrameLimits& UiVm::limits() const { return impl_->limits; }
 bool UiVm::ready() const { return impl_->ready && impl_->diagnostic.ok(); }
+std::size_t UiVm::loaded_source_bytes() const { return impl_->loaded_source_bytes; }
 std::size_t UiVm::current_memory_bytes() const { return impl_->memory.current_bytes; }
 std::size_t UiVm::peak_memory_bytes() const { return impl_->memory.peak_bytes; }
 

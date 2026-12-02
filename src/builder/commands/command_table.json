@@ -2281,6 +2281,558 @@
             },
             "type": "array"
           },
+          "guard_usage": {
+            "additionalProperties": false,
+            "description": "Highest observed usage of each UI runaway guard across all panels.",
+            "properties": {
+              "canvas_primitives": {
+                "additionalProperties": false,
+                "description": "Highest per-frame canvas primitive count against the canvas primitive guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "cmd_array_values": {
+                "additionalProperties": false,
+                "description": "Highest flat numeric command array length against the command array guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "cmd_buffer_bytes": {
+                "additionalProperties": false,
+                "description": "Highest per-frame binary command buffer bytes against the command buffer guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "commands": {
+                "additionalProperties": false,
+                "description": "Highest per-frame outbound cmd.run count against the command count guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "heatmap_cells": {
+                "additionalProperties": false,
+                "description": "Highest per-frame heatmap cell count against the heatmap cell guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "image_pixels": {
+                "additionalProperties": false,
+                "description": "Highest per-frame raster image pixel count against the image pixel guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "memory_bytes": {
+                "additionalProperties": false,
+                "description": "Peak Luau VM heap bytes against the per-VM memory guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "plot_points": {
+                "additionalProperties": false,
+                "description": "Highest per-frame plot point count against the plot point guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "resource_elements": {
+                "additionalProperties": false,
+                "description": "Highest resource element count exposed through sources.resource against the resource element guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "scene_points": {
+                "additionalProperties": false,
+                "description": "Highest per-frame scene vertex count against the scene vertex guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "scene_views": {
+                "additionalProperties": false,
+                "description": "Highest per-frame embedded scene viewport count against the scene viewport guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "source_bytes": {
+                "additionalProperties": false,
+                "description": "Loaded ui.luau UTF-8 source bytes against the source size guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "steps": {
+                "additionalProperties": false,
+                "description": "Highest per-frame Luau safepoint steps against the step guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "table_rows": {
+                "additionalProperties": false,
+                "description": "Highest table row count exposed through sources.table against the table row guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "tensor_values": {
+                "additionalProperties": false,
+                "description": "Highest tensor element count exposed through sources.tensor against the tensor value guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "vector_path_points": {
+                "additionalProperties": false,
+                "description": "Highest flattened path vertex count against the path point guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "vector_primitives": {
+                "additionalProperties": false,
+                "description": "Highest per-frame vector primitive count against the vector primitive guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "vector_subpaths": {
+                "additionalProperties": false,
+                "description": "Highest contour subpath count against the subpath guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "vector_transform_depth": {
+                "additionalProperties": false,
+                "description": "Highest transform stack nesting depth against the transform depth guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "widgets": {
+                "additionalProperties": false,
+                "description": "Highest per-frame UI widget count against the widget guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "heap_growth_bytes": {
+            "description": "Net post-GC Luau VM heap delta across settle frames across all UI panels, in bytes.",
+            "type": "integer"
+          },
           "lint": {
             "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
             "items": {
@@ -2368,6 +2920,558 @@
                   "description": "Settle-frame render time for this panel, in milliseconds.",
                   "type": "number"
                 },
+                "guard_usage": {
+                  "additionalProperties": false,
+                  "description": "Highest observed usage of each UI runaway guard for this panel.",
+                  "properties": {
+                    "canvas_primitives": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame canvas primitive count against the canvas primitive guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "cmd_array_values": {
+                      "additionalProperties": false,
+                      "description": "Highest flat numeric command array length against the command array guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "cmd_buffer_bytes": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame binary command buffer bytes against the command buffer guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "commands": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame outbound cmd.run count against the command count guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "heatmap_cells": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame heatmap cell count against the heatmap cell guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "image_pixels": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame raster image pixel count against the image pixel guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "memory_bytes": {
+                      "additionalProperties": false,
+                      "description": "Peak Luau VM heap bytes against the per-VM memory guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "plot_points": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame plot point count against the plot point guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "resource_elements": {
+                      "additionalProperties": false,
+                      "description": "Highest resource element count exposed through sources.resource against the resource element guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "scene_points": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame scene vertex count against the scene vertex guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "scene_views": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame embedded scene viewport count against the scene viewport guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "source_bytes": {
+                      "additionalProperties": false,
+                      "description": "Loaded ui.luau UTF-8 source bytes against the source size guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "steps": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame Luau safepoint steps against the step guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "table_rows": {
+                      "additionalProperties": false,
+                      "description": "Highest table row count exposed through sources.table against the table row guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "tensor_values": {
+                      "additionalProperties": false,
+                      "description": "Highest tensor element count exposed through sources.tensor against the tensor value guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "vector_path_points": {
+                      "additionalProperties": false,
+                      "description": "Highest flattened path vertex count against the path point guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "vector_primitives": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame vector primitive count against the vector primitive guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "vector_subpaths": {
+                      "additionalProperties": false,
+                      "description": "Highest contour subpath count against the subpath guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "vector_transform_depth": {
+                      "additionalProperties": false,
+                      "description": "Highest transform stack nesting depth against the transform depth guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "widgets": {
+                      "additionalProperties": false,
+                      "description": "Highest per-frame UI widget count against the widget guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                "heap_growth_bytes": {
+                  "description": "Net post-GC Luau VM heap delta across settle frames for this panel, in bytes.",
+                  "type": "integer"
+                },
                 "height": {
                   "description": "Rendered panel height in pixels.",
                   "minimum": 1,
@@ -2398,6 +3502,11 @@
                   },
                   "type": "array"
                 },
+                "peak_heap_bytes": {
+                  "description": "Peak Luau VM heap bytes for this panel during the check.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "png_base64": {
                   "description": "The rendered panel PNG image encoded in base64.",
                   "type": "string"
@@ -2423,6 +3532,9 @@
                 "height",
                 "png_base64",
                 "frame_ms",
+                "peak_heap_bytes",
+                "heap_growth_bytes",
+                "guard_usage",
                 "runtime_error",
                 "missing_sources",
                 "empty_sources",
@@ -2433,6 +3545,11 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "peak_heap_bytes": {
+            "description": "Total peak Luau VM heap bytes across all UI panels during the check.",
+            "minimum": 0,
+            "type": "integer"
           },
           "replay": {
             "description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.",
@@ -2510,6 +3627,9 @@
           "staged",
           "revealed",
           "total_frame_ms",
+          "peak_heap_bytes",
+          "heap_growth_bytes",
+          "guard_usage",
           "panels",
           "replay",
           "runtime_errors",

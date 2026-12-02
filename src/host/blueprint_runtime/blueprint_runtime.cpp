@@ -3827,4 +3827,16 @@ bool OffscreenUiSession::has_program() const {
     return impl_ && impl_->prog != nullptr;
 }
 
+std::size_t OffscreenUiSession::collect_garbage() {
+    return impl_ ? impl_->ui_host.collect_garbage() : 0;
+}
+
+std::size_t OffscreenUiSession::current_memory_bytes() const {
+    return impl_ ? impl_->ui_host.current_memory_bytes() : 0;
+}
+
+std::size_t OffscreenUiSession::peak_memory_bytes() const {
+    return impl_ ? impl_->ui_host.peak_memory_bytes() : 0;
+}
+
 }  // namespace caliper_host

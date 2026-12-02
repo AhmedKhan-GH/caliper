@@ -113,6 +113,9 @@ struct PanelCheckResult {
     std::string png;  // encoded PNG bytes
     double frame_ms = 0.0;
     double frame_ms_cap = 16.0;
+    std::uint64_t peak_heap_bytes = 0;
+    std::int64_t heap_growth_bytes = 0;
+    std::map<std::string, caliper_ui::UiGuardEntry> guard_usage;
     std::string runtime_error;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
@@ -152,6 +155,9 @@ struct GestureReplayStepResult {
 struct BlueprintCheckResult {
     std::string error;  // non-empty when the offscreen renderer itself failed to start or draw
     double total_frame_ms = 0.0;
+    std::uint64_t peak_heap_bytes = 0;
+    std::int64_t heap_growth_bytes = 0;
+    std::map<std::string, caliper_ui::UiGuardEntry> guard_usage;
     std::vector<PanelCheckResult> panels;
     std::vector<ControlCheckResult> controls;
     std::vector<GestureReplayStepResult> replay;

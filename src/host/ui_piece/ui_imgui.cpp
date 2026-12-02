@@ -1768,9 +1768,21 @@ UiPanelDrawOutput UiPanelHost::draw(
         res_out = impl_->vm.frame(*active_input, *backend_out);
     };
 
+    std::size_t vec_prims = 0;
+    std::size_t vec_path_pts = 0;
+    std::size_t vec_subpaths = 0;
+    std::size_t vec_tdepth = 0;
+    auto capture_vector_hw = [&](const ImGuiUiBackend& b) {
+        vec_prims = std::max(vec_prims, b.peak_vector_primitives());
+        vec_path_pts = std::max(vec_path_pts, b.peak_vector_path_points());
+        vec_subpaths = std::max(vec_subpaths, b.peak_vector_subpaths());
+        vec_tdepth = std::max(vec_tdepth, b.peak_vector_transform_depth());
+    };
+
     UiFrameResult res;
     std::unique_ptr<ImGuiUiBackend> backend;
     run_attempt(res, backend);
+    capture_vector_hw(*backend);
 
     if (!res.ok()) {
         const bool is_guard = is_ui_runaway_guard_code(res.error.code);
@@ -1780,6 +1792,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (is_guard && impl_->vm.collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
+            capture_vector_hw(*backend);
             if (res.ok()) {
                 out.recovered_after_gc = true;
             } else {
@@ -1795,7 +1808,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
-    out.peak_memory_bytes = res.peak_memory_bytes;
+    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm.peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
@@ -1805,6 +1818,17 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.slow_frame =
         res.slow_frame ||
         (impl_->limits.quality_frame_ms > 0.0 && elapsed_ms > impl_->limits.quality_frame_ms);
+    out.guard_usage = std::move(res.guard_usage);
+    {
+        auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
+            const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
+            out.guard_usage[key] = UiGuardEntry{used, limit, ratio};
+        };
+        rec("vector_primitives", vec_prims, impl_->limits.max_vector_primitives);
+        rec("vector_path_points", vec_path_pts, impl_->limits.max_vector_path_points);
+        rec("vector_subpaths", vec_subpaths, impl_->limits.max_vector_subpaths);
+        rec("vector_transform_depth", vec_tdepth, impl_->limits.max_vector_transform_depth);
+    }
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);

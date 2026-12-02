@@ -60,6 +60,10 @@ struct UiVm::Impl {
     std::size_t commands_count = 0;
     std::size_t cmd_array_values_max_used = 0;
     std::size_t cmd_buffer_bytes_used = 0;
+    std::size_t tensor_values_max_used = 0;
+    std::size_t table_rows_max_used = 0;
+    std::size_t resource_elements_max_used = 0;
+    std::size_t loaded_source_bytes = 0;
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;

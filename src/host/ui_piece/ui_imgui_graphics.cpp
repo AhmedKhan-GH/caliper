@@ -912,6 +912,13 @@ StrokeOptions to_vector_stroke_opts(const UiCanvasStrokeOptions& opts) {
 
 }  // namespace
 
+void ImGuiUiBackend::record_vector_high_water() {
+    peak_vector_primitives_ = std::max(peak_vector_primitives_, vector_surface_.primitives_emitted());
+    peak_vector_path_points_ = std::max(peak_vector_path_points_, vector_surface_.peak_path_points());
+    peak_vector_subpaths_ = std::max(peak_vector_subpaths_, vector_surface_.peak_subpaths());
+    peak_vector_transform_depth_ = std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
+}
+
 UiCanvasInput ImGuiUiBackend::capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const {
     const ImPlotContext* gp = ImPlot::GetCurrentContext();
     const ImPlotPlot* cur_plot = gp ? gp->CurrentPlot : nullptr;
@@ -990,6 +997,7 @@ int ImGuiUiBackend::active_surface_region_id() const {
 
 void ImGuiUiBackend::finish_open_canvas_for_imgui() {
     if (active_surface_kind_ == ActiveSurfaceKind::Canvas && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         restore_window_clip_rect();
         canvas_vector_finished_ = true;
@@ -1121,6 +1129,7 @@ UiCanvasInput ImGuiUiBackend::canvas_begin(std::string_view id, float w, float h
 std::string ImGuiUiBackend::canvas_finish() {
     std::string hit;
     if (vector_surface_.active()) {
+        record_vector_high_water();
         hit = vector_surface_.finish();
         restore_window_clip_rect();
     } else if (canvas_vector_finished_) {

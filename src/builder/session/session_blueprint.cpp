@@ -389,6 +389,9 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             {"staged", current_staged()},
             {"revealed", false},
             {"total_frame_ms", 0.0},
+            {"peak_heap_bytes", std::uint64_t(0)},
+            {"heap_growth_bytes", std::int64_t(0)},
+            {"guard_usage", json::object()},
             {"panels", json::array()},
             {"replay", json::array()},
             {"runtime_errors", json::array()},
@@ -511,6 +514,24 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         hr.contains("overlapping_text") && hr["overlapping_text"].is_array() ? hr["overlapping_text"] : json::array();
     const double total_frame_ms =
         hr.contains("total_frame_ms") && hr["total_frame_ms"].is_number() ? hr["total_frame_ms"].get<double>() : 0.0;
+    const std::uint64_t peak_heap_bytes =
+        hr.contains("peak_heap_bytes") && hr["peak_heap_bytes"].is_number_unsigned()
+            ? hr["peak_heap_bytes"].get<std::uint64_t>()
+            : (hr.contains("peak_heap_bytes") && hr["peak_heap_bytes"].is_number_integer()
+                   ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, hr["peak_heap_bytes"].get<std::int64_t>()))
+                   : std::uint64_t(0));
+    const std::int64_t heap_growth_bytes =
+        hr.contains("heap_growth_bytes") && hr["heap_growth_bytes"].is_number_integer()
+            ? hr["heap_growth_bytes"].get<std::int64_t>()
+            : std::int64_t(0);
+    json guard_usage =
+        hr.contains("guard_usage") && hr["guard_usage"].is_object() ? hr["guard_usage"] : json::object();
+    for (auto& p : panels) {
+        if (!p.is_object()) continue;
+        if (!p.contains("peak_heap_bytes")) p["peak_heap_bytes"] = std::uint64_t(0);
+        if (!p.contains("heap_growth_bytes")) p["heap_growth_bytes"] = std::int64_t(0);
+        if (!p.contains("guard_usage")) p["guard_usage"] = json::object();
+    }
     if (hr.contains("lint") && hr["lint"].is_array()) {
         for (const auto& item : hr["lint"]) {
             if (!item.is_object()) continue;
@@ -611,6 +632,9 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         {"staged", now_staged},
         {"revealed", revealed},
         {"total_frame_ms", total_frame_ms},
+        {"peak_heap_bytes", peak_heap_bytes},
+        {"heap_growth_bytes", heap_growth_bytes},
+        {"guard_usage", std::move(guard_usage)},
         {"panels", std::move(panels)},
         {"replay", std::move(replay)},
         {"runtime_errors", std::move(runtime_errors)},
