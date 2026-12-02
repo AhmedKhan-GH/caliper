@@ -4,7 +4,7 @@ on:
   pull_request:
     # The landing site, and the generated pages that site/build_examples.py and site/build_lists.py build from examples/ and registry/.
     paths: ['site/**', 'examples/**', 'registry/**', 'scripts/registry.py',
-            'scripts/registry_examples.py', 'scripts/registry_offerings.py',
+            'scripts/registry_examples.py', 'scripts/registry_offerings.py', 'scripts/registry_demos.py',
             'scripts/check_site.py', 'scripts/smoke_site.py',
             'scripts/test_site_examples.py', 'scripts/test_site_lists.py',
             '.github/workflows/site.yml']

@@ -9,7 +9,7 @@ on:
             'candidates/**', 'pyproject.toml', '.gitmodules', 'third_party/*',
             'cmake/Dependencies.cmake', 'web/package.json', 'web/docs-embed/**',
             'web/wasm/emscripten-version.txt', 'registry/**',
-            'scripts/registry.py', 'scripts/registry_examples.py', 'scripts/registry_offerings.py',
+            'scripts/registry.py', 'scripts/registry_examples.py', 'scripts/registry_offerings.py', 'scripts/registry_demos.py',
             'scripts/generate_examples_docs.py', 'scripts/generate_packages_reference.py',
             '.github/workflows/pages.yml']
   workflow_dispatch:

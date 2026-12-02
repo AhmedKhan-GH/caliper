@@ -8,6 +8,7 @@ import html
 import pathlib
 import re
 import sys
+import tomllib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -17,6 +18,8 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from registry_demos import DEMOS_TOML_REL, validate_demos
+from registry_examples import load_examples
 from registry_offerings import load_interfaces, load_offerings
 
 NAV_MENUS_PLACEHOLDER = "<!-- CALIPER_NAV_MENUS -->"
@@ -69,6 +72,69 @@ def doc_path_to_url(doc_rel: str, *, docs_prefix: str = "../docs/") -> str:
     return f"{docs_prefix}{inner}/"
 
 
+def load_example_menu(root: pathlib.Path) -> list[dict[str, str]]:
+    """Return the Examples menu items for the active demos in registry/demos.toml.
+
+    A built-in demo links to its page under docs/examples/. An external demo with an
+    example_id links to its card on the Examples page, and any other external demo
+    links to its repository. Each item records its target as a (kind, path) pair.
+    """
+    root_path = pathlib.Path(root)
+    path = root_path / DEMOS_TOML_REL
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    # Schema only: scripts/registry.py --check validates the demo paths and cross-checks.
+    validate_demos(data)
+    card_slugs: dict[str, str] | None = None
+
+    items: list[dict[str, str]] = []
+    for entry in data["entries"].values():
+        if entry["status"] != "active":
+            continue
+        demo_id = str(entry["id"])
+        if "menu_summary" not in entry:
+            raise ValueError(f"{DEMOS_TOML_REL}: active demo {demo_id!r} needs a menu_summary")
+        if entry["kind"] == "built in":
+            doc_rel = f"docs/examples/{demo_id}.md"
+            if not (root_path / doc_rel).is_file():
+                raise ValueError(f"{DEMOS_TOML_REL}: built-in demo {demo_id!r} needs {doc_rel}")
+            target_kind, target = "docs", doc_path_to_url(doc_rel, docs_prefix="")
+        elif entry.get("example_id"):
+            if card_slugs is None:
+                card_slugs = {str(ex["id"]): str(ex["slug"]) for ex in load_examples(root_path)}
+            slug = card_slugs.get(str(entry["example_id"]))
+            if slug is None:
+                raise ValueError(
+                    f"{DEMOS_TOML_REL}: demo {demo_id!r} names example_id "
+                    f"{entry['example_id']!r}, which has no active Examples card"
+                )
+            target_kind, target = "card", f"example-{slug}"
+        else:
+            target_kind, target = "external", str(entry["repository"])
+        items.append(
+            {
+                "id": demo_id,
+                "title": str(entry["title"]),
+                "menu_summary": str(entry["menu_summary"]),
+                "target_kind": target_kind,
+                "target": target,
+            }
+        )
+    return items
+
+
+def _example_menu_href(item: Mapping[str, str], *, page: str) -> str:
+    """Resolve an Examples menu item's link relative to the given site page."""
+    site_root = "" if page == "home" else "../"
+    kind, target = item["target_kind"], item["target"]
+    if kind == "docs":
+        return f"{site_root}docs/{target}"
+    if kind == "card":
+        if page == "examples":
+            return f"#{target}"
+        return f"{site_root}examples/#{target}"
+    return target
+
+
 def _entry_status_label(entry: Mapping[str, Any]) -> str:
     if "status_label" in entry:
         return str(entry["status_label"] or "")
@@ -97,7 +163,7 @@ def _render_nav_group(
         attrs.append('aria-current="page"')
     lines = [f'  <nav-group {" ".join(attrs)}>']
     for entry in entries:
-        href = f'{item_href_prefix}{entry["id"]}'
+        href = str(entry["href"]) if "href" in entry else f'{item_href_prefix}{entry["id"]}'
         summary = _esc(str(entry["menu_summary"]))
         title = _esc(str(entry["title"]))
         status = _entry_status_label(entry)
@@ -113,10 +179,11 @@ def _render_nav_group(
 def render_nav_menus(
     interfaces: Sequence[Mapping[str, Any]],
     offerings: Sequence[Mapping[str, Any]],
+    examples: Sequence[Mapping[str, str]],
     *,
     page: str,
 ) -> str:
-    """Render the Interfaces and Offerings <nav-group> elements for a site page."""
+    """Render the Interfaces, Offerings and Examples <nav-group> elements for a site page."""
     if page not in VALID_PAGES:
         allowed = ", ".join(sorted(VALID_PAGES))
         raise ValueError(f"page must be one of {allowed}, got {page!r}")
@@ -154,6 +221,17 @@ def render_nav_menus(
             all_href=off_all,
             all_label="All offerings →",
             is_current=off_current,
+        )
+    )
+    examples_all = {"home": "examples/", "examples": "./"}.get(page, "../examples/")
+    lines.extend(
+        _render_nav_group(
+            [{**item, "href": _example_menu_href(item, page=page)} for item in examples],
+            label="Examples",
+            item_href_prefix="",
+            all_href=examples_all,
+            all_label="All examples →",
+            is_current=page == "examples",
         )
     )
     return "\n".join(lines)
@@ -204,6 +282,7 @@ def render_interfaces_page(
     template_html: str,
     interfaces_data: Mapping[str, Any],
     offerings_entries: Sequence[Mapping[str, Any]],
+    example_menu: Sequence[Mapping[str, str]],
 ) -> str:
     """Render the complete site/interfaces/index.html document."""
     _require_placeholder(template_html, NAV_MENUS_PLACEHOLDER)
@@ -211,7 +290,7 @@ def render_interfaces_page(
     _require_placeholder(template_html, INTERFACES_ROWS_PLACEHOLDER)
 
     entries = interfaces_data["entries"]
-    nav_html = render_nav_menus(entries, offerings_entries, page="interfaces")
+    nav_html = render_nav_menus(entries, offerings_entries, example_menu, page="interfaces")
     intro_html = format_inline_code(str(interfaces_data["intro"]))
     if entries:
         rows_html = "\n".join(render_entry_row(entry) for entry in entries)
@@ -227,6 +306,7 @@ def render_offerings_page(
     template_html: str,
     offerings_data: Mapping[str, Any],
     interfaces_entries: Sequence[Mapping[str, Any]],
+    example_menu: Sequence[Mapping[str, str]],
 ) -> str:
     """Render the complete site/offerings/index.html document."""
     _require_placeholder(template_html, NAV_MENUS_PLACEHOLDER)
@@ -234,7 +314,7 @@ def render_offerings_page(
     _require_placeholder(template_html, OFFERINGS_ROWS_PLACEHOLDER)
 
     entries = offerings_data["entries"]
-    nav_html = render_nav_menus(interfaces_entries, entries, page="offerings")
+    nav_html = render_nav_menus(interfaces_entries, entries, example_menu, page="offerings")
     intro_html = format_inline_code(str(offerings_data["intro"]))
     if entries:
         rows_html = "\n".join(render_entry_row(entry) for entry in entries)
@@ -339,20 +419,24 @@ def build_lists(
 
     interfaces_data = load_interfaces(root_path)
     offerings_data = load_offerings(root_path)
+    example_menu = load_example_menu(root_path)
 
     rendered_interfaces = render_interfaces_page(
         iface_tpl_path.read_text(encoding="utf-8"),
         interfaces_data,
         offerings_data["entries"],
+        example_menu,
     )
     rendered_offerings = render_offerings_page(
         off_tpl_path.read_text(encoding="utf-8"),
         offerings_data,
         interfaces_data["entries"],
+        example_menu,
     )
     home_nav = render_nav_menus(
         interfaces_data["entries"],
         offerings_data["entries"],
+        example_menu,
         page="home",
     )
 
@@ -384,7 +468,7 @@ def build_lists(
             else:
                 if existing != expected:
                     issues.append(
-                        f"{index_rel}: CALIPER_NAV_MENUS block drifted from registry/names.toml and registry/offerings.toml"
+                        f"{index_rel}: CALIPER_NAV_MENUS block drifted from registry/names.toml, registry/offerings.toml and registry/demos.toml"
                     )
     elif index_explicit or index_path.is_file():
         if not index_path.is_file():

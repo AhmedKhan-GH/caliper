@@ -113,11 +113,45 @@ MINIMAL_INDEX_HTML = """\
 <sternbild-product-header>
   <!-- BEGIN CALIPER_NAV_MENUS -->
   <!-- END CALIPER_NAV_MENUS -->
-  <a href="examples/">Examples</a>
+  <a href="docs/">Docs</a>
 </sternbild-product-header>
 <main>Keep untouched</main>
 </body>
 </html>
+"""
+
+SYNTHETIC_DEMOS_TOML = """\
+schema_version = 1
+
+[entries.digits]
+id = "digits"
+title = "Digits & <Tour>"
+kind = "built in"
+summary = "Built-in digit demo."
+menu_summary = "Digit training"
+source = "Synthetic test entry."
+status = "active"
+bundled_path = "examples/digits"
+license = "Apache-2.0"
+python_features = ["examples"]
+downloads = []
+
+[entries.remote]
+id = "remote"
+title = "Remote"
+kind = "external"
+summary = "External demo without an Examples card."
+menu_summary = "Remote demo"
+source = "Synthetic test entry."
+status = "active"
+repository = "https://github.com/example/remote"
+commit = "0123456789abcdef0123456789abcdef01234567"
+caliper_min = "0.6.0"
+python_version = "3.12"
+install_args = ["-e", "."]
+license = "Apache-2.0"
+python_features = []
+downloads = []
 """
 
 SYNTHETIC_NAMES_TOML = """\
@@ -244,6 +278,13 @@ class SiteListsGeneratorTest(unittest.TestCase):
         (root / "registry" / "offerings.toml").write_text(
             SYNTHETIC_OFFERINGS_TOML, encoding="utf-8", newline="\n"
         )
+        (root / "registry" / "demos.toml").write_text(
+            SYNTHETIC_DEMOS_TOML, encoding="utf-8", newline="\n"
+        )
+        (root / "docs" / "examples").mkdir(parents=True, exist_ok=True)
+        (root / "docs" / "examples" / "digits.md").write_text(
+            "# Digits\n", encoding="utf-8", newline="\n"
+        )
         (root / "docs" / "introduction" / "installation.md").write_text(
             "# Installation\n", encoding="utf-8", newline="\n"
         )
@@ -326,6 +367,21 @@ class SiteListsGeneratorTest(unittest.TestCase):
             },
         ]
 
+        examples = [
+            {"id": "mnist", "title": "MNIST", "menu_summary": "Digits",
+             "target_kind": "docs", "target": "examples/mnist/"},
+            {"id": "circuit-trace", "title": "Circuit Trace", "menu_summary": "Gemma",
+             "target_kind": "card", "target": "example-circuit-trace"},
+            {"id": "remote", "title": "Remote", "menu_summary": "Elsewhere",
+             "target_kind": "external", "target": "https://github.com/example/remote"},
+        ]
+        expected_examples = {
+            "home": (["docs/examples/mnist/", "examples/#example-circuit-trace"], "examples/", None),
+            "interfaces": (["../docs/examples/mnist/", "../examples/#example-circuit-trace"], "../examples/", None),
+            "offerings": (["../docs/examples/mnist/", "../examples/#example-circuit-trace"], "../examples/", None),
+            "examples": (["../docs/examples/mnist/", "#example-circuit-trace"], "./", "page"),
+        }
+
         expected_by_page = {
             "home": ("interfaces/#", "interfaces/", None, "offerings/#", "offerings/", None),
             "interfaces": ("#", "./", "page", "../offerings/#", "../offerings/", None),
@@ -342,12 +398,21 @@ class SiteListsGeneratorTest(unittest.TestCase):
 
         for page, (i_pref, i_all, i_cur, o_pref, o_all, o_cur) in expected_by_page.items():
             with self.subTest(page=page):
-                rendered = build_lists_mod.render_nav_menus(interfaces, offerings, page=page)
+                rendered = build_lists_mod.render_nav_menus(interfaces, offerings, examples, page=page)
                 parser = _NavAndRowParser()
                 parser.feed(rendered)
-                self.assertEqual(len(parser.nav_groups), 2)
+                self.assertEqual(len(parser.nav_groups), 3)
 
-                ig, og = parser.nav_groups
+                ig, og, eg = parser.nav_groups
+                e_links, e_all, e_cur = expected_examples[page]
+                self.assertEqual(eg["attrs"].get("label"), "Examples")
+                self.assertEqual(eg["attrs"].get("aria-current"), e_cur)
+                self.assertEqual(
+                    [lnk["attrs"]["href"] for lnk in eg["links"]],
+                    [*e_links, "https://github.com/example/remote", e_all],
+                )
+                self.assertEqual(eg["links"][0]["attrs"].get("data-summary"), "Digits")
+                self.assertEqual(eg["links"][3]["text"], "All examples →")
                 self.assertEqual(ig["attrs"].get("label"), "Interfaces")
                 self.assertEqual(ig["attrs"].get("columns"), "2")
                 self.assertEqual(ig["attrs"].get("aria-current"), i_cur)
@@ -373,7 +438,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
                 self.assertEqual(og["links"][2]["text"], "All offerings →")
 
         with self.assertRaises(ValueError):
-            build_lists_mod.render_nav_menus(interfaces, offerings, page="unknown")
+            build_lists_mod.render_nav_menus(interfaces, offerings, examples, page="unknown")
 
     def test_render_entry_row_variants(self) -> None:
         # Both status and doc.
@@ -469,9 +534,14 @@ class SiteListsGeneratorTest(unittest.TestCase):
             self.assertNotIn("caliper-old", off_html)
             self.assertNotIn("caliper-old", index_html)
 
+            self.assertIn('<nav-group label="Examples">', index_html)
+            self.assertIn('href="docs/examples/digits/"', index_html)
+            self.assertIn("Digits &amp; &lt;Tour&gt;", index_html)
+            self.assertIn('href="https://github.com/example/remote"', index_html)
+
             # Surrounding index.html content stays untouched.
             self.assertIn("<main>Keep untouched</main>", index_html)
-            self.assertIn('<a href="examples/">Examples</a>', index_html)
+            self.assertIn('<a href="docs/">Docs</a>', index_html)
             self.assertIn("<!-- BEGIN CALIPER_NAV_MENUS -->", index_html)
             self.assertIn("<!-- END CALIPER_NAV_MENUS -->", index_html)
 
@@ -488,6 +558,23 @@ class SiteListsGeneratorTest(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("drifted", stderr.getvalue())
             self.assertEqual((root / "site" / "index.html").read_text(encoding="utf-8"), tampered)
+
+    def test_load_example_menu_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            self._stage_synthetic_repo(root)
+            (root / "docs" / "examples" / "digits.md").unlink()
+            with self.assertRaisesRegex(ValueError, "needs docs/examples/digits.md"):
+                build_lists_mod.load_example_menu(root)
+
+            self._stage_synthetic_repo(root)
+            demos = root / "registry" / "demos.toml"
+            demos.write_text(
+                demos.read_text(encoding="utf-8").replace('menu_summary = "Remote demo"\n', ""),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "needs a menu_summary"):
+                build_lists_mod.load_example_menu(root)
 
     def test_replace_index_nav_block_errors(self) -> None:
         begin = build_lists_mod.NAV_MENUS_BEGIN_MARKER
@@ -519,6 +606,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
                     MINIMAL_INTERFACES_TEMPLATE.replace(drop, ""),
                     interfaces_data,
                     [],
+                    [],
                 )
         for drop in (
             build_lists_mod.NAV_MENUS_PLACEHOLDER,
@@ -529,6 +617,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
                 build_lists_mod.render_offerings_page(
                     MINIMAL_OFFERINGS_TEMPLATE.replace(drop, ""),
                     offerings_data,
+                    [],
                     [],
                 )
 
@@ -590,6 +679,9 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../docs/cpp/", iface_parser.links)
         self.assertIn("../docs/reference/cli/", iface_parser.links)
         self.assertIn("The <code>caliper</code> command-line commands.", iface_html)
+        self.assertIn("../docs/examples/mnist/", iface_parser.links)
+        self.assertIn("../examples/#example-circuit-trace", iface_parser.links)
+        self.assertIn("../examples/", iface_parser.links)
         self.assertNotIn('<span class="entry-status">', iface_html)
 
         off_parser = _NavAndRowParser()
@@ -613,7 +705,9 @@ class SiteListsGeneratorTest(unittest.TestCase):
             self.assertNotIn(build_lists_mod.NAV_MENUS_PLACEHOLDER, rendered)
             self.assertIn('href="../interfaces/#caliper-app"', rendered)
             self.assertIn('href="../offerings/#caliper-cloud"', rendered)
-            self.assertNotIn('aria-current="page"', rendered)
+            self.assertEqual(rendered.count('aria-current="page"'), 1)
+            self.assertIn('<nav-group label="Examples" aria-current="page">', rendered)
+            self.assertIn('href="../docs/examples/digits/"', rendered)
 
             # Template without CALIPER_NAV_MENUS placeholder stays supported.
             minimal = build_examples_mod.render_examples_page(

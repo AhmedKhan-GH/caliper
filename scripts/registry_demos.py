@@ -24,6 +24,7 @@ DEMOS_COMMON_ENTRY_KEYS: frozenset[str] = frozenset(
         "title",
         "kind",
         "summary",
+        "menu_summary",
         "source",
         "status",
         "replaced_by",
@@ -48,6 +49,8 @@ DEMOS_ENTRY_KEYS: frozenset[str] = (
     DEMOS_COMMON_ENTRY_KEYS | DEMOS_BUILTIN_ONLY_KEYS | DEMOS_EXTERNAL_ONLY_KEYS
 )
 DEMOS_KINDS: frozenset[str] = frozenset({"built in", "external"})
+# The site's Examples menu shows menu_summary under each demo title.
+DEMOS_MENU_SUMMARY_MAX = 60
 DEMOS_PYTHON_FEATURES: frozenset[str] = frozenset({"torch", "examples", "interp", "notebook"})
 DEMOS_DOWNLOAD_KEYS: frozenset[str] = frozenset(
     {
@@ -291,6 +294,16 @@ def validate_demos(data: dict[str, Any], root: pathlib.Path | None = None) -> No
             )
 
         _validate_non_empty_stripped(f"{ctx}.title", entry.get("title"), single_line=True)
+
+        if "menu_summary" in entry:
+            menu_summary = _validate_non_empty_stripped(
+                f"{ctx}.menu_summary", entry.get("menu_summary"), single_line=True
+            )
+            if len(menu_summary) > DEMOS_MENU_SUMMARY_MAX:
+                raise ValueError(
+                    f"{ctx}.menu_summary must be at most {DEMOS_MENU_SUMMARY_MAX} characters, "
+                    f"got {len(menu_summary)}"
+                )
 
         kind = entry.get("kind")
         if type(kind) is not str or kind not in DEMOS_KINDS:
