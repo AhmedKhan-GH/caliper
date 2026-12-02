@@ -4,6 +4,7 @@
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_entities.h"
 #include "blueprint_runtime/blueprint_live_host.h"
+#include "blueprint_runtime/component_kit.h"
 
 #include "../../caliper_codes.gen.h"
 #include "core_lifecycle.h"
@@ -19,6 +20,7 @@
 #endif
 
 #include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/session/values.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -500,7 +502,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
     BlueprintCheckResult out;
     const int target_w = std::clamp(width, 320, 4096);
     const int target_h = std::clamp(height, 240, 4096);
-    if (s.panels.empty()) return out;
+    if (s.panels.empty() && s.controls.empty()) return out;
 
     std::string why;
     if (!shared_ && !own_) own_ = BlueprintOffscreen::create(target_w, target_h, text_scale_, &why);
@@ -510,12 +512,13 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         return out;
     }
 
-    // Compute exact panel layout rectangles inside target_w x target_h.
+    // Compute exact panel and control layout rectangles inside target_w x target_h.
     struct PlacedRect {
         BlueprintRect rect;
         bool is_tab = false;
     };
     std::map<std::string, PlacedRect> placed;
+    std::map<std::string, BlueprintRect> placed_controls;
     if (const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(s)) {
         BlueprintLayoutMetrics metrics = BlueprintLayoutMetrics::for_text_scale(canvas_->look().text_scale);
         const BlueprintLook& look = canvas_->look();
@@ -523,7 +526,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         const BlueprintRect full{0.0f, 0.0f, static_cast<float>(target_w), static_cast<float>(target_h)};
         const BlueprintLayout base_layout = compute_blueprint_layout(*root, s, full, metrics);
         for (const auto& lp : base_layout.panels) {
-            if (!lp.control) placed[lp.id] = PlacedRect{lp.rect, lp.tab};
+            if (lp.control) placed_controls[lp.id] = lp.rect;
+            else placed[lp.id] = PlacedRect{lp.rect, lp.tab};
         }
         for (const blueprint::Panel& panel : s.panels) {
             if (placed.count(panel.id)) continue;
@@ -532,6 +536,16 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 const BlueprintLayout tab_layout = compute_blueprint_layout(*root, s, full, metrics, choice);
                 if (const BlueprintLayoutPanel* lp = tab_layout.find(panel.id)) {
                     placed[panel.id] = PlacedRect{lp->rect, lp->tab};
+                }
+            }
+        }
+        for (const blueprint::Control& control : s.controls) {
+            if (placed_controls.count(control.id)) continue;
+            BlueprintTabChoice choice;
+            if (find_tab_choices_for_panel(*root, control.id, "", choice)) {
+                const BlueprintLayout tab_layout = compute_blueprint_layout(*root, s, full, metrics, choice);
+                if (const BlueprintLayoutPanel* lp = tab_layout.find(control.id)) {
+                    placed_controls[control.id] = lp->rect;
                 }
             }
         }
@@ -796,6 +810,90 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         for (const std::string& ot : pr.overlapping_text) push_unique_str(out.overlapping_text, panel.id + ": " + ot);
         for (const auto& l : pr.lint) out.lint.push_back(l);
         out.panels.push_back(std::move(pr));
+    }
+
+    caliper_builder::ValueStore local_values;
+    if (!values_ && !s.controls.empty()) local_values.reset(s);
+    BlueprintLiveHost control_host = live_host;
+    if (!control_host.values) control_host.values = &local_values;
+
+    for (const blueprint::Control& control : s.controls) {
+        ControlCheckResult cr;
+        cr.id = control.id;
+        cr.kind = blueprint::control_kind_name(control.kind);
+        const LibraryUiComponent* comp = find_library_ui_component(control_component_name(control.kind));
+        cr.frame_ms_cap = comp ? comp->frame_ms : 4.0;
+
+        const float default_h = blueprint_control_height(control, canvas_->look());
+        BlueprintRect rect{0.0f, 0.0f, static_cast<float>(target_w), default_h};
+        if (const auto it = placed_controls.find(control.id); it != placed_controls.end()) {
+            rect = it->second;
+        }
+        cr.width = std::clamp(static_cast<int>(std::lround(rect.w)), 64, 4096);
+        cr.height = std::clamp(static_cast<int>(std::lround(rect.h)), 16, 4096);
+
+        if (!canvas_->resize(cr.width, cr.height)) {
+            out.error = "The control '" + control.id + "' size " + std::to_string(cr.width) + "x" +
+                        std::to_string(cr.height) + " cannot be drawn.";
+            return out;
+        }
+
+        std::vector<uint8_t> ctrl_rgba;
+        double last_draw_ms = 0.0;
+        std::optional<caliper_ui::UiPanelDrawOutput> comp_out;
+        const bool drawn = canvas_->render(
+            3,
+            [&](const ImRect& area) {
+                clear_last_drawn_component_output();
+                const auto t0 = std::chrono::steady_clock::now();
+                draw_blueprint_control(control, area, canvas_->look(), control_host);
+                const auto t1 = std::chrono::steady_clock::now();
+                last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                comp_out = last_drawn_component_output();
+            },
+            &ctrl_rgba, &why);
+        if (!drawn) {
+            out.error = "The control '" + control.id + "' could not be drawn: " + why + ".";
+            return out;
+        }
+
+        if (comp_out) {
+            cr.frame_ms = comp_out->frame_ms > 0.0 ? comp_out->frame_ms : last_draw_ms;
+            if (!comp_out->error.ok()) {
+                cr.runtime_error = comp_out->error.code + ": " + comp_out->error.message;
+            }
+            for (const std::string& ct : comp_out->clipped_text) push_unique_str(cr.clipped_text, ct);
+            for (const std::string& ot : comp_out->overlapping_text) push_unique_str(cr.overlapping_text, ot);
+        } else {
+            cr.frame_ms = last_draw_ms;
+        }
+
+        if (cr.frame_ms > cr.frame_ms_cap && cr.runtime_error.empty()) {
+            cr.runtime_error = std::string(caliper_codes::kProgramUiOverTime) +
+                               ": control frame time " + std::to_string(cr.frame_ms) +
+                               " ms exceeded cap " + std::to_string(cr.frame_ms_cap) + " ms";
+        }
+        for (const std::string& ct : cr.clipped_text) {
+            cr.lint.push_back(BlueprintCheckLint{
+                caliper_codes::kPieceUiLintTextClipped,
+                "Control '" + control.id + "': " + ct + ".",
+                "control." + control.id, 0, 0});
+        }
+        for (const std::string& ot : cr.overlapping_text) {
+            cr.lint.push_back(BlueprintCheckLint{
+                caliper_codes::kPieceUiLintTextOverlap,
+                "Control '" + control.id + "': " + ot + ".",
+                "control." + control.id, 0, 0});
+        }
+
+        out.total_frame_ms += cr.frame_ms;
+        if (!cr.runtime_error.empty()) {
+            push_unique_str(out.runtime_errors, control.id + ": " + cr.runtime_error);
+        }
+        for (const std::string& ct : cr.clipped_text) push_unique_str(out.clipped_text, control.id + ": " + ct);
+        for (const std::string& ot : cr.overlapping_text) push_unique_str(out.overlapping_text, control.id + ": " + ot);
+        for (const auto& l : cr.lint) out.lint.push_back(l);
+        out.controls.push_back(std::move(cr));
     }
 
     return out;

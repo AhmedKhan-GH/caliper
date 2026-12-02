@@ -27,6 +27,7 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_shortcuts.cpp
     blueprint_transport.cpp
     blueprint_annotations.cpp
+    component_kit.cpp
     ${CMAKE_SOURCE_DIR}/src/host/live/ui_scene_host.cpp)
 target_include_directories(caliper_blueprint_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_blueprint_runtime PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui caliper_ui_imgui)
@@ -80,6 +81,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_entities.cpp
         tests/test_blueprint_transport.cpp
         tests/test_blueprint_annotations.cpp
+        tests/test_component_kit.cpp
         tests/test_label_layout.cpp
         tests/test_ui_scene_views.cpp)
     target_link_libraries(caliper_blueprint_runtime_tests PRIVATE

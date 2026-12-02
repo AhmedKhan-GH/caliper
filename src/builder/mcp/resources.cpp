@@ -68,7 +68,9 @@ std::string real_folder(const std::string& dir, Error* error, const char* what) 
 
 // The MIME type of a library file: WGSL or TOML.
 std::string library_mime(std::string_view path) {
-    return path.size() >= 5 && path.substr(path.size() - 5) == ".toml" ? "application/toml" : "text/wgsl";
+    if (path.size() >= 5 && path.substr(path.size() - 5) == ".toml") return "application/toml";
+    if (path.size() >= 5 && path.substr(path.size() - 5) == ".luau") return "text/x-luau";
+    return "text/wgsl";
 }
 
 }  // namespace
