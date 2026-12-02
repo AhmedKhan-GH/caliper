@@ -302,7 +302,7 @@ features:
     status: planned
     scope: core
     summary: Caliper App draws the 18 U-Net slabs and 12 skip connections in 3-D from the live stream and step cursor.
-    depends_on: [PLT-22, STR-59]
+    depends_on: [STR-59]
     docs: docs/roadmap/milestones.md#built-in-demos
     issue: null
 
@@ -311,7 +311,7 @@ features:
     status: planned
     scope: core
     summary: Caliper App draws DAAM token heatmaps over the Stable Diffusion image with a continuous gesture across words and steps.
-    depends_on: [PLT-22, STR-59]
+    depends_on: [STR-59]
     docs: docs/roadmap/milestones.md#built-in-demos
     issue: null
 
@@ -320,6 +320,6 @@ features:
     status: planned
     scope: core
     summary: Caliper App shows the parent LoRA run and its fork side by side on the same prompt and step.
-    depends_on: [PLT-22, RUN-17]
+    depends_on: [RUN-17]
     docs: docs/roadmap/milestones.md#built-in-demos
     issue: null

@@ -150,6 +150,6 @@ features:
     status: planned
     scope: core
     summary: M16 checkpoints only trainable LoRA weights and optimizer state in a hosted run, and forks Stable Diffusion inside the checkpoint budget.
-    depends_on: [PLT-22, RUN-14, RUN-15]
+    depends_on: [PLT-22, RUN-15]
     docs: docs/roadmap/milestones.md#built-in-demos
     issue: null
