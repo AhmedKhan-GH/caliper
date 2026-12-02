@@ -164,6 +164,8 @@ Emit visible output on every frame, even before the first tensor arrives. A `dra
 
 Keep `[ui]` `frame_ms` at or below `16.0 ms` (`ui.frame_ms <= 16.0 ms`, `piece_limits::kFrameMsMax`). The default watchdog is `4.0 ms` per panel, thus four UI panels fit inside one `16.67 ms` 60 Hz frame. Cache static tensors such as probe labels and digit atlases once in module-local Luau tables. Recompute projections only when data, basis, or selection versions change.
 
+Each UI piece VM enforces a heap cap of `8 MiB` (`8,388,608` bytes, `kMemoryBytesMax`), and an overrun stops the panel with `program.ui_over_memory`. `sources.tensor(slot)` allocates a new Luau table on each call. Thus read static bridge tensors once per step change rather than on every 60 Hz frame. Accumulate summary counts in compact numeric arrays or WGSL compute passes rather than thousands of per-item tables.
+
 ## Offscreen Self-Check
 
 Verify every new or replaced instrument offscreen before the person sees it. Stage drafts offscreen, check every piece statically, and render every panel offscreen with `blueprint.check`.

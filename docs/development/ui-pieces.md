@@ -521,6 +521,8 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Type-solver constraint and recursion limits | `1,000` / `500` | Type-check error | Luau `0.748` (`ConstraintSolver.cpp`) |
 | Type normalizer fuel | `3,000` units | Type-check error | Luau `0.748` (`Normalize.cpp`) |
 
+Inside the `8 MiB` cap, `UiVm` paces incremental Luau GC and reclaims unreachable tables before large `sources.*` allocations and across frame boundaries.
+
 ## Type-Check Step
 
 The Luau static type checker plays the same load-time validation role for `ui.luau` that Naga (`tools/shaders/caliper-wgsl/`) plays for WGSL. No `ui.luau` file compiles to bytecode or runs in a VM until static analysis succeeds with zero errors. Both `piece.check` and blueprint panel load invoke this same checker so authors and agents receive immediate diagnostics.

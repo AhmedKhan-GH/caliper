@@ -366,6 +366,8 @@ void* budgeted_alloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) 
     if (nsize == 0) {
         if (ptr) {
             budget->current_bytes -= osize;
+            if (budget->current_bytes < budget->last_collected_live_bytes)
+                budget->last_collected_live_bytes = budget->current_bytes;
             std::free(ptr);
         }
         return nullptr;
@@ -385,6 +387,8 @@ void* budgeted_alloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) 
         return nullptr;
 
     budget->current_bytes = budget->current_bytes - old_bytes + nsize;
+    if (budget->current_bytes < budget->last_collected_live_bytes)
+        budget->last_collected_live_bytes = budget->current_bytes;
     if (budget->current_bytes > budget->peak_bytes)
         budget->peak_bytes = budget->current_bytes;
     return next;
@@ -541,6 +545,8 @@ int l_sources_series(lua_State* state) {
     if (std::min(nx, ny) == 0)
         self->record_empty_source("sources.series(" + slot_name + ")");
 
+    self->reclaim_if_pressured(state, (nx + ny) * 32 + 256);
+
     bool found_nan = false;
     lua_createtable(state, 0, 2);
 
@@ -588,6 +594,8 @@ int l_sources_tensor(lua_State* state) {
     const std::size_t nvals = entry.values.size();
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
+
+    self->reclaim_if_pressured(state, (nvals + nshape) * 32 + 256);
 
     bool found_nan = false;
     lua_createtable(state, 0, 4);
@@ -663,6 +671,10 @@ int l_sources_table(lua_State* state) {
     if (nrows == 0)
         self->record_empty_source("sources.table(" + slot_name + ")");
 
+    self->reclaim_if_pressured(
+        state,
+        (nrows * std::max<std::size_t>(ncols, 1)) * 32 + nrows * 64 + 256);
+
     bool found_nan = false;
     lua_createtable(state, 0, 4);
 
@@ -727,6 +739,8 @@ int l_sources_resource(lua_State* state) {
         : 0;
     if (entry.count == 0 && nvals == 0)
         self->record_empty_source("sources.resource(" + res_name + ")");
+
+    self->reclaim_if_pressured(state, (nvals + nfields) * 32 + 256);
 
     bool found_nan = false;
     lua_createtable(state, 0, 8);
@@ -1353,6 +1367,8 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     luaL_sandbox(state);
+    lua_gc(state, LUA_GCSETGOAL, 125);
+    lua_gc(state, LUA_GCSETSTEPMUL, 300);
     return 0;
 }
 
@@ -2393,6 +2409,7 @@ void UiVm::Impl::close() {
         lua_close(L);
         L = nullptr;
     }
+    memory.last_collected_live_bytes = 0;
     T = nullptr;
     thread_ref = LUA_NOREF;
     draw_ref = LUA_NOREF;
@@ -2593,6 +2610,35 @@ void UiVm::Impl::consume_command(lua_State* state) {
     ++commands_count;
 }
 
+void UiVm::Impl::reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes) {
+    if (!state || limits.max_memory_bytes == 0)
+        return;
+
+    const std::size_t max_b = limits.max_memory_bytes;
+    const std::size_t cur_b = memory.current_bytes;
+    const std::size_t last_live = memory.last_collected_live_bytes;
+
+    const bool would_exceed =
+        upcoming_bytes > 0 &&
+        (upcoming_bytes > max_b || cur_b > max_b - upcoming_bytes) &&
+        cur_b > last_live;
+    const bool half_full_with_growth =
+        cur_b >= max_b / 2 &&
+        cur_b >= last_live &&
+        (cur_b - last_live) >= max_b / 8;
+    const bool large_upcoming =
+        upcoming_bytes >= max_b / 16 &&
+        cur_b > last_live &&
+        (cur_b - last_live) > upcoming_bytes / 2;
+
+    if (would_exceed || half_full_with_growth || large_upcoming) {
+        const bool prev_exceeded = memory.exceeded;
+        lua_gc(state, LUA_GCCOLLECT, 0);
+        memory.exceeded = prev_exceeded;
+        memory.last_collected_live_bytes = memory.current_bytes;
+    }
+}
+
 void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     if (gc >= 0)
         return;
@@ -2671,6 +2717,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->limits = lim;
     impl_->memory.peak_bytes = impl_->memory.current_bytes;
     impl_->memory.max_bytes = lim.max_memory_bytes;
+    impl_->memory.last_collected_live_bytes = 0;
     impl_->memory.exceeded = false;
 
     const UiCheckResult checked = check_and_compile_ui_piece(source);
@@ -2893,6 +2940,16 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         out.nan_sources = std::move(impl_->nan_sources);
         return out;
     }
+
+    lua_settop(impl_->T, base_top);
+    {
+        const bool prev_exceeded = impl_->memory.exceeded;
+        lua_gc(impl_->T, LUA_GCSTEP, 8);
+        impl_->memory.exceeded = prev_exceeded;
+    }
+    impl_->reclaim_if_pressured(impl_->T, 0);
+    out.memory_bytes = impl_->memory.current_bytes;
+    out.peak_memory_bytes = impl_->memory.peak_bytes;
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
     if (impl_->scene_open) {
