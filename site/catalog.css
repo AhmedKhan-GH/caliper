@@ -20,7 +20,7 @@ section.catalog { padding: 0 0 96px; }
 .entry-link { font: 13px/1 var(--caliper-text); letter-spacing: .16em; text-transform: uppercase; color: var(--caliper-parchment); transition: color .15s; }
 .entry-link:hover, .entry-link:focus-visible { color: var(--caliper-bronze-hover); }
 .entry-cmd { display: flex; align-items: stretch; min-width: 0; border: 1px solid var(--caliper-rule); background: var(--caliper-night); }
-.entry-cmd code { flex: 1; min-width: 0; padding: 11px 14px; font: 13px/1.5 var(--caliper-mono); color: var(--caliper-parchment); white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry-cmd code { flex: 1; min-width: 0; padding: 11px 14px; font: 13px/1.5 var(--caliper-mono); color: var(--caliper-parchment); white-space: nowrap; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--caliper-rule) transparent; -webkit-overflow-scrolling: touch; }
 .entry-copy { flex: none; padding: 0 16px; border: 0; border-left: 1px solid var(--caliper-rule); background: transparent; color: var(--caliper-parchment); font: 12px/1 var(--caliper-text); letter-spacing: .16em; text-transform: uppercase; cursor: pointer; transition: color .15s, background-color .15s; }
 .entry-copy:hover, .entry-copy:focus-visible { color: var(--caliper-bronze-hover); background: var(--caliper-plate); }
 .entry-copy:focus-visible { outline: 2px solid var(--caliper-bronze); outline-offset: -2px; }
@@ -50,6 +50,8 @@ section.catalog { padding: 0 0 96px; }
 }
 @media (max-width: 600px) {
   .catalog > .wrap > .entry-list { grid-template-columns: minmax(0, 1fr); }
+  .entry-cmd code { padding: 10px 12px; font-size: 12.5px; }
+  .entry-copy { padding: 0 14px; }
 }
 @media (max-width: 520px) {
   section.catalog { padding-bottom: 64px; }
