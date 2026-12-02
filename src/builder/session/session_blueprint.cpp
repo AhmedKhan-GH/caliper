@@ -419,7 +419,8 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             BlueprintGestureStep gs;
             gs.op = str_arg(item, "op");
             if (gs.op != "move" && gs.op != "down" && gs.op != "up" && gs.op != "click" &&
-                gs.op != "drag" && gs.op != "wheel" && gs.op != "key" && gs.op != "wait") {
+                gs.op != "drag" && gs.op != "wheel" && gs.op != "key" && gs.op != "wait" &&
+                gs.op != "settle") {
                 return fail(caliper_codes::kCommandInvalidArgs,
                             "Unsupported gesture op '" + gs.op + "'.",
                             "args.gestures[" + std::to_string(idx) + "].op");
@@ -449,8 +450,11 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             gs.wheel_y = read_opt_num("wheel_y").value_or(0.0);
             gs.key = str_arg(item, "key");
             if (item.contains("frames") && item["frames"].is_number_integer()) {
+                const int max_frames = (gs.op == "settle")
+                                           ? kBlueprintCheckGestureSettleFramesMax
+                                           : kBlueprintCheckGestureDragFramesMax;
                 gs.frames = static_cast<int>(
-                    std::clamp<std::int64_t>(item["frames"].get<std::int64_t>(), 1, kBlueprintCheckGestureDragFramesMax));
+                    std::clamp<std::int64_t>(item["frames"].get<std::int64_t>(), 1, max_frames));
             }
             gs.dt = std::clamp(read_opt_num("dt").value_or(1.0 / 60.0), 0.001, 1.0);
             gs.expect_linked_change = bool_arg(item, "expect_linked_change", false);

@@ -145,6 +145,7 @@ struct GestureReplayStepResult {
     std::vector<std::string> changed_panels;
     bool mutated_links = false;
     bool linked_changed = true;
+    bool anim_settled = true;
 };
 
 // Offscreen check result across every panel and control of a blueprint.

@@ -281,6 +281,7 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
         {"changed_panels", json::array({"stage", "inspector"})},
         {"mutated_links", true},
         {"linked_changed", true},
+        {"anim_settled", true},
     }});
     const json rr = tool_result_from_command(*d, with_replay);
     REQUIRE(rr["isError"] == false);
@@ -289,6 +290,7 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     REQUIRE(rr["structuredContent"]["replay"].size() == 1);
     CHECK_FALSE(rr["structuredContent"]["replay"][0].contains("png_base64"));
     CHECK(rr["structuredContent"]["replay"][0]["linked_changed"] == true);
+    CHECK(rr["structuredContent"]["replay"][0]["anim_settled"] == true);
 
     // Invalid PNG in one panel produces mcp.invalid_result.
     json bad = raw;

@@ -2141,8 +2141,8 @@
                   "type": "boolean"
                 },
                 "frames": {
-                  "description": "Interpolation frames for drag or idle frames for wait; defaults to 4 for drag and 1 for wait.",
-                  "maximum": 32,
+                  "description": "Interpolation frames for drag (default 4, max 32), idle frames for wait (default 1, max 32), or maximum settle frames for settle (default 60, max 240).",
+                  "maximum": 240,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -2186,7 +2186,8 @@
                     "drag",
                     "wheel",
                     "key",
-                    "wait"
+                    "wait",
+                    "settle"
                   ],
                   "type": "string"
                 },
@@ -2438,6 +2439,10 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "anim_settled": {
+                  "description": "True when every UI panel reports that all active host animations have reached their targets after this step.",
+                  "type": "boolean"
+                },
                 "changed_panels": {
                   "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.",
                   "items": {
@@ -2473,7 +2478,8 @@
                 "png_base64",
                 "changed_panels",
                 "mutated_links",
-                "linked_changed"
+                "linked_changed",
+                "anim_settled"
               ],
               "type": "object"
             },

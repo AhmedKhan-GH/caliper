@@ -2585,12 +2585,22 @@ copies = [
 
 [limit.blueprint_check_gesture_drag_frames_max]
 summary = "Maximum interpolation or idle frames allowed for a single drag or wait step in blueprint.check."
-source = "Offscreen replay bound in src/builder/include/caliper_builder/session/session.h and src/builder/commands/command_table.cpp."
+source = "Offscreen replay bound in src/builder/include/caliper_builder/session/session.h."
 status = "active"
 class = "input_safety"
 value = 32
 copies = [
     { file = "src/builder/include/caliper_builder/session/session.h", pattern = 'kBlueprintCheckGestureDragFramesMax = (?P<value>\d+);' },
+]
+
+[limit.blueprint_check_gesture_settle_frames_max]
+summary = "Maximum settle frames allowed for a single settle step in blueprint.check."
+source = "Offscreen motion settle bound (4 seconds at 60 Hz) in src/builder/include/caliper_builder/session/session.h and src/builder/commands/command_table.cpp."
+status = "active"
+class = "input_safety"
+value = 240
+copies = [
+    { file = "src/builder/include/caliper_builder/session/session.h", pattern = 'kBlueprintCheckGestureSettleFramesMax = (?P<value>\d+);' },
     { file = "src/builder/commands/command_table.cpp", pattern = '"frames": \{"type": "integer", "minimum": 1, "maximum": (?P<value>\d+),' },
 ]
 
@@ -3434,6 +3444,16 @@ class = "input_safety"
 value = 65536
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kScenePointsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_anim_channels_max]
+summary = "Maximum live animation channels retained per UI piece VM before LRU eviction."
+source = "Estimate of 8,192 live channels in src/host/ui_piece/ui_limits.h to cover multi-thousand-tile animations without unbounded growth."
+status = "active"
+class = "input_safety"
+value = 8192
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAnimChannelsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_vector_primitives_max]
