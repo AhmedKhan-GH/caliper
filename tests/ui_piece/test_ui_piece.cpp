@@ -6570,4 +6570,155 @@ return make_module()
         }
         CHECK(saw_stack);
     }
+
+    // 8. Baked static numeric data tables: 64-number and 128-number tables pass;
+    //    129-number and 200-number flat/nested tables emit piece.ui_lint_baked_data once at the outer table.
+    {
+        auto make_flat_table_script = [](std::size_t n) -> std::string {
+            std::ostringstream os;
+            os << "--!strict\n"
+               << "local DATA: { number } = { ";
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) os << ", ";
+                if (i % 2 == 0) {
+                    os << "-" << i << ".25";
+                } else {
+                    os << i << ".5";
+                }
+            }
+            os << " }\n"
+               << "return {\n"
+               << "    draw = function(_ctx: UiContext): ()\n"
+               << "        canvas.begin(\"c\", 120, 80)\n"
+               << "        canvas.text(4, 4, tostring(#DATA), theme.text)\n"
+               << "        canvas.finish()\n"
+               << "    end,\n"
+               << "}\n";
+            return os.str();
+        };
+
+        // 64-number palette table passes.
+        CHECK(codes_of(make_flat_table_script(64)).empty());
+
+        // Exact cap (128 numbers) passes.
+        CHECK(codes_of(make_flat_table_script(128)).empty());
+
+        // 129 numbers triggers piece.ui_lint_baked_data once.
+        {
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(make_flat_table_script(129));
+            REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+            REQUIRE(res.lint.size() == 1u);
+            CHECK(res.lint[0].code == caliper_codes::kPieceUiLintBakedData);
+            CHECK(res.lint[0].source == "docs/agents/instrument-design.md#real-tensors-and-published-methods");
+            CHECK(res.lint[0].message.find("129 numeric constants (max 128)") != std::string::npos);
+            CHECK(res.lint[0].message.find(res.lint[0].source) != std::string::npos);
+        }
+
+        // 200-number flat table triggers piece.ui_lint_baked_data once with exact message.
+        {
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(make_flat_table_script(200));
+            REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+            REQUIRE(res.lint.size() == 1u);
+            CHECK(res.lint[0].code == caliper_codes::kPieceUiLintBakedData);
+            CHECK(res.lint[0].line == 2);
+            CHECK(res.lint[0].message ==
+                  "Piece embeds a table literal with 200 numeric constants (max 128); read live tensors through "
+                  "sources.tensor or a WGSL bridge and compute evaluations dynamically with cmd.run(\"run.eval\", ...) "
+                  "instead of baking static snapshots (source: "
+                  "docs/agents/instrument-design.md#real-tensors-and-published-methods).");
+        }
+
+        // 200-number nested table (10 rows x 20 numbers) reports once at the outermost table.
+        {
+            std::ostringstream os;
+            os << "--!strict\n"
+               << "local GRID: { { number } } = {\n";
+            for (int r = 0; r < 10; ++r) {
+                os << "    { ";
+                for (int c = 0; c < 20; ++c) {
+                    if (c > 0) os << ", ";
+                    os << (c % 2 == 0 ? "-" : "") << (r * 20 + c) << ".1";
+                }
+                os << " },\n";
+            }
+            os << "}\n"
+               << "return {\n"
+               << "    draw = function(_ctx: UiContext): ()\n"
+               << "        canvas.begin(\"c\", 120, 80)\n"
+               << "        canvas.text(4, 4, tostring(#GRID), theme.text)\n"
+               << "        canvas.finish()\n"
+               << "    end,\n"
+               << "}\n";
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(os.str());
+            REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+            REQUIRE(res.lint.size() == 1u);
+            CHECK(res.lint[0].code == caliper_codes::kPieceUiLintBakedData);
+            CHECK(res.lint[0].line == 2);
+            CHECK(res.lint[0].message.find("200 numeric constants (max 128)") != std::string::npos);
+        }
+
+        // Nested tables where inner tables each exceed 128 still report only once at the enclosing table.
+        {
+            std::ostringstream os;
+            os << "--!strict\n"
+               << "local SNAP = {\n"
+               << "    a = { ";
+            for (int i = 0; i < 150; ++i) os << (i > 0 ? ", " : "") << i;
+            os << " },\n"
+               << "    b = { ";
+            for (int i = 0; i < 150; ++i) os << (i > 0 ? ", " : "") << "-" << i;
+            os << " },\n"
+               << "}\n"
+               << "return {\n"
+               << "    draw = function(_ctx: UiContext): ()\n"
+               << "        canvas.begin(\"c\", 120, 80)\n"
+               << "        canvas.text(4, 4, tostring(#SNAP.a), theme.text)\n"
+               << "        canvas.finish()\n"
+               << "    end,\n"
+               << "}\n";
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(os.str());
+            REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+            REQUIRE(res.lint.size() == 1u);
+            CHECK(res.lint[0].code == caliper_codes::kPieceUiLintBakedData);
+            CHECK(res.lint[0].line == 2);
+            CHECK(res.lint[0].message.find("300 numeric constants (max 128)") != std::string::npos);
+        }
+
+        // Code inside `return { draw = function(...) ... end }` does not count toward the export table,
+        // while a baked table declared inside `draw` is still caught.
+        {
+            std::ostringstream os;
+            os << "--!strict\n"
+               << "return {\n"
+               << "    draw = function(_ctx: UiContext): ()\n"
+               << "        canvas.begin(\"c\", 200, 200)\n";
+            for (int i = 0; i < 40; ++i) {
+                os << "        canvas.rect(" << i << ", " << i << ", 10, 10, theme.accent, 1.0)\n";
+            }
+            os << "        canvas.finish()\n"
+               << "    end,\n"
+               << "}\n";
+            CHECK(codes_of(os.str()).empty());
+        }
+        {
+            std::ostringstream os;
+            os << "--!strict\n"
+               << "return {\n"
+               << "    draw = function(_ctx: UiContext): ()\n"
+               << "        local baked: { number } = { ";
+            for (int i = 0; i < 160; ++i) os << (i > 0 ? ", " : "") << i << ".0";
+            os << " }\n"
+               << "        canvas.begin(\"c\", 120, 80)\n"
+               << "        canvas.text(4, 4, tostring(#baked), theme.text)\n"
+               << "        canvas.finish()\n"
+               << "    end,\n"
+               << "}\n";
+            const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(os.str());
+            REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+            REQUIRE(res.lint.size() == 1u);
+            CHECK(res.lint[0].code == caliper_codes::kPieceUiLintBakedData);
+            CHECK(res.lint[0].line == 4);
+            CHECK(res.lint[0].message.find("160 numeric constants (max 128)") != std::string::npos);
+        }
+    }
 }

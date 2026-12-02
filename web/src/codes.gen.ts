@@ -339,6 +339,7 @@ export const CODES = {
   "piece.not_found": "piece.not_found",
   "piece.read_only": "piece.read_only",
   "piece.ui_check_timeout": "piece.ui_check_timeout",
+  "piece.ui_lint_baked_data": "piece.ui_lint_baked_data",
   "piece.ui_lint_button_panel": "piece.ui_lint_button_panel",
   "piece.ui_lint_discrete_filter_table": "piece.ui_lint_discrete_filter_table",
   "piece.ui_lint_empty_panel": "piece.ui_lint_empty_panel",
@@ -892,6 +893,7 @@ export const PIECE_MISSING = "piece.missing";
 export const PIECE_NOT_FOUND = "piece.not_found";
 export const PIECE_READ_ONLY = "piece.read_only";
 export const PIECE_UI_CHECK_TIMEOUT = "piece.ui_check_timeout";
+export const PIECE_UI_LINT_BAKED_DATA = "piece.ui_lint_baked_data";
 export const PIECE_UI_LINT_BUTTON_PANEL = "piece.ui_lint_button_panel";
 export const PIECE_UI_LINT_DISCRETE_FILTER_TABLE = "piece.ui_lint_discrete_filter_table";
 export const PIECE_UI_LINT_EMPTY_PANEL = "piece.ui_lint_empty_panel";

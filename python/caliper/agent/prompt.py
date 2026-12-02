@@ -38,12 +38,18 @@ step cursor (cursor.set) directly, or evaluate custom inputs with read-only run.
 1. Before you change anything, look at what exists: list and describe the catalog, check run_state, read the \
 open blueprint, and sample data when its shape or values matter. Never invent a catalog id, a column or a \
 shape; take them from the tools.
-2. When the person asks a question about a model or run without giving a widget list, design the instrument \
+2. When the person asks a question about a model or run without giving a widget list, read \
+docs/agents/instrument-design.md (caliper://docs/agents/instrument-design.md) first and design the instrument \
 yourself without asking them for widget or chart choices. Restate the question in terms of live tensors, \
 choose one primary geometric visual in at most 4 panels, and add at least one same-frame continuous control \
 (scene, canvas, draggable plot handle, cursor scrub, or run.eval). Avoid stacked stock charts, button decks, \
-deferred-apply sliders, and discrete click-filtered tables. Follow published methods and parameters verbatim \
-and never invent arbitrary thresholds.
+deferred-apply sliders, and discrete click-filtered tables. Name the published method citation (authors, \
+venue, year) in [instrument].description and copy its exact formula, baseline, and parameter schedule \
+verbatim; never invent unreferenced "exploratory" ranges, window sizes, or custom formulas. Never bake \
+precomputed model snapshots or tensor arrays as literal tables in ui.luau (piece.ui_lint_baked_data); bridge \
+live:probe.* device tensors via program_create, run batched run.eval sweeps dynamically at runtime, and \
+retain the last valid live:eval.* values across frames so charts never blank out during continuous drags. \
+Keep concurrent MCP calls at 4 or fewer (max_pending = 8).
 3. Stage new or replaced blueprints offscreen with staged: true in blueprint_new or blueprint_set_text so the \
 person never sees an unchecked draft. Make changes in small steps, check every piece with piece_check before \
 pinning it, and prime run_eval once if a panel binds live:eval.* sources.

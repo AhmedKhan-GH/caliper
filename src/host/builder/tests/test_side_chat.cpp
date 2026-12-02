@@ -318,7 +318,11 @@ TEST_CASE("side chat: the opening context goes once, before a session's first me
     REQUIRE(chat.last_prompt().size() == 2);
     CHECK(chat.last_prompt()[0] == chat_opening_block());
     CHECK(chat.last_prompt()[0]["annotations"]["audience"] == json::array({"assistant"}));
-    CHECK(chat.last_prompt()[0]["text"].get<std::string>().find("do not ask for permission") != std::string::npos);
+    const std::string opening = chat.last_prompt()[0]["text"].get<std::string>();
+    CHECK(opening.find("do not ask for permission") != std::string::npos);
+    CHECK(opening.find("caliper://docs/agents/instrument-design.md") != std::string::npos);
+    CHECK(opening.find("piece.ui_lint_baked_data") != std::string::npos);
+    CHECK(opening.find("max_pending = 8") != std::string::npos);
     CHECK(chat.last_prompt()[1]["text"] == "first");
     say(chat, "second");
     REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
