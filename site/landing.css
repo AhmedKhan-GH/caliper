@@ -84,17 +84,6 @@ body { background: transparent; }
 .demo-title, .start-title { margin: 0 0 32px; font: 400 36px/1.15 var(--text); color: var(--parchment); }
 .start-title { margin-bottom: 28px; padding-bottom: 14px; border-bottom: 1px solid var(--caliper-aqua-rule); }
 
-
-.site-foot { border-top: 1px solid var(--caliper-aqua-rule); background: transparent; padding: 28px 0; }
-.site-foot .inner { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-.foot-brand { display: inline-flex; align-items: center; gap: 12px; }
-.foot-brand img { width: 28px; height: 28px; flex: none; }
-.foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--display); font-kerning: normal; font-feature-settings: "kern" 1; font-synthesis: none; text-transform: uppercase; color: var(--parchment); }
-.foot-nav { display: flex; gap: 28px; font: 15px/1 var(--text); color: var(--faint); }
-.foot-nav { align-items: center; }
-.foot-nav a { transition: color .15s; }
-.foot-nav a:hover, .foot-nav a:focus-visible { color: var(--parchment); }
-
 /* Capabilities and Examples, between the demos and Download: cards on the same plates as the download cards. */
 .features, .showcase { padding: 112px 0 0; }
 .sec-lead { max-width: 62ch; margin: -10px 0 28px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
@@ -141,14 +130,12 @@ body { background: transparent; }
   .hero-meta { margin-top: 14px; font-size: 12.5px; text-wrap: balance; }
   .demo-title, .start-title { font-size: 28px; margin-bottom: 24px; }
   .demo-head .demo-title { margin-bottom: 12px; }
-  .site-foot .inner { flex-direction: column; align-items: flex-start; gap: 20px; }
-  .foot-nav { flex-wrap: wrap; gap: 12px 24px; }
 }
 @media (max-width: 460px) {
   .hero { min-height: calc(100svh - 190px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .btn, .foot-nav a { transition: none; }
+  .btn { transition: none; }
   /* The model shows fully exploded and still, and the section scrolls like any other. */
   [data-unet-head] { display: none; }
   .unet { height: auto; margin-top: 0; }

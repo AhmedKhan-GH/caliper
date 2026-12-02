@@ -74,28 +74,6 @@
     overflow-wrap: break-word;
   }
 
-  /* Footer */
-  @font-face { font-family: "Caliper Display"; src: url("https://AhmedKhan-GH.github.io/organization/assets/fonts/CaliperDisplay-Regular.woff2") format("woff2"); font-display: swap; }
-  footer {
-    border-top: 1px solid var(--caliper-aqua-rule);
-    background: transparent;
-    padding: 28px 0;
-    color: var(--caliper-faint);
-    font-size: 14px;
-  }
-  footer .wrap {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 20px 24px;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .foot-brand { display: inline-flex; align-items: center; gap: 12px; }
-  .foot-brand img { width: 28px; height: 28px; flex: none; }
-  .foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--caliper-display); font-synthesis: none; text-transform: uppercase; color: var(--caliper-parchment); }
-  footer .links { display: flex; gap: 28px; flex-wrap: wrap; align-items: center; font: 15px/1 var(--caliper-text); }
-  footer a:hover { color: var(--caliper-parchment); }
-
   @media (max-width: 520px) {
     header.page-head { padding: 48px 0 28px; }
   }
@@ -104,6 +82,7 @@
 <link rel="stylesheet" href="../catalog.css?v=202612022400">
 <script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-bar.js"></script>
 <script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-product-header.js"></script>
+<script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-footer.js"></script>
 <script src="../site.js?v=202612022400" defer></script>
 </head>
 <body>
@@ -132,15 +111,7 @@
   </section>
 </main>
 
-<footer>
-  <div class="wrap">
-    <a class="foot-brand" href="../"><img src="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-web.svg" width="28" height="28" alt=""><span class="foot-name">Caliper</span></a>
-    <div class="links">
-      <a href="https://github.com/AhmedKhan-GH/caliper/blob/main/LICENSE">Apache 2.0</a>
-      <span class="foot-copy">&copy; 2026 The Sternbild Organization</span>
-    </div>
-  </div>
-</footer>
+<sternbild-footer data-product="caliper" data-home="../" data-license="Apache 2.0" data-license-href="https://github.com/AhmedKhan-GH/caliper/blob/main/LICENSE"><a href="../">Caliper</a> &middot; <a href="https://github.com/AhmedKhan-GH/caliper/blob/main/LICENSE">Apache 2.0</a> &middot; &copy; 2026 Sternbild Organization</sternbild-footer>
 
 </body>
 </html>
