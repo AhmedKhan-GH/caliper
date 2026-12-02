@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -21,7 +22,9 @@ namespace caliper_ui {
 namespace {
 
 constexpr const char* kSrcReadability = "docs/agents/instrument-design.md#layout-and-readability";
-constexpr const char* kSrcTextSize = "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability";
+constexpr const char* kSrcTextSizeMin = "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability";
+constexpr const char* kSrcTextSizeMax =
+    "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability";
 constexpr const char* kSrcChartStack =
     "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
 constexpr const char* kSrcDirectManip =
@@ -79,6 +82,7 @@ struct ApiCall {
 std::optional<ApiCall> match_api_call(Luau::AstExprCall* call) {
     if (!call || !call->func) return std::nullopt;
     Luau::AstExpr* fn = unwrap_group(call->func);
+    if (!fn) return std::nullopt;
     if (auto* idx = fn->as<Luau::AstExprIndexName>()) {
         Luau::AstExpr* base = unwrap_group(idx->expr);
         if (auto* glob = base ? base->as<Luau::AstExprGlobal>() : nullptr) {
@@ -248,15 +252,138 @@ std::optional<bool> find_table_bool_field(Luau::AstExprTable* tbl, std::string_v
     return std::nullopt;
 }
 
-// Pass 1: collect local/global functions, helper wrappers around state.get/state.set,
+// Pass 1: collect local/global/table-member functions, helper wrappers around state.get/state.set,
 // and constant table literals with `size = <number>`.
 struct FunctionCollector : Luau::AstVisitor {
     std::unordered_map<const Luau::AstLocal*, Luau::AstExprFunction*> local_funcs;
     std::unordered_map<std::string, Luau::AstExprFunction*> global_funcs;
+    std::unordered_map<const Luau::AstLocal*, std::unordered_map<std::string, Luau::AstExprFunction*>> member_funcs;
+    std::unordered_map<std::string, std::unordered_map<std::string, Luau::AstExprFunction*>> global_member_funcs;
     std::unordered_map<const Luau::AstLocal*, TableSizeLiteral> local_table_sizes;
     Luau::AstExprFunction* exported_draw = nullptr;
     Luau::Location draw_location;
     bool has_draw_location = false;
+
+    Luau::AstExprFunction* resolve_func_expr(Luau::AstExpr* expr) const {
+        expr = unwrap_group(expr);
+        if (!expr) return nullptr;
+        if (auto* fn = expr->as<Luau::AstExprFunction>()) {
+            return fn;
+        }
+        if (auto* loc = expr->as<Luau::AstExprLocal>()) {
+            if (loc->local) {
+                if (auto it = local_funcs.find(loc->local); it != local_funcs.end()) {
+                    return it->second;
+                }
+            }
+            return nullptr;
+        }
+        if (auto* glob = expr->as<Luau::AstExprGlobal>()) {
+            if (glob->name.value) {
+                if (auto it = global_funcs.find(glob->name.value); it != global_funcs.end()) {
+                    return it->second;
+                }
+            }
+            return nullptr;
+        }
+        if (auto* idx = expr->as<Luau::AstExprIndexName>()) {
+            Luau::AstExpr* base = unwrap_group(idx->expr);
+            if (!base || !idx->index.value) return nullptr;
+            if (auto* loc = base->as<Luau::AstExprLocal>(); loc && loc->local) {
+                if (auto tit = member_funcs.find(loc->local); tit != member_funcs.end()) {
+                    if (auto fit = tit->second.find(idx->index.value); fit != tit->second.end()) {
+                        return fit->second;
+                    }
+                }
+            } else if (auto* glob = base->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+                if (auto tit = global_member_funcs.find(glob->name.value); tit != global_member_funcs.end()) {
+                    if (auto fit = tit->second.find(idx->index.value); fit != tit->second.end()) {
+                        return fit->second;
+                    }
+                }
+            }
+            return nullptr;
+        }
+        if (auto* idx_e = expr->as<Luau::AstExprIndexExpr>()) {
+            Luau::AstExpr* base = unwrap_group(idx_e->expr);
+            auto key = extract_const_string(idx_e->index);
+            if (!base || !key) return nullptr;
+            const std::string key_str(*key);
+            if (auto* loc = base->as<Luau::AstExprLocal>(); loc && loc->local) {
+                if (auto tit = member_funcs.find(loc->local); tit != member_funcs.end()) {
+                    if (auto fit = tit->second.find(key_str); fit != tit->second.end()) {
+                        return fit->second;
+                    }
+                }
+            } else if (auto* glob = base->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+                if (auto tit = global_member_funcs.find(glob->name.value); tit != global_member_funcs.end()) {
+                    if (auto fit = tit->second.find(key_str); fit != tit->second.end()) {
+                        return fit->second;
+                    }
+                }
+            }
+            return nullptr;
+        }
+        return nullptr;
+    }
+
+    void record_target_func(Luau::AstExpr* target, Luau::AstExprFunction* fn) {
+        target = unwrap_group(target);
+        if (!target || !fn) return;
+        if (auto* glob = target->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+            global_funcs[glob->name.value] = fn;
+        } else if (auto* loc = target->as<Luau::AstExprLocal>(); loc && loc->local) {
+            local_funcs[loc->local] = fn;
+        } else if (auto* idx = target->as<Luau::AstExprIndexName>(); idx && idx->index.value) {
+            Luau::AstExpr* base = unwrap_group(idx->expr);
+            if (auto* loc = base ? base->as<Luau::AstExprLocal>() : nullptr; loc && loc->local) {
+                member_funcs[loc->local][idx->index.value] = fn;
+            } else if (auto* glob = base ? base->as<Luau::AstExprGlobal>() : nullptr; glob && glob->name.value) {
+                global_member_funcs[glob->name.value][idx->index.value] = fn;
+            }
+        } else if (auto* idx_e = target->as<Luau::AstExprIndexExpr>()) {
+            Luau::AstExpr* base = unwrap_group(idx_e->expr);
+            if (auto key = extract_const_string(idx_e->index); base && key) {
+                if (auto* loc = base->as<Luau::AstExprLocal>(); loc && loc->local) {
+                    member_funcs[loc->local][std::string(*key)] = fn;
+                } else if (auto* glob = base->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+                    global_member_funcs[glob->name.value][std::string(*key)] = fn;
+                }
+            }
+        }
+    }
+
+    void record_table_member_funcs(const Luau::AstLocal* tbl_local, Luau::AstExprTable* tbl) {
+        if (!tbl_local || !tbl) return;
+        for (const Luau::AstExprTable::Item& item : tbl->items) {
+            if ((item.kind != Luau::AstExprTable::Item::Kind::Record &&
+                 item.kind != Luau::AstExprTable::Item::Kind::General) ||
+                !item.key) {
+                continue;
+            }
+            if (auto k = extract_const_string(item.key)) {
+                if (Luau::AstExprFunction* fn = resolve_func_expr(item.value)) {
+                    member_funcs[tbl_local][std::string(*k)] = fn;
+                }
+            }
+        }
+    }
+
+    void record_global_table_member_funcs(const std::string& tbl_name, Luau::AstExprTable* tbl) {
+        if (tbl_name.empty() || !tbl) return;
+        for (const Luau::AstExprTable::Item& item : tbl->items) {
+            if ((item.kind != Luau::AstExprTable::Item::Kind::Record &&
+                 item.kind != Luau::AstExprTable::Item::Kind::General) ||
+                !item.key) {
+                continue;
+            }
+            if (auto k = extract_const_string(item.key)) {
+                if (Luau::AstExprFunction* fn = resolve_func_expr(item.value)) {
+                    global_member_funcs[tbl_name][std::string(*k)] = fn;
+                }
+            }
+        }
+    }
 
     bool visit(Luau::AstStatLocalFunction* node) override {
         if (node->name && node->func) {
@@ -267,11 +394,7 @@ struct FunctionCollector : Luau::AstVisitor {
 
     bool visit(Luau::AstStatFunction* node) override {
         if (node->name && node->func) {
-            if (auto* glob = unwrap_group(node->name)->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
-                global_funcs[glob->name.value] = node->func;
-            } else if (auto* loc = unwrap_group(node->name)->as<Luau::AstExprLocal>(); loc && loc->local) {
-                local_funcs[loc->local] = node->func;
-            }
+            record_target_func(node->name, node->func);
         }
         return true;
     }
@@ -281,11 +404,33 @@ struct FunctionCollector : Luau::AstVisitor {
         for (std::size_t i = 0; i < n; ++i) {
             if (!node->vars.data[i] || !node->values.data[i]) continue;
             Luau::AstExpr* v = unwrap_group(node->values.data[i]);
-            if (auto* fn = v->as<Luau::AstExprFunction>()) {
+            if (!v) continue;
+            if (Luau::AstExprFunction* fn = resolve_func_expr(v)) {
                 local_funcs[node->vars.data[i]] = fn;
             } else if (auto* tbl = v->as<Luau::AstExprTable>()) {
                 if (auto sz = find_table_size_literal(tbl)) {
                     local_table_sizes[node->vars.data[i]] = *sz;
+                }
+                record_table_member_funcs(node->vars.data[i], tbl);
+            }
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override {
+        const std::size_t n = std::min(node->vars.size, node->values.size);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!node->vars.data[i] || !node->values.data[i]) continue;
+            Luau::AstExpr* v = unwrap_group(node->values.data[i]);
+            if (!v) continue;
+            if (Luau::AstExprFunction* fn = resolve_func_expr(v)) {
+                record_target_func(node->vars.data[i], fn);
+            } else if (auto* tbl = v->as<Luau::AstExprTable>()) {
+                Luau::AstExpr* dst = unwrap_group(node->vars.data[i]);
+                if (auto* loc = dst ? dst->as<Luau::AstExprLocal>() : nullptr; loc && loc->local) {
+                    record_table_member_funcs(loc->local, tbl);
+                } else if (auto* glob = dst ? dst->as<Luau::AstExprGlobal>() : nullptr; glob && glob->name.value) {
+                    record_global_table_member_funcs(glob->name.value, tbl);
                 }
             }
         }
@@ -347,27 +492,46 @@ StateHelperInfo find_state_helpers(const FunctionCollector& funcs) {
 void find_exported_draw(Luau::AstStatBlock* root, FunctionCollector& funcs) {
     if (!root) return;
     for (std::size_t i = 0; i < root->body.size; ++i) {
-        auto* ret = root->body.data[i]->as<Luau::AstStatReturn>();
+        Luau::AstStat* stat = root->body.data[i];
+        auto* ret = stat ? stat->as<Luau::AstStatReturn>() : nullptr;
         if (!ret || ret->list.size < 1) continue;
         Luau::AstExpr* first = unwrap_group(ret->list.data[0]);
-        auto* tbl = first ? first->as<Luau::AstExprTable>() : nullptr;
-        if (!tbl) continue;
-        for (const Luau::AstExprTable::Item& item : tbl->items) {
-            if (item.kind != Luau::AstExprTable::Item::Kind::Record || !item.key) continue;
-            auto k = extract_const_string(item.key);
-            if (!k || *k != "draw") continue;
-            Luau::AstExpr* val = unwrap_group(item.value);
-            if (auto* fn = val ? val->as<Luau::AstExprFunction>() : nullptr) {
-                funcs.exported_draw = fn;
-                funcs.draw_location = fn->location;
-                funcs.has_draw_location = true;
-                return;
+        if (!first) continue;
+
+        if (auto* tbl = first->as<Luau::AstExprTable>()) {
+            for (const Luau::AstExprTable::Item& item : tbl->items) {
+                if ((item.kind != Luau::AstExprTable::Item::Kind::Record &&
+                     item.kind != Luau::AstExprTable::Item::Kind::General) ||
+                    !item.key) {
+                    continue;
+                }
+                auto k = extract_const_string(item.key);
+                if (!k || *k != "draw") continue;
+                if (Luau::AstExprFunction* fn = funcs.resolve_func_expr(item.value)) {
+                    funcs.exported_draw = fn;
+                    funcs.draw_location = fn->location;
+                    funcs.has_draw_location = true;
+                    return;
+                }
             }
-            if (auto* loc = val ? val->as<Luau::AstExprLocal>() : nullptr) {
-                auto it = funcs.local_funcs.find(loc->local);
-                if (it != funcs.local_funcs.end()) {
-                    funcs.exported_draw = it->second;
-                    funcs.draw_location = it->second->location;
+        } else if (auto* loc = first->as<Luau::AstExprLocal>(); loc && loc->local) {
+            auto tit = funcs.member_funcs.find(loc->local);
+            if (tit != funcs.member_funcs.end()) {
+                auto fit = tit->second.find("draw");
+                if (fit != tit->second.end() && fit->second) {
+                    funcs.exported_draw = fit->second;
+                    funcs.draw_location = fit->second->location;
+                    funcs.has_draw_location = true;
+                    return;
+                }
+            }
+        } else if (auto* glob = first->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+            auto tit = funcs.global_member_funcs.find(glob->name.value);
+            if (tit != funcs.global_member_funcs.end()) {
+                auto fit = tit->second.find("draw");
+                if (fit != tit->second.end() && fit->second) {
+                    funcs.exported_draw = fit->second;
+                    funcs.draw_location = fit->second->location;
                     funcs.has_draw_location = true;
                     return;
                 }
@@ -578,7 +742,7 @@ struct LintVisitor : Luau::AstVisitor {
             if (sz && (sz->size < limits::kLintTextSizeMinPx || sz->size > limits::kLintTextSizeMaxPx)) {
                 UiLintFinding f;
                 f.code = caliper_codes::kPieceUiLintUnreadableText;
-                f.source = kSrcTextSize;
+                f.source = (sz->size < limits::kLintTextSizeMinPx) ? kSrcTextSizeMin : kSrcTextSizeMax;
                 f.line = static_cast<int>(sz->loc.begin.line) + 1;
                 f.column = static_cast<int>(sz->loc.begin.column) + 1;
                 f.message = "Text font size " + format_number(sz->size) +
@@ -590,7 +754,8 @@ struct LintVisitor : Luau::AstVisitor {
 
     bool visit(Luau::AstExprCall* call) override {
         // Check helper calls wrapping state.get("key")
-        if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
+        Luau::AstExpr* fn_expr = unwrap_group(call->func);
+        if (auto* fn_loc = fn_expr ? fn_expr->as<Luau::AstExprLocal>() : nullptr; fn_loc && fn_loc->local) {
             auto it = state_helpers.getters.find(fn_loc->local);
             if (it != state_helpers.getters.end() && it->second < call->args.size) {
                 if (auto key = extract_const_string(call->args.data[it->second])) {
@@ -623,7 +788,8 @@ struct LintVisitor : Luau::AstVisitor {
                 has_custom_geometry = true;
                 bool explicit_false = false;
                 if (call->args.size >= 4) {
-                    if (auto* tbl = unwrap_group(call->args.data[3])->as<Luau::AstExprTable>()) {
+                    Luau::AstExpr* opts_expr = unwrap_group(call->args.data[3]);
+                    if (auto* tbl = opts_expr ? opts_expr->as<Luau::AstExprTable>() : nullptr) {
                         auto interactive = find_table_bool_field(tbl, "interactive");
                         if (interactive.has_value() && !(*interactive)) {
                             explicit_false = true;
@@ -742,13 +908,17 @@ struct ExprRefsLocals : Luau::AstVisitor {
                     return false;
                 }
             }
-        } else if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
-            auto it = state_helpers.getters.find(fn_loc->local);
-            if (it != state_helpers.getters.end() && it->second < call->args.size) {
-                if (auto k = extract_const_string(call->args.data[it->second]);
-                    k && slider_states.count(std::string(*k))) {
-                    found = true;
-                    return false;
+        } else if (Luau::AstExpr* fn_expr = unwrap_group(call->func);
+                   fn_expr && fn_expr->is<Luau::AstExprLocal>()) {
+            auto* fn_loc = fn_expr->as<Luau::AstExprLocal>();
+            if (fn_loc && fn_loc->local) {
+                auto it = state_helpers.getters.find(fn_loc->local);
+                if (it != state_helpers.getters.end() && it->second < call->args.size) {
+                    if (auto k = extract_const_string(call->args.data[it->second]);
+                        k && slider_states.count(std::string(*k))) {
+                        found = true;
+                        return false;
+                    }
                 }
             }
         }
@@ -844,7 +1014,10 @@ struct TaintPropagator : Luau::AstVisitor {
                     }
                 }
             }
-        } else if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
+        } else if (Luau::AstExpr* fn_expr = unwrap_group(call->func);
+                   fn_expr && fn_expr->is<Luau::AstExprLocal>()) {
+            auto* fn_loc = fn_expr->as<Luau::AstExprLocal>();
+            if (!fn_loc || !fn_loc->local) return true;
             // Propagate slider-tainted arguments into local helper parameters
             auto fit = funcs.local_funcs.find(fn_loc->local);
             if (fit != funcs.local_funcs.end() && fit->second) {
@@ -927,158 +1100,204 @@ struct SliderGeometryCheck : Luau::AstVisitor {
 // Pass 4: path-sensitive maximum simultaneous plot.begin calls.
 class PlotPathAnalyzer {
 public:
+    static constexpr int kMaxAnalyzeDepth = 64;
+
     explicit PlotPathAnalyzer(const FunctionCollector& funcs) : funcs_(funcs) {}
 
-    std::size_t count_block(Luau::AstStatBlock* block) {
+    std::size_t count_block(Luau::AstStatBlock* block, int depth = 0) {
         if (!block) return 0;
-        return count_seq(block->body, 0);
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
+        }
+        return count_seq(block->body, depth);
+    }
+
+    std::size_t count_func(Luau::AstExprFunction* fn, int depth = 0) {
+        if (!fn || !fn->body) return 0;
+        if (auto it = memo_.find(fn); it != memo_.end()) return it->second;
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
+        }
+        if (!active_calls_.insert(fn).second) {
+            ++truncation_events_;
+            return 0;
+        }
+        const std::size_t events_before = truncation_events_;
+        const std::size_t n = count_block(fn->body, depth + 1);
+        active_calls_.erase(fn);
+        if (truncation_events_ == events_before) {
+            memo_.emplace(fn, n);
+        }
+        return n;
     }
 
 private:
     const FunctionCollector& funcs_;
-    std::unordered_set<Luau::AstExprFunction*> active_calls_;
+    std::unordered_map<const Luau::AstExprFunction*, std::size_t> memo_;
+    std::unordered_set<const Luau::AstExprFunction*> active_calls_;
+    std::size_t truncation_events_ = 0;
 
-    static bool stat_always_returns(Luau::AstStat* stat) {
-        if (!stat) return false;
+    static std::size_t sat_add(std::size_t a, std::size_t b) {
+        const std::size_t max_v = std::numeric_limits<std::size_t>::max();
+        return (a > max_v - b) ? max_v : (a + b);
+    }
+
+    static std::size_t sat_mul(std::size_t a, std::size_t b) {
+        if (a == 0 || b == 0) return 0;
+        const std::size_t max_v = std::numeric_limits<std::size_t>::max();
+        return (a > max_v / b) ? max_v : (a * b);
+    }
+
+    static bool stat_always_returns(Luau::AstStat* stat, int depth) {
+        if (!stat || depth >= kMaxAnalyzeDepth) return false;
+        while (auto* ifs = stat->as<Luau::AstStatIf>()) {
+            if (ifs->elsebody == nullptr || !block_always_returns(ifs->thenbody, depth + 1)) {
+                return false;
+            }
+            stat = ifs->elsebody;
+        }
         if (stat->is<Luau::AstStatReturn>()) return true;
-        if (auto* blk = stat->as<Luau::AstStatBlock>()) return block_always_returns(blk);
-        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
-            return ifs->elsebody != nullptr && block_always_returns(ifs->thenbody) &&
-                   stat_always_returns(ifs->elsebody);
-        }
+        if (auto* blk = stat->as<Luau::AstStatBlock>()) return block_always_returns(blk, depth + 1);
         return false;
     }
 
-    static bool block_always_returns(Luau::AstStatBlock* block) {
-        if (!block) return false;
+    static bool block_always_returns(Luau::AstStatBlock* block, int depth) {
+        if (!block || depth >= kMaxAnalyzeDepth) return false;
         for (std::size_t i = 0; i < block->body.size; ++i) {
-            if (stat_always_returns(block->body.data[i])) return true;
+            if (stat_always_returns(block->body.data[i], depth + 1)) return true;
         }
         return false;
     }
 
-    std::size_t count_func(Luau::AstExprFunction* fn) {
-        if (!fn || !fn->body) return 0;
-        if (!active_calls_.insert(fn).second) return 0;
-        const std::size_t n = count_block(fn->body);
-        active_calls_.erase(fn);
-        return n;
-    }
-
-    std::size_t count_expr(Luau::AstExpr* expr) {
+    std::size_t count_expr(Luau::AstExpr* expr, int depth) {
         if (!expr) return 0;
-        if (auto* g = expr->as<Luau::AstExprGroup>()) return count_expr(g->expr);
-        if (auto* ta = expr->as<Luau::AstExprTypeAssertion>()) return count_expr(ta->expr);
-        if (auto* u = expr->as<Luau::AstExprUnary>()) return count_expr(u->expr);
-        if (auto* b = expr->as<Luau::AstExprBinary>()) return count_expr(b->left) + count_expr(b->right);
-        if (auto* ie = expr->as<Luau::AstExprIfElse>()) {
-            const std::size_t c = count_expr(ie->condition);
-            const std::size_t t = count_expr(ie->trueExpr);
-            const std::size_t f = count_expr(ie->falseExpr);
-            return c + std::max(t, f);
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
         }
-        if (auto* idx = expr->as<Luau::AstExprIndexName>()) return count_expr(idx->expr);
-        if (auto* idxe = expr->as<Luau::AstExprIndexExpr>()) return count_expr(idxe->expr) + count_expr(idxe->index);
+        expr = unwrap_group(expr);
+        if (!expr) return 0;
+        if (auto* u = expr->as<Luau::AstExprUnary>()) return count_expr(u->expr, depth + 1);
+        if (auto* b = expr->as<Luau::AstExprBinary>()) {
+            return sat_add(count_expr(b->left, depth + 1), count_expr(b->right, depth + 1));
+        }
+        if (auto* ie = expr->as<Luau::AstExprIfElse>()) {
+            const std::size_t c = count_expr(ie->condition, depth + 1);
+            const std::size_t t = count_expr(ie->trueExpr, depth + 1);
+            const std::size_t f = count_expr(ie->falseExpr, depth + 1);
+            return sat_add(c, std::max(t, f));
+        }
+        if (auto* idx = expr->as<Luau::AstExprIndexName>()) return count_expr(idx->expr, depth + 1);
+        if (auto* idxe = expr->as<Luau::AstExprIndexExpr>()) {
+            return sat_add(count_expr(idxe->expr, depth + 1), count_expr(idxe->index, depth + 1));
+        }
         if (auto* tbl = expr->as<Luau::AstExprTable>()) {
             std::size_t total = 0;
             for (const auto& item : tbl->items) {
-                total += count_expr(item.key) + count_expr(item.value);
+                total = sat_add(total, sat_add(count_expr(item.key, depth + 1), count_expr(item.value, depth + 1)));
             }
             return total;
         }
         if (auto* interp = expr->as<Luau::AstExprInterpString>()) {
             std::size_t total = 0;
             for (std::size_t i = 0; i < interp->expressions.size; ++i) {
-                total += count_expr(interp->expressions.data[i]);
+                total = sat_add(total, count_expr(interp->expressions.data[i], depth + 1));
             }
             return total;
         }
         if (auto* call = expr->as<Luau::AstExprCall>()) {
-            return count_call(call);
+            return count_call(call, depth);
         }
         // Defining an AstExprFunction does not execute it.
         return 0;
     }
 
-    std::size_t count_call(Luau::AstExprCall* call) {
-        std::size_t total = count_expr(call->func);
+    std::size_t count_call(Luau::AstExprCall* call, int depth) {
+        if (!call) return 0;
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
+        }
+        std::size_t total = count_expr(call->func, depth + 1);
         const auto api = match_api_call(call);
         const bool layout_cb = api.has_value() && is_layout_callback_call(*api);
 
         for (std::size_t i = 0; i < call->args.size; ++i) {
             Luau::AstExpr* arg = unwrap_group(call->args.data[i]);
             if (layout_cb) {
-                if (auto* fn = arg ? arg->as<Luau::AstExprFunction>() : nullptr) {
-                    total += count_func(fn);
+                if (Luau::AstExprFunction* cb_fn = funcs_.resolve_func_expr(arg)) {
+                    total = sat_add(total, count_func(cb_fn, depth));
                     continue;
                 }
-                if (auto* loc = arg ? arg->as<Luau::AstExprLocal>() : nullptr) {
-                    auto it = funcs_.local_funcs.find(loc->local);
-                    if (it != funcs_.local_funcs.end()) {
-                        total += count_func(it->second);
-                        continue;
-                    }
-                }
             }
-            total += count_expr(arg);
+            total = sat_add(total, count_expr(arg, depth + 1));
         }
 
-        if (api) {
-            if (api->table == "plot" && api->method == "begin") {
-                total += 1;
-            }
-            return total;
+        if (api && api->table == "plot" && api->method == "begin") {
+            return sat_add(total, 1);
         }
 
-        Luau::AstExpr* callee = unwrap_group(call->func);
-        if (auto* loc = callee ? callee->as<Luau::AstExprLocal>() : nullptr) {
-            auto it = funcs_.local_funcs.find(loc->local);
-            if (it != funcs_.local_funcs.end()) {
-                total += count_func(it->second);
-            }
-        } else if (auto* glob = callee ? callee->as<Luau::AstExprGlobal>() : nullptr) {
-            if (glob->name.value) {
-                auto it = funcs_.global_funcs.find(glob->name.value);
-                if (it != funcs_.global_funcs.end()) {
-                    total += count_func(it->second);
-                }
-            }
+        if (Luau::AstExprFunction* callee_fn = funcs_.resolve_func_expr(call->func)) {
+            total = sat_add(total, count_func(callee_fn, depth));
         }
         return total;
     }
 
-    std::size_t count_single_stat(Luau::AstStat* stat) {
+    std::size_t count_single_stat(Luau::AstStat* stat, int depth) {
         if (!stat) return 0;
-        if (auto* blk = stat->as<Luau::AstStatBlock>()) return count_block(blk);
-        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
-            const std::size_t cond = count_expr(ifs->condition);
-            const std::size_t tb = count_block(ifs->thenbody);
-            const std::size_t eb = ifs->elsebody ? count_single_stat(ifs->elsebody) : 0;
-            return cond + std::max(tb, eb);
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
         }
-        if (auto* expr_stat = stat->as<Luau::AstStatExpr>()) return count_expr(expr_stat->expr);
+        if (auto* blk = stat->as<Luau::AstStatBlock>()) return count_block(blk, depth + 1);
+        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
+            std::size_t best = 0;
+            std::size_t cond_prefix = 0;
+            Luau::AstStat* cur = ifs;
+            while (auto* cur_if = cur ? cur->as<Luau::AstStatIf>() : nullptr) {
+                cond_prefix = sat_add(cond_prefix, count_expr(cur_if->condition, depth + 1));
+                const std::size_t tb = count_block(cur_if->thenbody, depth + 1);
+                best = std::max(best, sat_add(cond_prefix, tb));
+                cur = cur_if->elsebody;
+            }
+            const std::size_t eb = cur ? count_single_stat(cur, depth + 1) : 0;
+            return std::max(best, sat_add(cond_prefix, eb));
+        }
+        if (auto* expr_stat = stat->as<Luau::AstStatExpr>()) return count_expr(expr_stat->expr, depth);
         if (auto* loc = stat->as<Luau::AstStatLocal>()) {
             std::size_t total = 0;
-            for (std::size_t i = 0; i < loc->values.size; ++i) total += count_expr(loc->values.data[i]);
+            for (std::size_t i = 0; i < loc->values.size; ++i) {
+                total = sat_add(total, count_expr(loc->values.data[i], depth + 1));
+            }
             return total;
         }
         if (auto* asgn = stat->as<Luau::AstStatAssign>()) {
             std::size_t total = 0;
-            for (std::size_t i = 0; i < asgn->vars.size; ++i) total += count_expr(asgn->vars.data[i]);
-            for (std::size_t i = 0; i < asgn->values.size; ++i) total += count_expr(asgn->values.data[i]);
+            for (std::size_t i = 0; i < asgn->vars.size; ++i) {
+                total = sat_add(total, count_expr(asgn->vars.data[i], depth + 1));
+            }
+            for (std::size_t i = 0; i < asgn->values.size; ++i) {
+                total = sat_add(total, count_expr(asgn->values.data[i], depth + 1));
+            }
             return total;
         }
         if (auto* casgn = stat->as<Luau::AstStatCompoundAssign>()) {
-            return count_expr(casgn->var) + count_expr(casgn->value);
+            return sat_add(count_expr(casgn->var, depth + 1), count_expr(casgn->value, depth + 1));
         }
         if (auto* ret = stat->as<Luau::AstStatReturn>()) {
             std::size_t total = 0;
-            for (std::size_t i = 0; i < ret->list.size; ++i) total += count_expr(ret->list.data[i]);
+            for (std::size_t i = 0; i < ret->list.size; ++i) {
+                total = sat_add(total, count_expr(ret->list.data[i], depth + 1));
+            }
             return total;
         }
         if (auto* fl = stat->as<Luau::AstStatFor>()) {
-            std::size_t header = count_expr(fl->from) + count_expr(fl->to) + count_expr(fl->step);
-            const std::size_t body = count_block(fl->body);
+            const std::size_t header =
+                sat_add(sat_add(count_expr(fl->from, depth + 1), count_expr(fl->to, depth + 1)),
+                        count_expr(fl->step, depth + 1));
+            const std::size_t body = count_block(fl->body, depth + 1);
             if (body == 0) return header;
             std::size_t iters = 1;
             const auto from_v = extract_const_number(fl->from);
@@ -1093,42 +1312,66 @@ private:
                     iters = 0;
                 }
             }
-            return header + body * iters;
+            return sat_add(header, sat_mul(body, iters));
         }
         if (auto* fin = stat->as<Luau::AstStatForIn>()) {
             std::size_t header = 0;
-            for (std::size_t i = 0; i < fin->values.size; ++i) header += count_expr(fin->values.data[i]);
-            return header + count_block(fin->body);
+            for (std::size_t i = 0; i < fin->values.size; ++i) {
+                header = sat_add(header, count_expr(fin->values.data[i], depth + 1));
+            }
+            return sat_add(header, count_block(fin->body, depth + 1));
         }
         if (auto* wh = stat->as<Luau::AstStatWhile>()) {
-            return count_expr(wh->condition) + count_block(wh->body);
+            return sat_add(count_expr(wh->condition, depth + 1), count_block(wh->body, depth + 1));
         }
         if (auto* rp = stat->as<Luau::AstStatRepeat>()) {
-            return count_block(rp->body) + count_expr(rp->condition);
+            return sat_add(count_block(rp->body, depth + 1), count_expr(rp->condition, depth + 1));
         }
         return 0;
     }
 
-    std::size_t count_seq(const Luau::AstArray<Luau::AstStat*>& body, std::size_t idx) {
-        if (idx >= body.size) return 0;
-        Luau::AstStat* stat = body.data[idx];
-        if (!stat) return count_seq(body, idx + 1);
-        if (stat->is<Luau::AstStatReturn>()) {
-            return count_single_stat(stat);
+    std::size_t count_seq(const Luau::AstArray<Luau::AstStat*>& body, int depth) {
+        if (depth >= kMaxAnalyzeDepth) {
+            ++truncation_events_;
+            return 0;
         }
-        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
-            const std::size_t cond = count_expr(ifs->condition);
-            const bool then_ret = block_always_returns(ifs->thenbody);
-            const bool else_ret = ifs->elsebody != nullptr && stat_always_returns(ifs->elsebody);
-            const std::size_t rest = (then_ret && else_ret) ? 0 : count_seq(body, idx + 1);
-            const std::size_t then_total = count_block(ifs->thenbody) + (then_ret ? 0 : rest);
-            const std::size_t else_total =
-                (ifs->elsebody ? count_single_stat(ifs->elsebody) : 0) + (else_ret ? 0 : rest);
-            return cond + std::max(then_total, else_total);
+        std::size_t fallthrough = 0;
+        std::size_t best_returned = 0;
+        for (std::size_t i = 0; i < body.size; ++i) {
+            Luau::AstStat* stat = body.data[i];
+            if (!stat) continue;
+            if (stat->is<Luau::AstStatReturn>()) {
+                const std::size_t ret_cnt = sat_add(fallthrough, count_single_stat(stat, depth));
+                return std::max(best_returned, ret_cnt);
+            }
+            if (auto* ifs = stat->as<Luau::AstStatIf>()) {
+                const std::size_t base = sat_add(fallthrough, count_expr(ifs->condition, depth + 1));
+                const bool then_ret = block_always_returns(ifs->thenbody, depth + 1);
+                const bool else_ret =
+                    ifs->elsebody != nullptr && stat_always_returns(ifs->elsebody, depth + 1);
+                const std::size_t then_cnt = count_block(ifs->thenbody, depth + 1);
+                const std::size_t else_cnt = ifs->elsebody ? count_single_stat(ifs->elsebody, depth + 1) : 0;
+                if (then_ret && else_ret) {
+                    return std::max(best_returned, sat_add(base, std::max(then_cnt, else_cnt)));
+                }
+                if (then_ret) {
+                    best_returned = std::max(best_returned, sat_add(base, then_cnt));
+                    fallthrough = sat_add(base, else_cnt);
+                } else if (else_ret) {
+                    best_returned = std::max(best_returned, sat_add(base, else_cnt));
+                    fallthrough = sat_add(base, then_cnt);
+                } else {
+                    fallthrough = sat_add(base, std::max(then_cnt, else_cnt));
+                }
+                continue;
+            }
+            const std::size_t cur = count_single_stat(stat, depth);
+            fallthrough = sat_add(fallthrough, cur);
+            if (stat_always_returns(stat, depth)) {
+                return std::max(best_returned, fallthrough);
+            }
         }
-        const std::size_t cur = count_single_stat(stat);
-        if (stat_always_returns(stat)) return cur;
-        return cur + count_seq(body, idx + 1);
+        return std::max(best_returned, fallthrough);
     }
 };
 
@@ -1162,12 +1405,36 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         slider_drives_local_geometry = geom_check.drives_geometry;
     }
 
-    // Path-sensitive plot count starting from exported draw (or root fallback).
+    // Path-sensitive plot count starting from exported draw (or root + collected functions fallback).
     PlotPathAnalyzer plot_analyzer(funcs);
-    const std::size_t max_plots =
-        (funcs.exported_draw && funcs.exported_draw->body)
-            ? plot_analyzer.count_block(funcs.exported_draw->body)
-            : plot_analyzer.count_block(root);
+    std::size_t max_plots = 0;
+    if (funcs.exported_draw && funcs.exported_draw->body) {
+        max_plots = plot_analyzer.count_block(funcs.exported_draw->body);
+    } else {
+        max_plots = plot_analyzer.count_block(root);
+        for (const auto& [loc, fn] : funcs.local_funcs) {
+            (void)loc;
+            max_plots = std::max(max_plots, plot_analyzer.count_func(fn));
+        }
+        for (const auto& [tbl, members] : funcs.member_funcs) {
+            (void)tbl;
+            for (const auto& [name, fn] : members) {
+                (void)name;
+                max_plots = std::max(max_plots, plot_analyzer.count_func(fn));
+            }
+        }
+        for (const auto& [tbl, members] : funcs.global_member_funcs) {
+            (void)tbl;
+            for (const auto& [name, fn] : members) {
+                (void)name;
+                max_plots = std::max(max_plots, plot_analyzer.count_func(fn));
+            }
+        }
+        for (const auto& [name, fn] : funcs.global_funcs) {
+            (void)name;
+            max_plots = std::max(max_plots, plot_analyzer.count_func(fn));
+        }
+    }
 
     // Populate summary fields for blueprint-level cross-checking.
     out.has_visual_output = visitor.has_visual_output;

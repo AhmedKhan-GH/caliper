@@ -131,4 +131,7 @@ if(TARGET caliper_builder_session_tests)
     target_compile_definitions(caliper_builder_session_tests PRIVATE
         CALIPER_BUILDER_HOST_EXE="$<TARGET_FILE:caliper-builder-host>"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}")
+    if(TARGET caliper_ui_vm)
+        target_compile_definitions(caliper_builder_session_tests PRIVATE CALIPER_HAVE_UI_VM=1)
+    endif()
 endif()

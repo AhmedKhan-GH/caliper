@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -6295,8 +6296,9 @@ return {
 }
 )luau") == std::set<std::string>{caliper_codes::kPieceUiLintEmptyPanel});
 
-    // 2. Unreadable text: size = 6 and size = 90 flagged; readable size = 12 passes.
-    CHECK(codes_of(R"luau(
+    // 2. Unreadable text: size = 6 and size = 90 flagged with distinct sources; readable size = 12 passes.
+    {
+        const caliper_ui::UiCheckResult tiny_res = caliper_ui::check_and_compile_ui_piece(R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
@@ -6305,9 +6307,16 @@ return {
         canvas.finish()
     end,
 }
-)luau") == std::set<std::string>{caliper_codes::kPieceUiLintUnreadableText});
+)luau");
+        REQUIRE_MESSAGE(tiny_res.ok(), tiny_res.diagnostic.code << ": " << tiny_res.diagnostic.message);
+        REQUIRE(tiny_res.lint.size() == 1u);
+        CHECK(tiny_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
+        CHECK(tiny_res.lint[0].source == "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
+        CHECK(tiny_res.lint[0].message.find(tiny_res.lint[0].source) != std::string::npos);
+    }
 
-    CHECK(codes_of(R"luau(
+    {
+        const caliper_ui::UiCheckResult huge_res = caliper_ui::check_and_compile_ui_piece(R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
@@ -6316,7 +6325,14 @@ return {
         canvas.finish()
     end,
 }
-)luau") == std::set<std::string>{caliper_codes::kPieceUiLintUnreadableText});
+)luau");
+        REQUIRE_MESSAGE(huge_res.ok(), huge_res.diagnostic.code << ": " << huge_res.diagnostic.message);
+        REQUIRE(huge_res.lint.size() == 1u);
+        CHECK(huge_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
+        CHECK(huge_res.lint[0].source ==
+              "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability");
+        CHECK(huge_res.lint[0].message.find(huge_res.lint[0].source) != std::string::npos);
+    }
 
     // scene.points size = 7.5 and plot.bars bar_size = 0.65 must NEVER trigger unreadable_text.
     CHECK(codes_of(R"luau(
@@ -6469,4 +6485,89 @@ return {
     end,
 }
 )luau").empty());
+
+    // 6. Module export forms: `local M = {}; function M.draw(...) end; return M`,
+    //    `M.draw = function(...) end`, `return { ["draw"] = fn }`, and indirect export fallback.
+    CHECK(codes_of(R"luau(
+--!strict
+local M = {}
+function M.draw(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return M
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local M = {}
+M.draw = function(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return M
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local function draw_fn(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return { ["draw"] = draw_fn }
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    {
+        // Fallback when exported_draw cannot be resolved directly from the return expression.
+        const caliper_ui::UiPieceAnalysis indirect = caliper_ui::analyze_ui_piece(R"luau(
+local function make_module()
+    local function hidden_draw(_ctx)
+        if plot.begin("A") then plot.finish() end
+        if plot.begin("B") then plot.finish() end
+        if plot.begin("C") then plot.finish() end
+    end
+    return { draw = hidden_draw }
+end
+return make_module()
+)luau");
+        CHECK(indirect.max_simultaneous_plots == 3u);
+        REQUIRE(indirect.lint.size() == 1u);
+        CHECK(indirect.lint[0].code == caliper_codes::kPieceUiLintStockChartStack);
+    }
+
+    // 7. Memoized PlotPathAnalyzer handles a 25-level diamond helper call DAG (2^25 paths) in < 50 ms.
+    {
+        std::ostringstream dag;
+        dag << "--!strict\n";
+        dag << "local function f25(): ()\n"
+            << "    if plot.begin(\"Leaf\") then plot.finish() end\n"
+            << "end\n";
+        for (int level = 24; level >= 1; --level) {
+            dag << "local function f" << level << "(): ()\n"
+                << "    f" << (level + 1) << "()\n"
+                << "    f" << (level + 1) << "()\n"
+                << "end\n";
+        }
+        dag << "return {\n"
+            << "    draw = function(_ctx: UiContext): ()\n"
+            << "        f1()\n"
+            << "        f1()\n"
+            << "    end,\n"
+            << "}\n";
+        const std::string dag_src = dag.str();
+        const auto t0 = std::chrono::steady_clock::now();
+        const caliper_ui::UiPieceAnalysis analysis = caliper_ui::analyze_ui_piece(dag_src);
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(elapsed_ms < 50);
+        CHECK(analysis.max_simultaneous_plots == (std::size_t{1} << 25));
+        bool saw_stack = false;
+        for (const auto& f : analysis.lint) {
+            if (f.code == caliper_codes::kPieceUiLintStockChartStack) saw_stack = true;
+        }
+        CHECK(saw_stack);
+    }
 }

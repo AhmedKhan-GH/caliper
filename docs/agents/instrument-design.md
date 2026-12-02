@@ -150,7 +150,7 @@ An instrument differs sharply from a generic metric dashboard. Tufte argues for 
 
 ## Layout and Readability
 
-Legible typography, measured labels, non-empty panels, and strict frame budgets keep instruments readable across displays. Keep every explicit `canvas.text` size inside `9.0` to `72.0` logical pixels, in line with `ISO 9241-303:2011` legibility bounds. Prefer Sternbild theme tokens (`theme.ui_size = 15`, `theme.small_size = 13`, and `theme.mono_size = 13`) over hard-coded numbers. Thus text scales cleanly with `theme.text_scale`.
+Legible typography, measured labels, non-empty panels, and strict frame budgets keep instruments readable across displays. Keep every explicit `canvas.text` size inside `9.0` to `72.0` logical pixels. The `9.0` pixel floor follows `ISO 9241-303:2011` legibility bounds, and `72.0` pixels is an estimate for display text. Prefer Sternbild theme tokens (`theme.ui_size = 15`, `theme.small_size = 13`, and `theme.mono_size = 13`) over hard-coded numbers. Thus text scales cleanly with `theme.text_scale`.
 
 Measure dynamic text with `canvas.text_size(text, opts)` before you place labels or hover badges. Both `conv_layer_maps@1` and `pool_and_channel_detail@1` measure each badge and clamp its coordinates inside the canvas rectangle to prevent clipping and overlap. Read `ui.avail_size()` to compute proportional panel dimensions rather than fixed pixel sizes. Check every layout at two window sizes, such as `1440x900` and `2560x1440` ([UI Principles](../development/ui-principles.md#layout-checks)).
 
@@ -167,7 +167,7 @@ Both `piece.check` and `blueprint.validate` run UI lint checks before an instrum
 | `piece.ui_lint_empty_panel` | `piece.check` | `draw(ctx)` emits no visible `ui`, `plot`, `canvas`, or `scene` output | Render the primary visual or a status label on every frame |
 | `piece.ui_lint_unreadable_text` | `piece.check` | Explicit text size falls below `9.0` or above `72.0` logical pixels | Use `theme.ui_size`, `theme.small_size`, `theme.mono_size`, or `9.0..72.0` |
 | `piece.ui_lint_stock_chart_stack` | `piece.check` | Piece stacks `3` or more stock `plot.begin` charts without `canvas`, `scene`, or `plot.drag_*` geometry | Replace stacked charts with one geometric visual or move secondary curves into tabs |
-| `piece.ui_lint_button_panel` | `piece.check` | Piece builds a button deck or a deferred-apply slider without a geometric surface | Replace buttons and apply forms with direct manipulation on a `canvas`, `scene`, or draggable plot |
+| `piece.ui_lint_button_panel` | `piece.check` | Piece calls more than `2` run-mutation commands, places more than `2` sliders without a geometric view, or puts buttons in a loop without geometry | Replace buttons and apply forms with direct manipulation on a `canvas`, `scene`, or draggable plot |
 | `piece.ui_lint_discrete_filter_table` | `piece.check` | Piece pairs `picks.selection` with `ui.begin_table` and no geometric surface | Drive the table from a primary geometric panel or use a spatial view |
-| `blueprint.lint_panel_wall` | `blueprint.validate` | Blueprint declares more than `4` panels | Focus on one question with one primary panel and at most `3` companion panels |
+| `blueprint.lint_panel_wall` | `blueprint.validate` | Blueprint declares more than `4` panels, or stacks more than `2` stock non-UI panels without a `scene` or `ui` geometric view | Focus on one question with one primary panel and at most `3` companion panels |
 | `blueprint.lint_no_continuous_link` | `blueprint.validate` | Blueprint lacks a continuous gesture or same-frame state, pick, cursor, or `run.eval` link | Add a continuous drag, scrub, or drawing gesture wired to a linked view |

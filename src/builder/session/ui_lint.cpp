@@ -106,9 +106,11 @@ void collect_panel_refs(const blueprint::Panel& panel, RefCollector& refs) {
     }
 }
 
+#if defined(CALIPER_HAVE_UI_VM)
 bool contains_key(const std::vector<std::string>& keys, const std::string& target) {
     return std::find(keys.begin(), keys.end(), target) != keys.end();
 }
+#endif
 
 }  // namespace
 
@@ -211,6 +213,9 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
     }
 
     bool any_geometric_view = false;
+#if !defined(CALIPER_HAVE_UI_VM)
+    bool has_ui_panel = false;
+#endif
     for (const blueprint::Panel& panel : bp.panels) {
         if (is_non_ui_geometric_primitive(panel.primitive)) {
             any_geometric_view = true;
@@ -221,6 +226,8 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
             if (auto it = ui_panel_by_id.find(panel.id); it != ui_panel_by_id.end()) {
                 if (ui_panels[it->second].analysis.has_geometric_view) any_geometric_view = true;
             }
+#else
+            has_ui_panel = true;
 #endif
         }
     }
@@ -294,6 +301,11 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
             }
             if (has_continuous_link) break;
         }
+    }
+#else
+    if (has_ui_panel) {
+        // Without the UI VM, ui.luau cannot be inspected for continuous gestures or geometric views.
+        has_continuous_link = true;
     }
 #endif
 
