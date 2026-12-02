@@ -1,0 +1,931 @@
+#include <doctest/doctest.h>
+
+#include "caliper_codes.gen.h"
+#include "ui_piece/ui_gestures.h"
+#include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
+#include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_vm.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <implot.h>
+#include <implot_internal.h>
+
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace {
+
+struct HeadlessImGui {
+    ImGuiContext* imgui = nullptr;
+    ImPlotContext* implot = nullptr;
+    bool prev_left_down = false;
+    bool prev_escape_down = false;
+
+    HeadlessImGui() {
+        imgui = ImGui::CreateContext();
+        implot = ImPlot::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.DisplaySize = ImVec2(960.0f, 640.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        io.ConfigErrorRecoveryEnableAssert = false;
+        io.ConfigErrorRecoveryEnableTooltip = false;
+        io.ConfigErrorRecoveryEnableDebugLog = false;
+        io.ConfigInputTrickleEventQueue = false;
+
+        unsigned char* pixels = nullptr;
+        int w = 0;
+        int h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+        io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+        io.AddFocusEvent(true);
+    }
+
+    ~HeadlessImGui() {
+        if (ImGui::GetCurrentContext() && ImGui::GetCurrentContext()->WithinFrameScope)
+            ImGui::EndFrame();
+        ImPlot::DestroyContext(implot);
+        ImGui::DestroyContext(imgui);
+    }
+
+    void step_input(float mx, float my, bool left_down, bool escape_down = false) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(mx, my);
+        if (left_down != prev_left_down) {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, left_down);
+            prev_left_down = left_down;
+        }
+        if (escape_down != prev_escape_down) {
+            io.AddKeyEvent(ImGuiKey_Escape, escape_down);
+            prev_escape_down = escape_down;
+        }
+        ImGui::NewFrame();
+    }
+
+    void end_frame() {
+        ImGui::Render();
+    }
+};
+
+class RecordingSceneProvider final : public caliper_ui::UiSceneProvider {
+public:
+    bool last_next_suppress_left_drag = false;
+    int suppress_left_drag_camera_calls = 0;
+    int suppress_next_true_calls = 0;
+    bool camera_left_drag_moved = false;
+    std::vector<caliper_ui::UiRegionGesture> staged_gestures;
+
+    void set_next_suppress_left_drag(bool suppress) override {
+        last_next_suppress_left_drag = suppress;
+        if (suppress)
+            ++suppress_next_true_calls;
+    }
+
+    void suppress_left_drag_camera() override {
+        ++suppress_left_drag_camera_calls;
+        camera_left_drag_moved = false;
+    }
+
+    void stage_region_gesture(const caliper_ui::UiRegionGesture& gesture) override {
+        staged_gestures.push_back(gesture);
+    }
+
+    BeginResult begin_viewport(
+        std::string_view /*panel_id*/,
+        std::string_view /*scene_id*/,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        const caliper_ui::UiSceneOpts& /*opts*/,
+        const caliper_ui::UiCanvasInput& canvas_input,
+        const caliper_ui::UiLookColors& /*look*/) override {
+        vp_w_ = std::max(1.0f, rmax.x - rmin.x);
+        vp_h_ = std::max(1.0f, rmax.y - rmin.y);
+        if (!last_next_suppress_left_drag && canvas_input.down.left &&
+            (canvas_input.dx != 0.0f || canvas_input.dy != 0.0f)) {
+            camera_left_drag_moved = true;
+        }
+        BeginResult res;
+        res.ok = true;
+        res.input.canvas = canvas_input;
+        return res;
+    }
+
+    void stage_points(std::string_view /*id*/, const caliper_ui::UiScenePoints& /*pts*/) override {}
+    void stage_lines(std::string_view /*id*/, const caliper_ui::UiSceneLines& /*lines*/) override {}
+
+    // Simple deterministic mapping: world [-2, 2] x [-1, 1] -> viewport [0, vp_w] x [vp_h, 0].
+    std::pair<float, float> world_to_pixels(double x, double y, double /*z*/) const override {
+        const float px = static_cast<float>((x + 2.0) * 0.25 * static_cast<double>(vp_w_));
+        const float py = static_cast<float>((1.0 - y) * 0.5 * static_cast<double>(vp_h_));
+        return {px, py};
+    }
+
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+        const double wx = (static_cast<double>(px) / static_cast<double>(vp_w_)) * 4.0 - 2.0;
+        const double wy = 1.0 - (static_cast<double>(py) / static_cast<double>(vp_h_)) * 2.0;
+        return {wx, wy, z};
+    }
+
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList* /*dl*/) override {
+        return {};
+    }
+
+    void abort_viewport() override {}
+
+private:
+    float vp_w_ = 300.0f;
+    float vp_h_ = 200.0f;
+};
+
+caliper_ui::UiFrameResult run_imgui_panel_frame(
+    HeadlessImGui& gui,
+    caliper_ui::UiVm& vm,
+    nlohmann::json& states,
+    float mx,
+    float my,
+    bool left_down,
+    bool escape_down = false,
+    caliper_ui::UiSceneProvider* scene_provider = nullptr) {
+    gui.step_input(mx, my, left_down, escape_down);
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin(
+        "##gesture_test_win",
+        nullptr,
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+    caliper_ui::UiLookColors look;
+    std::vector<caliper_ui::UiWidgetRect> widgets;
+    caliper_ui::ImGuiUiBackend backend(
+        look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "test_panel", scene_provider);
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "test_panel";
+    input.width = 900.0f;
+    input.height = 600.0f;
+    input.states = states;
+    caliper_ui::UiFrameResult res = vm.frame(input, backend);
+    for (const auto& sw : res.state_writes)
+        states[sw.id] = sw.value;
+
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    gui.end_frame();
+    return res;
+}
+
+}  // namespace
+
+TEST_CASE("ui_gestures: geometry helpers handle concave polygons, polylines, and snap values") {
+    // Concave U-shape: pocket at (50, 40) is outside, arms at (15, 50) and (85, 50) are inside.
+    const std::vector<std::pair<float, float>> u_poly = {
+        {0.0f, 0.0f},
+        {30.0f, 0.0f},
+        {30.0f, 70.0f},
+        {70.0f, 70.0f},
+        {70.0f, 0.0f},
+        {100.0f, 0.0f},
+        {100.0f, 100.0f},
+        {0.0f, 100.0f},
+    };
+    CHECK(caliper_ui::gesture_point_in_polygon_even_odd(15.0f, 50.0f, u_poly));
+    CHECK(caliper_ui::gesture_point_in_polygon_even_odd(85.0f, 50.0f, u_poly));
+    CHECK(caliper_ui::gesture_point_in_polygon_even_odd(50.0f, 85.0f, u_poly));
+    CHECK_FALSE(caliper_ui::gesture_point_in_polygon_even_odd(50.0f, 40.0f, u_poly));
+    CHECK_FALSE(caliper_ui::gesture_point_in_polygon_even_odd(-5.0f, 50.0f, u_poly));
+    // Boundary point counts as inside.
+    CHECK(caliper_ui::gesture_point_in_polygon_even_odd(0.0f, 50.0f, u_poly));
+
+    // L-shaped polyline of total length 200: (0,0) -> (100,0) -> (100,100).
+    const std::vector<std::pair<double, double>> l_path = {
+        {0.0, 0.0},
+        {100.0, 0.0},
+        {100.0, 100.0},
+    };
+    double px = 0.0, py = 0.0, pt = 0.0;
+    REQUIRE(caliper_ui::gesture_project_onto_polyline(50.0, -15.0, l_path, &px, &py, &pt));
+    CHECK(px == doctest::Approx(50.0));
+    CHECK(py == doctest::Approx(0.0));
+    CHECK(pt == doctest::Approx(0.25));
+
+    REQUIRE(caliper_ui::gesture_project_onto_polyline(120.0, 50.0, l_path, &px, &py, &pt));
+    CHECK(px == doctest::Approx(100.0));
+    CHECK(py == doctest::Approx(50.0));
+    CHECK(pt == doctest::Approx(0.75));
+
+    double ex = 0.0, ey = 0.0;
+    REQUIRE(caliper_ui::gesture_eval_polyline_at_t(l_path, 0.75, &ex, &ey));
+    CHECK(ex == doctest::Approx(100.0));
+    CHECK(ey == doctest::Approx(50.0));
+
+    // Snap values prefer bounded candidates inside [min, max].
+    const std::vector<double> snaps = {0.0, 25.0, 60.0, 100.0};
+    CHECK(caliper_ui::gesture_snap_to_values(28.0, snaps, std::nullopt, std::nullopt) == doctest::Approx(25.0));
+    CHECK(caliper_ui::gesture_snap_to_values(20.0, snaps, 30.0, 100.0) == doctest::Approx(60.0));
+}
+
+TEST_CASE("ui_gestures: strict Luau types accept drag, brush, lasso, mark, keys, and state.set") {
+    constexpr const char* kSrc = R"(--!strict
+local hx = 80.0
+local hy = 60.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 240, 160)
+        local drag: DragState
+        hx, hy, drag = canvas.drag("knob", hx, hy, {
+            axis = "x",
+            min_x = 20,
+            max_x = 220,
+            snap_x = 5,
+            radius = 12,
+        })
+        canvas.circle_filled(hx, hy, 8, theme.accent, { id = "knob", key = "k0", space_id = "main" })
+        canvas.rect(10, 10, 20, 20, theme.line, 1, { key = 1, space_id = "main" })
+        canvas.text(40, 20, "lbl", theme.text, { key = "t1", space_id = "main" })
+        canvas.mark("m1", 120, 80, { space = "pixels", space_id = "main" })
+        local bkeys, bstate = canvas.brush("b1", { space_id = "main", draw = true, clear_on_click = true })
+        local lkeys, lstate = canvas.lasso("l1", { space_id = "main", draw = false })
+        if bstate.changed then
+            state.set("brushed", bkeys)
+        end
+        if lstate.changed then
+            state.set("lassoed", lkeys)
+        end
+        canvas.finish()
+
+        if plot.begin("p", { x_min = 0, x_max = 10, y_min = 0, y_max = 10, width = 200, height = 140 }) then
+            plot.scatter("pts", { 1, 2, 3 }, { 2, 4, 6 }, { keys = { 10, 20, 30 }, space_id = "pts" })
+            local pkeys, pstate = canvas.brush("pb", { space_id = "pts" })
+            if pstate.has_selection and pstate.plot_bounds ~= nil then
+                state.set("pkeys", pkeys)
+            end
+            plot.finish()
+        end
+    end,
+}
+)";
+    const caliper_ui::UiCheckResult check = caliper_ui::check_and_compile_ui_piece(kSrc);
+    INFO("diag=" << check.diagnostic.code << " " << check.diagnostic.message);
+    CHECK(check.ok());
+    CHECK(check.analysis.has_continuous_ui_gesture);
+    CHECK(check.analysis.has_continuous_gesture);
+    CHECK(check.lint.empty());
+}
+
+TEST_CASE("ui_gestures: ui_lint recognizes canvas.drag, canvas.brush, and canvas.lasso as continuous gestures") {
+    constexpr const char* kDragOnly = R"(--!strict
+local x, y = 50.0, 50.0
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 200, 160)
+        x, y = canvas.drag("h", x, y, { radius = 10 })
+        canvas.circle_filled(x, y, 6, theme.accent, { id = "h" })
+        canvas.finish()
+    end,
+}
+)";
+    constexpr const char* kBrushOnly = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 200, 160)
+        canvas.circle_filled(50, 50, 6, theme.accent, { key = 1 })
+        local _keys = canvas.brush("b")
+        canvas.finish()
+    end,
+}
+)";
+    constexpr const char* kLassoOnly = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 200, 160)
+        canvas.circle_filled(50, 50, 6, theme.accent, { key = 1 })
+        local _keys = canvas.lasso("l")
+        canvas.finish()
+    end,
+}
+)";
+    for (const char* src : {kDragOnly, kBrushOnly, kLassoOnly}) {
+        const caliper_ui::UiCheckResult r = caliper_ui::check_and_compile_ui_piece(src);
+        CHECK(r.ok());
+        CHECK(r.analysis.has_continuous_ui_gesture);
+        CHECK(r.analysis.has_continuous_gesture);
+        CHECK(r.lint.empty());
+    }
+}
+
+TEST_CASE("ui_gestures: canvas.drag owns press, zero-jump offset, out-of-bounds capture, clamp, release, and Escape") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local hx = 100.0
+local hy = 80.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("drag_stage", 300, 200)
+        canvas.rect_filled(0, 0, 300, 200, theme.deep)
+        canvas.circle_filled(hx, hy, 10, theme.accent, { id = "knob" })
+        local drag: DragState
+        hx, hy, drag = canvas.drag("knob", hx, hy, {
+            min_x = 20,
+            max_x = 260,
+            min_y = 20,
+            max_y = 180,
+        })
+        state.set("hx", hx)
+        state.set("hy", hy)
+        state.set("active", drag.active)
+        state.set("started", drag.started)
+        state.set("changed", drag.changed)
+        state.set("released", drag.released)
+        state.set("cancelled", drag.cancelled)
+        canvas.finish()
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    // Frame 0: idle hover 4 px off-center inside radius-10 circle at (100, 80).
+    auto r = run_imgui_panel_frame(gui, vm, states, 104.0f, 82.0f, false);
+    REQUIRE(r.ok());
+    CHECK(states["hx"].get<double>() == doctest::Approx(100.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(80.0));
+    CHECK(states["active"].get<bool>() == false);
+
+    // Frame 1: press at (104, 82) -> captures with zero jump!
+    r = run_imgui_panel_frame(gui, vm, states, 104.0f, 82.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["started"].get<bool>() == true);
+    CHECK(states["active"].get<bool>() == true);
+    CHECK(states["hx"].get<double>() == doctest::Approx(100.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(80.0));
+
+    // Frame 2: fast move far outside canvas bounds (520, 410) -> stays captured and clamps to (260, 180).
+    r = run_imgui_panel_frame(gui, vm, states, 520.0f, 410.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["active"].get<bool>() == true);
+    CHECK(states["changed"].get<bool>() == true);
+    CHECK(states["hx"].get<double>() == doctest::Approx(260.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(180.0));
+
+    // Frame 3: move back inside to (154, 112) -> offset (-4, -2) yields (150, 110).
+    r = run_imgui_panel_frame(gui, vm, states, 154.0f, 112.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["active"].get<bool>() == true);
+    CHECK(states["hx"].get<double>() == doctest::Approx(150.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(110.0));
+
+    // Frame 4: release -> commits (150, 110).
+    r = run_imgui_panel_frame(gui, vm, states, 154.0f, 112.0f, false);
+    REQUIRE(r.ok());
+    CHECK(states["active"].get<bool>() == false);
+    CHECK(states["released"].get<bool>() == true);
+    CHECK(states["hx"].get<double>() == doctest::Approx(150.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(110.0));
+
+    // Frame 5..7: start a new drag from (150, 110), drag to (220, 140), then press Escape -> snaps straight back to (150, 110)!
+    r = run_imgui_panel_frame(gui, vm, states, 150.0f, 110.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["started"].get<bool>() == true);
+
+    r = run_imgui_panel_frame(gui, vm, states, 220.0f, 140.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["hx"].get<double>() == doctest::Approx(220.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(140.0));
+
+    r = run_imgui_panel_frame(gui, vm, states, 220.0f, 140.0f, true, /*escape_down=*/true);
+    REQUIRE(r.ok());
+    CHECK(states["active"].get<bool>() == false);
+    CHECK(states["cancelled"].get<bool>() == true);
+    CHECK(states["changed"].get<bool>() == true);
+    CHECK(states["hx"].get<double>() == doctest::Approx(150.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(110.0));
+}
+
+TEST_CASE("ui_gestures: canvas.drag constraints (axis, snap, polyline path + t, transform + radius before draw)") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local px = 20.0
+local py = 100.0
+local ax = 60.0
+local ay = 40.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("constraints", 360, 240)
+        canvas.push_transform()
+        canvas.translate(20, 20)
+        canvas.scale(1.5, 1.5)
+
+        -- Constrained polyline drag called BEFORE drawing handle (uses radius fallback).
+        local pdrag: DragState
+        px, py, pdrag = canvas.drag("path_knob", px, py, {
+            path = { { 20, 100 }, { 120, 100 }, { 120, 20 } },
+            snap_values = { 0.0, 0.25, 0.5, 0.75, 1.0 },
+            radius = 14,
+        })
+        canvas.circle_filled(px, py, 6, theme.accent, { id = "path_knob" })
+
+        -- Axis-locked snapped drag.
+        local adrag: DragState
+        ax, ay, adrag = canvas.drag("axis_knob", ax, ay, {
+            axis = "x",
+            min_x = 20,
+            max_x = 140,
+            snap_x = 20,
+            radius = 12,
+        })
+        canvas.circle_filled(ax, ay, 6, theme.warning, { id = "axis_knob" })
+        canvas.pop_transform()
+
+        state.set("px", px)
+        state.set("py", py)
+        state.set("pt", pdrag.t or -1)
+        state.set("ax", ax)
+        state.set("ay", ay)
+        canvas.finish()
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    // Screen position of local (20, 100) under translate(20, 20) + scale(1.5, 1.5) is (50, 170).
+    // Frame 0: idle -> initial t == 0.0.
+    auto r = run_imgui_panel_frame(gui, vm, states, 50.0f, 170.0f, false);
+    REQUIRE(r.ok());
+    CHECK(states["pt"].get<double>() == doctest::Approx(0.0));
+
+    // Frame 1: press on path_knob at (50, 170).
+    r = run_imgui_panel_frame(gui, vm, states, 50.0f, 170.0f, true);
+    REQUIRE(r.ok());
+
+    // Frame 2: drag to screen (200, 110) -> local (120, 60) -> total path len 180,
+    // distance along path = 100 + 40 = 140 -> t = 140/180 = 0.777... snaps to 0.75 -> s = 135 -> (120, 65).
+    r = run_imgui_panel_frame(gui, vm, states, 200.0f, 110.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["pt"].get<double>() == doctest::Approx(0.75));
+    CHECK(states["px"].get<double>() == doctest::Approx(120.0));
+    CHECK(states["py"].get<double>() == doctest::Approx(65.0));
+
+    // Frame 3: release path_knob.
+    r = run_imgui_panel_frame(gui, vm, states, 200.0f, 110.0f, false);
+    REQUIRE(r.ok());
+
+    // Frame 4..6: drag axis_knob from local (60, 40) [screen (110, 80)] to screen (182, 190) [local (108, 113.3)].
+    // axis="x" keeps ay==40, snap_x=20 snaps 108 -> 100.
+    r = run_imgui_panel_frame(gui, vm, states, 110.0f, 80.0f, true);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, 182.0f, 190.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["ax"].get<double>() == doctest::Approx(100.0));
+    CHECK(states["ay"].get<double>() == doctest::Approx(40.0));
+    r = run_imgui_panel_frame(gui, vm, states, 182.0f, 190.0f, false);
+    REQUIRE(r.ok());
+}
+
+TEST_CASE("ui_gestures: plot.begin supports plot-space drag, keyed scatter brush, plot_bounds, and suppresses ImPlot pan") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local hx = 2.0
+local hy = 2.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("InteractivePlot", { width = 320, height = 220, legend = false }) then
+            -- Fixed initial limits only on frame 1 would normally let ImPlot pan freely.
+            -- Here we leave limits unlocked on subsequent frames via no x_min/x_max after seeding,
+            -- OR check that dragging does not pan unlocked ImPlot axes.
+            plot.scatter("pts", { 1, 5, 9 }, { 1, 5, 9 }, { keys = { "p1", "p5", "p9" } })
+            local drag: DragState
+            hx, hy, drag = canvas.drag("pt_handle", hx, hy, { space = "plot", radius = 14 })
+            canvas.circle_filled(hx, hy, 6, theme.warning, { space = "plot", screen_space = true, id = "pt_handle" })
+
+            local bkeys, bstate = canvas.brush("plot_brush")
+            local lim = plot.limits()
+            local sx0, sy0 = plot.plot_to_pixels(2.0, 2.0)
+            local sx1, sy1 = plot.plot_to_pixels(8.0, 8.0)
+            local bx0, by0 = plot.plot_to_pixels(3.5, 6.5)
+            local bx1, by1 = plot.plot_to_pixels(6.5, 3.5)
+
+            state.set("handle", { hx, hy })
+            state.set("lims", { lim.x_min, lim.x_max, lim.y_min, lim.y_max })
+            state.set("pts_px", { sx0, sy0, sx1, sy1, bx0, by0, bx1, by1 })
+            state.set("bkeys", bkeys)
+            state.set("bhas", bstate.has_selection)
+            if bstate.plot_bounds ~= nil then
+                state.set("pbounds", {
+                    bstate.plot_bounds.x0,
+                    bstate.plot_bounds.x1,
+                    bstate.plot_bounds.y0,
+                    bstate.plot_bounds.y1,
+                })
+            end
+            plot.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    // Warm up 2 frames so ImPlot auto-fits [1,9]x[1,9] and caches screen coords.
+    auto r = run_imgui_panel_frame(gui, vm, states, 10.0f, 10.0f, false);
+    INFO("plot frame 0 err=" << r.error.code << " " << r.error.message);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, 10.0f, 10.0f, false);
+    REQUIRE(r.ok());
+
+    const double base_x0 = states["lims"][0].get<double>();
+    const double base_x1 = states["lims"][1].get<double>();
+    const double base_y0 = states["lims"][2].get<double>();
+    const double base_y1 = states["lims"][3].get<double>();
+    const float sx0 = static_cast<float>(states["pts_px"][0].get<double>());
+    const float sy0 = static_cast<float>(states["pts_px"][1].get<double>());
+    const float sx1 = static_cast<float>(states["pts_px"][2].get<double>());
+    const float sy1 = static_cast<float>(states["pts_px"][3].get<double>());
+
+    // Drag the plot-space handle from (2,2) to (8,8): ImPlot limits MUST NOT pan!
+    r = run_imgui_panel_frame(gui, vm, states, sx0, sy0, false);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, sx0, sy0, true);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, sx1, sy1, true);
+    REQUIRE(r.ok());
+    CHECK(states["handle"][0].get<double>() == doctest::Approx(8.0).epsilon(0.15));
+    CHECK(states["handle"][1].get<double>() == doctest::Approx(8.0).epsilon(0.15));
+    CHECK(states["lims"][0].get<double>() == doctest::Approx(base_x0).epsilon(1e-3));
+    CHECK(states["lims"][1].get<double>() == doctest::Approx(base_x1).epsilon(1e-3));
+    CHECK(states["lims"][2].get<double>() == doctest::Approx(base_y0).epsilon(1e-3));
+    CHECK(states["lims"][3].get<double>() == doctest::Approx(base_y1).epsilon(1e-3));
+    r = run_imgui_panel_frame(gui, vm, states, sx1, sy1, false);
+    REQUIRE(r.ok());
+
+    // Now brush around (5, 5) — encloses ONLY "p5" on the exact same frame and reports plot_bounds!
+    const float bx0 = static_cast<float>(states["pts_px"][4].get<double>());
+    const float by0 = static_cast<float>(states["pts_px"][5].get<double>());
+    const float bx1 = static_cast<float>(states["pts_px"][6].get<double>());
+    const float by1 = static_cast<float>(states["pts_px"][7].get<double>());
+
+    r = run_imgui_panel_frame(gui, vm, states, bx0, by0, true);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, bx1, by1, true);
+    REQUIRE(r.ok());
+    CHECK(states["bhas"].get<bool>() == true);
+    REQUIRE(states["bkeys"].is_array());
+    REQUIRE(states["bkeys"].size() == 1);
+    CHECK(states["bkeys"][0].get<std::string>() == "p5");
+    CHECK(states["pbounds"][0].get<double>() == doctest::Approx(3.5).epsilon(0.2));
+    CHECK(states["pbounds"][1].get<double>() == doctest::Approx(6.5).epsilon(0.2));
+    CHECK(states["pbounds"][2].get<double>() == doctest::Approx(3.5).epsilon(0.2));
+    CHECK(states["pbounds"][3].get<double>() == doctest::Approx(6.5).epsilon(0.2));
+    CHECK(states["lims"][0].get<double>() == doctest::Approx(base_x0).epsilon(1e-3));
+    CHECK(states["lims"][2].get<double>() == doctest::Approx(base_y0).epsilon(1e-3));
+}
+
+TEST_CASE("ui_gestures: scene.begin supports world drag, lasso, camera suppression, and stages UiRegionGesture for GPU") {
+    HeadlessImGui gui;
+    RecordingSceneProvider scene_provider;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local wx = -1.0
+local wy = 0.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("world_vp", 400, 200, { interactive = true }) then
+            -- World handle drag at (-1, 0) -> viewport pixel (100, 100)
+            local drag: DragState
+            wx, wy, drag = canvas.drag("w_knob", wx, wy, { space = "world", z = 0, radius = 12 })
+            canvas.circle_filled(wx, wy, 7, theme.warning, { space = "world", screen_space = true, id = "w_knob" })
+
+            -- Three world-space marks: mA at (0.5, 0.2) -> (250, 80), mB at (1.0, -0.2) -> (300, 120), mC at (-1.5, 0.8) -> (50, 20)
+            canvas.mark("mA", 0.5, 0.2, { space = "world", space_id = "gpu_pts" })
+            canvas.mark("mB", 1.0, -0.2, { space = "world", space_id = "gpu_pts" })
+            canvas.mark("mC", -1.5, 0.8, { space = "world", space_id = "gpu_pts" })
+
+            local lkeys, lstate = canvas.lasso("scene_lasso", { space_id = "gpu_pts" })
+            state.set("wx", wx)
+            state.set("wy", wy)
+            state.set("lkeys", lkeys)
+            state.set("lhas", lstate.has_selection)
+            state.set("lcancelled", lstate.cancelled)
+            state.set("lcleared", lstate.cleared)
+            scene.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    auto step_scene = [&](float mx, float my, bool down, bool esc = false) {
+        return run_imgui_panel_frame(gui, vm, states, mx, my, down, esc, &scene_provider);
+    };
+
+    // Idle frame: establishes scope_suppresses_navigation (because scene_lasso is active in this scope).
+    auto r = step_scene(100.0f, 100.0f, false);
+    REQUIRE(r.ok());
+
+    // Drag world handle from (100, 100) [world (-1, 0)] to (200, 50) [world (0, 0.5)].
+    r = step_scene(100.0f, 100.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(200.0f, 50.0f, true);
+    REQUIRE(r.ok());
+    CHECK(states["wx"].get<double>() == doctest::Approx(0.0).epsilon(0.05));
+    CHECK(states["wy"].get<double>() == doctest::Approx(0.5).epsilon(0.05));
+    CHECK_FALSE(scene_provider.camera_left_drag_moved);
+    CHECK(scene_provider.suppress_left_drag_camera_calls > 0);
+    r = step_scene(200.0f, 50.0f, false);
+    REQUIRE(r.ok());
+
+    // Draw a polygon lasso enclosing mA (250, 80) and mB (300, 120) while excluding mC (50, 20).
+    scene_provider.staged_gestures.clear();
+    r = step_scene(220.0f, 50.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(340.0f, 50.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(340.0f, 150.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(220.0f, 150.0f, true);
+    REQUIRE(r.ok());
+    // Same-frame keys returned while still dragging!
+    CHECK(states["lhas"].get<bool>() == true);
+    REQUIRE(states["lkeys"].size() == 2);
+    CHECK(states["lkeys"][0].get<std::string>() == "mA");
+    CHECK(states["lkeys"][1].get<std::string>() == "mB");
+
+    // Release lasso -> publishes released UiRegionGesture with vertices and space="gpu_pts".
+    r = step_scene(220.0f, 150.0f, false);
+    REQUIRE(r.ok());
+    REQUIRE_FALSE(scene_provider.staged_gestures.empty());
+    const auto& last_g = scene_provider.staged_gestures.back();
+    CHECK(last_g.kind == caliper_ui::UiRegionGestureKind::Lasso);
+    CHECK(last_g.released == true);
+    CHECK(last_g.active == false);
+    CHECK(last_g.vertices.size() == 4);
+    REQUIRE(last_g.space.has_value());
+    CHECK(*last_g.space == "gpu_pts");
+    CHECK(last_g.seq > 0);
+    CHECK_FALSE(scene_provider.camera_left_drag_moved);
+
+    // Start a second lasso and press Escape -> restores previous {mA, mB} selection!
+    r = step_scene(10.0f, 10.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(90.0f, 10.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(90.0f, 60.0f, true);
+    REQUIRE(r.ok());
+    r = step_scene(90.0f, 60.0f, true, /*esc=*/true);
+    REQUIRE(r.ok());
+    CHECK(states["lcancelled"].get<bool>() == true);
+    CHECK(states["lhas"].get<bool>() == true);
+    REQUIRE(states["lkeys"].size() == 2);
+    CHECK(states["lkeys"][0].get<std::string>() == "mA");
+    CHECK(states["lkeys"][1].get<std::string>() == "mB");
+
+    // Release mouse after cancel, then empty click -> clears selection and publishes UiRegionGestureKind::Clear!
+    r = step_scene(90.0f, 60.0f, false);
+    REQUIRE(r.ok());
+    r = step_scene(15.0f, 15.0f, true);
+    REQUIRE(r.ok());
+    INFO("after press states=" << states.dump() << " last_kind=" << static_cast<int>(scene_provider.staged_gestures.back().kind));
+    r = step_scene(15.5f, 15.5f, false);
+    REQUIRE(r.ok());
+    INFO("after release states=" << states.dump() << " last_kind=" << static_cast<int>(scene_provider.staged_gestures.back().kind));
+    CHECK(states["lcleared"].get<bool>() == true);
+    CHECK(states["lhas"].get<bool>() == false);
+    CHECK(states["lkeys"].empty());
+    CHECK(scene_provider.staged_gestures.back().kind == caliper_ui::UiRegionGestureKind::Clear);
+}
+
+TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, 2048 vertex cap, and clear_on_click=false") {
+    caliper_ui::UiGestureStore store;
+    caliper_ui::UiRegionOptions opts;
+    opts.clear_on_click = false;
+
+    caliper_ui::UiGesturePointer ptr;
+    ptr.valid = true;
+    ptr.hovered = true;
+    ptr.surface_active = true;
+    ptr.surface_w = 5000.0f;
+    ptr.surface_h = 5000.0f;
+
+    // Frame 1: press at (10, 10).
+    store.begin_frame();
+    store.begin_scope("canvas:test");
+    ptr.local_x = 10.0f;
+    ptr.local_y = 10.0f;
+    ptr.left_down = true;
+    ptr.left_pressed = true;
+    ptr.left_released = false;
+    auto res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+    store.end_scope("canvas:test");
+    store.end_frame();
+    REQUIRE(res.state.points.size() == 1);
+
+    // Frame 2: move only 1.0 px -> decimated away (< 2.0 px).
+    store.begin_frame();
+    store.begin_scope("canvas:test");
+    ptr.left_pressed = false;
+    ptr.local_x = 11.0f;
+    ptr.local_y = 10.0f;
+    res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+    store.end_scope("canvas:test");
+    store.end_frame();
+    CHECK(res.state.points.size() == 1);
+
+    // Frames 3..2502: move 3 px per step -> capped cleanly at kGestureLassoVerticesMax (2048).
+    for (int i = 0; i < 2500; ++i) {
+        store.begin_frame();
+        store.begin_scope("canvas:test");
+        ptr.local_x = 10.0f + static_cast<float>((i % 200) * 3 + 3);
+        ptr.local_y = 10.0f + static_cast<float>((i / 200) * 3 + 3);
+        res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+        store.end_scope("canvas:test");
+        store.end_frame();
+    }
+    CHECK(res.state.points.size() == caliper_ui::limits::kGestureLassoVerticesMax);
+
+    // Release to keep selection.
+    store.begin_frame();
+    store.begin_scope("canvas:test");
+    ptr.left_down = false;
+    ptr.left_released = true;
+    res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+    store.end_scope("canvas:test");
+    store.end_frame();
+    CHECK(res.state.has_selection);
+
+    // Empty click with clear_on_click = false preserves existing selection.
+    store.begin_frame();
+    store.begin_scope("canvas:test");
+    ptr.local_x = 5.0f;
+    ptr.local_y = 5.0f;
+    ptr.left_down = true;
+    ptr.left_pressed = true;
+    ptr.left_released = false;
+    store.step_lasso("canvas:test", "l", opts, ptr, false);
+    store.end_scope("canvas:test");
+    store.end_frame();
+
+    store.begin_frame();
+    store.begin_scope("canvas:test");
+    ptr.left_down = false;
+    ptr.left_pressed = false;
+    ptr.left_released = true;
+    res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+    store.end_scope("canvas:test");
+    store.end_frame();
+    CHECK_FALSE(res.state.cleared);
+    CHECK(res.state.has_selection);
+    CHECK(res.state.points.size() == caliper_ui::limits::kGestureLassoVerticesMax);
+}
+
+TEST_CASE("ui_gestures: script-drawn marks register across FillOpts, StrokeOpts, TextOpts, ImageOpts, and explicit marks") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("marks_stage", 300, 200)
+        canvas.rect_filled(0, 0, 300, 200, theme.deep)
+        -- FillOpts.key at (40, 40)
+        canvas.circle_filled(40, 40, 8, theme.accent, { key = "fill_k" })
+        -- StrokeOpts.key at (80, 40)
+        canvas.rect(70, 30, 20, 20, theme.line, 1.5, { key = "stroke_k" })
+        -- TextOpts.key at (120, 40)
+        canvas.text(120, 40, "T", theme.text, { key = "text_k" })
+        -- ImageOpts.key at center (160, 40)
+        canvas.image(150, 30, 20, 20, { 0, 1, 1, 0 }, 2, 2, { key = "img_k" })
+        -- Path fill key at center (200, 40)
+        canvas.begin_path()
+        canvas.move_to(190, 30)
+        canvas.line_to(210, 30)
+        canvas.line_to(210, 50)
+        canvas.line_to(190, 50)
+        canvas.close_path()
+        canvas.fill(theme.warning, { key = "path_k" })
+        -- Out-of-box mark at (270, 170)
+        canvas.circle_filled(270, 170, 8, theme.secondary, { key = "outside_k" })
+
+        local bkeys, _bs = canvas.brush("all_marks")
+        local ekeys, _es = canvas.brush("explicit_marks", {
+            draw = false,
+            marks = {
+                { key = 101, x = 60, y = 40 },
+                { key = 202, x = 260, y = 170 },
+            },
+        })
+        state.set("bkeys", bkeys)
+        state.set("ekeys", ekeys)
+        canvas.finish()
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    auto r = run_imgui_panel_frame(gui, vm, states, 20.0f, 20.0f, false);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, 20.0f, 20.0f, true);
+    REQUIRE(r.ok());
+    r = run_imgui_panel_frame(gui, vm, states, 220.0f, 70.0f, true);
+    REQUIRE(r.ok());
+
+    REQUIRE(states["bkeys"].is_array());
+    REQUIRE(states["bkeys"].size() == 5);
+    CHECK(states["bkeys"][0].get<std::string>() == "fill_k");
+    CHECK(states["bkeys"][1].get<std::string>() == "stroke_k");
+    CHECK(states["bkeys"][2].get<std::string>() == "text_k");
+    CHECK(states["bkeys"][3].get<std::string>() == "img_k");
+    CHECK(states["bkeys"][4].get<std::string>() == "path_k");
+    // Only the first brush captured the pointer (single-capture exclusivity).
+    CHECK(states["ekeys"].empty());
+}
+
+TEST_CASE("ui_gestures: opts.marks explicit selection, brush Escape restore, and option error validation") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kExplicitSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("explicit_stage", 300, 200)
+        canvas.rect_filled(0, 0, 300, 200, theme.deep)
+        local keys, bs = canvas.brush("ex", {
+            draw = false,
+            marks = {
+                { key = 10, x = 50, y = 50 },
+                { key = 20, x = 150, y = 50 },
+                { key = 30, x = 250, y = 150 },
+            },
+        })
+        state.set("keys", keys)
+        state.set("has", bs.has_selection)
+        state.set("cancelled", bs.cancelled)
+        canvas.finish()
+    end,
+}
+)";
+    REQUIRE(vm.load(kExplicitSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    // First brush selects key 10 and key 20.
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 30.0f, 30.0f, false).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 30.0f, 30.0f, true).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 170.0f, 80.0f, true).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 170.0f, 80.0f, false).ok());
+    REQUIRE(states["keys"].size() == 2);
+    CHECK(states["keys"][0].get<double>() == doctest::Approx(10.0));
+    CHECK(states["keys"][1].get<double>() == doctest::Approx(20.0));
+
+    // Second brush over key 30, then Escape restores prior {10, 20} selection!
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 220.0f, 120.0f, true).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 280.0f, 180.0f, true).ok());
+    REQUIRE(states["keys"].size() == 1);
+    CHECK(states["keys"][0].get<double>() == doctest::Approx(30.0));
+
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 280.0f, 180.0f, true, /*escape_down=*/true).ok());
+    CHECK(states["cancelled"].get<bool>() == true);
+    CHECK(states["has"].get<bool>() == true);
+    REQUIRE(states["keys"].size() == 2);
+    CHECK(states["keys"][0].get<double>() == doctest::Approx(10.0));
+    CHECK(states["keys"][1].get<double>() == doctest::Approx(20.0));
+
+    // Invalid option values rejected cleanly at runtime.
+    constexpr const char* kBadPath = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("bad", 200, 120)
+        canvas.drag("d", 10, 10, { path = { { 10, 10 } } })
+        canvas.finish()
+    end,
+}
+)";
+    caliper_ui::UiVm bad_vm;
+    REQUIRE(bad_vm.load(kBadPath));
+    nlohmann::json bad_states = nlohmann::json::object();
+    const auto bad_res = run_imgui_panel_frame(gui, bad_vm, bad_states, 10.0f, 10.0f, false);
+    CHECK_FALSE(bad_res.ok());
+    CHECK(bad_res.error.code == caliper_codes::kProgramUiError);
+}

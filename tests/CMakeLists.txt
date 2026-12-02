@@ -221,6 +221,7 @@ add_executable(caliper_ui_tests
     ui_piece/test_ui_area.cpp
     ui_piece/test_ui_source_views.cpp
     ui_piece/test_ui_unified_draw.cpp
+    ui_piece/test_ui_gestures.cpp
     test_sternbild_fonts.cpp)
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
