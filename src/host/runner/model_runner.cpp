@@ -6,6 +6,7 @@
 #include "../env_gen.h"
 #include "run_connection.h"
 
+#include <caliper/live_net.h>
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/catalog/tensor_sample.h>
 #include <caliper_builder/loaders/python_loader.h>
@@ -205,6 +206,18 @@ struct Run {
     std::optional<Clock::time_point> terminated_at;
     // The series' totals seen, and their generations.
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> series_gen;
+    // The snapshot views' latest and history generations.
+    struct SnapshotGen {
+        std::uint64_t seen_gen = 0;
+        std::uint64_t generation = 0;
+        std::uint64_t seen_history_gen = 0;
+        std::uint64_t history_generation = 0;
+        bool had_history = false;
+        std::size_t history_size = 0;
+        std::vector<std::int64_t> last_shape;
+        RunConnection::SnapshotDtype last_dtype = RunConnection::SnapshotDtype::f32;
+    };
+    std::map<std::string, SnapshotGen> snapshot_gen;
 };
 
 struct RunnerState {
@@ -425,24 +438,23 @@ public:
 
     cb::CatalogSampleResult sample(const std::string& id, const cb::CatalogSampleRequest& request) override {
         cb::CatalogSampleResult out;
-        std::vector<float> values;
-        if (!copy(id, &values, nullptr)) {
+        CopiedTensor copied;
+        if (copy_data(id, std::numeric_limits<std::uint64_t>::max(), &copied) != CopyStatus::ok) {
             out.error = fail(caliper_codes::kCatalogNotFound, "The run source " + id + " is not there.", id);
             return out;
         }
-        const std::vector<std::int64_t> shape{static_cast<std::int64_t>(values.size())};
-        cb::TensorSampleResult s = cb::sample_tensor(cb::CatalogDtype::f32, shape, values.data(),
-                                                     values.size() * sizeof(float), request.start, request.count);
+        cb::TensorSampleResult s = cb::sample_tensor(copied.catalog_dtype, copied.shape, copied.bytes.data(),
+                                                     copied.bytes.size(), request.start, request.count);
         if (s.error) {
             out.error = s.error;
             return out;
         }
         out.sample.id = id;
         out.sample.kind = cb::CatalogKind::run;
-        out.sample.dtype = cb::CatalogDtype::f32;
-        out.sample.shape = shape;
-        out.sample.stats = s.stats;
-        out.sample.slice = s.slice;
+        out.sample.dtype = copied.catalog_dtype;
+        out.sample.shape = std::move(copied.shape);
+        out.sample.stats = std::move(s.stats);
+        out.sample.slice = std::move(s.slice);
         return out;
     }
 
@@ -455,66 +467,176 @@ public:
 
     std::uint64_t generation(const std::string& id) override {
         auto st = state_.lock();
-        std::string run, view;
-        if (!st || !split(id, &run, &view)) return 0;
+        if (!st) return 0;
         std::lock_guard<std::mutex> lock(st->m);
-        Run* r = st->find(run);
-        if (!r) return 0;
-        const auto it = r->series_gen.find(view);
-        return it == r->series_gen.end() ? 0 : it->second.second;
+        Target t;
+        if (!resolve_target(*st, id, &t)) return 0;
+        if (t.kind == TargetKind::series) {
+            const auto it = t.run->series_gen.find(t.view);
+            return it == t.run->series_gen.end() ? 0 : it->second.second;
+        }
+        const auto it = t.run->snapshot_gen.find(t.view);
+        if (it == t.run->snapshot_gen.end()) return 0;
+        return t.kind == TargetKind::snapshot ? it->second.generation : it->second.history_generation;
     }
 
     cb::ServedData read(const std::string& id, const cb::ServedRequest& request) override {
         cb::ServedData out;
-        std::vector<float> values;
-        std::uint64_t gen = 0;
-        if (!copy(id, &values, &gen)) {
+        CopiedTensor copied;
+        const CopyStatus status = copy_data(id, request.max_bytes, &copied);
+        if (status == CopyStatus::not_found) {
             out.error =
-                fail(caliper_codes::kResolveUnavailable, "The run source " + id + " has no data: the run or its series is not there yet.", id);
+                fail(caliper_codes::kResolveUnavailable, "The run source " + id + " has no data: the run or its view is not there yet.", id);
             return out;
         }
-        if (values.size() * sizeof(float) > request.max_bytes) {
+        if (status == CopyStatus::too_large) {
             out.error = fail(caliper_codes::kResolveTooLarge, "The run source " + id + " is past the byte limit of the request.", id);
             return out;
         }
-        cb::TensorResult t = cb::TensorData::allocate(cb::DType::f32, {static_cast<std::int64_t>(values.size())});
+        cb::TensorResult t = cb::TensorData::from_bytes(copied.dtype, std::move(copied.shape), std::move(copied.bytes));
         if (t.error) {
             out.error = t.error;
             return out;
         }
-        if (!values.empty()) std::memcpy(t.tensor.mutable_data(), values.data(), values.size() * sizeof(float));
         out.tensor = std::move(t.tensor);
-        out.generation = gen;
+        out.generation = copied.generation;
         return out;
     }
 
 private:
-    // "run:<run>/<view>" into its run and view.
-    static bool split(const std::string& id, std::string* run, std::string* view) {
+    enum class TargetKind { series, snapshot, steps, history };
+    enum class CopyStatus { ok, not_found, too_large };
+
+    struct Target {
+        TargetKind kind = TargetKind::series;
+        const Run* run = nullptr;
+        std::string view;
+    };
+
+    struct CopiedTensor {
+        cb::CatalogDtype catalog_dtype = cb::CatalogDtype::f32;
+        cb::DType dtype = cb::DType::f32;
+        std::vector<std::int64_t> shape;
+        std::vector<std::uint8_t> bytes;
+        std::uint64_t generation = 0;
+    };
+
+    // "run:<run>/<rest>" into its run and rest.
+    static bool split(const std::string& id, std::string* run, std::string* rest) {
         if (id.rfind("run:", 0) != 0) return false;
         const std::size_t slash = id.find('/', 4);
         if (slash == std::string::npos) return false;
         *run = id.substr(4, slash - 4);
-        *view = id.substr(slash + 1);
-        return !run->empty() && !view->empty();
+        *rest = id.substr(slash + 1);
+        return !run->empty() && !rest->empty();
     }
 
-    bool copy(const std::string& id, std::vector<float>* values, std::uint64_t* gen) {
-        auto st = state_.lock();
-        std::string run, view;
-        if (!st || !split(id, &run, &view)) return false;
-        std::lock_guard<std::mutex> lock(st->m);
-        Run* r = st->find(run);
+    static bool resolve_target(RunnerState& st, const std::string& id, Target* out) {
+        std::string run_id, rest;
+        if (!split(id, &run_id, &rest)) return false;
+        const Run* r = st.find(run_id);
         if (!r || !r->conn) return false;
-        const auto it = r->conn->series().find(view);
-        if (it == r->conn->series().end()) return false;
-        values->assign(static_cast<std::size_t>(r->offset), std::numeric_limits<float>::quiet_NaN());
-        values->insert(values->end(), it->second.values.begin(), it->second.values.end());
-        if (gen) {
-            const auto g = r->series_gen.find(view);
-            *gen = g == r->series_gen.end() ? 0 : g->second.second;
+        if (r->conn->series().count(rest)) {
+            *out = Target{TargetKind::series, r, std::move(rest)};
+            return true;
         }
-        return true;
+        if (r->conn->snapshots().count(rest)) {
+            *out = Target{TargetKind::snapshot, r, std::move(rest)};
+            return true;
+        }
+        if (rest.size() > 6 && rest.compare(rest.size() - 6, 6, "/steps") == 0) {
+            std::string base = rest.substr(0, rest.size() - 6);
+            const auto it = r->conn->snapshots().find(base);
+            if (it != r->conn->snapshots().end() && it->second.uniform_history()) {
+                *out = Target{TargetKind::steps, r, std::move(base)};
+                return true;
+            }
+        }
+        if (rest.size() > 8 && rest.compare(rest.size() - 8, 8, "/history") == 0) {
+            std::string base = rest.substr(0, rest.size() - 8);
+            const auto it = r->conn->snapshots().find(base);
+            if (it != r->conn->snapshots().end() && it->second.uniform_history()) {
+                *out = Target{TargetKind::history, r, std::move(base)};
+                return true;
+            }
+        }
+        return false;
+    }
+
+    CopyStatus copy_data(const std::string& id, std::uint64_t max_bytes, CopiedTensor* out) {
+        auto st = state_.lock();
+        if (!st) return CopyStatus::not_found;
+        std::lock_guard<std::mutex> lock(st->m);
+        Target t;
+        if (!resolve_target(*st, id, &t)) return CopyStatus::not_found;
+        const Run& r = *t.run;
+        if (t.kind == TargetKind::series) {
+            const auto& ser = r.conn->series().at(t.view);
+            const std::size_t n = static_cast<std::size_t>(r.offset) + ser.values.size();
+            const std::uint64_t nbytes = static_cast<std::uint64_t>(n) * sizeof(float);
+            if (nbytes > max_bytes) return CopyStatus::too_large;
+            out->catalog_dtype = cb::CatalogDtype::f32;
+            out->dtype = cb::DType::f32;
+            out->shape = {static_cast<std::int64_t>(n)};
+            out->bytes.resize(static_cast<std::size_t>(nbytes));
+            if (n > 0) {
+                std::vector<float> vals;
+                vals.reserve(n);
+                vals.assign(static_cast<std::size_t>(r.offset), std::numeric_limits<float>::quiet_NaN());
+                vals.insert(vals.end(), ser.values.begin(), ser.values.end());
+                std::memcpy(out->bytes.data(), vals.data(), static_cast<std::size_t>(nbytes));
+            }
+            const auto g = r.series_gen.find(t.view);
+            out->generation = g == r.series_gen.end() ? 0 : g->second.second;
+            return CopyStatus::ok;
+        }
+        const auto& snap = r.conn->snapshots().at(t.view);
+        const auto g = r.snapshot_gen.find(t.view);
+        if (t.kind == TargetKind::snapshot) {
+            if (snap.bytes.size() > max_bytes) return CopyStatus::too_large;
+            const bool is_u8 = snap.dtype == RunConnection::SnapshotDtype::u8;
+            out->catalog_dtype = is_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+            out->dtype = is_u8 ? cb::DType::u8 : cb::DType::f32;
+            out->shape = snap.shape;
+            out->bytes = snap.bytes;
+            out->generation = g == r.snapshot_gen.end() ? 0 : g->second.generation;
+            return CopyStatus::ok;
+        }
+        if (t.kind == TargetKind::steps) {
+            const std::size_t k = snap.history.size();
+            const std::uint64_t nbytes = static_cast<std::uint64_t>(k) * sizeof(float);
+            if (nbytes > max_bytes) return CopyStatus::too_large;
+            out->catalog_dtype = cb::CatalogDtype::f32;
+            out->dtype = cb::DType::f32;
+            out->shape = {static_cast<std::int64_t>(k)};
+            out->bytes.resize(static_cast<std::size_t>(nbytes));
+            for (std::size_t i = 0; i < k; ++i) {
+                const float step_f = static_cast<float>(snap.history[i].step);
+                std::memcpy(out->bytes.data() + i * sizeof(float), &step_f, sizeof(float));
+            }
+            out->generation = g == r.snapshot_gen.end() ? 0 : g->second.history_generation;
+            return CopyStatus::ok;
+        }
+        // TargetKind::history
+        const std::size_t k = snap.history.size();
+        const auto& first = snap.history.front();
+        const std::size_t frame_bytes = first.bytes.size();
+        if (k > 0 && frame_bytes > max_bytes / k) return CopyStatus::too_large;
+        const std::size_t total_bytes = k * frame_bytes;
+        const bool is_u8 = first.dtype == RunConnection::SnapshotDtype::u8;
+        out->catalog_dtype = is_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+        out->dtype = is_u8 ? cb::DType::u8 : cb::DType::f32;
+        out->shape.clear();
+        out->shape.reserve(1 + first.shape.size());
+        out->shape.push_back(static_cast<std::int64_t>(k));
+        out->shape.insert(out->shape.end(), first.shape.begin(), first.shape.end());
+        out->bytes.resize(total_bytes);
+        for (std::size_t i = 0; i < k; ++i) {
+            if (frame_bytes > 0)
+                std::memcpy(out->bytes.data() + i * frame_bytes, snap.history[i].bytes.data(), frame_bytes);
+        }
+        out->generation = g == r.snapshot_gen.end() ? 0 : g->second.history_generation;
+        return CopyStatus::ok;
     }
 
     std::vector<cb::CatalogEntry> entries() {
@@ -541,6 +663,63 @@ private:
                 e.bytes = n * sizeof(float);
                 e.wire = true;
                 out.push_back(std::move(e));
+            }
+            for (const auto& [view, snap] : r->conn->snapshots()) {
+                const bool is_u8 = snap.dtype == RunConnection::SnapshotDtype::u8;
+                cb::CatalogEntry e;
+                e.kind = cb::CatalogKind::run;
+                e.name = id + "/" + view;
+                e.id = cb::make_catalog_id(cb::CatalogKind::run, e.name);
+                e.title = view + " of " + id;
+                if (!r->conn->session().empty()) e.origin.session = r->conn->session();
+                e.origin.view = view;
+                e.origin.view_type = snap.kind == CALIPER_NET_KIND_IMAGE ? "image" : "heatmap";
+                e.origin.run_name = id;
+                e.dtype = is_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+                e.shape = snap.shape;
+                e.bytes = snap.bytes.size();
+                e.wire = true;
+                out.push_back(std::move(e));
+
+                if (snap.uniform_history()) {
+                    const std::size_t k = snap.history.size();
+                    const auto& first = snap.history.front();
+                    const bool hist_u8 = first.dtype == RunConnection::SnapshotDtype::u8;
+
+                    cb::CatalogEntry steps_entry;
+                    steps_entry.kind = cb::CatalogKind::run;
+                    steps_entry.name = id + "/" + view + "/steps";
+                    steps_entry.id = cb::make_catalog_id(cb::CatalogKind::run, steps_entry.name);
+                    steps_entry.title = view + " steps of " + id;
+                    if (!r->conn->session().empty()) steps_entry.origin.session = r->conn->session();
+                    steps_entry.origin.view = view;
+                    steps_entry.origin.view_type = "tensor";
+                    steps_entry.origin.run_name = id;
+                    steps_entry.dtype = cb::CatalogDtype::f32;
+                    steps_entry.shape = std::vector<std::int64_t>{static_cast<std::int64_t>(k)};
+                    steps_entry.bytes = k * sizeof(float);
+                    steps_entry.wire = true;
+                    out.push_back(std::move(steps_entry));
+
+                    cb::CatalogEntry hist_entry;
+                    hist_entry.kind = cb::CatalogKind::run;
+                    hist_entry.name = id + "/" + view + "/history";
+                    hist_entry.id = cb::make_catalog_id(cb::CatalogKind::run, hist_entry.name);
+                    hist_entry.title = view + " history of " + id;
+                    if (!r->conn->session().empty()) hist_entry.origin.session = r->conn->session();
+                    hist_entry.origin.view = view;
+                    hist_entry.origin.view_type = "tensor";
+                    hist_entry.origin.run_name = id;
+                    hist_entry.dtype = hist_u8 ? cb::CatalogDtype::u8 : cb::CatalogDtype::f32;
+                    std::vector<std::int64_t> hshape;
+                    hshape.reserve(1 + first.shape.size());
+                    hshape.push_back(static_cast<std::int64_t>(k));
+                    hshape.insert(hshape.end(), first.shape.begin(), first.shape.end());
+                    hist_entry.shape = std::move(hshape);
+                    hist_entry.bytes = k * first.bytes.size();
+                    hist_entry.wire = true;
+                    out.push_back(std::move(hist_entry));
+                }
             }
         }
         std::sort(out.begin(), out.end(), [](const cb::CatalogEntry& a, const cb::CatalogEntry& b) { return a.id < b.id; });
@@ -1161,6 +1340,42 @@ void ModelRunner::loop() {
                 }
             }
         };
+        auto sync_sources = [&](Run& r) {
+            if (!r.conn) return;
+            for (const auto& [view, ser] : r.conn->series()) {
+                auto& g = r.series_gen[view];
+                if (g.first != ser.total || g.second == 0) {
+                    if (g.second == 0) ++s.revision;
+                    g.first = ser.total;
+                    g.second = ++s.generation;
+                    changed = true;
+                }
+            }
+            for (const auto& [view, snap] : r.conn->snapshots()) {
+                auto& g = r.snapshot_gen[view];
+                if (g.seen_gen != snap.generation || g.generation == 0) {
+                    if (g.generation == 0 || g.last_shape != snap.shape || g.last_dtype != snap.dtype) ++s.revision;
+                    g.seen_gen = snap.generation;
+                    g.generation = ++s.generation;
+                    g.last_shape = snap.shape;
+                    g.last_dtype = snap.dtype;
+                    changed = true;
+                }
+                const bool has_history = snap.uniform_history();
+                const std::size_t hist_size = has_history ? snap.history.size() : 0;
+                if (has_history != g.had_history || hist_size != g.history_size) {
+                    ++s.revision;
+                    g.had_history = has_history;
+                    g.history_size = hist_size;
+                    changed = true;
+                }
+                if (has_history && (g.seen_history_gen != snap.history_generation || g.history_generation == 0)) {
+                    g.seen_history_gen = snap.history_generation;
+                    g.history_generation = ++s.generation;
+                    changed = true;
+                }
+            }
+        };
         for (const std::string& id : s.order) {
             Run& r = *s.runs.at(id);
             if (finished(r.entry.state)) continue;
@@ -1176,6 +1391,7 @@ void ModelRunner::loop() {
                     const auto until = Clock::now() + std::chrono::milliseconds(kDrainMs);
                     while (r.conn->state() != RunConnection::State::closed && Clock::now() < until) r.conn->poll(10);
                     take_checkpoints(r, id);
+                    sync_sources(r);
                     r.conn->close();
                 }
                 // A stop is clean when the script ended with 0 at its checkpoint, or
@@ -1239,15 +1455,7 @@ void ModelRunner::loop() {
                         set_state(r, run.value("state", std::string()) == "paused" ? "paused" : "running");
                 }
                 take_checkpoints(r, id);
-                for (const auto& [view, ser] : r.conn->series()) {
-                    auto& g = r.series_gen[view];
-                    if (g.first != ser.total || g.second == 0) {
-                        if (g.second == 0) ++s.revision;
-                        g.first = ser.total;
-                        g.second = ++s.generation;
-                        changed = true;
-                    }
-                }
+                sync_sources(r);
             }
             // 5. The output's size limit.
             if (r.proc) rotate_output(r.output, s.options.output_limit_bytes);
