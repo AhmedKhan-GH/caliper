@@ -761,8 +761,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 // #integrate as the live view of the generate.py run, pins for 400vh to explode the 18 slabs
 // (0 to 38% of the pin) and step through the 51 evaluations (28% to 92%, holding the completed
 // image through 100%), and then hands off to #notebook. Nothing moves while the page is still.
-// The recording loads once the page has loaded and the section is near the viewport; until then the
-// slabs stay plain.
+// The recording starts loading right after the document has parsed; until it arrives the slabs stay plain.
 const DATA_URL = 'assets/diffusion/';
 function mountScroll(section) {
   const viewEl = section.querySelector('[data-unet]');
@@ -847,26 +846,27 @@ function mountScroll(section) {
     view.render();
   }
   window.addEventListener('scroll', request, { passive: true });
-  let wantData = false, loading = false, tries = 0, waitTimer = 0, waited = false;
-  // The recording loads once the page has finished loading, so it does not compete with the first paint. A page
-  // that is still loading after four seconds does not hold it back any longer.
+  let loading = false, tries = 0, loadingTimer = 0;
+  // The recording starts loading on the first idle moment after the document has parsed, so it is ready
+  // before the visitor reaches the section. The loads that follow the first paint wait for that idle moment,
+  // and the section being near the viewport does not matter.
   function load() {
-    if (loading || !wantData) return;
-    if (document.readyState !== 'complete' && !waited) {
-      if (!waitTimer) waitTimer = setTimeout(() => { waited = true; load(); }, 4000);
-      return;
-    }
+    if (loading) return;
     loading = true;
     tries += 1;
     section.dataset.unetData = 'loading';
+    // A quiet note appears only when the visitor is already at the view and the data is still on its way.
+    clearTimeout(loadingTimer);
+    loadingTimer = setTimeout(() => { if (section.dataset.unetData === 'loading' && visible) showNote('Loading the recorded tensors.'); }, 700);
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612011200');
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612021200');
         const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
         frames = rec.frameCount;
         view.setRecording(rec, VIRIDIS_RGBA);
         section.dataset.unetData = 'ready';
+        clearTimeout(loadingTimer);
         showNote('');
         force();
       } catch (e) {
@@ -880,7 +880,7 @@ function mountScroll(section) {
           showNote(`The recorded tensors did not load (${section.dataset.unetError}). Reload the page to try again.`);
         }
       }
-    }, { timeout: 1500 });
+    }, { timeout: 1000 });
   }
   // A failed load says so inside the view, so the empty slabs never stand as the result.
   let note = null;
@@ -899,7 +899,8 @@ function mountScroll(section) {
     note.textContent = text;
     note.hidden = false;
   }
-  window.addEventListener('load', load);
+  const start = () => setTimeout(load, 0);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
   new IntersectionObserver((entries) => {
     const now = entries.some((e) => e.isIntersecting);
     if (now !== visible) {
@@ -907,9 +908,6 @@ function mountScroll(section) {
       if (visible) request(); else unetFrame();
     }
   }, { rootMargin: '50% 0px' }).observe(section);
-  new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) { wantData = true; load(); }
-  }, { rootMargin: '100% 0px' }).observe(section);
   new ResizeObserver(() => { view.resize(); force(); }).observe(viewEl);
   window.addEventListener('resize', force, { passive: true });
   reduced.addEventListener('change', force);
