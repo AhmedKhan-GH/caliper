@@ -29,7 +29,7 @@ Both roles share one journal and one undo history, and their commands run one at
 
 ## Side Chat
 
-The side chat handles conversations and multi-step tasks. For example, you can ask: "Load the CSV files in runs/, write a loader that joins them on step, and build loss and accuracy panels." The chat agent reads the files and writes the loader. After you approve the loader, the agent runs it, builds the panels, and reports what it did.
+The side chat handles conversations and multi-step tasks. For example, you can ask: "Load the CSV files in runs/, write a loader that joins them on step, and build loss and accuracy panels." The chat agent reads the files and writes the loader. After you approve the loader, the agent runs it, builds the panels, and reports what it did. When a task builds an interactive instrument for a live model, the agent follows [Instrument Design](instrument-design.md).
 
 The chat agent is your own program, and the app starts it as a separate process. The app detects Claude Code (through its ACP adapter), Codex (through its adapter), Antigravity, and opencode. You can also add any other ACP agent by its command. The chat agent calls Caliper tools through Caliper MCP. It also uses its own tools, such as file edits, shell commands, and web search, within its settings.
 

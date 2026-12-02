@@ -28,6 +28,7 @@ add_library(caliper_builder_session STATIC
     panel_data_viewer.cpp
     program_commands.cpp
     piece_commands.cpp
+    ui_lint.cpp
     resource_commands.cpp
     program_edit.cpp
     resolve.cpp
@@ -60,6 +61,10 @@ target_link_libraries(caliper_builder_session
     PUBLIC caliper_builder_blueprint caliper_builder_programs caliper_builder_catalog caliper_builder_commands
            caliper_builder_loaders caliper_builder_operators caliper_builder_text nlohmann_json::nlohmann_json
     PRIVATE tomlplusplus::tomlplusplus)
+if(TARGET caliper_ui_vm)
+    target_link_libraries(caliper_builder_session PRIVATE caliper_ui_vm)
+    target_compile_definitions(caliper_builder_session PRIVATE CALIPER_HAVE_UI_VM=1)
+endif()
 target_compile_features(caliper_builder_session PUBLIC cxx_std_17)
 if(NOT MSVC)
     target_compile_options(caliper_builder_session PRIVATE -Wall -Wextra)
@@ -126,4 +131,7 @@ if(TARGET caliper_builder_session_tests)
     target_compile_definitions(caliper_builder_session_tests PRIVATE
         CALIPER_BUILDER_HOST_EXE="$<TARGET_FILE:caliper-builder-host>"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}")
+    if(TARGET caliper_ui_vm)
+        target_compile_definitions(caliper_builder_session_tests PRIVATE CALIPER_HAVE_UI_VM=1)
+    endif()
 endif()

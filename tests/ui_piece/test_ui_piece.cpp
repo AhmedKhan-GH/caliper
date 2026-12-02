@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -6171,5 +6172,402 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
         }
 
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
+
+TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+    namespace fs = std::filesystem;
+    auto find_repo_root = []() -> fs::path {
+        const fs::path file_path(__FILE__);
+        if (file_path.is_absolute())
+            return (file_path.parent_path() / ".." / "..").lexically_normal();
+        fs::path cur = fs::current_path();
+        for (int depth = 0; depth < 6; ++depth) {
+            const fs::path via_file = (cur / file_path).parent_path().parent_path().parent_path().lexically_normal();
+            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+                return via_file;
+            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+                return cur;
+            if (!cur.has_parent_path() || cur.parent_path() == cur)
+                break;
+            cur = cur.parent_path();
+        }
+        return (file_path.parent_path() / ".." / "..").lexically_normal();
+    };
+    auto read_all = [](const fs::path& p) -> std::string {
+        std::ifstream in(p, std::ios::binary);
+        REQUIRE_MESSAGE(in.good(), p.string());
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    auto lint_codes = [](const std::vector<caliper_ui::UiLintFinding>& findings) -> std::set<std::string> {
+        std::set<std::string> codes;
+        for (const auto& f : findings) {
+            CHECK_FALSE(f.source.empty());
+            CHECK(f.message.find(f.source) != std::string::npos);
+            CHECK(f.line >= 1);
+            CHECK(f.column >= 1);
+            codes.insert(f.code);
+        }
+        return codes;
+    };
+
+    const fs::path repo_root = find_repo_root();
+
+    // All 8 pieces from Grand Tour, Draw, and Morph must compile and pass with zero lint warnings.
+    const char* kGoodPieces[] = {
+        "mnist_class_axes",
+        "mnist_digit_inspector",
+        "digit_draw_pad",
+        "conv_layer_maps",
+        "pool_and_channel_detail",
+        "dense_layer_response",
+        "morph_boundary_stage",
+        "morph_digit_selector",
+    };
+    for (const char* name : kGoodPieces) {
+        CAPTURE(name);
+        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau");
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+        REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+        CHECK_FALSE(res.bytecode.empty());
+        const std::string first_msg =
+            res.lint.empty() ? std::string() : (res.lint[0].code + ": " + res.lint[0].message);
+        CHECK_MESSAGE(res.lint.empty(), first_msg);
+        const caliper_ui::UiPieceAnalysis direct = caliper_ui::analyze_ui_piece(src);
+        CHECK(direct.lint.empty());
+        if (std::string_view(name) == "mnist_class_axes" ||
+            std::string_view(name) == "digit_draw_pad" ||
+            std::string_view(name) == "morph_boundary_stage") {
+            CHECK(res.analysis.has_continuous_gesture);
+        }
+    }
+
+    // Old M9 dashboard: mnist_training_control emits stock_chart_stack + button_panel (while ok() stays true).
+    {
+        const std::string src = read_all(
+            repo_root / "tests" / "fixtures" / "mnist_dashboard" / "pieces" / "mnist_training_control" / "1" / "ui.luau");
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+        REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+        CHECK_FALSE(res.bytecode.empty());
+        const std::set<std::string> codes = lint_codes(res.lint);
+        CHECK(codes == std::set<std::string>{
+                           caliper_codes::kPieceUiLintStockChartStack,
+                           caliper_codes::kPieceUiLintButtonPanel,
+                       });
+        CHECK_FALSE(res.analysis.has_continuous_gesture);
+        CHECK(res.analysis.slider_written_states == std::vector<std::string>{"lr"});
+    }
+
+    // Old M9 dashboard: mnist_probe_digits emits discrete_filter_table (while ok() stays true).
+    {
+        const std::string src = read_all(
+            repo_root / "tests" / "fixtures" / "mnist_dashboard" / "pieces" / "mnist_probe_digits" / "1" / "ui.luau");
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+        REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+        CHECK_FALSE(res.bytecode.empty());
+        const std::set<std::string> codes = lint_codes(res.lint);
+        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable});
+        CHECK_FALSE(res.analysis.has_continuous_gesture);
+    }
+}
+
+TEST_CASE("ui_lint: synthetic cases cover empty panel, unreadable text, chart stacks, button decks, and filter tables") {
+    auto codes_of = [](std::string_view src) -> std::set<std::string> {
+        const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
+        REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
+        std::set<std::string> out;
+        for (const auto& f : res.lint) {
+            CHECK_FALSE(f.source.empty());
+            CHECK(f.message.find(f.source) != std::string::npos);
+            out.insert(f.code);
+        }
+        return out;
+    };
+
+    // 1. Empty panel (only query call ui.avail_size).
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _w, _h = ui.avail_size()
+    end,
+}
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintEmptyPanel});
+
+    // 2. Unreadable text: size = 6 and size = 90 flagged with distinct sources; readable size = 12 passes.
+    {
+        const caliper_ui::UiCheckResult tiny_res = caliper_ui::check_and_compile_ui_piece(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 120, 80)
+        canvas.text(4, 4, "tiny", theme.text, { size = 6 })
+        canvas.finish()
+    end,
+}
+)luau");
+        REQUIRE_MESSAGE(tiny_res.ok(), tiny_res.diagnostic.code << ": " << tiny_res.diagnostic.message);
+        REQUIRE(tiny_res.lint.size() == 1u);
+        CHECK(tiny_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
+        CHECK(tiny_res.lint[0].source == "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
+        CHECK(tiny_res.lint[0].message.find(tiny_res.lint[0].source) != std::string::npos);
+    }
+
+    {
+        const caliper_ui::UiCheckResult huge_res = caliper_ui::check_and_compile_ui_piece(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 120, 80)
+        canvas.text(4, 4, "huge", theme.text, { size = 90 })
+        canvas.finish()
+    end,
+}
+)luau");
+        REQUIRE_MESSAGE(huge_res.ok(), huge_res.diagnostic.code << ": " << huge_res.diagnostic.message);
+        REQUIRE(huge_res.lint.size() == 1u);
+        CHECK(huge_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
+        CHECK(huge_res.lint[0].source ==
+              "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability");
+        CHECK(huge_res.lint[0].message.find(huge_res.lint[0].source) != std::string::npos);
+    }
+
+    // scene.points size = 7.5 and plot.bars bar_size = 0.65 must NEVER trigger unreadable_text.
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local xs: { number } = { 0, 1, 2 }
+        local ys: { number } = { 1, 2, 3 }
+        if scene.begin("s", 200, 160) then
+            scene.points("pts", { xs = xs, ys = ys, size = 7.5 })
+            scene.finish()
+        end
+        if plot.begin("Bars", { height = 140 }) then
+            plot.bars("b", xs, ys, { bar_size = 0.65 })
+            plot.finish()
+        end
+        canvas.begin("c", 120, 40)
+        canvas.text(4, 4, "ok", theme.text, { size = 12 })
+        canvas.finish()
+    end,
+}
+)luau").empty());
+
+    // Also verify analyze_ui_piece ignores `size = 0.65` on plot.bars even if written as `size`.
+    {
+        const caliper_ui::UiPieceAnalysis a = caliper_ui::analyze_ui_piece(R"luau(
+return {
+    draw = function(_ctx)
+        if plot.begin("Bars") then
+            plot.bars("b", { 1, 2 }, { 3, 4 }, { size = 0.65 })
+            plot.finish()
+        end
+    end,
+}
+)luau");
+        CHECK(a.lint.empty());
+    }
+
+    // 3. Stock chart stack: 3 simultaneous plots flagged; 3 mutually exclusive branches pass; drag_line_x passes.
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("A") then plot.finish() end
+        if plot.begin("B") then plot.finish() end
+        if plot.begin("C") then plot.finish() end
+    end,
+}
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local tab = 1
+return {
+    draw = function(_ctx: UiContext): ()
+        if tab == 1 then
+            if plot.begin("A") then plot.finish() end
+        elseif tab == 2 then
+            if plot.begin("B") then plot.finish() end
+        else
+            if plot.begin("C") then plot.finish() end
+        end
+    end,
+}
+)luau").empty());
+
+    CHECK(codes_of(R"luau(
+--!strict
+local x = 0.5
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("A") then
+            local nx, ch = plot.drag_line_x(1, x)
+            if ch then x = nx end
+            plot.finish()
+        end
+        if plot.begin("B") then plot.finish() end
+        if plot.begin("C") then plot.finish() end
+    end,
+}
+)luau").empty());
+
+    // 4. Button panel: fader bank without view, looped buttons without view, and run.eval exemption.
+    CHECK(codes_of(R"luau(
+--!strict
+local a, b, c = 0.1, 0.2, 0.3
+return {
+    draw = function(_ctx: UiContext): ()
+        a = ui.slider("A", a, 0, 1)
+        b = ui.slider("B", b, 0, 1)
+        c = ui.slider("C", c, 0, 1)
+    end,
+}
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintButtonPanel});
+
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        for i = 1, 6 do
+            if ui.button("Preset " .. tostring(i)) then
+                state.set("preset", i)
+            end
+        end
+    end,
+}
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintButtonPanel});
+
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("pad", 120, 120)
+        canvas.rect_filled(0, 0, 120, 120, theme.deep)
+        canvas.finish()
+        cmd.run("run.eval", { values = { 1, 2 } })
+        cmd.run("run.eval", { values = { 3, 4 } })
+        cmd.run("run.eval", { values = { 5, 6 } })
+    end,
+}
+)luau").empty());
+
+    // 5. Discrete filter table: flagged without geometry/continuous control; passes when slider present.
+    CHECK(codes_of(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if ui.begin_table("tbl", 2) then
+            ui.table_next_row()
+            ui.table_next_column()
+            ui.selectable("Row 1", false)
+            ui.end_table()
+        end
+    end,
+}
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local t = 0.5
+return {
+    draw = function(_ctx: UiContext): ()
+        t = ui.slider("Threshold", t, 0, 1)
+        if ui.begin_table("tbl", 2) then
+            ui.table_next_row()
+            ui.table_next_column()
+            ui.selectable("Row 1", false)
+            ui.end_table()
+        end
+    end,
+}
+)luau").empty());
+
+    // 6. Module export forms: `local M = {}; function M.draw(...) end; return M`,
+    //    `M.draw = function(...) end`, `return { ["draw"] = fn }`, and indirect export fallback.
+    CHECK(codes_of(R"luau(
+--!strict
+local M = {}
+function M.draw(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return M
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local M = {}
+M.draw = function(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return M
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    CHECK(codes_of(R"luau(
+--!strict
+local function draw_fn(_ctx: UiContext): ()
+    if plot.begin("A") then plot.finish() end
+    if plot.begin("B") then plot.finish() end
+    if plot.begin("C") then plot.finish() end
+end
+return { ["draw"] = draw_fn }
+)luau") == std::set<std::string>{caliper_codes::kPieceUiLintStockChartStack});
+
+    {
+        // Fallback when exported_draw cannot be resolved directly from the return expression.
+        const caliper_ui::UiPieceAnalysis indirect = caliper_ui::analyze_ui_piece(R"luau(
+local function make_module()
+    local function hidden_draw(_ctx)
+        if plot.begin("A") then plot.finish() end
+        if plot.begin("B") then plot.finish() end
+        if plot.begin("C") then plot.finish() end
+    end
+    return { draw = hidden_draw }
+end
+return make_module()
+)luau");
+        CHECK(indirect.max_simultaneous_plots == 3u);
+        REQUIRE(indirect.lint.size() == 1u);
+        CHECK(indirect.lint[0].code == caliper_codes::kPieceUiLintStockChartStack);
+    }
+
+    // 7. Memoized PlotPathAnalyzer handles a 25-level diamond helper call DAG (2^25 paths) in < 50 ms.
+    {
+        std::ostringstream dag;
+        dag << "--!strict\n";
+        dag << "local function f25(): ()\n"
+            << "    if plot.begin(\"Leaf\") then plot.finish() end\n"
+            << "end\n";
+        for (int level = 24; level >= 1; --level) {
+            dag << "local function f" << level << "(): ()\n"
+                << "    f" << (level + 1) << "()\n"
+                << "    f" << (level + 1) << "()\n"
+                << "end\n";
+        }
+        dag << "return {\n"
+            << "    draw = function(_ctx: UiContext): ()\n"
+            << "        f1()\n"
+            << "        f1()\n"
+            << "    end,\n"
+            << "}\n";
+        const std::string dag_src = dag.str();
+        const auto t0 = std::chrono::steady_clock::now();
+        const caliper_ui::UiPieceAnalysis analysis = caliper_ui::analyze_ui_piece(dag_src);
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(elapsed_ms < 50);
+        CHECK(analysis.max_simultaneous_plots == (std::size_t{1} << 25));
+        bool saw_stack = false;
+        for (const auto& f : analysis.lint) {
+            if (f.code == caliper_codes::kPieceUiLintStockChartStack) saw_stack = true;
+        }
+        CHECK(saw_stack);
     }
 }

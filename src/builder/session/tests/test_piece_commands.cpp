@@ -12,6 +12,7 @@
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/session.h>
+#include "caliper_codes.gen.h"
 
 #include <doctest/doctest.h>
 
@@ -850,4 +851,194 @@ TEST_CASE("pieces: program.create and program.patch target ui panels with at mos
                {"piece", {{"name", "derive_only"}, {"from", "workspace"}}},
                {"panel", "controls"},
                {"bind", {{"w", "live:w"}}}}) == programs::kProgramBadTarget);
+}
+
+TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and Morph and flag mnist_dashboard and panel walls") {
+    const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
+    const fs::path mnist_ws = repo_root / "examples" / "mnist";
+    const fs::path dash_ws = repo_root / "tests" / "fixtures" / "mnist_dashboard";
+
+    auto copy_pieces_into = [](const fs::path& src_pieces, const fs::path& dst_ws) {
+        fs::create_directories(dst_ws / "pieces");
+        fs::copy(src_pieces, dst_ws / "pieces", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    };
+    auto warning_codes = [](const std::vector<blueprint::Diagnostic>& ds) -> std::set<std::string> {
+        std::set<std::string> out;
+        for (const blueprint::Diagnostic& d : ds) {
+            CHECK_FALSE(d.is_error());
+            out.insert(d.code);
+        }
+        return out;
+    };
+    auto lint_warning_codes_from_json = [](const json& warnings) -> std::set<std::string> {
+        std::set<std::string> out;
+        for (const json& w : warnings) {
+            const std::string code = w.value("code", "");
+            if (code.rfind("piece.ui_lint_", 0) == 0 || code.rfind("blueprint.lint_", 0) == 0) {
+                out.insert(code);
+            }
+        }
+        return out;
+    };
+    auto load_piece_json = [](const fs::path& piece_dir) -> json {
+        const std::string manifest = read_text((piece_dir / "piece.toml").string());
+        blueprint::PieceParse parsed = blueprint::piece_from_toml(manifest);
+        REQUIRE_MESSAGE(parsed.ok(), piece_dir.string());
+        json j = blueprint::to_json(parsed.piece);
+        j.erase("hash");
+        j["files"] = {{"ui", read_text((piece_dir / "ui.luau").string())}};
+        return j;
+    };
+
+    // 1. All 8 Grand Tour, Draw, and Morph pieces pass piece.check with ok == true and zero warnings.
+    const char* kGoodPieces[] = {
+        "mnist_class_axes",
+        "mnist_digit_inspector",
+        "digit_draw_pad",
+        "conv_layer_maps",
+        "pool_and_channel_detail",
+        "dense_layer_response",
+        "morph_boundary_stage",
+        "morph_digit_selector",
+    };
+    for (const char* name : kGoodPieces) {
+        CAPTURE(name);
+        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+        CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
+        CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
+    }
+
+    // 2. Old M9 dashboard pieces pass ok == true in piece.check while emitting expected UI lint warnings.
+    {
+        const json r = check_piece_json(load_piece_json(dash_ws / "pieces" / "mnist_training_control" / "1"), false, nullptr);
+        CHECK(r["ok"] == true);
+#if defined(CALIPER_HAVE_UI_VM)
+        std::set<std::string> codes;
+        for (const json& m : r["messages"]) {
+            CHECK(m["severity"] == "warning");
+            CHECK(m["file"] == "ui.luau");
+            CHECK(m["line"].get<int>() >= 1);
+            codes.insert(m["code"].get<std::string>());
+        }
+        CHECK(codes == std::set<std::string>{
+                           caliper_codes::kPieceUiLintStockChartStack,
+                           caliper_codes::kPieceUiLintButtonPanel,
+                       });
+#endif
+    }
+    {
+        const json r = check_piece_json(load_piece_json(dash_ws / "pieces" / "mnist_probe_digits" / "1"), false, nullptr);
+        CHECK(r["ok"] == true);
+#if defined(CALIPER_HAVE_UI_VM)
+        std::set<std::string> codes;
+        for (const json& m : r["messages"]) {
+            CHECK(m["severity"] == "warning");
+            CHECK(m["file"] == "ui.luau");
+            CHECK(m["line"].get<int>() >= 1);
+            codes.insert(m["code"].get<std::string>());
+        }
+        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable});
+#endif
+    }
+
+    // 3. Grand Tour, Draw, and Morph blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
+    copy_pieces_into(mnist_ws / "pieces", good_ws);
+    auto good_session = open_session(good_ws.string());
+
+    const fs::path kGoodBlueprints[] = {
+        mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
+        mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
+    };
+    for (const fs::path& bp_path : kGoodBlueprints) {
+        CAPTURE(bp_path.string());
+        const std::string text = read_text(bp_path.string());
+        const blueprint::ParseResult parsed = blueprint::parse_toml(text);
+        REQUIRE_MESSAGE(parsed.ok(), bp_path.string());
+        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), mnist_ws.string(), parsed.blueprint);
+        const std::string first_msg =
+            direct.empty() ? std::string() : (direct[0].code + ": " + direct[0].message);
+        CHECK_MESSAGE(direct.empty(), first_msg);
+
+        const json validated = ok(*good_session, "blueprint.validate", {{"text", text}});
+        CHECK(validated["valid"] == true);
+        CHECK_MESSAGE(lint_warning_codes_from_json(validated["warnings"]).empty(), validated["warnings"].dump());
+    }
+
+    // 4. Old M9 mnist_dashboard.blueprint.toml emits blueprint.lint_no_continuous_link + all 3 piece lint codes
+    //    when the UI VM is built (and avoids false positives when CALIPER_HAVE_UI_VM is absent).
+    {
+        const fs::path bp_path = dash_ws / "mnist_dashboard.blueprint.toml";
+        const std::string text = read_text(bp_path.string());
+        const blueprint::ParseResult parsed = blueprint::parse_toml(text);
+        REQUIRE_MESSAGE(parsed.ok(), bp_path.string());
+
+        const fs::path bad_ws = fs::path(fresh_dir("ui_lint_dash")) / "workspace";
+        copy_pieces_into(dash_ws / "pieces", bad_ws);
+        auto dash_session = open_session(bad_ws.string());
+        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), dash_ws.string(), parsed.blueprint);
+        const json validated = ok(*dash_session, "blueprint.validate", {{"text", text}});
+        CHECK(validated["valid"] == true);
+#if defined(CALIPER_HAVE_UI_VM)
+        const std::set<std::string> expected{
+            caliper_codes::kBlueprintLintNoContinuousLink,
+            caliper_codes::kPieceUiLintStockChartStack,
+            caliper_codes::kPieceUiLintButtonPanel,
+            caliper_codes::kPieceUiLintDiscreteFilterTable,
+        };
+        CHECK(warning_codes(direct) == expected);
+        CHECK(lint_warning_codes_from_json(validated["warnings"]) == expected);
+#else
+        CHECK(warning_codes(direct).empty());
+        CHECK(lint_warning_codes_from_json(validated["warnings"]).empty());
+#endif
+    }
+
+    // 5. Synthetic 5-panel blueprint triggers blueprint.lint_panel_wall (and no_continuous_link).
+    {
+        const std::string wall_toml =
+            "caliper_blueprint = 4\n"
+            "[instrument]\ntitle = \"Wall\"\n"
+            "[[source]]\nid = \"s\"\ncatalog = \"live:loss\"\n"
+            "[[panel]]\nid = \"p1\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
+            "[[panel]]\nid = \"p2\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
+            "[[panel]]\nid = \"p3\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
+            "[[panel]]\nid = \"p4\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
+            "[[panel]]\nid = \"p5\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n";
+        const blueprint::ParseResult parsed = blueprint::parse_toml(wall_toml);
+        REQUIRE(parsed.ok());
+        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), "", parsed.blueprint);
+        CHECK(warning_codes(direct) == std::set<std::string>{
+                                           caliper_codes::kBlueprintLintPanelWall,
+                                           caliper_codes::kBlueprintLintNoContinuousLink,
+                                       });
+        const json validated = ok(*good_session, "blueprint.validate", {{"text", wall_toml}});
+        CHECK(validated["valid"] == true);
+        CHECK(lint_warning_codes_from_json(validated["warnings"]) ==
+              std::set<std::string>{
+                  caliper_codes::kBlueprintLintPanelWall,
+                  caliper_codes::kBlueprintLintNoContinuousLink,
+              });
+    }
+
+    // 6. Synthetic 3-panel stock blueprint without scene/UI triggers blueprint.lint_panel_wall,
+    //    while adding a linked continuous slider clears blueprint.lint_no_continuous_link.
+    {
+        const std::string stock_toml =
+            "caliper_blueprint = 4\n"
+            "[instrument]\ntitle = \"Stock Stack\"\n"
+            "[[source]]\nid = \"raw\"\ncatalog = \"live:acts\"\n"
+            "[[source]]\nid = \"sliced\"\nfrom = \"raw\"\n"
+            "  [[source.transform]]\n  op = \"slice\"\n  axis = 0\n  index = { state = \"layer\" }\n"
+            "[[state]]\nid = \"layer\"\ntype = \"integer\"\ndefault = 0\nmin = 0\nmax = 8\n"
+            "[[control]]\nid = \"layer_slider\"\nkind = \"slider\"\nbind = \"state:layer\"\noptions = { min = 0, max = 8 }\n"
+            "[[panel]]\nid = \"p1\"\nprimitive = \"heatmap\"\nbind = { values = \"sliced\" }\n"
+            "[[panel]]\nid = \"p2\"\nprimitive = \"histogram\"\nbind = { values = \"sliced\" }\n"
+            "[[panel]]\nid = \"p3\"\nprimitive = \"series\"\nbind = { y = \"raw\" }\n";
+        const blueprint::ParseResult parsed = blueprint::parse_toml(stock_toml);
+        REQUIRE(parsed.ok());
+        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), "", parsed.blueprint);
+        CHECK(warning_codes(direct) == std::set<std::string>{caliper_codes::kBlueprintLintPanelWall});
+    }
 }

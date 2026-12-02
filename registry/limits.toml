@@ -5059,6 +5059,76 @@ copies = [
     { file = "src/host/live/live_controls.cpp", pattern = 'constexpr size_t kMaxLog = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_lint_text_size_min_px]
+summary = "Minimum logical pixel font size allowed in explicit ui.luau text calls before UI lint warns."
+source = "ISO 9241-303:2011 minimum 16 arcmin character height at 500-600 mm viewing distance (~9 logical px at 96-110 PPI) and docs/agents/instrument-design.md#layout-and-readability."
+status = "active"
+class = "tuning"
+value = 9.0
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextSizeMinPx = (?P<value>\d+\.\d+);' },
+]
+
+[limit.piece_ui_lint_text_size_max_px]
+summary = "Maximum logical pixel font size allowed in explicit ui.luau text calls before UI lint warns."
+source = "Estimate of 72.0 logical pixels (4.8x the 15 px UI font) in src/host/ui_piece/ui_limits.h bounding oversized panel display text; docs/agents/instrument-design.md#layout-and-readability."
+status = "active"
+class = "tuning"
+value = 72.0
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextSizeMaxPx = (?P<value>\d+\.\d+);' },
+]
+
+[limit.piece_ui_lint_unconditional_plots_max]
+summary = "Maximum simultaneous stock ImPlot charts in a ui.luau piece without custom geometry before UI lint warns."
+source = "Estimate of 2 simultaneous stock ImPlot charts in a piece without custom canvas, scene, or plot.drag_* geometry in src/host/ui_piece/ui_limits.h (Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid)."
+status = "active"
+class = "tuning"
+value = 2
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintUnconditionalPlotsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_lint_run_mutation_cmds_max]
+summary = "Maximum discrete run-mutating cmd.run calls in a ui.luau piece before UI lint flags a button panel."
+source = "Estimate of 2 discrete run-mutating cmd.run calls per UI piece in src/host/ui_piece/ui_limits.h separating direct-manipulation instruments from run-control button decks (Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid)."
+status = "active"
+class = "tuning"
+value = 2
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintRunMutationCmdsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_lint_faders_without_view_max]
+summary = "Maximum slider or range controls in a ui.luau piece without any geometric view before UI lint flags a fader bank."
+source = "Estimate of 2 slider or range controls in a piece with zero geometric views in src/host/ui_piece/ui_limits.h; docs/agents/instrument-design.md#dashboard-patterns-to-avoid."
+status = "active"
+class = "tuning"
+value = 2
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintFadersWithoutViewMax = (?P<value>\d+);' },
+]
+
+[limit.blueprint_lint_panels_max]
+summary = "Maximum panels in a blueprint before blueprint UI lint flags a panel wall."
+source = "Cowan, The Magical Number 4 in Short-Term Memory, Behavioral and Brain Sciences 24(1):87-114, 2001, and docs/agents/instrument-design.md#one-question-and-one-decisive-visual."
+status = "active"
+class = "tuning"
+value = 4
+copies = [
+    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintPanelsMax = (?P<value>\d+);' },
+]
+
+[limit.blueprint_lint_stock_panels_max]
+summary = "Maximum non-UI stock chart or table panels in a blueprint without a scene or UI geometric view before blueprint UI lint warns."
+source = "Estimate of 2 non-UI stock chart or table panels in a blueprint without scene or UI geometry in src/builder/include/caliper_builder/blueprint/limits.h; docs/agents/instrument-design.md#dashboard-patterns-to-avoid."
+status = "active"
+class = "tuning"
+value = 2
+copies = [
+    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintStockPanelsMax = (?P<value>\d+);' },
+]
+
 # ===========================================================================
 # Caliper Python, Caliper Agent, and Caliper JS Limits Slice
 # ===========================================================================

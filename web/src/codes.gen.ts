@@ -61,6 +61,8 @@ export const CODES = {
   "blueprint.history_not_allowed": "blueprint.history_not_allowed",
   "blueprint.internal": "blueprint.internal",
   "blueprint.invalid_id": "blueprint.invalid_id",
+  "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
+  "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
   "blueprint.missing_key": "blueprint.missing_key",
   "blueprint.missing_slot": "blueprint.missing_slot",
   "blueprint.no_history": "blueprint.no_history",
@@ -336,6 +338,11 @@ export const CODES = {
   "piece.not_found": "piece.not_found",
   "piece.read_only": "piece.read_only",
   "piece.ui_check_timeout": "piece.ui_check_timeout",
+  "piece.ui_lint_button_panel": "piece.ui_lint_button_panel",
+  "piece.ui_lint_discrete_filter_table": "piece.ui_lint_discrete_filter_table",
+  "piece.ui_lint_empty_panel": "piece.ui_lint_empty_panel",
+  "piece.ui_lint_stock_chart_stack": "piece.ui_lint_stock_chart_stack",
+  "piece.ui_lint_unreadable_text": "piece.ui_lint_unreadable_text",
   "piece.ui_parse_error": "piece.ui_parse_error",
   "piece.ui_type_error": "piece.ui_type_error",
   "piece.unknown_import": "piece.unknown_import",
@@ -604,6 +611,8 @@ export const BLUEPRINT_DUPLICATE_SHORTCUT = "blueprint.duplicate_shortcut";
 export const BLUEPRINT_HISTORY_NOT_ALLOWED = "blueprint.history_not_allowed";
 export const BLUEPRINT_INTERNAL = "blueprint.internal";
 export const BLUEPRINT_INVALID_ID = "blueprint.invalid_id";
+export const BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link";
+export const BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall";
 export const BLUEPRINT_MISSING_KEY = "blueprint.missing_key";
 export const BLUEPRINT_MISSING_SLOT = "blueprint.missing_slot";
 export const BLUEPRINT_NO_HISTORY = "blueprint.no_history";
@@ -879,6 +888,11 @@ export const PIECE_MISSING = "piece.missing";
 export const PIECE_NOT_FOUND = "piece.not_found";
 export const PIECE_READ_ONLY = "piece.read_only";
 export const PIECE_UI_CHECK_TIMEOUT = "piece.ui_check_timeout";
+export const PIECE_UI_LINT_BUTTON_PANEL = "piece.ui_lint_button_panel";
+export const PIECE_UI_LINT_DISCRETE_FILTER_TABLE = "piece.ui_lint_discrete_filter_table";
+export const PIECE_UI_LINT_EMPTY_PANEL = "piece.ui_lint_empty_panel";
+export const PIECE_UI_LINT_STOCK_CHART_STACK = "piece.ui_lint_stock_chart_stack";
+export const PIECE_UI_LINT_UNREADABLE_TEXT = "piece.ui_lint_unreadable_text";
 export const PIECE_UI_PARSE_ERROR = "piece.ui_parse_error";
 export const PIECE_UI_TYPE_ERROR = "piece.ui_type_error";
 export const PIECE_UNKNOWN_IMPORT = "piece.unknown_import";

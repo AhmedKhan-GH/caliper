@@ -2140,6 +2140,11 @@ UiCheckResult check_and_compile_ui_piece(std::string_view source, double timeout
             out.diagnostic.column = static_cast<int>(err.location.begin.column) + 1;
             return out;
         }
+
+        if (const Luau::SourceModule* sm = frontend.getSourceModule(kUiModuleName); sm && sm->root) {
+            out.analysis = analyze_ui_piece_ast(sm->root);
+            out.lint = out.analysis.lint;
+        }
     } catch (const Luau::InternalCompilerError& e) {
         out.diagnostic.code = caliper_codes::kPieceUiTypeError;
         out.diagnostic.message = e.what();
@@ -2163,6 +2168,8 @@ UiCheckResult check_and_compile_ui_piece(std::string_view source, double timeout
     try {
         Luau::compileOrThrow(bytecode_builder, std::string(source), compile_opts, parse_opts);
     } catch (const Luau::ParseErrors& e) {
+        out.lint.clear();
+        out.analysis = {};
         out.diagnostic.code = caliper_codes::kPieceUiParseError;
         if (!e.getErrors().empty()) {
             const Luau::ParseError& pe = e.getErrors().front();
@@ -2174,12 +2181,16 @@ UiCheckResult check_and_compile_ui_piece(std::string_view source, double timeout
         }
         return out;
     } catch (const Luau::CompileError& e) {
+        out.lint.clear();
+        out.analysis = {};
         out.diagnostic.code = caliper_codes::kPieceUiParseError;
         out.diagnostic.message = e.what();
         out.diagnostic.line = static_cast<int>(e.getLocation().begin.line) + 1;
         out.diagnostic.column = static_cast<int>(e.getLocation().begin.column) + 1;
         return out;
     } catch (const std::exception& e) {
+        out.lint.clear();
+        out.analysis = {};
         out.diagnostic.code = caliper_codes::kPieceUiParseError;
         out.diagnostic.message = e.what();
         return out;
