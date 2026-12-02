@@ -144,6 +144,158 @@ double clamp_opt(double v, std::optional<double> lo, std::optional<double> hi) {
     return v;
 }
 
+void normalize_bounds(std::optional<double>& lo, std::optional<double>& hi) {
+    if (lo.has_value() && hi.has_value() && *lo > *hi)
+        std::swap(*lo, *hi);
+}
+
+bool in_opt_bounds(double v, std::optional<double> lo, std::optional<double> hi) {
+    if (lo.has_value() && v < *lo)
+        return false;
+    if (hi.has_value() && v > *hi)
+        return false;
+    return true;
+}
+
+bool clip_segment_axis(
+    double a,
+    double v,
+    std::optional<double> lo,
+    std::optional<double> hi,
+    double* u_lo,
+    double* u_hi) {
+    if (std::fabs(v) <= 1e-18) {
+        if (lo.has_value() && a < *lo)
+            return false;
+        if (hi.has_value() && a > *hi)
+            return false;
+        return true;
+    }
+    if (lo.has_value()) {
+        const double ub = (*lo - a) / v;
+        if (v > 0.0)
+            *u_lo = std::max(*u_lo, ub);
+        else
+            *u_hi = std::min(*u_hi, ub);
+    }
+    if (hi.has_value()) {
+        const double ub = (*hi - a) / v;
+        if (v > 0.0)
+            *u_hi = std::min(*u_hi, ub);
+        else
+            *u_lo = std::max(*u_lo, ub);
+    }
+    return true;
+}
+
+bool project_onto_polyline_bounded(
+    double x,
+    double y,
+    const std::vector<std::pair<double, double>>& path,
+    std::optional<double> min_x,
+    std::optional<double> max_x,
+    std::optional<double> min_y,
+    std::optional<double> max_y,
+    double* out_x,
+    double* out_y,
+    double* out_t) {
+    if (path.size() < 2)
+        return false;
+
+    normalize_bounds(min_x, max_x);
+    normalize_bounds(min_y, max_y);
+
+    std::vector<double> cum(path.size(), 0.0);
+    for (std::size_t i = 1; i < path.size(); ++i) {
+        const double dx = path[i].first - path[i - 1].first;
+        const double dy = path[i].second - path[i - 1].second;
+        cum[i] = cum[i - 1] + std::hypot(dx, dy);
+    }
+    const double total_len = cum.back();
+
+    bool found_feasible = false;
+    double best_dist_sq = std::numeric_limits<double>::infinity();
+    double best_x = path[0].first;
+    double best_y = path[0].second;
+    double best_s = 0.0;
+
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        const double ax = path[i].first;
+        const double ay = path[i].second;
+        const double bx = path[i + 1].first;
+        const double by = path[i + 1].second;
+        const double vx = bx - ax;
+        const double vy = by - ay;
+
+        double u_lo = 0.0;
+        double u_hi = 1.0;
+        if (!clip_segment_axis(ax, vx, min_x, max_x, &u_lo, &u_hi))
+            continue;
+        if (!clip_segment_axis(ay, vy, min_y, max_y, &u_lo, &u_hi))
+            continue;
+
+        if (u_lo > u_hi) {
+            if (u_lo - u_hi <= 1e-12) {
+                const double u_mid = std::clamp(0.5 * (u_lo + u_hi), 0.0, 1.0);
+                const double mx = ax + u_mid * vx;
+                const double my = ay + u_mid * vy;
+                const double eps_x = 1e-9 * (1.0 + std::fabs(mx));
+                const double eps_y = 1e-9 * (1.0 + std::fabs(my));
+                const bool ok_x = (!min_x.has_value() || mx >= *min_x - eps_x) &&
+                                  (!max_x.has_value() || mx <= *max_x + eps_x);
+                const bool ok_y = (!min_y.has_value() || my >= *min_y - eps_y) &&
+                                  (!max_y.has_value() || my <= *max_y + eps_y);
+                if (!ok_x || !ok_y)
+                    continue;
+                u_lo = u_hi = u_mid;
+            } else {
+                continue;
+            }
+        }
+
+        const double seg_len_sq = vx * vx + vy * vy;
+        double u = u_lo;
+        if (seg_len_sq > 1e-24) {
+            u = ((x - ax) * vx + (y - ay) * vy) / seg_len_sq;
+            u = std::clamp(u, u_lo, u_hi);
+        }
+        const double qx = clamp_opt(ax + u * vx, min_x, max_x);
+        const double qy = clamp_opt(ay + u * vy, min_y, max_y);
+        const double dx = x - qx;
+        const double dy = y - qy;
+        const double d2 = dx * dx + dy * dy;
+        if (!found_feasible || d2 < best_dist_sq) {
+            found_feasible = true;
+            best_dist_sq = d2;
+            best_x = qx;
+            best_y = qy;
+            best_s = cum[i] + u * (cum[i + 1] - cum[i]);
+        }
+    }
+
+    if (!found_feasible) {
+        // Polyline is disjoint from [min_x, max_x] x [min_y, max_y]: fall back to closest clamped endpoint.
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            const double qx = clamp_opt(path[i].first, min_x, max_x);
+            const double qy = clamp_opt(path[i].second, min_y, max_y);
+            const double dx = x - qx;
+            const double dy = y - qy;
+            const double d2 = dx * dx + dy * dy;
+            if (d2 < best_dist_sq) {
+                best_dist_sq = d2;
+                best_x = qx;
+                best_y = qy;
+                best_s = cum[i];
+            }
+        }
+    }
+
+    if (out_x) *out_x = best_x;
+    if (out_y) *out_y = best_y;
+    if (out_t) *out_t = (total_len > 1e-18) ? std::clamp(best_s / total_len, 0.0, 1.0) : 0.0;
+    return true;
+}
+
 }  // namespace
 
 bool gesture_point_in_polygon_even_odd(
@@ -337,23 +489,46 @@ void UiGestureStore::begin_frame() {
     scopes_with_hovered_drag_cur_.clear();
 }
 
+void UiGestureStore::cancel_active_capture() {
+    if (capture_kind_ == CaptureKind::None)
+        return;
+
+    if (capture_kind_ == CaptureKind::Brush) {
+        const auto it = brushes_.find(GestureKey{capture_scope_, capture_id_});
+        if (it != brushes_.end()) {
+            BrushEntry& entry = it->second;
+            entry.active = false;
+            entry.has_selection = entry.prev_has_selection;
+            entry.x0 = entry.prev_x0;
+            entry.y0 = entry.prev_y0;
+            entry.x1 = entry.prev_x1;
+            entry.y1 = entry.prev_y1;
+        }
+    } else if (capture_kind_ == CaptureKind::Lasso) {
+        const auto it = lassos_.find(GestureKey{capture_scope_, capture_id_});
+        if (it != lassos_.end()) {
+            LassoEntry& entry = it->second;
+            entry.active = false;
+            entry.has_selection = entry.prev_has_selection;
+            entry.vertices = entry.prev_vertices;
+            entry.x0 = entry.prev_x0;
+            entry.y0 = entry.prev_y0;
+            entry.x1 = entry.prev_x1;
+            entry.y1 = entry.prev_y1;
+        }
+    }
+
+    capture_kind_ = CaptureKind::None;
+    capture_scope_.clear();
+    capture_id_.clear();
+    capture_touched_frame_ = 0;
+    active_drag_ = ActiveDragState{};
+}
+
 void UiGestureStore::end_frame() {
     // Drop stale active capture if the script stopped calling that gesture on this frame.
-    if (capture_kind_ != CaptureKind::None && capture_touched_frame_ != frame_seq_) {
-        if (capture_kind_ == CaptureKind::Brush) {
-            const auto it = brushes_.find(GestureKey{capture_scope_, capture_id_});
-            if (it != brushes_.end())
-                it->second.active = false;
-        } else if (capture_kind_ == CaptureKind::Lasso) {
-            const auto it = lassos_.find(GestureKey{capture_scope_, capture_id_});
-            if (it != lassos_.end())
-                it->second.active = false;
-        }
-        capture_kind_ = CaptureKind::None;
-        capture_scope_.clear();
-        capture_id_.clear();
-        active_drag_ = ActiveDragState{};
-    }
+    if (capture_kind_ != CaptureKind::None && capture_touched_frame_ != frame_seq_)
+        cancel_active_capture();
 
     scopes_with_region_prev_ = scopes_with_region_cur_;
     scopes_with_hovered_drag_prev_ = scopes_with_hovered_drag_cur_;
@@ -390,6 +565,10 @@ bool UiGestureStore::scope_suppresses_navigation(std::string_view scope_key) con
     return false;
 }
 
+bool UiGestureStore::scope_has_active_capture(std::string_view scope_key) const {
+    return capture_kind_ != CaptureKind::None && capture_scope_ == scope_key;
+}
+
 const std::vector<UiRegisteredMark>& UiGestureStore::resolve_marks_for_region(
     std::string_view scope_key,
     const UiRegionOptions& opts) const {
@@ -418,23 +597,70 @@ void UiGestureStore::apply_drag_constraints(
     out_t->reset();
 
     if (opts.path.size() >= 2) {
+        const bool has_bounds =
+            opts.min_x.has_value() || opts.max_x.has_value() ||
+            opts.min_y.has_value() || opts.max_y.has_value();
+        std::optional<double> x_lo = opts.min_x;
+        std::optional<double> x_hi = opts.max_x;
+        std::optional<double> y_lo = opts.min_y;
+        std::optional<double> y_hi = opts.max_y;
+        normalize_bounds(x_lo, x_hi);
+        normalize_bounds(y_lo, y_hi);
+
         double px = nx;
         double py = ny;
         double pt = 0.0;
-        gesture_project_onto_polyline(nx, ny, opts.path, &px, &py, &pt);
-        if (!opts.snap_values.empty()) {
-            pt = gesture_snap_to_values(pt, opts.snap_values, 0.0, 1.0);
-            gesture_eval_polyline_at_t(opts.path, pt, &px, &py);
-        } else if (opts.snap_x.has_value() && *opts.snap_x > 0.0 && !opts.snap_y.has_value()) {
-            pt = std::clamp(std::round(pt / *opts.snap_x) * (*opts.snap_x), 0.0, 1.0);
-            gesture_eval_polyline_at_t(opts.path, pt, &px, &py);
+        if (has_bounds) {
+            project_onto_polyline_bounded(nx, ny, opts.path, x_lo, x_hi, y_lo, y_hi, &px, &py, &pt);
+        } else {
+            gesture_project_onto_polyline(nx, ny, opts.path, &px, &py, &pt);
         }
-        if (opts.min_x.has_value() || opts.max_x.has_value() ||
-            opts.min_y.has_value() || opts.max_y.has_value()) {
-            const double cx = clamp_opt(px, opts.min_x, opts.max_x);
-            const double cy = clamp_opt(py, opts.min_y, opts.max_y);
-            if (cx != px || cy != py) {
-                gesture_project_onto_polyline(cx, cy, opts.path, &px, &py, &pt);
+
+        if (!opts.snap_values.empty()) {
+            if (!has_bounds) {
+                pt = gesture_snap_to_values(pt, opts.snap_values, 0.0, 1.0);
+                gesture_eval_polyline_at_t(opts.path, pt, &px, &py);
+            } else {
+                bool found_in_bounds = false;
+                double best_dist = std::numeric_limits<double>::infinity();
+                double best_t = pt;
+                double best_x = px;
+                double best_y = py;
+                for (double cand : opts.snap_values) {
+                    if (cand < 0.0 || cand > 1.0)
+                        continue;
+                    double ex = 0.0;
+                    double ey = 0.0;
+                    if (!gesture_eval_polyline_at_t(opts.path, cand, &ex, &ey))
+                        continue;
+                    if (!in_opt_bounds(ex, x_lo, x_hi) || !in_opt_bounds(ey, y_lo, y_hi))
+                        continue;
+                    const double d = std::fabs(cand - pt);
+                    if (d < best_dist) {
+                        found_in_bounds = true;
+                        best_dist = d;
+                        best_t = cand;
+                        best_x = ex;
+                        best_y = ey;
+                    }
+                }
+                if (found_in_bounds) {
+                    pt = best_t;
+                    px = best_x;
+                    py = best_y;
+                }
+            }
+        } else if (opts.snap_x.has_value() && *opts.snap_x > 0.0 && !opts.snap_y.has_value()) {
+            const double snapped_t = std::clamp(std::round(pt / *opts.snap_x) * (*opts.snap_x), 0.0, 1.0);
+            double sx = px;
+            double sy = py;
+            gesture_eval_polyline_at_t(opts.path, snapped_t, &sx, &sy);
+            if (!has_bounds || (in_opt_bounds(sx, x_lo, x_hi) && in_opt_bounds(sy, y_lo, y_hi))) {
+                pt = snapped_t;
+                px = sx;
+                py = sy;
+            } else {
+                project_onto_polyline_bounded(sx, sy, opts.path, x_lo, x_hi, y_lo, y_hi, &px, &py, &pt);
             }
         }
         *out_x = px;
@@ -788,6 +1014,8 @@ UiRegionResult UiGestureStore::step_brush(
                         entry.y0 = entry.prev_y0;
                         entry.x1 = entry.prev_x1;
                         entry.y1 = entry.prev_y1;
+                        publish_scene = is_scene_scope;
+                        scene_kind = entry.has_selection ? UiRegionGestureKind::Brush : UiRegionGestureKind::Clear;
                     }
                 } else {
                     entry.has_selection = true;
@@ -988,6 +1216,8 @@ UiRegionResult UiGestureStore::step_lasso(
                         entry.y0 = entry.prev_y0;
                         entry.x1 = entry.prev_x1;
                         entry.y1 = entry.prev_y1;
+                        publish_scene = is_scene_scope;
+                        scene_kind = entry.has_selection ? UiRegionGestureKind::Lasso : UiRegionGestureKind::Clear;
                     }
                 } else {
                     entry.has_selection = true;

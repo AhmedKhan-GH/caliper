@@ -531,6 +531,8 @@ int l_plot_begin(lua_State* state) {
     const std::string plot_hit_key = "plot:" + std::string(title, len);
     self->active_backend->set_next_plot_suppress_pan(
         self->gestures.scope_suppresses_navigation(plot_hit_key));
+    self->active_backend->set_next_plot_capture_active(
+        self->gestures.scope_has_active_capture(plot_hit_key));
 
     const bool opened = self->active_backend->plot_begin(std::string_view(title, len), opts);
     self->plot_open = opened;

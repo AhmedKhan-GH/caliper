@@ -236,6 +236,7 @@ export type GestureMark = {
     x: number,
     y: number,
     z: number?,
+    space_id: string?,
 }
 
 export type BrushOpts = {

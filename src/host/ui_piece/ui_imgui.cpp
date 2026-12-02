@@ -299,6 +299,7 @@ ImGuiUiBackend::~ImGuiUiBackend() {
     canvas_unwind();
     if (plot_style_active_ && ImGui::GetCurrentContext() && ImGui::GetCurrentContext()->WithinFrameScope)
         plot_finish();
+    restore_plot_input_map();
 }
 
 void ImGuiUiBackend::before_item() {

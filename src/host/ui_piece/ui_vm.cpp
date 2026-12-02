@@ -3507,6 +3507,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->canvas_transform_depth = 0;
         impl_->reset_path_recording();
         impl_->staged_canvas_hits.clear();
+        impl_->gestures.cancel_active_capture();
         impl_->gestures.end_frame();
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
@@ -3684,6 +3685,10 @@ std::string UiVm::last_canvas_hit(std::string_view canvas_id) const {
     if (it == impl_->last_canvas_hits.end())
         return {};
     return it->second.id;
+}
+
+bool UiVm::has_active_gesture_capture() const {
+    return impl_->gestures.has_active_capture();
 }
 
 }  // namespace caliper_ui

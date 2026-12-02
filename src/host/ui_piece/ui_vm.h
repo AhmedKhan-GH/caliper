@@ -824,6 +824,7 @@ public:
         return pixels_to_plot(lx, ly);
     }
     virtual void set_next_plot_suppress_pan(bool /*suppress*/) {}
+    virtual void set_next_plot_capture_active(bool /*active*/) {}
     virtual UiPlotLimits plot_limits() { return UiPlotLimits{}; }
     virtual void plot_draw_line(
         float /*x1*/,
@@ -1323,6 +1324,7 @@ public:
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
     std::string last_canvas_hit(std::string_view canvas_id) const;
+    bool has_active_gesture_capture() const;
 
     struct Impl;
 

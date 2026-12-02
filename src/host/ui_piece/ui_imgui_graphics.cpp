@@ -156,14 +156,15 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
         : std::nullopt;
     plot_pan_suppressed_ = next_plot_suppress_pan_;
     next_plot_suppress_pan_ = false;
+    plot_capture_active_ = next_plot_capture_active_;
+    next_plot_capture_active_ = false;
+    plot_input_map_saved_ = false;
     plot_has_pre_pan_limits_ = false;
     plot_region_id_ = next_region_id_++;
 
-    // Snapshot pre-input axis ranges and optionally suppress ImPlot left-drag pan
+    // Snapshot pre-input axis ranges and optionally suppress ImPlot navigation
     // before GetPlotPos() locks setup and runs ImPlot::UpdateInput().
     ImPlotContext* gp = ImPlot::GetCurrentContext();
-    int saved_pan_mod = 0;
-    int saved_select_mod = 0;
     if (gp && gp->CurrentPlot && gp->CurrentPlot->Initialized) {
         plot_pre_pan_x_min_ = gp->CurrentPlot->Axes[ImAxis_X1].Range.Min;
         plot_pre_pan_x_max_ = gp->CurrentPlot->Axes[ImAxis_X1].Range.Max;
@@ -171,22 +172,40 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
         plot_pre_pan_y_max_ = gp->CurrentPlot->Axes[ImAxis_Y1].Range.Max;
         plot_has_pre_pan_limits_ = true;
     }
-    if (plot_pan_suppressed_ && gp) {
-        saved_pan_mod = gp->InputMap.PanMod;
-        saved_select_mod = gp->InputMap.SelectMod;
+    if ((plot_pan_suppressed_ || plot_capture_active_) && gp) {
+        saved_plot_input_map_ = gp->InputMap;
+        plot_input_map_saved_ = true;
         constexpr int kAllMods = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiMod_Alt | ImGuiMod_Super;
-        gp->InputMap.PanMod = kAllMods;
-        gp->InputMap.SelectMod = kAllMods;
+        if (plot_pan_suppressed_) {
+            gp->InputMap.PanMod = kAllMods;
+            gp->InputMap.SelectMod = kAllMods;
+        }
+        if (plot_capture_active_) {
+            gp->InputMap.ZoomMod = kAllMods;
+            gp->InputMap.ZoomRate = 0.0f;
+        }
+    }
+
+    // Mask ImPlot double-click fit safely while a gesture capture is active
+    // without indexing MouseDoubleClicked with a negative button index.
+    bool saved_double_click_fit = false;
+    int saved_double_click_btn = -1;
+    if (plot_capture_active_ && gp && ImGui::GetCurrentContext()) {
+        ImGuiIO& io = ImGui::GetIO();
+        const int fit_btn = gp->InputMap.Fit;
+        if (fit_btn >= 0 && fit_btn < IM_ARRAYSIZE(io.MouseDoubleClicked)) {
+            saved_double_click_fit = io.MouseDoubleClicked[fit_btn];
+            saved_double_click_btn = fit_btn;
+            io.MouseDoubleClicked[fit_btn] = false;
+        }
     }
 
     // Finalize ImPlot layout/axes and bind VectorSurface to the inner plot rectangle.
     const ImVec2 plot_pos = ImPlot::GetPlotPos();
     const ImVec2 plot_size = ImPlot::GetPlotSize();
 
-    if (plot_pan_suppressed_ && gp) {
-        gp->InputMap.PanMod = saved_pan_mod;
-        gp->InputMap.SelectMod = saved_select_mod;
-    }
+    if (saved_double_click_btn >= 0 && ImGui::GetCurrentContext())
+        ImGui::GetIO().MouseDoubleClicked[saved_double_click_btn] = saved_double_click_fit;
 
     const ImVec2 rmin = plot_pos;
     const ImVec2 rmax(
@@ -669,6 +688,18 @@ void ImGuiUiBackend::set_next_plot_suppress_pan(bool suppress) {
     next_plot_suppress_pan_ = suppress;
 }
 
+void ImGuiUiBackend::set_next_plot_capture_active(bool active) {
+    next_plot_capture_active_ = active;
+}
+
+void ImGuiUiBackend::restore_plot_input_map() {
+    if (!plot_input_map_saved_)
+        return;
+    if (ImPlotContext* gp = ImPlot::GetCurrentContext())
+        gp->InputMap = saved_plot_input_map_;
+    plot_input_map_saved_ = false;
+}
+
 UiPlotLimits ImGuiUiBackend::plot_limits() {
     if (!plot_style_active_)
         return UiPlotLimits{};
@@ -837,9 +868,11 @@ void ImGuiUiBackend::plot_finish() {
     }
 
     pop_plot_style(plot_pushed_font_);
+    restore_plot_input_map();
     plot_style_active_ = false;
     plot_tool_active_ = false;
     plot_pan_suppressed_ = false;
+    plot_capture_active_ = false;
     plot_has_pre_pan_limits_ = false;
     active_plot_title_.clear();
 }
@@ -1326,15 +1359,36 @@ void ImGuiUiBackend::suppress_surface_navigation() {
         plot_tool_active_ = true;
         if (ImPlotContext* gp = ImPlot::GetCurrentContext(); gp && gp->CurrentPlot) {
             ImPlotPlot& plot = *gp->CurrentPlot;
-            if (!plot_pan_suppressed_ && plot_has_pre_pan_limits_) {
+            if ((!plot_pan_suppressed_ || !plot_capture_active_) && plot_has_pre_pan_limits_) {
                 plot.Axes[ImAxis_X1].SetRange(plot_pre_pan_x_min_, plot_pre_pan_x_max_);
                 plot.Axes[ImAxis_Y1].SetRange(plot_pre_pan_y_min_, plot_pre_pan_y_max_);
                 plot.Axes[ImAxis_X1].UpdateTransformCache();
                 plot.Axes[ImAxis_Y1].UpdateTransformCache();
             }
+            if (plot.Initialized) {
+                bool any_autofit = false;
+                for (int i = 0; i < ImAxis_COUNT; ++i) {
+                    if (!plot.Axes[i].IsAutoFitting())
+                        plot.Axes[i].FitThisFrame = false;
+                    else if (plot.Axes[i].FitThisFrame)
+                        any_autofit = true;
+                }
+                if (!any_autofit)
+                    plot.FitThisFrame = false;
+            }
+            if (!plot_input_map_saved_) {
+                saved_plot_input_map_ = gp->InputMap;
+                plot_input_map_saved_ = true;
+            }
+            constexpr int kAllMods = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiMod_Alt | ImGuiMod_Super;
+            gp->InputMap.PanMod = kAllMods;
+            gp->InputMap.SelectMod = kAllMods;
+            gp->InputMap.ZoomMod = kAllMods;
+            gp->InputMap.ZoomRate = 0.0f;
             plot.Held = false;
             plot.Selecting = false;
             plot_pan_suppressed_ = true;
+            plot_capture_active_ = true;
         }
     } else if (active_surface_kind_ == ActiveSurfaceKind::Scene && scene_open_ && scene_provider_) {
         scene_provider_->suppress_left_drag_camera();

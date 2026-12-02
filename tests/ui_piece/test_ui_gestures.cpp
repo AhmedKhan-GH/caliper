@@ -56,7 +56,12 @@ struct HeadlessImGui {
         ImGui::DestroyContext(imgui);
     }
 
-    void step_input(float mx, float my, bool left_down, bool escape_down = false) {
+    void step_input(
+        float mx,
+        float my,
+        bool left_down,
+        bool escape_down = false,
+        float wheel_y = 0.0f) {
         ImGuiIO& io = ImGui::GetIO();
         io.AddMousePosEvent(mx, my);
         if (left_down != prev_left_down) {
@@ -67,6 +72,8 @@ struct HeadlessImGui {
             io.AddKeyEvent(ImGuiKey_Escape, escape_down);
             prev_escape_down = escape_down;
         }
+        if (wheel_y != 0.0f)
+            io.AddMouseWheelEvent(0.0f, wheel_y);
         ImGui::NewFrame();
     }
 
@@ -80,6 +87,7 @@ public:
     bool last_next_suppress_left_drag = false;
     int suppress_left_drag_camera_calls = 0;
     int suppress_next_true_calls = 0;
+    int abort_viewport_calls = 0;
     bool camera_left_drag_moved = false;
     std::vector<caliper_ui::UiRegionGesture> staged_gestures;
 
@@ -138,7 +146,9 @@ public:
         return {};
     }
 
-    void abort_viewport() override {}
+    void abort_viewport() override {
+        ++abort_viewport_calls;
+    }
 
 private:
     float vp_w_ = 300.0f;
@@ -153,8 +163,9 @@ caliper_ui::UiFrameResult run_imgui_panel_frame(
     float my,
     bool left_down,
     bool escape_down = false,
-    caliper_ui::UiSceneProvider* scene_provider = nullptr) {
-    gui.step_input(mx, my, left_down, escape_down);
+    caliper_ui::UiSceneProvider* scene_provider = nullptr,
+    float wheel_y = 0.0f) {
+    gui.step_input(mx, my, left_down, escape_down, wheel_y);
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -928,4 +939,401 @@ return {
     const auto bad_res = run_imgui_panel_frame(gui, bad_vm, bad_states, 10.0f, 10.0f, false);
     CHECK_FALSE(bad_res.ok());
     CHECK(bad_res.error.code == caliper_codes::kProgramUiError);
+}
+
+TEST_CASE("ui_gestures: sub-slop click with clear_on_click=false publishes inactive UiRegionGesture in scene.begin") {
+    HeadlessImGui gui;
+    RecordingSceneProvider scene_provider;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kBrushSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp_brush", 300, 200, { interactive = true }) then
+            canvas.mark("m1", 100, 100, { space = "pixels" })
+            local keys, st = canvas.brush("b", { clear_on_click = false })
+            state.set("keys", keys)
+            state.set("has", st.has_selection)
+            state.set("active", st.active)
+            state.set("released", st.released)
+            scene.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kBrushSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    auto step = [&](float mx, float my, bool down) {
+        return run_imgui_panel_frame(gui, vm, states, mx, my, down, false, &scene_provider);
+    };
+
+    // Sub-slop click with NO prior selection -> must publish Clear with active == false, released == true.
+    REQUIRE(step(40.0f, 40.0f, false).ok());
+    scene_provider.staged_gestures.clear();
+    REQUIRE(step(40.0f, 40.0f, true).ok());
+    REQUIRE_FALSE(scene_provider.staged_gestures.empty());
+    CHECK(scene_provider.staged_gestures.back().active == true);
+
+    REQUIRE(step(41.0f, 41.0f, false).ok());
+    REQUIRE(scene_provider.staged_gestures.size() >= 2);
+    CHECK(scene_provider.staged_gestures.back().kind == caliper_ui::UiRegionGestureKind::Clear);
+    CHECK(scene_provider.staged_gestures.back().active == false);
+    CHECK(scene_provider.staged_gestures.back().released == true);
+
+    // Establish a brush selection enclosing m1 at (100, 100), then do a sub-slop click with clear_on_click=false.
+    REQUIRE(step(60.0f, 60.0f, true).ok());
+    REQUIRE(step(140.0f, 140.0f, true).ok());
+    REQUIRE(step(140.0f, 140.0f, false).ok());
+    REQUIRE(states["has"].get<bool>() == true);
+    REQUIRE(states["keys"].size() == 1);
+
+    scene_provider.staged_gestures.clear();
+    REQUIRE(step(10.0f, 10.0f, true).ok());
+    REQUIRE_FALSE(scene_provider.staged_gestures.empty());
+    CHECK(scene_provider.staged_gestures.back().active == true);
+
+    REQUIRE(step(11.0f, 11.0f, false).ok());
+    REQUIRE(scene_provider.staged_gestures.size() >= 2);
+    const auto& restored_brush = scene_provider.staged_gestures.back();
+    CHECK(restored_brush.kind == caliper_ui::UiRegionGestureKind::Brush);
+    CHECK(restored_brush.active == false);
+    CHECK(restored_brush.released == true);
+    CHECK(restored_brush.x0 == doctest::Approx(60.0f));
+    CHECK(restored_brush.x1 == doctest::Approx(140.0f));
+    CHECK(states["has"].get<bool>() == true);
+    CHECK(states["keys"].size() == 1);
+
+    // Repeat the same two checks for canvas.lasso with clear_on_click = false.
+    caliper_ui::UiVm lasso_vm;
+    constexpr const char* kLassoSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp_lasso", 300, 200, { interactive = true }) then
+            canvas.mark("m1", 100, 100, { space = "pixels" })
+            local keys, st = canvas.lasso("l", { clear_on_click = false })
+            state.set("keys", keys)
+            state.set("has", st.has_selection)
+            scene.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(lasso_vm.load(kLassoSrc));
+    nlohmann::json lstates = nlohmann::json::object();
+    auto lstep = [&](float mx, float my, bool down) {
+        return run_imgui_panel_frame(gui, lasso_vm, lstates, mx, my, down, false, &scene_provider);
+    };
+
+    // Sub-slop click with no prior selection -> Clear, active == false, released == true.
+    REQUIRE(lstep(20.0f, 20.0f, false).ok());
+    scene_provider.staged_gestures.clear();
+    REQUIRE(lstep(20.0f, 20.0f, true).ok());
+    CHECK(scene_provider.staged_gestures.back().active == true);
+    REQUIRE(lstep(20.5f, 20.5f, false).ok());
+    CHECK(scene_provider.staged_gestures.back().kind == caliper_ui::UiRegionGestureKind::Clear);
+    CHECK(scene_provider.staged_gestures.back().active == false);
+    CHECK(scene_provider.staged_gestures.back().released == true);
+
+    // Establish lasso around (100, 100), then sub-slop click -> restored Lasso, active == false, released == true.
+    REQUIRE(lstep(70.0f, 70.0f, true).ok());
+    REQUIRE(lstep(130.0f, 70.0f, true).ok());
+    REQUIRE(lstep(130.0f, 130.0f, true).ok());
+    REQUIRE(lstep(70.0f, 130.0f, true).ok());
+    REQUIRE(lstep(70.0f, 130.0f, false).ok());
+    REQUIRE(lstates["has"].get<bool>() == true);
+
+    scene_provider.staged_gestures.clear();
+    REQUIRE(lstep(15.0f, 15.0f, true).ok());
+    CHECK(scene_provider.staged_gestures.back().active == true);
+    REQUIRE(lstep(16.0f, 15.0f, false).ok());
+    const auto& restored_lasso = scene_provider.staged_gestures.back();
+    CHECK(restored_lasso.kind == caliper_ui::UiRegionGestureKind::Lasso);
+    CHECK(restored_lasso.active == false);
+    CHECK(restored_lasso.released == true);
+    CHECK(restored_lasso.vertices.size() == 4);
+    CHECK(lstates["has"].get<bool>() == true);
+}
+
+TEST_CASE("ui_gestures: mid-scope Luau error unwind cancels active drag and lasso capture inside scene.begin") {
+    HeadlessImGui gui;
+    RecordingSceneProvider scene_provider;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local hx = 80.0
+local hy = 80.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("unwind_vp", 300, 200, { interactive = true }) then
+            local mode = state.get("mode")
+            if mode == "drag" then
+                local d: DragState
+                hx, hy, d = canvas.drag("h", hx, hy, { radius = 14 })
+                state.set("hx", hx)
+                state.set("hy", hy)
+                state.set("dactive", d.active)
+                if state.get("fail") == true then
+                    error("mid-drag boom")
+                end
+            else
+                local _keys, ls = canvas.lasso("l")
+                state.set("lactive", ls.active)
+                state.set("lhas", ls.has_selection)
+                if state.get("fail") == true then
+                    error("mid-lasso boom")
+                end
+            end
+            scene.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = {{"mode", "drag"}, {"fail", false}};
+
+    auto step = [&](float mx, float my, bool down) {
+        return run_imgui_panel_frame(gui, vm, states, mx, my, down, false, &scene_provider);
+    };
+
+    // Start dragging handle at (80, 80).
+    REQUIRE(step(80.0f, 80.0f, false).ok());
+    CHECK_FALSE(vm.has_active_gesture_capture());
+    REQUIRE(step(80.0f, 80.0f, true).ok());
+    CHECK(states["dactive"].get<bool>() == true);
+    CHECK(vm.has_active_gesture_capture());
+
+    // Throw mid-drag inside scene.begin while left button remains held.
+    // Even though canvas.drag touched capture on this frame, error unwind MUST cancel capture!
+    states["fail"] = true;
+    const int aborts_before = scene_provider.abort_viewport_calls;
+    auto err_res = step(140.0f, 110.0f, true);
+    CHECK_FALSE(err_res.ok());
+    CHECK(scene_provider.abort_viewport_calls == aborts_before + 1);
+    CHECK_FALSE(vm.has_active_gesture_capture());
+
+    // Release mouse, use a fresh VM in lasso mode, start lasso, then throw mid-lasso inside scene.begin.
+    caliper_ui::UiVm lasso_vm;
+    REQUIRE(lasso_vm.load(kSrc));
+    nlohmann::json lstates = {{"mode", "lasso"}, {"fail", false}};
+    auto lstep = [&](float mx, float my, bool down) {
+        return run_imgui_panel_frame(gui, lasso_vm, lstates, mx, my, down, false, &scene_provider);
+    };
+
+    REQUIRE(lstep(30.0f, 30.0f, false).ok());
+    CHECK_FALSE(lasso_vm.has_active_gesture_capture());
+    REQUIRE(lstep(30.0f, 30.0f, true).ok());
+    CHECK(lstates["lactive"].get<bool>() == true);
+    CHECK(lasso_vm.has_active_gesture_capture());
+
+    lstates["fail"] = true;
+    const int aborts_before_lasso = scene_provider.abort_viewport_calls;
+    err_res = lstep(110.0f, 30.0f, true);
+    CHECK_FALSE(err_res.ok());
+    CHECK(scene_provider.abort_viewport_calls == aborts_before_lasso + 1);
+    CHECK_FALSE(lasso_vm.has_active_gesture_capture());
+}
+
+TEST_CASE("ui_gestures: strict Luau accepts per-mark space_id in GestureMark opts.marks") {
+    constexpr const char* kSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("mark_spaces", 240, 160)
+        local marks: { GestureMark } = {
+            { key = "a1", x = 60, y = 60, space_id = "grp_a" },
+            { key = "b1", x = 60, y = 60, space_id = "grp_b" },
+            { key = "a2", x = 180, y = 120, z = 0, space_id = "grp_a" },
+        }
+        local bkeys, _bs = canvas.brush("b_space", { space_id = "grp_a", marks = marks })
+        local lkeys, _ls = canvas.lasso("l_space", { space_id = "grp_b", draw = false, marks = marks })
+        state.set("bkeys", bkeys)
+        state.set("lkeys", lkeys)
+        canvas.finish()
+    end,
+}
+)";
+    const caliper_ui::UiCheckResult check = caliper_ui::check_and_compile_ui_piece(kSrc);
+    INFO("diag=" << check.diagnostic.code << " " << check.diagnostic.message);
+    REQUIRE(check.ok());
+    CHECK(check.lint.empty());
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 40.0f, 40.0f, false).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 40.0f, 40.0f, true).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 90.0f, 90.0f, true).ok());
+    REQUIRE(states["bkeys"].is_array());
+    REQUIRE(states["bkeys"].size() == 1);
+    CHECK(states["bkeys"][0].get<std::string>() == "a1");
+}
+
+TEST_CASE("ui_gestures: polyline path with min/max bounds clamps segment domain without violating axis bounds") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+
+    constexpr const char* kSrc = R"(--!strict
+local hx = 10.0
+local hy = 10.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("bounded_path", 240, 200)
+        local d: DragState
+        hx, hy, d = canvas.drag("diag", hx, hy, {
+            path = { { 0, 0 }, { 100, 100 } },
+            max_x = 50,
+            radius = 12,
+        })
+        state.set("hx", hx)
+        state.set("hy", hy)
+        state.set("ht", d.t or -1)
+        canvas.finish()
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = nlohmann::json::object();
+
+    // Drag sloped polyline handle toward (50, 100) and (100, 100): must NEVER violate max_x = 50.
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 10.0f, 10.0f, false).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 10.0f, 10.0f, true).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 50.0f, 100.0f, true).ok());
+    CHECK(states["hx"].get<double>() <= 50.0 + 1e-9);
+    CHECK(states["hx"].get<double>() == doctest::Approx(50.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(50.0));
+    CHECK(states["ht"].get<double>() == doctest::Approx(0.5));
+
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 120.0f, 140.0f, true).ok());
+    CHECK(states["hx"].get<double>() <= 50.0 + 1e-9);
+    CHECK(states["hx"].get<double>() == doctest::Approx(50.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(50.0));
+
+    // Drag inside allowed sub-interval -> projects normally onto diagonal.
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 20.0f, 20.0f, true).ok());
+    CHECK(states["hx"].get<double>() == doctest::Approx(20.0));
+    CHECK(states["hy"].get<double>() == doctest::Approx(20.0));
+    CHECK(states["ht"].get<double>() == doctest::Approx(0.2));
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 20.0f, 20.0f, false).ok());
+
+    // Disjoint polyline and bounds: path = {{60,60},{100,100}}, max_x = 50 -> clamped endpoint with px <= 50.
+    caliper_ui::UiGestureStore store;
+    caliper_ui::UiDragOptions dopts;
+    dopts.path = {{60.0, 60.0}, {100.0, 100.0}};
+    dopts.max_x = 50.0;
+    dopts.radius = 20.0;
+
+    caliper_ui::UiGesturePointer ptr;
+    ptr.valid = true;
+    ptr.hovered = true;
+    ptr.surface_active = true;
+    ptr.screen_x = 60.0f;
+    ptr.screen_y = 60.0f;
+    ptr.left_down = true;
+    ptr.left_pressed = true;
+    store.begin_frame();
+    auto r0 = store.step_drag("canvas:disjoint", "k", 60.0, 60.0, dopts, ptr, 60.0, 60.0, 60.0f, 60.0f, true);
+    store.end_frame();
+    REQUIRE(r0.state.active);
+
+    ptr.left_pressed = false;
+    store.begin_frame();
+    auto r1 = store.step_drag("canvas:disjoint", "k", r0.x, r0.y, dopts, ptr, 40.0, 95.0, 60.0f, 60.0f, false);
+    store.end_frame();
+    CHECK(r1.x <= 50.0 + 1e-9);
+    CHECK(r1.x == doctest::Approx(50.0));
+    CHECK(r1.y == doctest::Approx(100.0));
+}
+
+TEST_CASE("ui_gestures: plot.begin suppresses ImPlot wheel zoom and double-click fit during active capture and restores cleanly") {
+    HeadlessImGui gui;
+    const ImPlotInputMap default_map = ImPlot::GetInputMap();
+
+    // Direct ImGuiUiBackend verification of ZoomRate=0, double-click fit masking, and clean restore.
+    {
+        gui.step_input(120.0f, 110.0f, true, false, /*wheel_y=*/2.0f);
+        ImGui::GetIO().MouseDoubleClicked[ImGuiMouseButton_Left] = true;
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 300.0f), ImGuiCond_Always);
+        ImGui::Begin("##plot_zoom_cap_test");
+        caliper_ui::UiLookColors look;
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(400.0f, 300.0f), widgets);
+        backend.set_next_plot_suppress_pan(true);
+        backend.set_next_plot_capture_active(true);
+
+        caliper_ui::UiPlotOptions popts;
+        popts.width = 320.0f;
+        popts.height = 200.0f;
+        popts.x_min = 0.0;
+        popts.x_max = 10.0;
+        popts.y_min = 0.0;
+        popts.y_max = 10.0;
+        REQUIRE(backend.plot_begin("ZoomGuard", popts));
+
+        // While capture is active inside plot.begin, ZoomRate is 0 and double-click did NOT trigger FitThisFrame.
+        CHECK(ImPlot::GetInputMap().ZoomRate == doctest::Approx(0.0f));
+        REQUIRE(ImPlot::GetCurrentContext() != nullptr);
+        REQUIRE(ImPlot::GetCurrentContext()->CurrentPlot != nullptr);
+        CHECK_FALSE(ImPlot::GetCurrentContext()->CurrentPlot->FitThisFrame);
+        // Double-click state was restored for Luau canvas.input() after ImPlot::UpdateInput().
+        CHECK(ImGui::GetIO().MouseDoubleClicked[ImGuiMouseButton_Left] == true);
+
+        backend.plot_finish();
+        // Restored cleanly on plot_finish.
+        CHECK(ImPlot::GetInputMap().ZoomRate == doctest::Approx(default_map.ZoomRate));
+        CHECK(ImPlot::GetInputMap().ZoomMod == default_map.ZoomMod);
+        CHECK(ImPlot::GetInputMap().PanMod == default_map.PanMod);
+        CHECK(ImPlot::GetInputMap().SelectMod == default_map.SelectMod);
+
+        ImGui::End();
+        gui.end_frame();
+    }
+
+    // Mid-plot Luau error unwind during active drag must also restore ImPlot InputMap cleanly.
+    caliper_ui::UiVm vm;
+    constexpr const char* kSrc = R"(--!strict
+local hx = 5.0
+local hy = 5.0
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("UnwindPlot", { width = 320, height = 220, x_min = 0, x_max = 10, y_min = 0, y_max = 10, legend = false }) then
+            local sx, sy = plot.plot_to_pixels(5.0, 5.0)
+            state.set("px", sx)
+            state.set("py", sy)
+            local d: DragState
+            hx, hy, d = canvas.drag("ph", hx, hy, { space = "plot", radius = 16 })
+            state.set("active", d.active)
+            if state.get("fail") == true then
+                error("mid-plot drag boom")
+            end
+            plot.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = {{"fail", false}};
+
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 10.0f, 10.0f, false).ok());
+    const float px = static_cast<float>(states["px"].get<double>());
+    const float py = static_cast<float>(states["py"].get<double>());
+
+    // Start dragging handle in plot.
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, px, py, true).ok());
+    CHECK(states["active"].get<bool>() == true);
+    CHECK(ImPlot::GetInputMap().ZoomRate == doctest::Approx(default_map.ZoomRate));
+
+    // Wheel input + throw mid-plot while capture is active -> error caught AND InputMap restored!
+    states["fail"] = true;
+    auto err_res = run_imgui_panel_frame(gui, vm, states, px + 20.0f, py - 10.0f, true, false, nullptr, /*wheel_y=*/3.0f);
+    CHECK_FALSE(err_res.ok());
+    CHECK(ImPlot::GetInputMap().ZoomRate == doctest::Approx(default_map.ZoomRate));
+    CHECK(ImPlot::GetInputMap().ZoomMod == default_map.ZoomMod);
+    CHECK(ImPlot::GetInputMap().PanMod == default_map.PanMod);
+    CHECK(ImPlot::GetInputMap().SelectMod == default_map.SelectMod);
 }

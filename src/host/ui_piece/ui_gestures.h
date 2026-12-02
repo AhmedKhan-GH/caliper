@@ -215,6 +215,7 @@ public:
     void reset();
     void begin_frame();
     void end_frame();
+    void cancel_active_capture();
 
     void begin_scope(std::string_view scope_key);
     void end_scope(std::string_view scope_key);
@@ -225,6 +226,13 @@ public:
     // (active gesture, prior-frame region gesture, or prior-frame hovered handle)
     // so ImPlot panning or SceneView left-drag orbit/pan can be suppressed.
     bool scope_suppresses_navigation(std::string_view scope_key) const;
+
+    // Returns true when an interactive drag, brush, or lasso gesture is actively
+    // capturing pointer input inside this scope.
+    bool scope_has_active_capture(std::string_view scope_key) const;
+
+    // Returns true when any drag, brush, or lasso gesture currently holds capture.
+    bool has_active_capture() const { return capture_kind_ != CaptureKind::None; }
 
     // Evaluates one frame of canvas.drag(id, x, y, opts).
     // `ptr_space_x, ptr_space_y` is the pointer mapped into `opts.space`;

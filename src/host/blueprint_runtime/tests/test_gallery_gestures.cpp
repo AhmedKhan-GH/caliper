@@ -1,6 +1,13 @@
 // Host gestures gallery and offscreen GPU replay tests (PR 4, M15).
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "live/ui_scene_host.h"
+#include "ui_piece/ui_imgui_internal.h"
+#include "ui_piece/ui_vm.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <implot.h>
 
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_workspace.h"
@@ -372,3 +379,107 @@ TEST_CASE("gallery: host_gestures Escape cancellation snaps drag back and out-of
 }
 
 }  // TEST_SUITE("gpu")
+
+TEST_CASE("ui_scene_host: abort_viewport clears active staged UiRegionGesture on mid-lasso Luau error") {
+    ImGuiContext* imgui = ImGui::CreateContext();
+    ImPlotContext* implot = ImPlot::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.DisplaySize = ImVec2(640.0f, 480.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigErrorRecoveryEnableAssert = false;
+    io.ConfigInputTrickleEventQueue = false;
+    unsigned char* font_pixels = nullptr;
+    int fw = 0;
+    int fh = 0;
+    io.Fonts->GetTexDataAsRGBA32(&font_pixels, &fw, &fh);
+    io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+    io.AddFocusEvent(true);
+
+    caliper_live_views::UiSceneHost scene_host;
+    caliper_ui::UiVm vm;
+    constexpr const char* kSrc = R"(--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp", 300, 200, { interactive = true }) then
+            local _keys, ls = canvas.lasso("l")
+            state.set("lactive", ls.active)
+            if state.get("fail") == true then
+                error("mid-lasso abort boom")
+            end
+            scene.finish()
+        end
+    end,
+}
+)";
+    REQUIRE(vm.load(kSrc));
+    nlohmann::json states = {{"fail", false}};
+    bool prev_down = false;
+
+    auto step = [&](float mx, float my, bool down) {
+        io.AddMousePosEvent(mx, my);
+        if (down != prev_down) {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+            prev_down = down;
+        }
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 400.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::Begin("##scene_host_abort_test", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiLookColors look;
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(
+            look, ImVec2(0.0f, 0.0f), ImVec2(600.0f, 400.0f), widgets, "test_panel", &scene_host);
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "test_panel";
+        input.width = 600.0f;
+        input.height = 400.0f;
+        input.states = states;
+        caliper_ui::UiFrameResult r = vm.frame(input, backend);
+        for (const auto& sw : r.state_writes)
+            states[sw.id] = sw.value;
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::Render();
+        return r;
+    };
+
+    // Frame 0: idle. Frame 1: start lasso -> active staged gesture exists on UiSceneHost.
+    REQUIRE(step(40.0f, 40.0f, false).ok());
+    CHECK_FALSE(vm.has_active_gesture_capture());
+    REQUIRE(step(40.0f, 40.0f, true).ok());
+    REQUIRE(states["lactive"].get<bool>() == true);
+    CHECK(vm.has_active_gesture_capture());
+    {
+        const auto g = scene_host.viewport_region_gesture("test_panel", "vp");
+        REQUIRE(g.has_value());
+        CHECK(g->active == true);
+    }
+
+    // Frame 2: throw mid-lasso before scene.finish() -> abort_viewport() clears active staged gesture
+    // and UiVm error unwind cancels active gesture capture!
+    states["fail"] = true;
+    const auto err_res = step(120.0f, 80.0f, true);
+    CHECK_FALSE(err_res.ok());
+    CHECK_FALSE(vm.has_active_gesture_capture());
+    {
+        const auto g = scene_host.viewport_region_gesture("test_panel", "vp");
+        CHECK_FALSE(g.has_value());
+    }
+
+    // Frame 3: reload clean VM on the same UiSceneHost while left button stays held -> stays inactive.
+    states["fail"] = false;
+    REQUIRE(vm.load(kSrc));
+    REQUIRE(step(160.0f, 120.0f, true).ok());
+    CHECK(states["lactive"].get<bool>() == false);
+    {
+        const auto g = scene_host.viewport_region_gesture("test_panel", "vp");
+        CHECK_FALSE(g.has_value());
+    }
+
+    scene_host.reset();
+    ImPlot::DestroyContext(implot);
+    ImGui::DestroyContext(imgui);
+}

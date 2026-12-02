@@ -230,6 +230,7 @@ public:
     std::pair<double, double> pixels_to_plot(float px, float py) override;
     std::pair<double, double> local_pixels_to_plot(float lx, float ly) override;
     void set_next_plot_suppress_pan(bool suppress) override;
+    void set_next_plot_capture_active(bool active) override;
     UiPlotLimits plot_limits() override;
     void plot_draw_line(
         float x1,
@@ -545,6 +546,7 @@ public:
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
     void finish_open_canvas_for_imgui();
+    void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
     bool use_legacy_canvas_path(bool has_opts) const;
     TextOptions resolve_vector_text_options(const UiCanvasTextOptions& opts) const;
@@ -691,6 +693,10 @@ public:
     std::size_t canvas_source_image_seq_ = 0;
     bool next_plot_suppress_pan_ = false;
     bool plot_pan_suppressed_ = false;
+    bool next_plot_capture_active_ = false;
+    bool plot_capture_active_ = false;
+    bool plot_input_map_saved_ = false;
+    ImPlotInputMap saved_plot_input_map_{};
     bool plot_has_pre_pan_limits_ = false;
     double plot_pre_pan_x_min_ = 0.0;
     double plot_pre_pan_x_max_ = 1.0;

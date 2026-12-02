@@ -2971,6 +2971,13 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 }
 
 void UiSceneHost::abort_viewport() {
+    if (impl_->active.open && impl_->active.entry) {
+        Impl::ViewportEntry& vp = *impl_->active.entry;
+        vp.gesture_captured_this_frame = false;
+        if (vp.last_region_gesture.has_value() && vp.last_region_gesture->active)
+            vp.last_region_gesture.reset();
+    }
+    impl_->next_suppress_left_drag = false;
     impl_->restore_borrowed_view();
     impl_->active.open = false;
     impl_->active.entry = nullptr;
