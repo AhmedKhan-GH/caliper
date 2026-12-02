@@ -31,7 +31,6 @@
     --caliper-faint: #a49d8f;
     --caliper-bronze: #b38b59;
     --caliper-bronze-hover: #c49b68;
-    --caliper-max: 1160px;
     --caliper-display: "Sternbild Display", "Plex Condensed", sans-serif;
     --caliper-text: "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif;
     --caliper-mono: "Source Code Pro", ui-monospace, Menlo, monospace;
@@ -53,7 +52,6 @@
   a:focus-visible { outline: 2px solid var(--caliper-bronze); outline-offset: 2px; border-radius: 3px; }
   img { display: block; max-width: 100%; height: auto; }
   code { font: 0.92em var(--caliper-mono); color: var(--caliper-parchment); }
-  .wrap { max-width: var(--caliper-max); margin: 0 auto; padding: 0 28px; }
 
   /* Buttons: inscriptional caps on a ruled plate. */
   .btn {
@@ -98,17 +96,9 @@
   .lede {
     color: var(--caliper-secondary);
     font-size: clamp(17px, 1.9vw, 20px);
-    max-width: 700px;
-    margin: 0 0 16px;
+    max-width: 760px;
+    margin: 0;
   }
-  .fine { color: var(--caliper-faint); font-size: 14px; margin: 0; }
-  .fine a {
-    color: var(--caliper-bronze);
-    border-bottom: 1px solid rgba(179, 139, 89, .45);
-    transition: color .15s, border-color .15s;
-  }
-  .fine a:hover { color: var(--caliper-bronze-hover); border-color: var(--caliper-bronze-hover); }
-
   /* Examples Gallery */
   section.gallery { padding: 0 0 96px; }
   section.gallery > .wrap { border-top: 1px solid var(--caliper-rule-faint); padding-top: 44px; }
@@ -259,11 +249,12 @@
     section.gallery > .wrap { padding-top: 32px; }
     .card-stage { padding: 14px 14px 0; }
     .card-body { padding: 18px 16px 20px; }
-    .wrap { padding: 0 18px; }
   }
 </style>
+<link rel="stylesheet" href="../site.css?v=202612021500">
 <script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-bar.js"></script>
 <script src="https://AhmedKhan-GH.github.io/organization/shared/sternbild-product-header.js"></script>
+<script src="../site.js?v=202612021500" defer></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://AhmedKhan-GH.github.io/organization/">Sternbild</a></sternbild-bar>
@@ -280,13 +271,12 @@
 <header class="page-head">
   <div class="wrap">
     <h1>Examples</h1>
-    <p class="lede">These complete external instruments build on Caliper Py. Each example pins a source commit, lists hardware requirements, and links to a setup guide in the documentation.</p>
-    <p class="fine">For a smaller in-tree example, open the <a href="../docs/examples/mnist/">MNIST example in the documentation</a>.</p>
+    <p class="lede">The MNIST demo ships with Caliper App. The external examples are complete instruments that build on Caliper Py. Each external example pins a source commit, lists its hardware requirements, and links to a setup guide in the documentation.</p>
   </div>
 </header>
 
 <main>
-  <section class="gallery" aria-label="External Examples">
+  <section class="gallery" aria-label="Examples">
     <div class="wrap">
       <div class="examples-list">
 <!-- EXAMPLES_CARDS -->
