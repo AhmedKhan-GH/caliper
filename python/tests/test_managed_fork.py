@@ -293,3 +293,161 @@ def test_a_managed_run_keeps_its_first_checkpoint_and_a_fork_resumes_from_it(tmp
     _, code, out = _start(tmp_path, "child", resume=kept, parent="parent")
     assert code == 0, out
     assert "resumes from" in out and "at step 1" in out, out
+
+
+def _make_lora_model(seed: int = 0, adapter_name: str = "lora"):
+    import torch
+
+    torch.manual_seed(seed)
+
+    class MockLoraModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base = torch.nn.Linear(1024, 1024, bias=False)
+            for p in self.base.parameters():
+                p.requires_grad_(False)
+            self.register_buffer("scale_table", torch.ones(256, 256))
+            lora = torch.nn.Sequential(
+                torch.nn.Linear(1024, 1, bias=False),
+                torch.nn.Linear(1, 1024, bias=False),
+            )
+            setattr(self, adapter_name, lora)
+            self.peft_config = {"default": object()}
+
+        def forward(self, x):
+            return self.base(x) + getattr(self, adapter_name)(x)
+
+    model = MockLoraModel()
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(trainable, lr=1e-2)
+    return model, opt
+
+
+def test_adapter_only_checkpoint_is_small_and_keeps_multiple_steps(tmp_path):
+    """A PEFT/Diffusers-style model with a frozen multi-MB base saves only trainable adapter
+    weights, stays well below 50 KB, and lets KeptCheckpoints retain multiple checkpoints under a
+    tight byte cap where full state_dict() would disable keeping after step 1."""
+    import io
+
+    import torch
+
+    from caliper._adapter import TORCH
+
+    model, opt = _make_lora_model(seed=7)
+    x = torch.randn(4, 1024)
+    y = torch.randn(4, 1024)
+
+    full_buf = io.BytesIO()
+    torch.save({"model": model.state_dict(), "optimizer": opt.state_dict()}, full_buf)
+    full_bytes = len(full_buf.getvalue())
+    assert full_bytes > 4 * 1024 * 1024
+
+    tight_budget = 256 * 1024
+    assert full_bytes * 2 > tight_budget
+
+    ks = M.KeptCheckpoints(_folder(tmp_path), clock=Clock(), share=1e9, limit=8,
+                           bytes_max=tight_budget)
+    for step in range(1, 5):
+        loss = (model(x) - y).square().mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        path = ks.keep(step, lambda s=step: TORCH.state(model, opt, {"step": s}))
+        assert path is not None
+        assert os.path.getsize(path) < 50 * 1024
+
+    assert ks.off is False
+    assert [s for s, _ in ks.kept] == [1, 2, 3, 4]
+
+    saved = torch.load(ks.kept[-1][1], map_location="cpu", weights_only=True)
+    assert saved["adapter_only"] is True
+    assert set(saved["model"].keys()) == {"lora.0.weight", "lora.1.weight"}
+
+
+def test_adapter_only_restore_matches_weights_and_adamw_moments_and_rejects_mismatch():
+    """Restoring an adapter-only checkpoint reproduces subsequent AdamW steps identically, keeps
+    frozen base weights untouched, omits adapter_only from extra, and raises RuntimeError when
+    trainable parameter names do not match."""
+    import torch
+    from caliper._adapter import TORCH
+
+    x = torch.randn(4, 1024)
+    y = torch.randn(4, 1024)
+    model, opt = _make_lora_model(seed=11)
+    for _ in range(3):
+        loss = (model(x) - y).square().mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    data = TORCH.state(model, opt, {"step": 3, "params": {"lr": 1e-2}})
+    assert len(data) < 50 * 1024
+
+    expected_losses = []
+    for _ in range(3):
+        loss = (model(x) - y).square().mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        expected_losses.append(loss.detach().clone())
+
+    # Same frozen base weights (seed=11), but mutated adapter weights and fresh AdamW state.
+    model2, opt2 = _make_lora_model(seed=11)
+    with torch.no_grad():
+        for p in model2.parameters():
+            if p.requires_grad:
+                p.add_(1.0)
+    base_before = model2.base.weight.detach().clone()
+
+    extra = TORCH.restore(data, model2, opt2)
+    assert extra == {"step": 3, "params": {"lr": 1e-2}}
+    assert torch.equal(model2.base.weight, base_before)
+
+    restored_losses = []
+    for _ in range(3):
+        loss = (model2(x) - y).square().mean()
+        opt2.zero_grad()
+        loss.backward()
+        opt2.step()
+        restored_losses.append(loss.detach().clone())
+    assert torch.equal(torch.stack(restored_losses), torch.stack(expected_losses))
+
+    # Mismatched trainable parameter names raise RuntimeError.
+    mismatched, opt_bad = _make_lora_model(seed=11, adapter_name="other_lora")
+    with pytest.raises(RuntimeError, match="adapter checkpoint keys do not match"):
+        TORCH.restore(data, mismatched, opt_bad)
+
+    # Extra trainable key on target model also raises RuntimeError.
+    model2.base.weight.requires_grad_(True)
+    with pytest.raises(RuntimeError, match="adapter checkpoint keys do not match"):
+        TORCH.restore(data, model2, opt2)
+
+
+def test_non_adapter_models_save_full_state_without_adapter_flag():
+    """Without an optimizer, without peft_config, or without frozen weights, TORCH.state keeps the
+    full state_dict and omits adapter_only."""
+    import io
+
+    import torch
+
+    from caliper._adapter import TORCH
+
+    model, opt = _make_lora_model(seed=3)
+    # 1. Inference (optimizer=None) saves full state.
+    no_opt = torch.load(io.BytesIO(TORCH.state(model)), map_location="cpu", weights_only=True)
+    assert "adapter_only" not in no_opt
+    assert "base.weight" in no_opt["model"]
+
+    # 2. Without peft_config, even with frozen parameters, saves full state.
+    model.peft_config = {}
+    no_peft = torch.load(io.BytesIO(TORCH.state(model, opt)), map_location="cpu", weights_only=True)
+    assert "adapter_only" not in no_peft
+    assert "base.weight" in no_peft["model"]
+
+    # 3. With peft_config but no frozen parameters, saves full state.
+    model.peft_config = {"default": object()}
+    model.base.weight.requires_grad_(True)
+    all_trainable = torch.load(io.BytesIO(TORCH.state(model, opt)), map_location="cpu",
+                               weights_only=True)
+    assert "adapter_only" not in all_trainable
+    assert "base.weight" in all_trainable["model"]

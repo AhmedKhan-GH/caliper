@@ -34,6 +34,28 @@ __all__ = ["TorchAdapter", "TORCH", "StepMarks"]
 
 _MODEL = "model"
 _OPTIMIZER = "optimizer"
+_ADAPTER_ONLY = "adapter_only"
+
+
+def _is_adapter_model(model, optimizer) -> bool:
+    """Return True when ``model`` trains PEFT or Diffusers adapters over frozen base weights."""
+    if optimizer is None or not getattr(model, "peft_config", None):
+        return False
+    has_trainable = False
+    has_frozen = False
+    for _, param in model.named_parameters():
+        if param.requires_grad:
+            has_trainable = True
+        else:
+            has_frozen = True
+        if has_trainable and has_frozen:
+            break
+    if not (has_trainable and has_frozen):
+        return False
+    named_buffers = getattr(model, "named_buffers", None)
+    if named_buffers is not None and any(buf.requires_grad for _, buf in named_buffers()):
+        return False
+    return True
 
 
 class TorchAdapter:
@@ -224,29 +246,36 @@ class TorchAdapter:
     def state(self, model, optimizer=None, extra=None) -> bytes:
         """Serialize the state of ``model`` and ``optimizer``, with ``extra`` fields, as bytes.
 
-        The bytes are a ``torch.save`` file of one dict: ``model`` (the model's ``state_dict()``),
-        ``optimizer`` (the optimizer's ``state_dict()``, or ``None``) and each item of ``extra``.
-        Thus ``torch.load(path, weights_only=True)["model"]`` reads the weights of a file that
-        holds these bytes.
+        The bytes are a ``torch.save`` file of one dict: ``model`` (the model's ``state_dict()``,
+        or only trainable adapter weights when ``model`` trains adapters over frozen base weights
+        with ``peft_config``), ``optimizer`` (the optimizer's ``state_dict()``, or ``None``), an
+        optional ``adapter_only`` flag, and each item of ``extra``. Thus
+        ``torch.load(path, weights_only=True)["model"]`` reads the saved weights.
 
         Args:
             model (torch.nn.Module): The model.
             optimizer (torch.optim.Optimizer | None): The optimizer, or ``None`` for an
                 inference run.
             extra (dict | None): More fields of plain values (numbers, strings, lists, dicts).
-                The keys ``model`` and ``optimizer`` are refused.
+                The keys ``model``, ``optimizer`` and ``adapter_only`` are refused.
 
         Returns:
             bytes: The serialized state.
 
         Raises:
-            ValueError: When ``extra`` has the key ``model`` or ``optimizer``.
+            ValueError: When ``extra`` has the key ``model``, ``optimizer`` or ``adapter_only``.
         """
         import torch
         out = dict(extra or {})
-        if _MODEL in out or _OPTIMIZER in out:
-            raise ValueError("extra must not have the keys 'model' and 'optimizer'")
-        out[_MODEL] = model.state_dict()
+        if _MODEL in out or _OPTIMIZER in out or _ADAPTER_ONLY in out:
+            raise ValueError("extra must not have the keys 'model', 'optimizer' and 'adapter_only'")
+        if _is_adapter_model(model, optimizer):
+            trainable_keys = {name for name, p in model.named_parameters() if p.requires_grad}
+            full_sd = model.state_dict()
+            out[_MODEL] = {k: v for k, v in full_sd.items() if k in trainable_keys}
+            out[_ADAPTER_ONLY] = True
+        else:
+            out[_MODEL] = model.state_dict()
         out[_OPTIMIZER] = None if optimizer is None else optimizer.state_dict()
         buf = io.BytesIO()
         torch.save(out, buf)
@@ -258,7 +287,9 @@ class TorchAdapter:
 
         The file is read with ``weights_only=True`` onto the CPU. ``load_state_dict`` then copies
         the weights to the devices of the model's parameters, and the optimizer moves its state
-        to them. The optimizer state of a file without one leaves ``optimizer`` as it is.
+        to them. An adapter-only state checks that the saved keys match the trainable parameters of
+        ``model`` and loads only those keys. The optimizer state of a file without one leaves
+        ``optimizer`` as it is.
 
         Args:
             data (bytes): The bytes of ``state``, for example the content of a checkpoint file.
@@ -270,13 +301,25 @@ class TorchAdapter:
 
         Raises:
             ValueError: When the data is not a dict with the key ``model``.
-            RuntimeError: When the model does not match the state (from ``load_state_dict``).
+            RuntimeError: When the model does not match the state (from ``load_state_dict`` or an
+                adapter parameter mismatch).
         """
         import torch
         got = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
         if not isinstance(got, dict) or _MODEL not in got:
             raise ValueError("the data is not a state of TorchAdapter.state")
-        model.load_state_dict(got.pop(_MODEL))
+        adapter_only = bool(got.pop(_ADAPTER_ONLY, False))
+        model_state = got.pop(_MODEL)
+        if adapter_only:
+            trainable_keys = {name for name, p in model.named_parameters() if p.requires_grad}
+            if not isinstance(model_state, dict) or set(model_state.keys()) != trainable_keys:
+                raise RuntimeError("adapter checkpoint keys do not match trainable model parameters")
+            incompatible = model.load_state_dict(model_state, strict=False)
+            if incompatible.unexpected_keys:
+                raise RuntimeError("adapter checkpoint contains unexpected keys: "
+                                   + ", ".join(incompatible.unexpected_keys))
+        else:
+            model.load_state_dict(model_state)
         opt = got.pop(_OPTIMIZER, None)
         if optimizer is not None and opt is not None:
             optimizer.load_state_dict(opt)
