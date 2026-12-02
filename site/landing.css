@@ -51,6 +51,9 @@ body { background: transparent; }
 .btn-solid:hover, .btn-solid:focus-visible { background: var(--bronze-hover); }
 .btn-outline { border: 1px solid var(--bronze); color: var(--parchment); }
 .btn-outline:hover, .btn-outline:focus-visible { border-color: var(--bronze-hover); background: rgba(179, 139, 89, .12); }
+/* Play Demo: solid, in parchment rather than gold, so gold stays reserved for Download. */
+.btn-light { border: 0; background: var(--parchment); color: var(--deep); }
+.btn-light:hover, .btn-light:focus-visible { background: #f6f0e4; }
 /* Disabled buttons use the opaque colors that the header's half-opacity buttons show on its dark ground,
    so the water behind them does not tint them. */
 .btn.is-disabled { cursor: not-allowed; user-select: none; }
