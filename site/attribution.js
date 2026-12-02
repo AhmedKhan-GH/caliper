@@ -564,7 +564,11 @@ if (gsap && section) {
   function load() {
     if (loading || !wantData || document.readyState !== 'complete') return;
     loading = true;
-    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
+    // The U-Net recording on the same page is the first thing a visitor sees, so these larger files wait for it
+    // (at most 20 seconds) instead of sharing the connection with it.
+    const idleNow = window.requestIdleCallback || ((f) => setTimeout(f, 1));
+    const idle = (fn, options) => Promise.race([window.caliperUnetSettled, new Promise((r) => setTimeout(r, 20000))])
+      .then(() => idleNow(fn, options));
     idle(async () => {
       const tasks = [loadView()];
       if (ftCtrl) tasks.push(ftCtrl.load(FINETUNE_DATA_URL));

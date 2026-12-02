@@ -8,7 +8,7 @@
 import { snapOffset, openTo } from './line-snap.js?v=202611302030';
 
 const DATA_URL = 'assets/diffusion/';
-const DATA_MODULE_URL = './unet-data.js?v=202612011200';
+const DATA_MODULE_URL = './unet-data.js?v=202612021500';
 const INF_RATE = 4.81;
 const TOTAL_STEPS = 50;
 const PAUSE_STEP = 24;

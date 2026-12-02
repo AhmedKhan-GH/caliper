@@ -274,7 +274,7 @@ body { background: transparent; }
 /* Native Workspace: demo 3. A staged Caliper App window, scrubbed by scroll (attribution.js and finetune.js).
    The Agent runs its tool log while the Image sits at the side, Word Attribution replaces Image in place and grows
    into the main area, and the same window then transitions in place into the Fine-Tune and Fork training layout. */
-.attrib { --attrib-top: 61px; --at-atlas: url("./assets/attribution/frames.jpg"); position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 1240vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
+.attrib { --attrib-top: 61px; position: relative; z-index: 4; height: calc(2 * (100svh - var(--attrib-top)) + 1240vh); margin-top: calc(2 * (var(--attrib-top) - 100svh)); pointer-events: none; }
 .at-head-pin { position: sticky; top: var(--attrib-top); z-index: 2; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; opacity: 0; pointer-events: none; }
 .at-stage { position: sticky; top: var(--attrib-top); z-index: 1; height: calc(100svh - var(--attrib-top)); display: flex; align-items: flex-start; justify-content: center; padding: 22px 32px 24px; overflow-x: clip; pointer-events: none; }
 .at-stack { position: relative; flex: 1; min-height: 0; width: 100%; max-width: 1040px; max-height: 800px; }
@@ -309,6 +309,8 @@ body { background: transparent; }
 
 /* Image panel */
 .at-vp { flex: 1; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; padding: 12px; background: #12110f; }
+/* The atlas is 3.9 MB, so it is not named here for every visitor: attribution.js sets --at-atlas once its data has loaded, and the static fallback names it itself. */
+.attrib.is-static { --at-atlas: url("./assets/attribution/frames.jpg"); }
 .at-tile { width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); max-width: 100%; max-height: 100%; background-image: var(--at-atlas); background-size: 800% 700%; background-position: 28.5714% 100%; background-repeat: no-repeat; }
 
 /* Agent panel and scrollable tool log */
