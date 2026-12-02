@@ -161,7 +161,7 @@ return {
         end)
         ui.area("inset", 0.56, 0.04, 0.41, 0.46, {
             order = 10,
-            bg = theme.with_alpha(theme.plate, 0.92),
+            bg = theme.with_alpha(theme.plate, 235),
             border = true,
             padding = 8,
             scroll = false,
@@ -499,7 +499,7 @@ return {
 
         ui.area("inset_scene", 0.56, 0.04, 0.41, 0.44, {
             order = 10,
-            bg = theme.with_alpha(theme.plate, 0.92),
+            bg = theme.with_alpha(theme.plate, 235),
             border = true,
             padding = 6,
         }, function()
@@ -514,7 +514,7 @@ return {
 
         ui.area("inset_outer", 0.56, 0.52, 0.41, 0.44, {
             order = 10,
-            bg = theme.with_alpha(theme.plate, 0.92),
+            bg = theme.with_alpha(theme.plate, 235),
             border = true,
             padding = 4,
         }, function()

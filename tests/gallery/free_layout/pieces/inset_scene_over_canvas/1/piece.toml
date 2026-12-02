@@ -1,0 +1,7 @@
+name = "inset_scene_over_canvas"
+version = 1
+description = "Full-panel hit-tested vector canvas overlaid by an inset 3-D scene and an inset density plot via ui.area."
+hash = "sha256:7af3449430a1d50d9caa37e4c71ac7b01d1bb2ff8cec3753311c296b2915601f"
+
+[ui]
+frame_ms = 16.0
