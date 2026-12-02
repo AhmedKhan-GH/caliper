@@ -6,8 +6,6 @@
 -- disabled state tooltips.
 
 local SLIDER_LIMIT = 1e15
-local INT32_MIN = -2147483648
-local INT32_MAX = 2147483647
 local ELLIPSIS = utf8.char(8230)
 
 local standalone_value: number = 0.5
@@ -166,12 +164,6 @@ local function draw(ctx: UiContext): ()
         end
     end
 
-    local use_int = integer
-        and lo >= INT32_MIN
-        and hi <= INT32_MAX
-        and shown >= INT32_MIN
-        and shown <= INT32_MAX
-
     local fmt = if integer then "%.0f" else "%.4g"
     if log_scale and not integer then
         local digits = math.clamp(math.ceil(-math.log10(lo)) + 1, 3, 12)
@@ -181,34 +173,22 @@ local function draw(ctx: UiContext): ()
     ui.set_cursor_pos(widget_x, y)
     ui.set_next_width(widget_w)
 
-    local next_val = shown
+    local slider_shown = if integer then math.round(shown) else shown
+    local next_val = slider_shown
     local raw_changed = false
     local done = false
 
     ui.disabled(disabled, function()
-        if use_int then
-            next_val, raw_changed = ui.slider_int(
-                "##value",
-                math.round(shown),
-                math.round(lo),
-                math.round(hi),
-                {
-                    logarithmic = log_scale,
-                    format = "%d",
-                }
-            )
-        else
-            next_val, raw_changed = ui.slider(
-                "##value",
-                shown,
-                lo,
-                hi,
-                {
-                    logarithmic = log_scale,
-                    format = fmt,
-                }
-            )
-        end
+        next_val, raw_changed = ui.slider(
+            "##value",
+            slider_shown,
+            lo,
+            hi,
+            {
+                logarithmic = log_scale,
+                format = fmt,
+            }
+        )
         done = ui.item_deactivated_after_edit()
     end)
 
