@@ -237,35 +237,38 @@ Scripts can also override the active space per call through `space` and optional
 | `canvas` | `canvas.text(x, y, text, color, mono_or_opts?)` | Draws transformed, aligned text in the Sternbild UI or monospace font |
 | `canvas` | `canvas.text_size(text, mono_or_opts?) -> (number, number)` | Measures local text width and height for the selected font and size |
 | `canvas` | `canvas.image(x, y, w, h, data, opts?)` | Draws a colormapped 2-D tensor or array image inside the clipped box under the active transform |
+| `canvas` | `canvas.drag(id, x, y, opts?) -> (number, number, DragState)` | Runs a host-owned drag on handle `id` with optional axis, path, snap, clamp, and `Escape` cancel |
+| `canvas` | `canvas.brush(id, opts?) -> ({ MarkKey }, RegionGestureState)` | Runs a host-owned rectangular brush over registered marks and returns enclosed keys on the same frame |
+| `canvas` | `canvas.lasso(id, opts?) -> ({ MarkKey }, RegionGestureState)` | Runs a host-owned freehand polygon lasso over registered marks and returns enclosed keys on the same frame |
+| `canvas` | `canvas.mark(key, x, y, opts?)` | Registers a mark center `(x, y)` under `key` in the active surface for same-frame brush and lasso tests |
 
 #### Vector Canvas Pattern
 
-This `--!strict` script combines `canvas.begin`, nested transforms, hit-tested Bezier curves, `canvas.local_pointer()` drag updates, and `cmd.run("run.eval", ...)`.
+This `--!strict` script combines `canvas.begin`, nested transforms, hit-tested Bezier curves, host-owned `canvas.drag`, and `cmd.run("run.eval", ...)`.
 
 ```luau
 --!strict
 local handle_x = 120.0
 local handle_y = 60.0
-local dragging = false
 
 return {
     draw = function(_ctx: UiContext): ()
-        local inp = canvas.begin("curve_probe", 320, 180)
+        canvas.begin("curve_probe", 320, 180)
         canvas.rect_filled(0, 0, 320, 180, theme.deep)
 
         canvas.push_transform()
         canvas.translate(20, 20)
         canvas.scale(1.5, 1.5)
 
-        local lp = canvas.local_pointer()
-        if lp.pressed and inp.hit == "ctrl" then
-            dragging = true
-        end
-        if dragging and lp.dragging then
-            handle_x = math.clamp(lp.x, 10, 180)
-            handle_y = math.clamp(lp.y, 10, 90)
-        elseif dragging and lp.released then
-            dragging = false
+        local drag: DragState
+        handle_x, handle_y, drag = canvas.drag("ctrl", handle_x, handle_y, {
+            min_x = 10,
+            max_x = 180,
+            min_y = 10,
+            max_y = 90,
+            radius = 12,
+        })
+        if drag.released then
             cmd.run("run.eval", { shape = { 1, 2 }, values = { handle_x / 180.0, handle_y / 90.0 } })
         end
 
@@ -273,7 +276,8 @@ return {
         canvas.move_to(10, 80)
         canvas.cubic_to(handle_x, handle_y, 140, 20, 180, 80)
         canvas.stroke(theme.accent, 3.0, { cap = "round", join = "round", id = "curve" })
-        canvas.circle_filled(handle_x, handle_y, 7.0, theme.warning, { id = "ctrl", hit_padding = 4 })
+        local col: number = if drag.active then theme.accent else theme.warning
+        canvas.circle_filled(handle_x, handle_y, 7.0, col, { id = "ctrl", hit_padding = 4 })
         canvas.pop_transform()
 
         local hit_id = canvas.finish()
@@ -288,7 +292,7 @@ The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and C
 
 Inside an open viewport, `scene.points(id, opts)` renders GPU point clouds through `points@1`, and `scene.lines(id, opts)` renders segments or strips through `lines@1`. Both calls cache a digest per `id` and skip GPU uploads when positions, colors, radii, and options stay unchanged. When a later frame omits a previous `id`, `scene.finish()` removes that batch automatically. Pass `opts.program` to draw one `[draw]` program, or omit it to draw all `[draw]` programs on that panel. Pass `opts.panel` to borrow a scene panel outside `[layout]`, or pass `opts.live_scene` for a live scene. Both `opts.panel` and `opts.live_scene` require a live Caliper App window and render placeholders in Caliper Web and single-panel `panel.render`.
 
-By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, center `(0, 0)`, and `half_height = 1.25`. Set `opts.camera = "orbit"` for 3-D orbit, or set `opts.lock_view = true` to lock the initial camera. When `opts.interactive` is `true` (the default), pointer drags and wheel motion move the viewport camera. Set `opts.interactive = false` during a handle drag, and the camera stays fixed while `SceneInput` still reports pointer deltas. `SceneInput.x`, `SceneInput.y`, `scene.world_to_pixels`, `scene.pixels_to_world`, and `scene.draw_*` all use viewport-local logical pixels (`0..w`, `0..h`), while `scene.rect()` returns panel placement. `scene.begin` also binds an active `VectorSurface` on the clipped overlay channel above the GPU texture. Scripts thus call `canvas.*` in `"pixels"` or `"world"` space and read `canvas.hit()`, while `scene.draw_*` stays as a viewport-local alias.
+By default, a viewport uses a 2-D `pan_zoom` camera with Cartesian `y_down = false`, center `(0, 0)`, and `half_height = 1.25`. Set `opts.camera = "orbit"` for 3-D orbit, or set `opts.lock_view = true` to lock the initial camera. When `opts.interactive` is `true` (the default), pointer drags and wheel motion move the viewport camera. Host gestures (`canvas.drag`, `canvas.brush`, and `canvas.lasso`) suppress left-drag camera motion automatically, while `opts.interactive = false` locks camera input for raw `scene.input()` loops. `SceneInput.x`, `SceneInput.y`, `scene.world_to_pixels`, `scene.pixels_to_world`, and `scene.draw_*` all use viewport-local logical pixels (`0..w`, `0..h`), while `scene.rect()` returns panel placement. `scene.begin` also binds an active `VectorSurface` on the clipped overlay channel above the GPU texture. Scripts thus call `canvas.*` in `"pixels"` or `"world"` space and read `canvas.hit()`, while `scene.draw_*` stays as a viewport-local alias.
 
 Both `scene.input()` and `scene.finish()` return a frozen `SceneInput` table with pointer state, mouse buttons, modifiers, `pick`, and `hover_pick`. When a click resolves on the GPU, `inp.pick` holds a `PickData` table for one frame (`if inp.pick then`), then returns to `nil`. A `scene.points` or `scene.lines` hit sets `entity` to `id`, zero-based `index` and `row_id`, and hit coordinates `x`, `y`, and `z`. A hit on a `[draw]` program sets `program`, zero-based `item` and `index`, `step`, and decoded `fields`. While the pointer stays over the viewport, 30 Hz GPU queries update `inp.hover_pick` and clear it to `nil` on miss or exit. Nested `scene.begin` calls, `ui.begin_table` inside `scene.begin`, calls inside `plot.begin`, or stray `scene.*` calls raise `program.ui_error`, and `UiCheckpoint` unwinds open viewports.
 
@@ -311,30 +315,26 @@ Both `scene.input()` and `scene.finish()` return a frozen `SceneInput` table wit
 
 ```luau
 --!strict
-local handle_x, handle_y = 0.5, 0.5
-local dragging = false
-local was_down = false
+local handle_x = 0.5
+local handle_y = 0.5
 
 return {
     draw = function(_ctx: UiContext): ()
-        if scene.begin("view", 0, 320, { interactive = not dragging, half_height = 1.5 }) then
+        if scene.begin("view", 0, 320, { half_height = 1.5 }) then
             scene.points("cloud", { xs = { -0.5, 0.0, 0.5 }, ys = { -0.2, 0.4, 0.1 }, size = 6 })
-            local hx, hy = scene.world_to_pixels(handle_x, handle_y, 0)
-            local cur = scene.input()
-            local pressed = cur.down and not was_down
-            was_down = cur.down
-            local dx, dy = cur.x - hx, cur.y - hy
-            if pressed and (dx * dx + dy * dy) <= 100 then
-                dragging = true
-            end
-            if dragging and cur.down then
-                local wx, wy, _wz = scene.pixels_to_world(cur.x, cur.y, 0)
-                handle_x, handle_y = wx, wy
-                hx, hy = cur.x, cur.y
-            elseif not cur.down then
-                dragging = false
-            end
-            scene.draw_circle_filled(hx, hy, 6, theme.accent)
+            local drag: DragState
+            handle_x, handle_y, drag = canvas.drag("handle", handle_x, handle_y, {
+                space = "world",
+                z = 0,
+                radius = 10,
+            })
+            local col: number = if drag.active then theme.warning else theme.accent
+            canvas.circle_filled(handle_x, handle_y, 6, col, {
+                space = "world",
+                z = 0,
+                screen_space = true,
+                id = "handle",
+            })
             local inp = scene.finish()
             if inp.pick and inp.pick.index ~= nil then
                 picks.select({ entity = inp.pick.entity, index = inp.pick.index })
@@ -429,6 +429,18 @@ return {
 }
 ```
 
+### Host Gestures
+
+The C++ runtime owns pointer capture, drag constraints, region selection, and `Escape` cancellation in `src/host/ui_piece/ui_gestures.{h,cpp}`. Native targets and `caliper-views.wasm` compile this same gesture store. `canvas.drag`, `canvas.brush`, `canvas.lasso`, and `canvas.mark` work inside `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. Inside `plot.begin`, active host gestures suppress ImPlot pan and box-select automatically. Inside `scene.begin`, active host gestures suppress left-drag `SceneView` orbit and pan automatically. `canvas.input()` and `canvas.local_pointer()` remain available for raw custom pointer loops.
+
+`canvas.drag(id, x, y, opts?)` owns press, grab offset, out-of-bounds capture, release, and `Escape` cancellation for any handle `id`. A drag starts when a left press matches `canvas.hit() == id` or lands within `opts.radius` pixels of `(x, y)`. The runtime stores the pre-drag origin and grab offset, thus the handle never jumps on press. When the user presses `Escape` during a drag, `canvas.drag` returns `(origin_x, origin_y)` with `cancelled = true` and `changed = true`.
+
+`DragOpts` constrains motion in `"pixels"`, `"plot"`, or `"world"` space and defaults to `canvas.get_space()`. Set `axis = "x"` or `"y"` to lock motion along one axis from the press origin. Set `path` to a polyline `{ { x1, y1 }, ... }` to project motion onto segments and report arc-length `t` in `[0, 1]`. Use `min_x`, `max_x`, `min_y`, and `max_y` to clamp coordinates. Use `snap_x`, `snap_y`, or `snap_values` to quantize coordinates or path progress `t`.
+
+`canvas.brush(id, opts?)` and `canvas.lasso(id, opts?)` select marks on the same frame across `canvas`, `plot`, and `scene` scopes. Script-drawn marks register centers through `key` on `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageOpts`, or `PlotSpec`. Series calls (`plot.scatter`, `plot.bars`, and `plot.line`) also accept `keys`, and scripts can register marks with `canvas.mark` or `opts.marks`. Both gestures filter by optional `space_id` and return `(enclosed_keys, state)` on the same frame. When the user presses `Escape`, the gesture cancels and restores the previous selection. An empty click clears the selection unless `clear_on_click` is `false`.
+
+`canvas.brush` draws a Sternbild selection box (`theme.accent` at `0.14` alpha and a `1 px` `theme.accent` border) unless `opts.draw` is `false`. Inside `plot.begin`, `RegionGestureState.plot_bounds` reports the brushed axis domain. `canvas.lasso` decimates points at `2.0 px` minimum spacing up to `2,048` vertices (`limits::kGestureLassoVerticesMax`) and tests marks with even-odd point-in-polygon math. Unless `opts.draw` is `false`, `canvas.lasso` paints a closed Sternbild fill with a `theme.ground` halo and a `theme.accent` stroke. Inside `scene.begin`, both gestures also publish `UiRegionGesture` to `UiSceneProvider::stage_region_gesture` for GPU mark selection passes. Static lint (`ui_lint.cpp`) treats `canvas.drag`, `canvas.brush`, and `canvas.lasso` as first-class continuous gestures.
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
@@ -495,15 +507,24 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
 | `AreaOpts` | `order: number?`, `bg: number?`, `border: boolean?`, `padding: number?`, `scroll: boolean?`, `interactive: boolean?` |
 | `PlotOpts` | `width: number?`, `height: number?`, `x_label: string?`, `y_label: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `x_log: boolean?`, `y_log: boolean?`, `legend: boolean?` |
-| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?` |
+| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?`, `key: MarkKey?`, `keys: ({ number } \| { string } \| { MarkKey })?`, `space_id: string?` |
 | `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
 | `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
 | `PlotLimits` | `x_min: number`, `x_max: number`, `y_min: number`, `y_max: number` |
 | `CoordSpace` | `"pixels" \| "plot" \| "world"` |
-| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `space: CoordSpace?`, `z: number?` |
-| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?` |
-| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?` |
-| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?` |
+| `MarkKey` | `number \| string` |
+| `CanvasMarkOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?` |
+| `DragOpts` | `space: CoordSpace?`, `z: number?`, `axis: ("x" \| "y")?`, `path: { { number } }?`, `min_x: number?`, `max_x: number?`, `min_y: number?`, `max_y: number?`, `snap_x: number?`, `snap_y: number?`, `snap_values: { number }?`, `radius: number?` |
+| `DragState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `hovered: boolean`, `dx: number`, `dy: number`, `t: number?` |
+| `GestureMark` | `key: MarkKey`, `x: number`, `y: number`, `z: number?`, `space_id: string?` |
+| `BrushOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
+| `LassoOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
+| `RegionBounds` | `x0: number`, `y0: number`, `x1: number`, `y1: number` |
+| `RegionGestureState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `cleared: boolean`, `has_selection: boolean`, `x0: number`, `y0: number`, `x1: number`, `y1: number`, `plot_bounds: RegionBounds?`, `points: { { number } }?` |
+| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
+| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
+| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
+| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
 | `CanvasLocalPointer` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `released: boolean`, `clicked: boolean`, `double_clicked: boolean` |
 | `SceneOpts` | `camera: string?`, `interactive: boolean?`, `y_down: boolean?`, `center_x: number?`, `center_y: number?`, `half_height: number?`, `lock_view: boolean?`, `target: { number }?`, `distance: number?`, `azimuth: number?`, `elevation: number?`, `up: string?`, `axes: boolean?`, `labels: boolean?`, `scale_bar: boolean?`, `program: string?`, `panel: string?`, `live_scene: string?` |
 | `ScenePointsOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?` |
@@ -634,6 +655,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Source texture texel cap | `16,777,216` texels | Checked on source-bound `ui.image`, `canvas.image`, and `plot.heatmap` texel counts | `limits::kSourceTextureTexelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_texture_texels_max` in `registry/limits.toml`, bounds one texture to `64 MiB` RGBA8) |
 | Source scene batch vertex cap | `4,194,304` vertices | Checked on source-bound `scene.points` and `scene.lines` batches | `limits::kSourceScenePointsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_scene_points_max` in `registry/limits.toml`, matches `CALIPER_NET_MAX_BATCH_POINTS`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
+| Lasso polygon vertex cap | `2,048` vertices | Decimated at `2.0 px` spacing and capped in `caliper_ui::UiGestureStore` | Estimate (`limits::kGestureLassoVerticesMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_gesture_lasso_vertices_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
 | Transform depth cap | `64` levels | Counter checked in `VectorSurface::push_transform` | Estimate (`vector_limits::kVectorTransformDepthMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_transform_depth_max` in `registry/limits.toml`) |
@@ -660,7 +682,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `AreaOpts`, `CoordSpace`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, and `CanvasTextOpts`. It also loads `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `AreaOpts`, `CoordSpace`, `MarkKey`, `DragOpts`, `DragState`, `BrushOpts`, `LassoOpts`, `RegionGestureState`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, and `CanvasTextOpts`. It also loads `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -705,9 +727,9 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds a unified drawing showcase (`unified_drawing/unified_drawing.blueprint.toml`), its three-surface click sequence (`unified_drawing/gestures.json`), and its `reference.png` capture.
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`).
 
-The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, and `test_gallery_source_views.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. That test also checks steady frame time at 60 Hz and peak Luau heap below `2 MiB`. Each check requires pixel differences at or below `0.5%`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, and `test_gallery_gestures.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. That test also checks steady frame time at 60 Hz and peak Luau heap below `2 MiB`. Each check requires pixel differences at or below `0.5%`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
 
 ## Native and WebAssembly Builds
 
