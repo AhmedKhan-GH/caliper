@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Package an Apple Silicon macOS release directory for Caliper.
 
-Builds or accepts a prebuilt Caliper.app bundle and a macosx_14_0_arm64 Python
-wheel, bundles the wheel, locked agent runtime requirements, and install.sh into
-Caliper.app/Contents/Resources/, re-signs and verifies the bundle, checks the
-minimum macOS 14.0 target on all Mach-O binaries and the wheel, builds and
-ad-hoc signs Caliper-macos-arm64.dmg with /usr/bin/hdiutil, and writes:
+Builds or accepts a prebuilt Caliper.app bundle, a Caliper C++ CMake package
+prefix, and a macosx_14_0_arm64 Python wheel, bundles the wheel, locked agent
+runtime requirements, and install.sh into Caliper.app/Contents/Resources/,
+re-signs and verifies the bundle and C++ libraries, checks the minimum macOS
+14.0 target on all Mach-O binaries and the wheel, builds and ad-hoc signs
+Caliper-macos-arm64.dmg with /usr/bin/hdiutil, and writes:
 
   - Caliper-macos-arm64.dmg
   - Caliper-macos-arm64.tar.gz
+  - Caliper-cpp-macos-arm64.tar.gz
   - install.sh
   - caliper-*.whl
   - SHA256SUMS
@@ -54,9 +56,11 @@ BUNDLE_IDENTIFIER = "ai.caliperapp.caliper"
 DMG_NAME = "Caliper-macos-arm64.dmg"
 DMG_VOLUME_NAME = "Caliper"
 ARCHIVE_NAME = "Caliper-macos-arm64.tar.gz"
+CPP_ARCHIVE_NAME = "Caliper-cpp-macos-arm64.tar.gz"
 INSTALLER_NAME = "install.sh"
 DEMOS_JSON_NAME = "demos.json"
 CHECKSUMS_NAME = "SHA256SUMS"
+CPP_BUILD_TARGETS = ("caliper_cpp", "caliper_producer_shared", "caliper_embed")
 
 
 class PackageError(RuntimeError):
@@ -172,7 +176,7 @@ def _run_with_retry(
     raise last_err
 
 
-def _build_app_bundle(work_dir: Path) -> Path:
+def _build_cmake_targets(work_dir: Path, targets: list[str]) -> Path:
     cmake = _find_tool("cmake")
     build_dir = work_dir / "cmake-package"
     env = dict(os.environ)
@@ -201,15 +205,80 @@ def _build_app_bundle(work_dir: Path) -> Path:
         cleanup_fc_tmp_roots=[build_dir],
     )
     _run(
-        [cmake, "--build", str(build_dir), "--target", "caliper-bundle", "--parallel"],
+        [cmake, "--build", str(build_dir), "--target", *targets, "--parallel"],
         cwd=REPO_ROOT,
         env=env,
     )
+    return build_dir
+
+
+def _build_app_bundle(work_dir: Path, *, include_cpp: bool = False) -> Path:
+    targets = ["caliper-bundle"]
+    if include_cpp:
+        targets.extend(CPP_BUILD_TARGETS)
+    build_dir = _build_cmake_targets(work_dir, targets)
 
     bundle = build_dir / "Caliper.app"
     if not bundle.is_dir():
         raise PackageError(f"caliper-bundle did not produce {bundle}")
     return bundle
+
+
+def stage_cpp_package(
+    work_dir: Path,
+    *,
+    build_dir: Path | None = None,
+    cpp_prefix: Path | None = None,
+) -> Path:
+    """Stage the Caliper C++ package into <work_dir>/cpp-stage/caliper-cpp."""
+    cpp_stage = work_dir / "cpp-stage"
+    if cpp_stage.exists():
+        shutil.rmtree(cpp_stage)
+    cpp_stage.mkdir(parents=True, exist_ok=True)
+    staged_cpp = cpp_stage / "caliper-cpp"
+
+    if cpp_prefix is not None:
+        shutil.copytree(cpp_prefix, staged_cpp, symlinks=True)
+    else:
+        if build_dir is None:
+            build_dir = _build_cmake_targets(work_dir, list(CPP_BUILD_TARGETS))
+        cmake = _find_tool("cmake")
+        _run(
+            [
+                cmake,
+                "--install",
+                str(build_dir),
+                "--prefix",
+                str(staged_cpp),
+                "--component",
+                "cpp",
+            ],
+            cwd=REPO_ROOT,
+        )
+
+    required_files = (
+        staged_cpp / "lib" / "cmake" / "Caliper" / "CaliperConfig.cmake",
+        staged_cpp / "lib" / "libcaliper_cpp.dylib",
+        staged_cpp / "lib" / "libcaliper_producer.dylib",
+        staged_cpp / "lib" / "libcaliper_embed.dylib",
+    )
+    for req in required_files:
+        if not req.is_file():
+            raise PackageError(f"staged C++ package lacks required file: {req}")
+    return staged_cpp
+
+
+def _resign_and_verify_cpp_package(staged_cpp: Path) -> list[Path]:
+    lib_dir = staged_cpp / "lib"
+    dylibs = sorted(p for p in lib_dir.glob("*.dylib") if p.is_file() and not p.is_symlink())
+    if not dylibs:
+        raise PackageError(f"staged C++ package contains no .dylib files in {lib_dir}")
+
+    _run(["/usr/bin/xattr", "-cr", str(staged_cpp)])
+    for dylib in dylibs:
+        _run(["/usr/bin/codesign", "--force", "--sign", "-", str(dylib)])
+        _run(["/usr/bin/codesign", "--verify", "--strict", str(dylib)])
+    return dylibs
 
 
 def _build_wheel(work_dir: Path, python_version: str) -> Path:
@@ -268,6 +337,7 @@ def _build_wheel(work_dir: Path, python_version: str) -> Path:
 def _validate_inputs(
     app_bundle: Path | None,
     wheel: Path | None,
+    cpp_prefix: Path | None = None,
 ) -> None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise PackageError(
@@ -299,6 +369,21 @@ def _validate_inputs(
     if wheel is not None:
         if not wheel.is_file() or not wheel.name.endswith(".whl"):
             raise PackageError(f"--wheel must point to an existing .whl file: {wheel}")
+
+    if cpp_prefix is not None:
+        if not cpp_prefix.is_dir():
+            raise PackageError(f"--cpp-prefix directory does not exist: {cpp_prefix}")
+        for rel in (
+            Path("lib/cmake/Caliper/CaliperConfig.cmake"),
+            Path("lib/libcaliper_cpp.dylib"),
+            Path("lib/libcaliper_producer.dylib"),
+            Path("lib/libcaliper_embed.dylib"),
+            Path("include/caliper-cpp/caliper/caliper.hpp"),
+            Path("include/caliper-cpp/caliper/torch.hpp"),
+            Path("include/caliper-cpp/caliper/embed.hpp"),
+        ):
+            if not (cpp_prefix / rel).is_file():
+                raise PackageError(f"--cpp-prefix lacks {rel}: {cpp_prefix}")
 
 
 def stage_bundle(
@@ -349,7 +434,11 @@ def stage_bundle(
     return staged_app
 
 
-def _resign_and_verify(staged_app: Path, wheel: Path) -> None:
+def _resign_and_verify(
+    staged_app: Path,
+    wheel: Path,
+    cpp_dylibs: list[Path] | None = None,
+) -> None:
     macos_dir = staged_app / "Contents" / "MacOS"
     caliper_bin = macos_dir / "caliper"
     mcp_bin = macos_dir / "caliper-mcp"
@@ -367,6 +456,8 @@ def _resign_and_verify(staged_app: Path, wheel: Path) -> None:
     check_targets = [str(caliper_bin)]
     if mcp_bin.is_file():
         check_targets.append(str(mcp_bin))
+    if cpp_dylibs:
+        check_targets.extend(str(dylib) for dylib in cpp_dylibs)
     check_targets.append(str(wheel))
     _run(
         [
@@ -425,6 +516,7 @@ def _create_and_sign_dmg(staged_app: Path, work_dir: Path, out_dir: Path) -> Pat
 
 def _emit_release_artifacts(
     stage_dir: Path,
+    cpp_stage_dir: Path,
     work_dir: Path,
     wheel: Path,
     out_dir: Path,
@@ -449,6 +541,19 @@ def _emit_release_artifacts(
         env=tar_env,
     )
 
+    cpp_archive_path = out_dir / CPP_ARCHIVE_NAME
+    _run(
+        [
+            "/usr/bin/tar",
+            "-czf",
+            str(cpp_archive_path),
+            "-C",
+            str(cpp_stage_dir),
+            "caliper-cpp",
+        ],
+        env=tar_env,
+    )
+
     installer_dest = out_dir / INSTALLER_NAME
     if INSTALL_SCRIPT_SRC.resolve() != installer_dest.resolve():
         shutil.copy2(INSTALL_SCRIPT_SRC, installer_dest)
@@ -458,7 +563,10 @@ def _emit_release_artifacts(
     if wheel.resolve() != wheel_dest.resolve():
         shutil.copy2(wheel, wheel_dest)
 
-    return write_sha256sums(out_dir, [DMG_NAME, ARCHIVE_NAME, INSTALLER_NAME, wheel.name])
+    return write_sha256sums(
+        out_dir,
+        [DMG_NAME, ARCHIVE_NAME, CPP_ARCHIVE_NAME, INSTALLER_NAME, wheel.name],
+    )
 
 
 def package_release(
@@ -466,12 +574,13 @@ def package_release(
     out_dir: Path,
     app_bundle: Path | None = None,
     wheel: Path | None = None,
+    cpp_prefix: Path | None = None,
     skip_wasm: bool = False,
     work_dir: Path | None = None,
     python_version: str = "3.12",
 ) -> Path:
-    """Package Caliper.app, wheel, installer, and SHA256SUMS into out_dir."""
-    _validate_inputs(app_bundle, wheel)
+    """Package Caliper.app, C++ package, wheel, installer, and SHA256SUMS into out_dir."""
+    _validate_inputs(app_bundle, wheel, cpp_prefix)
 
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
     try:
@@ -485,11 +594,22 @@ def package_release(
         if wheel is None:
             _ensure_wasm_views(skip_wasm)
 
-        resolved_bundle = (
-            app_bundle.resolve()
-            if app_bundle is not None
-            else _build_app_bundle(resolved_work)
+        cmake_build_dir: Path | None = None
+        if app_bundle is not None:
+            resolved_bundle = app_bundle.resolve()
+        else:
+            resolved_bundle = _build_app_bundle(
+                resolved_work, include_cpp=(cpp_prefix is None)
+            )
+            cmake_build_dir = resolved_work / "cmake-package"
+
+        staged_cpp = stage_cpp_package(
+            resolved_work,
+            build_dir=cmake_build_dir,
+            cpp_prefix=cpp_prefix.resolve() if cpp_prefix is not None else None,
         )
+        cpp_dylibs = _resign_and_verify_cpp_package(staged_cpp)
+
         resolved_wheel = (
             wheel.resolve()
             if wheel is not None
@@ -498,11 +618,15 @@ def package_release(
 
         stage_dir = resolved_work / "stage"
         staged_app = stage_bundle(resolved_bundle, resolved_wheel, stage_dir)
-        _resign_and_verify(staged_app, resolved_wheel)
+        _resign_and_verify(staged_app, resolved_wheel, cpp_dylibs)
 
         resolved_out = out_dir.resolve()
         sums_path = _emit_release_artifacts(
-            stage_dir, resolved_work, resolved_wheel, resolved_out
+            stage_dir,
+            staged_cpp.parent,
+            resolved_work,
+            resolved_wheel,
+            resolved_out,
         )
         print(f"package_macos: wrote release artifacts to {resolved_out}")
         print(f"package_macos: checksums written to {sums_path}")
@@ -522,7 +646,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
         help=(
             "Output directory for Caliper-macos-arm64.dmg, "
-            "Caliper-macos-arm64.tar.gz, install.sh, wheel, and SHA256SUMS."
+            "Caliper-macos-arm64.tar.gz, Caliper-cpp-macos-arm64.tar.gz, "
+            "install.sh, wheel, and SHA256SUMS."
         ),
     )
     parser.add_argument(
@@ -536,6 +661,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Path to a prebuilt caliper-*.whl wheel (builds wheel via uv if omitted).",
+    )
+    parser.add_argument(
+        "--cpp-prefix",
+        type=Path,
+        default=None,
+        help=(
+            "Path to a pre-installed Caliper C++ prefix (stages via "
+            "cmake --install --component cpp from cmake-package if omitted)."
+        ),
     )
     parser.add_argument(
         "--skip-wasm",
@@ -563,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out_dir,
             app_bundle=args.app_bundle,
             wheel=args.wheel,
+            cpp_prefix=args.cpp_prefix,
             skip_wasm=args.skip_wasm,
             work_dir=args.work_dir,
             python_version=args.python,

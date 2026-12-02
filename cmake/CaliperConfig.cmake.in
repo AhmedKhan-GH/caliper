@@ -1,0 +1,91 @@
+# Caliper CMake package. find_package(Caliper CONFIG) provides:
+#
+#   Caliper::Caliper  Headless C++17 sending library (local shared memory and
+#                     Caliper Protocol 3.2 streaming, run control, scenes, and
+#                     the header-only LibTorch / caliper::watch adapter). Links
+#                     no GPU, window, or LibTorch frameworks.
+#   Caliper::Embed    Optional component (macOS and Windows) providing the
+#                     header-only C++17 RAII wrapper (caliper/embed.hpp) over
+#                     the Caliper C++ view runtime (libcaliper_embed) and
+#                     Caliper::Caliper. When available, CALIPER_EMBED_SHARED_LIB
+#                     points to the installed libcaliper_embed shared library
+#                     (libcaliper_embed.dylib on macOS, caliper_embed.dll on
+#                     Windows) for CMake 3.18+ runtime staging.
+#
+# The package's minimum macOS, 14.0 by default, is CALIPER_MACOS_MIN. On macOS
+# it becomes CMAKE_OSX_DEPLOYMENT_TARGET unless the project,
+# -DCMAKE_OSX_DEPLOYMENT_TARGET or MACOSX_DEPLOYMENT_TARGET chose one.
+
+@PACKAGE_INIT@
+
+set(CALIPER_MACOS_MIN "@CMAKE_OSX_DEPLOYMENT_TARGET@")
+if(CALIPER_MACOS_MIN STREQUAL "")
+    set(CALIPER_MACOS_MIN "14.0")
+endif()
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET AND "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${CALIPER_MACOS_MIN}")
+endif()
+
+if(NOT TARGET Caliper::Caliper)
+    include("${CMAKE_CURRENT_LIST_DIR}/CaliperTargets.cmake")
+endif()
+set(Caliper_Caliper_FOUND TRUE)
+
+set(_caliper_embed_header "${PACKAGE_PREFIX_DIR}/include/caliper-cpp/caliper/embed.hpp")
+set(_caliper_embed_found FALSE)
+if(EXISTS "${_caliper_embed_header}")
+    if(APPLE)
+        set(_caliper_embed_lib "${PACKAGE_PREFIX_DIR}/lib/libcaliper_embed.dylib")
+        if(EXISTS "${_caliper_embed_lib}")
+            set(_caliper_embed_found TRUE)
+        endif()
+    elseif(WIN32)
+        set(_caliper_embed_dll "${PACKAGE_PREFIX_DIR}/bin/caliper_embed.dll")
+        set(_caliper_embed_implib "${PACKAGE_PREFIX_DIR}/lib/caliper_embed.lib")
+        if(EXISTS "${_caliper_embed_dll}" AND EXISTS "${_caliper_embed_implib}")
+            set(_caliper_embed_found TRUE)
+        endif()
+    endif()
+endif()
+
+if(_caliper_embed_found)
+    if(NOT TARGET Caliper::_embed_core)
+        add_library(Caliper::_embed_core SHARED IMPORTED)
+        if(APPLE)
+            set_target_properties(Caliper::_embed_core PROPERTIES
+                IMPORTED_LOCATION "${_caliper_embed_lib}"
+                IMPORTED_SONAME "@rpath/libcaliper_embed.dylib"
+            )
+        elseif(WIN32)
+            set_target_properties(Caliper::_embed_core PROPERTIES
+                IMPORTED_LOCATION "${_caliper_embed_dll}"
+                IMPORTED_IMPLIB "${_caliper_embed_implib}"
+            )
+        endif()
+    endif()
+    if(NOT TARGET Caliper::Embed)
+        add_library(Caliper::Embed INTERFACE IMPORTED)
+        set_target_properties(Caliper::Embed PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/caliper-cpp"
+            INTERFACE_LINK_LIBRARIES "Caliper::_embed_core;Caliper::Caliper"
+            INTERFACE_COMPILE_FEATURES "cxx_std_17"
+        )
+    endif()
+    if(APPLE)
+        set(CALIPER_EMBED_SHARED_LIB "${_caliper_embed_lib}")
+    elseif(WIN32)
+        set(CALIPER_EMBED_SHARED_LIB "${_caliper_embed_dll}")
+    endif()
+    set(Caliper_Embed_FOUND TRUE)
+else()
+    unset(CALIPER_EMBED_SHARED_LIB)
+    set(Caliper_Embed_FOUND FALSE)
+endif()
+
+unset(_caliper_embed_header)
+unset(_caliper_embed_found)
+unset(_caliper_embed_lib)
+unset(_caliper_embed_dll)
+unset(_caliper_embed_implib)
+
+check_required_components(Caliper)

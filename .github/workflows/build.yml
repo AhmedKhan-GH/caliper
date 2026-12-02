@@ -136,6 +136,7 @@ jobs:
           -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
           -DCALIPER_SDK_PROBE_DIR="$RUNNER_TEMP/sdk-probe"
           -DCALIPER_EMBED_PROBE_DIR="$RUNNER_TEMP/embed-probe"
+          -DCALIPER_CPP_PROBE_DIR="$RUNNER_TEMP/cpp-probe"
           -DCALIPER_ACCEPTANCE_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
           -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
           -DCALIPER_WGSL_FROM_SOURCE=ON
@@ -145,6 +146,8 @@ jobs:
           python3 scripts/check_macos_min.py 14.0
           cmake-build-release/caliper cmake-build-release/caliper-viewer
           cmake-build-release/libcaliper_embed.dylib
+          cmake-build-release/cpp/libcaliper_cpp.dylib
+          cmake-build-release/cpp/libcaliper_producer.dylib
       # The GPU suites (gfx, export, embed, torch) skip without a device and
       # report that as Skipped, not Passed. A hosted runner's Metal
       # availability is not guaranteed, so skips are accepted here; a lane
@@ -195,6 +198,8 @@ jobs:
           "$RUNNER_TEMP/starter-check-build/instruments/libstarter_check.dylib"
           "$RUNNER_TEMP/sdk-probe/hello_world-build/instruments/libhello_world.dylib"
           "$RUNNER_TEMP/embed-probe/embed_host-build/embed_host"
+          "$RUNNER_TEMP/cpp-probe/sending_only-build/sending_only"
+          "$RUNNER_TEMP/cpp-probe/with_embed-build/with_embed"
       # Caliper App must name no instrument: no instrument id, name or window title may
       # appear as a string literal in src/ or include/.
       - run: python3 scripts/check_host_names_no_instrument.py
@@ -998,6 +1003,7 @@ jobs:
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
           -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
+          -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
       - run: cmake --build cmake-build-release --parallel
       - run: ctest --test-dir cmake-build-release --output-on-failure --timeout 600
       - if: failure()

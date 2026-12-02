@@ -23,6 +23,10 @@
 #define CALIPER_VERSION_PYTHON_PACKAGE_MAJOR 0
 #define CALIPER_VERSION_PYTHON_PACKAGE_MINOR 1
 #define CALIPER_VERSION_PYTHON_PACKAGE_PATCH 0
+#define CALIPER_VERSION_CPP_PACKAGE "0.1.0"
+#define CALIPER_VERSION_CPP_PACKAGE_MAJOR 0
+#define CALIPER_VERSION_CPP_PACKAGE_MINOR 1
+#define CALIPER_VERSION_CPP_PACKAGE_PATCH 0
 #define CALIPER_VERSION_HTTP_API_PREFIX "v0"
 #define CALIPER_VERSION_LIBTORCH "2.5.1"
 #define CALIPER_VERSION_LIBTORCH_MAJOR 2
@@ -51,6 +55,10 @@ inline constexpr char kPythonPackage[] = "0.1.0";
 inline constexpr int kPythonPackageMajor = 0;
 inline constexpr int kPythonPackageMinor = 1;
 inline constexpr int kPythonPackagePatch = 0;
+inline constexpr char kCppPackage[] = "0.1.0";
+inline constexpr int kCppPackageMajor = 0;
+inline constexpr int kCppPackageMinor = 1;
+inline constexpr int kCppPackagePatch = 0;
 inline constexpr char kHttpApiPrefix[] = "v0";
 inline constexpr char kLibtorch[] = "2.5.1";
 inline constexpr int kLibtorchMajor = 2;

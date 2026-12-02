@@ -14,7 +14,7 @@ Each Caliper surface uses one title in documentation and one or more tokens in c
 | Caliper Python | `import caliper` | Python package (`caliper`) that publishes GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. |
 | Caliper SDK | `caliper-sdk` | C++ package (`caliper-sdk`) that provides Instrument ABI headers, C++ sugar, UI-stack sources, and CMake helpers. |
 | Instrument ABI | — | Frozen C contract inside Caliper SDK that connects library instruments to Caliper App across compiler boundaries. |
-| Caliper C++ | `caliper/embed.h` | C++ package (CMake `Caliper` with components `Caliper::Caliper` and `Caliper::Embed`) for native programs; it is not released yet, and its view part is the shared C library (`caliper/embed.h`). |
+| Caliper C++ | `Caliper::Caliper`, `Caliper::Embed`, `caliper/embed.h` | C++ package (`Caliper` `0.1.0`, `--component cpp`, with `Caliper::Caliper` and `Caliper::Embed`) and C view library (`caliper-embed`, `caliper/embed.h`) for native programs. |
 | Caliper Web | — | Caliper in the browser: the viewer that `caliper serve` opens, with nothing installed. |
 | Caliper JS | `<caliper-view>` | Browser package (`web/`) with custom elements and WebAssembly views over WebGPU and Canvas 2D. |
 | Caliper MCP | `caliper-mcp` | Server (`caliper-mcp`) for the Model Context Protocol that exposes Caliper App commands to external agents. |

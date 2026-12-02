@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Generate reference/packages-and-dependencies.md from repository manifests.
 
-Reads the five dependency sources of truth:
+Reads the six manifest and dependency sources of truth:
   - pyproject.toml
   - .gitmodules (and Git index / submodule commits under third_party/)
   - cmake/Dependencies.cmake
   - web/package.json
   - web/wasm/emscripten-version.txt
+  - registry/versions.toml
 
 During an MkDocs build, docs-theme/gen_packages_reference.py calls generate()
 through mkdocs-gen-files to emit reference/packages-and-dependencies.md without
@@ -35,6 +36,7 @@ GITMODULES_REL = ".gitmodules"
 CMAKE_DEPS_REL = "cmake/Dependencies.cmake"
 WEB_PACKAGE_REL = "web/package.json"
 EMSCRIPTEN_VERSION_REL = "web/wasm/emscripten-version.txt"
+VERSIONS_REL = "registry/versions.toml"
 PAGE_REL = "reference/packages-and-dependencies.md"
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -895,6 +897,22 @@ def parse_emscripten_version(root: pathlib.Path) -> tuple[str, list[str]]:
     return ver, []
 
 
+def parse_cpp_package_version(root: pathlib.Path) -> tuple[str, list[str]]:
+    path = root / VERSIONS_REL
+    if not path.is_file():
+        return "", ["%s: file does not exist" % VERSIONS_REL]
+    try:
+        versions = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        return "", ["%s: TOML parse error: %s" % (VERSIONS_REL, exc)]
+    entries = versions.get("entries")
+    cpp_entry = entries.get("cpp_package") if isinstance(entries, dict) else None
+    raw_ver = cpp_entry.get("value") if isinstance(cpp_entry, dict) else None
+    if not isinstance(raw_ver, str) or not VERSION_RE.fullmatch(raw_ver.strip()):
+        return "", ["%s: invalid or missing entries.cpp_package.value %r" % (VERSIONS_REL, raw_ver)]
+    return raw_ver.strip(), []
+
+
 def load_all(
     root: pathlib.Path,
     submodule_commits: dict[str, str] | None = None,
@@ -905,17 +923,20 @@ def load_all(
     cmake_data, p3 = parse_cmake_dependencies(root)
     web_data, p4 = parse_web_package(root)
     emsdk_ver, p5 = parse_emscripten_version(root)
+    cpp_ver, p6 = parse_cpp_package_version(root)
     problems.extend(p1)
     problems.extend(p2)
     problems.extend(p3)
     problems.extend(p4)
     problems.extend(p5)
+    problems.extend(p6)
     return {
         "python": py_data,
         "submodules": submodules,
         "cmake": cmake_data,
         "web": web_data,
         "emscripten_version": emsdk_ver,
+        "cpp_package_version": cpp_ver,
     }, problems
 
 
@@ -931,6 +952,7 @@ def render_markdown(parsed: dict) -> str:
     cmake = parsed["cmake"]
     web = parsed["web"]
     emsdk_ver = parsed["emscripten_version"]
+    cpp_ver = parsed["cpp_package_version"]
 
     py_name = py["name"]
     py_ver = py["version"]
@@ -964,8 +986,8 @@ def render_markdown(parsed: dict) -> str:
         "# Packages and Dependencies",
         "",
         "This page lists every package that Caliper ships and every external dependency with its version or commit pin.",
-        "The MkDocs build generates this page with `mkdocs-gen-files` and `scripts/generate_packages_reference.py` from `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, and `web/wasm/emscripten-version.txt`.",
-        "Any edit to those five sources updates this page on the next documentation build.",
+        "The MkDocs build generates this page with `mkdocs-gen-files` and `scripts/generate_packages_reference.py` from `pyproject.toml`, `.gitmodules`, `cmake/Dependencies.cmake`, `web/package.json`, `web/wasm/emscripten-version.txt`, and `registry/versions.toml`.",
+        "Any edit to those six sources updates this page on the next documentation build.",
         "",
         "## Shipped Packages",
         "",
@@ -984,9 +1006,10 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
-        "**Caliper C++** (`caliper-embed`) installs the shared library (`libcaliper_embed.dylib` on macOS and `caliper_embed.dll` on Windows) behind the C interface in `include/caliper/embed.h`.",
+        "**Caliper C++** ships the `Caliper` CMake package (%s, `--component cpp`) with `Caliper::Caliper` and `Caliper::Embed`, alongside the standalone `caliper-embed` C view library (`include/caliper/embed.h`)."
+        % md_code(cpp_ver),
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
-        "See [Caliper JS Elements](../web/browser-elements.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
+        "See [Caliper JS Elements](../web/browser-elements.md), [Caliper C++](../cpp/index.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
         "### Shipped Package Summary",
         "",
@@ -999,7 +1022,8 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
         "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
-        "| Caliper C++ | `caliper-embed` (`libcaliper_embed.dylib`, `caliper_embed.dll`) | CMake package `caliper::embed` | `include/caliper/embed.h` |",
+        "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`) | %s (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, `Caliper::Embed`, `caliper::embed` (`include/caliper/embed.h`) |"
+        % md_code(cpp_ver),
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
         "",
         "### Python Package Extras",

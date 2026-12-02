@@ -56,7 +56,7 @@ Caliper organizes its desktop application, libraries, web components, and automa
 | **Caliper Python** | Python package (`caliper`) that streams GPU and CPU tensors from scripts | [Caliper Python](docs/python/index.md) |
 | **Caliper SDK** | C++ package (`caliper-sdk`) for native instruments | [Caliper SDK Package](docs/instruments/sdk-package.md) |
 | **Instrument ABI** | Frozen C contract (`sdk/include/caliper/abi.h`) inside Caliper SDK | [Instrument ABI](docs/instruments/instrument-contract.md) |
-| **Caliper C++** | C++ package (CMake `Caliper`, not released yet) for native programs, with the shared library `caliper-embed` for live views | [Caliper C++](docs/cpp/index.md) |
+| **Caliper C++** | C++ package (`Caliper`, targets `Caliper::Caliper` and `Caliper::Embed`) and C view library (`caliper-embed`) for native programs | [Caliper C++](docs/cpp/index.md) |
 | **Caliper Web** | Caliper in the browser, the viewer that `caliper serve` opens, with nothing installed | [Caliper JS](docs/web/index.md) |
 | **Caliper JS** | Browser custom elements (`<caliper-view>`, `<caliper-controls>`, `<caliper-replay>`) and WebAssembly views | [Caliper JS](docs/web/index.md) |
 | **Caliper MCP** | Model Context Protocol server (`caliper-mcp`) for agent tools | [Caliper MCP](docs/agents/mcp-server.md) |

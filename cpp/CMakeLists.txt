@@ -15,7 +15,7 @@ add_library(Caliper::Caliper ALIAS caliper_cpp)
 target_include_directories(caliper_cpp
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:include/caliper-cpp>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/src/host
@@ -24,6 +24,7 @@ target_include_directories(caliper_cpp
         ${CMAKE_SOURCE_DIR}/src
 )
 
+target_compile_features(caliper_cpp PUBLIC cxx_std_17)
 target_compile_definitions(caliper_cpp PRIVATE CALIPER_CPP_EXPORTS)
 target_link_libraries(caliper_cpp PRIVATE caliper_net caliper_app_paths)
 if(UNIX)
@@ -101,6 +102,8 @@ if(APPLE AND TARGET caliper_producer)
         CXX_STANDARD_REQUIRED ON
         OBJCXX_STANDARD 17
         OBJCXX_STANDARD_REQUIRED ON
+        BUILD_RPATH "@loader_path"
+        INSTALL_RPATH "@loader_path"
         LINK_DEPENDS "${_producer_exports}"
     )
 endif()
@@ -114,14 +117,12 @@ if(TARGET caliper_embed)
     add_library(Caliper::Embed ALIAS caliper_cpp_embed)
     target_include_directories(caliper_cpp_embed INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
     )
     target_link_libraries(caliper_cpp_embed INTERFACE
         caliper_embed
         Caliper::Caliper
     )
     target_compile_features(caliper_cpp_embed INTERFACE cxx_std_17)
-    set_target_properties(caliper_cpp_embed PROPERTIES EXPORT_NAME Embed)
 endif()
 
 if(BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")

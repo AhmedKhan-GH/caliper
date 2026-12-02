@@ -85,6 +85,26 @@ source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_ver
 status = "active"
 copies = []
 
+[entries.cpp_package]
+title = "Caliper C++"
+value = "0.1.0"
+summary = "Semantic version that tracks the Caliper C++ CMake package."
+source = "registry/versions.toml generates CALIPER_VERSION_CPP_PACKAGE in cmake/caliper_versions.gen.cmake for the Caliper CMake package under SameMajorVersion compatibility."
+status = "active"
+copies = [
+    { file = "docs/cpp/index.md", pattern = '`Caliper` CMake package \(`(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`\)' },
+    { file = "docs/cpp/index.md", pattern = 'find_package\(Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED' },
+    { file = "docs/cpp/index.md", pattern = '\(`Caliper` `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`\)' },
+    { file = "docs/cpp/cmake-setup.md", pattern = '`Caliper` CMake package \(`(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`\)' },
+    { file = "docs/cpp/cmake-setup.md", pattern = 'find_package\(Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED' },
+    { file = "docs/cpp/package-components.md", pattern = '`Caliper` CMake package \(`(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`' },
+    { file = "docs/cpp/package-components.md", pattern = 'Caliper CMake Package \((?P<value>[0-9]+\.[0-9]+\.[0-9]+)\)' },
+    { file = "docs/cpp/package-components.md", pattern = 'find_package\(Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED' },
+    { file = "registry/names.toml", pattern = '`Caliper` `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`' },
+    { file = "tests/cpp_install/sending_only/CMakeLists.txt", pattern = 'find_package\(Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED' },
+    { file = "tests/cpp_install/with_embed/CMakeLists.txt", pattern = 'find_package\(Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) CONFIG REQUIRED' },
+]
+
 [entries.http_api_prefix]
 title = "Caliper API Prefix"
 value = "v0"
