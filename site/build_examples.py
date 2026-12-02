@@ -111,7 +111,7 @@ def render_card(
             f'              <p class="card-question">{_esc(question)}</p>',
             f'              <p class="card-summary">{_esc(summary)}</p>',
             '              <div class="card-actions">',
-            f'                <a class="btn btn-primary" href="{_esc(docs_href)}">Documentation</a>',
+            f'                <a class="btn btn-ghost" href="{_esc(docs_href)}">Documentation</a>',
             (
                 f'                <a class="btn btn-ghost gh-btn" href="{_esc(repo_href)}">'
                 f"{GITHUB_ICON_SVG}Repository</a>"
