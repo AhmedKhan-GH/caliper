@@ -132,38 +132,25 @@
   .empty-note { color: var(--caliper-faint); margin: 0; padding: 22px 0; }
 
   /* Footer */
+  @font-face { font-family: "Caliper Display"; src: url("https://AhmedKhan-GH.github.io/organization/assets/fonts/CaliperDisplay-Regular.woff2") format("woff2"); font-display: swap; }
   footer {
     border-top: 1px solid var(--caliper-rule-faint);
-    background: var(--caliper-night);
-    padding: 44px 0 56px;
+    background: transparent;
+    padding: 28px 0;
     color: var(--caliper-faint);
     font-size: 14px;
   }
   footer .wrap {
     display: flex;
     flex-wrap: wrap;
-    gap: 28px;
+    gap: 20px 24px;
     align-items: center;
     justify-content: space-between;
   }
-  .house {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    color: var(--caliper-secondary);
-  }
-  .house img { height: 44px; width: auto; }
-  .house-url { font: 15px/1 var(--caliper-text); letter-spacing: .04em; color: var(--caliper-faint); }
-  .house:hover .house-url { color: var(--caliper-bronze-hover); }
-  footer .links {
-    display: flex;
-    gap: 22px;
-    flex-wrap: wrap;
-    font: 12px/1 var(--caliper-text);
-    letter-spacing: .18em;
-    text-transform: uppercase;
-  }
+  .foot-brand { display: inline-flex; align-items: center; gap: 12px; }
+  .foot-brand img { width: 28px; height: 28px; flex: none; }
+  .foot-name { padding-top: 2px; font: 22.5px/1 "Caliper Display", var(--caliper-display); font-synthesis: none; text-transform: uppercase; color: var(--caliper-parchment); }
+  footer .links { display: flex; gap: 28px; flex-wrap: wrap; align-items: center; font: 15px/1 var(--caliper-text); }
   footer a:hover { color: var(--caliper-parchment); }
 
   @media (max-width: 760px) {
@@ -219,14 +206,10 @@
 
 <footer>
   <div class="wrap">
-    <a class="house" href="https://sternbild.org"><img src="https://AhmedKhan-GH.github.io/organization/assets/sternbild-lockup.svg" alt="Sternbild"><span class="house-url">sternbild.org</span></a>
+    <a class="foot-brand" href="../"><img src="https://AhmedKhan-GH.github.io/organization/assets/caliper-icon-minerals-web.svg" width="28" height="28" alt=""><span class="foot-name">Caliper</span></a>
     <div class="links">
-      <a href="../">Home</a>
-      <a href="../interfaces/">Interfaces</a>
-      <a href="./">Offerings</a>
-      <a href="../examples/">Examples</a>
-      <a href="../docs/">Docs</a>
-      <a href="https://github.com/AhmedKhan-GH/caliper">GitHub ↗</a>
+      <a href="https://github.com/AhmedKhan-GH/caliper/blob/main/LICENSE">Apache 2.0</a>
+      <span class="foot-copy">&copy; 2026 The Sternbild Organization</span>
     </div>
   </div>
 </footer>
