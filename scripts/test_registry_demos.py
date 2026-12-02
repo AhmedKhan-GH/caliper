@@ -597,6 +597,14 @@ class DemosRegistryTest(unittest.TestCase):
         entry_cases.append(("empty_source", e))
 
         e = _sample_builtin()
+        e["menu_summary"] = "x" * 61
+        entry_cases.append(("long_menu_summary", e))
+
+        e = _sample_builtin()
+        e["menu_summary"] = "Two\nlines"
+        entry_cases.append(("multiline_menu_summary", e))
+
+        e = _sample_builtin()
         e["status"] = "retired"
         entry_cases.append(("retired_without_replaced_by", e))
 

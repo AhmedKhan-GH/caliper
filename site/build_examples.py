@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(SITE_DIR) not in sys.path:
     sys.path.insert(0, str(SITE_DIR))
 
-from build_lists import NAV_MENUS_PLACEHOLDER, render_nav_menus
+from build_lists import NAV_MENUS_PLACEHOLDER, load_example_menu, render_nav_menus
 from registry_examples import load_examples
 from registry_offerings import load_interfaces, load_offerings
 
@@ -175,7 +175,8 @@ def render_examples_page(
             nav_root = _resolve_nav_root(root)
             interfaces = load_interfaces(nav_root)["entries"]
             offerings = load_offerings(nav_root)["entries"]
-            nav_menus_html = render_nav_menus(interfaces, offerings, page="examples")
+            example_menu = load_example_menu(nav_root)
+            nav_menus_html = render_nav_menus(interfaces, offerings, example_menu, page="examples")
         rendered = rendered.replace(NAV_MENUS_PLACEHOLDER, nav_menus_html, 1)
     return rendered
 
