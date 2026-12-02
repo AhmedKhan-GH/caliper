@@ -138,7 +138,10 @@ std::string format_number(double v) {
 
 bool is_visual_api_call(const ApiCall& api) {
     if (api.table == "ui") {
-        return api.method != "avail_size";
+        return api.method != "avail_size" && api.method != "set_cursor_pos" && api.method != "set_next_width" &&
+               api.method != "text_width" && api.method != "frame_height" && api.method != "text_line_height" &&
+               api.method != "item_hovered" && api.method != "item_deactivated_after_edit" &&
+               api.method != "disabled";
     }
     if (api.table == "plot") {
         return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "bars" ||
@@ -195,7 +198,7 @@ bool is_run_mutation_command(std::string_view cmd_name) {
 
 bool is_layout_callback_call(const ApiCall& api) {
     return api.table == "ui" && (api.method == "row" || api.method == "column" || api.method == "group" ||
-                                 api.method == "indent" || api.method == "scroll");
+                                 api.method == "indent" || api.method == "disabled" || api.method == "scroll");
 }
 
 bool is_geometric_draw_call(const ApiCall& api) {

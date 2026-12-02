@@ -13,6 +13,7 @@ export type UiContext = {
     frame: number,
     step: number?,
     viewer_only: boolean,
+    props: { [string]: any }?,
 }
 
 export type SeriesData = {
@@ -366,6 +367,14 @@ declare ui: {
     spacing: () -> (),
     dummy: (w: number, h: number) -> (),
     indent: (w: number, fn: () -> ()) -> (),
+    disabled: (disabled: boolean, fn: () -> ()) -> (),
+    set_cursor_pos: (x: number, y: number) -> (),
+    set_next_width: (w: number) -> (),
+    text_width: (text: string, mono: boolean?) -> number,
+    frame_height: () -> number,
+    text_line_height: () -> number,
+    item_hovered: (allow_disabled: boolean?) -> boolean,
+    item_deactivated_after_edit: () -> boolean,
     scroll: (id: string, w: number, h: number, fn: () -> ()) -> (),
     begin_table: (id: string, cols: number, flags: TableOpts?) -> boolean,
     table_setup_column: (label: string, width: number?) -> (),
@@ -389,7 +398,7 @@ declare ui: {
     checkbox: (label: string, value: boolean) -> (boolean, boolean),
     toggle: (label: string, value: boolean) -> (boolean, boolean),
     slider: (label: string, value: number, min: number, max: number, opts: SliderOpts?) -> (number, boolean),
-    slider_int: (label: string, value: number, min: number, max: number) -> (number, boolean),
+    slider_int: (label: string, value: number, min: number, max: number, opts: SliderOpts?) -> (number, boolean),
     range: (label: string, lo: number, hi: number, min: number, max: number, opts: SliderOpts?) -> (number, number, boolean),
     input_text: (label: string, value: string, opts: InputTextOpts?) -> (string, boolean),
     combo: (label: string, current: number, items: { string }) -> (number, boolean),
@@ -508,6 +517,7 @@ declare theme: {
     secondary: number,
     faint: number,
     accent: number,
+    focus: number,
     line: number,
     flat_point: number,
     warning: number,
@@ -522,6 +532,11 @@ declare theme: {
     row_height: number,
     pad: number,
     gap: number,
+    space_1: number,
+    space_2: number,
+    space_3: number,
+    rule_width: number,
+    series_color: (index: number) -> number,
     colormap: (name: string, t: number) -> number,
     rgba: (r: number, g: number, b: number, a: number?) -> number,
     with_alpha: (color: number, alpha: number) -> number,
@@ -529,7 +544,10 @@ declare theme: {
 
 declare state: {
     get: (id: string) -> any,
-    set: (id: string, value: number | boolean | string | { number }) -> (),
+    set: (
+        id: string,
+        value: number | boolean | string | { number } | { string } | { boolean } | { number | string | boolean }
+    ) -> (),
 }
 
 declare params: {

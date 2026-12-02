@@ -4,6 +4,7 @@
 #include "caliper_codes.gen.h"
 #include "gfx/colormap_coeffs.h"
 #include "gfx/colormap_tables.h"
+#include "scene/scene_palette.h"
 
 #include "Luau/Ast.h"
 #include "Luau/BuiltinDefinitions.h"
@@ -455,16 +456,34 @@ int l_state_set(lua_State* state) {
     } else if (t == LUA_TTABLE) {
         const int n = lua_objlen(state, 2);
         if (n < 0 || static_cast<std::size_t>(n) > self->limits.max_plot_points)
-            luaL_error(state, "state number array exceeds maximum length");
+            luaL_error(state, "state array exceeds maximum length");
         nlohmann::json arr = nlohmann::json::array();
         for (int i = 1; i <= n; ++i) {
             lua_rawgeti(state, 2, i);
-            int isnum = 0;
-            const double d = lua_tonumberx(state, -1, &isnum);
-            lua_pop(state, 1);
-            if (!isnum || !std::isfinite(d))
-                luaL_error(state, "state array elements must be finite numbers");
-            arr.push_back(d);
+            const int et = lua_type(state, -1);
+            if (et == LUA_TNUMBER) {
+                const double d = lua_tonumber(state, -1);
+                lua_pop(state, 1);
+                if (!std::isfinite(d))
+                    luaL_error(state, "state array elements must be finite numbers, strings, or booleans");
+                arr.push_back(d);
+            } else if (et == LUA_TSTRING) {
+                std::size_t slen = 0;
+                const char* s = lua_tolstring(state, -1, &slen);
+                if (slen > limits::kInputTextBytesMax) {
+                    lua_pop(state, 1);
+                    luaL_error(state, "state array string exceeds maximum byte length");
+                }
+                arr.push_back(std::string(s, slen));
+                lua_pop(state, 1);
+            } else if (et == LUA_TBOOLEAN) {
+                const bool b = (lua_toboolean(state, -1) != 0);
+                lua_pop(state, 1);
+                arr.push_back(b);
+            } else {
+                lua_pop(state, 1);
+                luaL_error(state, "state array elements must be finite numbers, strings, or booleans");
+            }
         }
         int total_keys = 0;
         lua_pushnil(state);
@@ -473,12 +492,12 @@ int l_state_set(lua_State* state) {
             lua_pop(state, 1);
             if (total_keys > n) {
                 lua_pop(state, 1);
-                luaL_error(state, "state table must be a contiguous number array");
+                luaL_error(state, "state table must be a contiguous array");
             }
         }
         value = std::move(arr);
     } else {
-        luaL_error(state, "state value must be number, boolean, string, or number array");
+        luaL_error(state, "state value must be number, boolean, string, or scalar array");
     }
 
     self->consume_command(state);
@@ -1352,7 +1371,7 @@ int call_draw_protected(lua_State* state) {
 
     lua_getref(state, self->draw_ref);
 
-    lua_createtable(state, 0, 6);
+    lua_createtable(state, 0, 7);
     lua_pushnumber(state, static_cast<double>(in.width));
     lua_setfield(state, -2, "width");
     lua_pushnumber(state, static_cast<double>(in.height));
@@ -1369,6 +1388,12 @@ int call_draw_protected(lua_State* state) {
     lua_setfield(state, -2, "step");
     lua_pushboolean(state, in.viewer_only ? 1 : 0);
     lua_setfield(state, -2, "viewer_only");
+    if (!in.props.is_null()) {
+        push_json_value(state, in.props, 0, /*freeze=*/true);
+    } else {
+        lua_pushnil(state);
+    }
+    lua_setfield(state, -2, "props");
     lua_setreadonly(state, -1, 1);
 
     lua_call(state, 1, 0);
@@ -1395,11 +1420,30 @@ bool evaluate_ui_colormap(std::string_view name, double t, std::uint32_t* out_rg
     return true;
 }
 
+std::uint32_t evaluate_ui_series_color(std::size_t index_1based) {
+    // Matches Sternbild data pigments (smalt, verdigris, olive_ochre, madder, slate)
+    // followed by the 16-color categorical palette (BlueprintColorKey / blueprint_palette_color).
+    static constexpr std::uint32_t kHouse[5] = {
+        0xffad7746u,  // smalt
+        0xff9ca93cu,  // verdigris
+        0xff247486u,  // olive_ochre
+        0xff745aa3u,  // madder
+        0xff4c5255u,  // slate
+    };
+    static constexpr std::uint32_t kPalette[16] = CALIPER_SCENE_PALETTE_INIT;
+    const std::size_t idx = index_1based > 0 ? (index_1based - 1) : 0;
+    return idx < 5 ? kHouse[idx] : kPalette[(idx - 5) % 16];
+}
+
+std::uint32_t UiBackend::theme_series_color(std::size_t index_1based) const {
+    return evaluate_ui_series_color(index_1based);
+}
+
 bool UiBackend::theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const {
     return evaluate_ui_colormap(name, t, out_rgba);
 }
 
-void push_json_value(lua_State* L, const nlohmann::json& v, int depth) {
+void push_json_value(lua_State* L, const nlohmann::json& v, int depth, bool freeze) {
     if (depth > kMaxJsonNestingDepth || v.is_null()) {
         lua_pushnil(L);
         return;
@@ -1429,18 +1473,22 @@ void push_json_value(lua_State* L, const nlohmann::json& v, int depth) {
         const int n = static_cast<int>(std::min<std::size_t>(v.size(), 65536));
         lua_createtable(L, n, 0);
         for (int i = 0; i < n; ++i) {
-            push_json_value(L, v[static_cast<std::size_t>(i)], depth + 1);
+            push_json_value(L, v[static_cast<std::size_t>(i)], depth + 1, freeze);
             lua_rawseti(L, -2, i + 1);
         }
+        if (freeze)
+            lua_setreadonly(L, -1, 1);
         return;
     }
     if (v.is_object()) {
         lua_createtable(L, 0, static_cast<int>(std::min<std::size_t>(v.size(), 1024)));
         for (auto it = v.begin(); it != v.end(); ++it) {
             lua_pushlstring(L, it.key().data(), it.key().size());
-            push_json_value(L, it.value(), depth + 1);
+            push_json_value(L, it.value(), depth + 1, freeze);
             lua_rawset(L, -3);
         }
+        if (freeze)
+            lua_setreadonly(L, -1, 1);
         return;
     }
     lua_pushnil(L);
@@ -1516,6 +1564,73 @@ bool validate_ui_numeric_format(std::string_view fmt) {
             return false;
         const char ch = fmt[i];
         if (ch != 'f' && ch != 'F' && ch != 'e' && ch != 'E' && ch != 'g' && ch != 'G')
+            return false;
+        ++i;
+    }
+
+    return true;
+}
+
+bool validate_ui_int_format(std::string_view fmt) {
+    constexpr std::size_t kMaxFormatBytes = 32;
+    if (fmt.size() > kMaxFormatBytes)
+        return false;
+    if (fmt.find('\0') != std::string_view::npos)
+        return false;
+
+    int conversions = 0;
+    std::size_t i = 0;
+    while (i < fmt.size()) {
+        if (fmt[i] != '%') {
+            ++i;
+            continue;
+        }
+        if (i + 1 >= fmt.size())
+            return false;
+        if (fmt[i + 1] == '%') {
+            i += 2;
+            continue;
+        }
+
+        ++conversions;
+        if (conversions > 1)
+            return false;
+        ++i;
+
+        // Flags: [-+ #0]*
+        while (i < fmt.size() &&
+               (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' || fmt[i] == '0')) {
+            ++i;
+        }
+
+        // Optional width: [0-9]{0,2}
+        int width_digits = 0;
+        while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
+            ++width_digits;
+            if (width_digits > 2)
+                return false;
+            ++i;
+        }
+
+        // Optional precision: (\.[0-9]{1,2})?
+        if (i < fmt.size() && fmt[i] == '.') {
+            ++i;
+            int prec_digits = 0;
+            while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
+                ++prec_digits;
+                if (prec_digits > 2)
+                    return false;
+                ++i;
+            }
+            if (prec_digits == 0)
+                return false;
+        }
+
+        // Conversion character: [di]
+        if (i >= fmt.size())
+            return false;
+        const char ch = fmt[i];
+        if (ch != 'd' && ch != 'i')
             return false;
         ++i;
     }
@@ -2296,6 +2411,7 @@ void UiVm::Impl::close() {
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
+    disabled_depth = 0;
     commands_count = 0;
     heatmap_cells_drawn = 0;
     image_pixels_drawn = 0;
@@ -2694,6 +2810,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
     impl_->tab_item_depth = 0;
+    impl_->disabled_depth = 0;
     impl_->state_writes.clear();
     impl_->pending_pick_write.reset();
     impl_->pending_commands.clear();
@@ -2757,6 +2874,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             backend.canvas_unwind();
             impl_->canvas_reserved = false;
         }
+        while (impl_->disabled_depth > 0) {
+            backend.disabled_end();
+            --impl_->disabled_depth;
+        }
         impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();
@@ -2810,6 +2931,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     while (impl_->table_depth > 0) {
         backend.end_table();
         --impl_->table_depth;
+    }
+    while (impl_->disabled_depth > 0) {
+        backend.disabled_end();
+        --impl_->disabled_depth;
     }
 
     out.state_writes = std::move(impl_->state_writes);

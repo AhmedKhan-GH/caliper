@@ -162,6 +162,8 @@ struct UiFrameInput {
     std::uint64_t frame = 0;
     std::optional<std::int64_t> step;
     bool viewer_only = false;
+    bool flush_padding = false;
+    nlohmann::json props = nullptr;
     nlohmann::json states = nlohmann::json::object();
     std::map<std::string, double> params;
     std::map<std::string, UiSeriesData> series;
@@ -436,6 +438,7 @@ struct UiThemeTokens {
     std::uint32_t secondary = 0xffa6a094u;
     std::uint32_t faint = 0xff706b62u;
     std::uint32_t accent = 0xff5294c8u;
+    std::uint32_t focus = 0xff598bb3u;
     std::uint32_t line = 0xffdcd7ccu;
     std::uint32_t flat_point = 0xffe6dcdcu;
     std::uint32_t warning = 0xff78c4ffu;
@@ -450,6 +453,10 @@ struct UiThemeTokens {
     float row_height = 21.0f;
     float pad = 12.0f;
     float gap = 8.0f;
+    float space_1 = 4.0f;
+    float space_2 = 8.0f;
+    float space_3 = 12.0f;
+    float rule_width = 1.0f;
 };
 
 class UiBackend {
@@ -478,6 +485,18 @@ public:
     virtual void dummy(float /*w*/, float /*h*/) {}
     virtual void indent_begin(float /*w*/) {}
     virtual void indent_end(float /*w*/) {}
+    virtual void disabled_begin(bool /*disabled*/) {}
+    virtual void disabled_end() {}
+    virtual void set_cursor_pos(float /*x*/, float /*y*/) {}
+    virtual void set_next_width(float /*w*/) {}
+    virtual float text_width(std::string_view text, bool mono) const {
+        const float sz = mono ? 13.0f : 15.0f;
+        return static_cast<float>(text.size()) * sz * 0.6f;
+    }
+    virtual float frame_height() const { return 21.0f; }
+    virtual float text_line_height() const { return 15.0f; }
+    virtual bool item_hovered(bool /*allow_disabled*/) const { return false; }
+    virtual bool item_deactivated_after_edit() const { return false; }
     virtual bool scroll_begin(std::string_view /*id*/, float /*w*/, float /*h*/) { return true; }
     virtual void scroll_end() {}
     virtual bool begin_table(std::string_view /*id*/, int /*cols*/, const UiTableOptions& /*opts*/) { return true; }
@@ -516,6 +535,14 @@ public:
     virtual std::pair<int, bool> slider_int(std::string_view /*label*/, int value, int min_v, int max_v) {
         if (min_v > max_v) std::swap(min_v, max_v);
         return {std::max(min_v, std::min(max_v, value)), false};
+    }
+    virtual std::pair<int, bool> slider_int_ex(
+        std::string_view label,
+        int value,
+        int min_v,
+        int max_v,
+        const UiSliderOptions& /*opts*/) {
+        return slider_int(label, value, min_v, max_v);
     }
     virtual std::tuple<double, double, bool> range(
         std::string_view /*label*/,
@@ -1026,8 +1053,12 @@ public:
 
     // Phase 2 theme tokens and built-in colormaps.
     virtual UiThemeTokens theme_tokens() const { return UiThemeTokens{}; }
+    virtual std::uint32_t theme_series_color(std::size_t index_1based) const;
     virtual bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const;
 };
+
+// Returns the 1-based Sternbild categorical series color matching BlueprintColorKey.
+std::uint32_t evaluate_ui_series_color(std::size_t index_1based);
 
 // Returns the 256-entry packed RGBA8 lookup table for a built-in colormap name,
 // or nullptr when `name` is unknown.

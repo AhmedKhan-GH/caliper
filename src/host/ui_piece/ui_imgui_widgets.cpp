@@ -109,6 +109,54 @@ void ImGuiUiBackend::indent_end(float w) {
         ImGui::Unindent(w);
 }
 
+void ImGuiUiBackend::disabled_begin(bool disabled) {
+    finish_open_canvas_for_imgui();
+    ImGui::BeginDisabled(disabled);
+}
+
+void ImGuiUiBackend::disabled_end() {
+    finish_open_canvas_for_imgui();
+    ImGui::EndDisabled();
+}
+
+void ImGuiUiBackend::set_cursor_pos(float x, float y) {
+    finish_open_canvas_for_imgui();
+    ImGui::SetCursorScreenPos(ImVec2(panel_min_.x + x, panel_min_.y + y));
+}
+
+void ImGuiUiBackend::set_next_width(float w) {
+    finish_open_canvas_for_imgui();
+    ImGui::SetNextItemWidth(w);
+}
+
+float ImGuiUiBackend::text_width(std::string_view text, bool mono) const {
+    if (text.empty())
+        return 0.0f;
+    ImFont* font = mono ? look_.mono_font : look_.ui_font;
+    const float size = mono
+        ? (look_.mono_size > 0.0f ? look_.mono_size : ImGui::GetFontSize())
+        : (look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize());
+    if (font)
+        return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size()).x;
+    return ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
+}
+
+float ImGuiUiBackend::frame_height() const {
+    return ImGui::GetFrameHeight();
+}
+
+float ImGuiUiBackend::text_line_height() const {
+    return ImGui::GetTextLineHeight();
+}
+
+bool ImGuiUiBackend::item_hovered(bool allow_disabled) const {
+    return ImGui::IsItemHovered(allow_disabled ? ImGuiHoveredFlags_AllowWhenDisabled : ImGuiHoveredFlags_None);
+}
+
+bool ImGuiUiBackend::item_deactivated_after_edit() const {
+    return ImGui::IsItemDeactivatedAfterEdit();
+}
+
 bool ImGuiUiBackend::scroll_begin(std::string_view id, float w, float h) {
     before_item();
     const std::string id_str = id.empty() ? std::string("##scroll") : std::string(id);
@@ -534,7 +582,7 @@ std::pair<double, bool> ImGuiUiBackend::slider_ex(
         std::swap(lo, hi);
     double current = value;
     const char* fmt = opts.format.empty() ? "%.3f" : opts.format.c_str();
-    ImGuiSliderFlags flags = ImGuiSliderFlags_None;
+    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
     if (opts.logarithmic)
         flags |= ImGuiSliderFlags_Logarithmic;
     const bool changed = ImGui::SliderScalar(
@@ -554,6 +602,15 @@ std::pair<int, bool> ImGuiUiBackend::slider_int(
     int value,
     int min_v,
     int max_v) {
+    return slider_int_ex(label, value, min_v, max_v, UiSliderOptions{});
+}
+
+std::pair<int, bool> ImGuiUiBackend::slider_int_ex(
+    std::string_view label,
+    int value,
+    int min_v,
+    int max_v,
+    const UiSliderOptions& opts) {
     before_item();
     const std::string label_str(label);
     int lo = min_v;
@@ -561,7 +618,11 @@ std::pair<int, bool> ImGuiUiBackend::slider_int(
     if (lo > hi)
         std::swap(lo, hi);
     int current = value;
-    const bool changed = ImGui::SliderInt(label_str.c_str(), &current, lo, hi);
+    const char* fmt = opts.format.empty() ? "%d" : opts.format.c_str();
+    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
+    if (opts.logarithmic)
+        flags |= ImGuiSliderFlags_Logarithmic;
+    const bool changed = ImGui::SliderInt(label_str.c_str(), &current, lo, hi, fmt, flags);
     record_last_item("slider_int", label_str);
     return {current, changed};
 }
@@ -799,7 +860,7 @@ void ImGuiUiBackend::progress_bar(float fraction, std::optional<std::string_view
 }
 
 void ImGuiUiBackend::tooltip(std::string_view text) {
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         const std::string text_str(text);
         ImGui::SetTooltip("%s", text_str.c_str());
     }

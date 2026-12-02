@@ -888,13 +888,24 @@ UiPanelDrawOutput UiPanelHost::draw(
     const caliper_host::UiCheckpoint cp = caliper_host::UiCheckpoint::store();
 
     ImGui::PushID(impl_->program_id.c_str());
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
-    ImGui::BeginChild(
-        "##ui_piece_body",
-        size,
-        ImGuiChildFlags_AlwaysUseWindowPadding,
-        ImGuiWindowFlags_NoBackground);
+    if (frame_input.flush_padding) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        ImGui::BeginChild(
+            "##ui_piece_body",
+            size,
+            ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                ImGuiWindowFlags_NoBackground);
+    } else {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
+        ImGui::BeginChild(
+            "##ui_piece_body",
+            size,
+            ImGuiChildFlags_AlwaysUseWindowPadding,
+            ImGuiWindowFlags_NoBackground);
+    }
 
     ImGuiUiBackend backend(
         look,
@@ -931,6 +942,11 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     backend.analyze_text_layout(out.clipped_text, out.overlapping_text);
+
+    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
+        ImGui::SetCursorScreenPos(content_min);
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
 
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
