@@ -237,6 +237,11 @@ set_target_properties(caliper_ui_vector_tests PROPERTIES CXX_STANDARD 17 CXX_STA
 add_test(NAME caliper_ui_vector_tests COMMAND caliper_ui_vector_tests)
 set_tests_properties(caliper_ui_vector_tests PROPERTIES LABELS "ui;ui_parity")
 
+# Repeatable 100 ms single-panel runaway guard benchmark harness (native arm64 / x86_64).
+add_executable(caliper_ui_bench EXCLUDE_FROM_ALL ui_piece/bench_ui_guards.cpp)
+target_link_libraries(caliper_ui_bench PRIVATE caliper_ui_imgui caliper_sternbild_ui)
+set_target_properties(caliper_ui_bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
 # Login-shell environment loader at startup (src/host/login_shell_env.h):
 # tests Finder-like minimal env, shell banner filtering, caller precedence, and hang guard.
 add_executable(caliper_login_shell_tests test_main.cpp test_login_shell_env.cpp ${CMAKE_SOURCE_DIR}/src/host/login_shell_env.cpp)

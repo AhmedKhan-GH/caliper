@@ -2031,12 +2031,44 @@ void ImGuiUiBackend::canvas_image(
     }
 
     const bool flip_winding = (m.a * m.d - m.b * m.c) < 0.0f;
+    const std::size_t total_pixels =
+        static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h);
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (total_pixels > 4096u && image_pool_ != nullptr) {
+        if (ImTextureData* tex = image_pool_->acquire(img_w, img_h, rgba_pixels)) {
+            const ImVec2 c0 = vector_surface_.to_screen(x0, y0);
+            const ImVec2 c1 = vector_surface_.to_screen(x1, y0);
+            const ImVec2 c2 = vector_surface_.to_screen(x1, y1);
+            const ImVec2 c3 = vector_surface_.to_screen(x0, y1);
+            if (flip_winding) {
+                dl->AddImageQuad(
+                    tex->GetTexRef(),
+                    c0, c3, c2, c1,
+                    ImVec2(0.0f, 0.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 1.0f), ImVec2(1.0f, 0.0f));
+            } else {
+                dl->AddImageQuad(
+                    tex->GetTexRef(),
+                    c0, c1, c2, c3,
+                    ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f), ImVec2(1.0f, 1.0f), ImVec2(0.0f, 1.0f));
+            }
+            if (border) {
+                const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+                if (flip_winding)
+                    dl->AddQuad(c0, c3, c2, c1, rule_col, 1.0f);
+                else
+                    dl->AddQuad(c0, c1, c2, c3, rule_col, 1.0f);
+            }
+            dl->PopClipRect();
+            return;
+        }
+    }
+
     const float disp_w = x1 - x0;
     const float disp_h = y1 - y0;
     const float cw = disp_w / static_cast<float>(img_w);
     const float ch = disp_h / static_cast<float>(img_h);
+    const bool allow_vtx_offset = (dl->Flags & ImDrawListFlags_AllowVtxOffset) != 0;
 
-    dl->PushClipRect(clip_min, clip_max, true);
     for (int r = 0; r < img_h; ++r) {
         const float ly0 = y0 + static_cast<float>(r) * ch;
         const float ly1 = y0 + static_cast<float>(r + 1) * ch;
@@ -2049,6 +2081,14 @@ void ImGuiUiBackend::canvas_image(
             while (c_end < img_w && row[c_end] == col)
                 ++c_end;
             if ((col & 0xff000000u) != 0u) {
+                if constexpr (sizeof(ImDrawIdx) == 2) {
+                    if (!allow_vtx_offset &&
+                        static_cast<std::size_t>(dl->_VtxCurrentIdx) + 4u > 65535u) {
+                        c = img_w;
+                        r = img_h;
+                        break;
+                    }
+                }
                 const float lx0 = x0 + static_cast<float>(c) * cw;
                 const float lx1 = x0 + static_cast<float>(c_end) * cw;
                 const ImVec2 q0 = vector_surface_.to_screen(lx0, ly0);

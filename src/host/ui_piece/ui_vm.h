@@ -78,7 +78,8 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source);
 // function), then compiles to Luau bytecode on success. Thread-safe.
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms = limits::kTypeCheckMsMax);
+    double timeout_ms = limits::kTypeCheckMsMax,
+    std::size_t max_source_bytes = limits::kSourceBytesMax);
 
 struct UiSeriesData {
     std::vector<double> x;
@@ -182,15 +183,24 @@ struct UiCommandCall {
 };
 
 struct UiFrameLimits {
+    std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
     std::uint64_t max_steps = limits::kStepsMax;
     double max_frame_ms = limits::kFrameMsDefault;
     std::size_t max_widgets = limits::kWidgetsMax;
     std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
+    std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
     std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
+    std::size_t max_vector_primitives = limits::kCanvasPrimitivesMax;
+    std::size_t max_vector_path_points = limits::kCanvasPathPointsMax;
+    std::size_t max_vector_subpaths = 256;
+    std::size_t max_vector_transform_depth = limits::kCanvasTransformDepthMax;
     std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
     std::size_t max_image_pixels = limits::kImagePixelsMax;
+    std::size_t max_tensor_values = limits::kTensorValuesMax;
+    std::size_t max_table_rows = limits::kTableRowsMax;
+    std::size_t max_resource_elements = limits::kResourceElementsMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;

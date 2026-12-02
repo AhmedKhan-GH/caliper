@@ -89,6 +89,8 @@ bool is_valid_command_name(std::string_view name) {
 struct CmdJsonBudget {
     std::size_t scalars = 0;
     std::size_t tables = 0;
+    std::size_t max_array_values = limits::kCmdArrayValuesMax;
+    std::size_t max_total_scalars = limits::kCmdArrayValuesMax + kCmdArgsMaxContainerEntries;
 };
 
 nlohmann::json lua_table_to_cmd_json(
@@ -108,8 +110,8 @@ nlohmann::json lua_value_to_cmd_json(
     const int t = lua_type(state, abs_idx);
     if (t == LUA_TTABLE)
         return lua_table_to_cmd_json(state, abs_idx, depth + 1, ancestors, budget);
-    if (++budget.scalars > kCmdArgsMaxTotalScalars)
-        luaL_error(state, "cmd.run args exceeds maximum total scalar values (%zu)", kCmdArgsMaxTotalScalars);
+    if (++budget.scalars > budget.max_total_scalars)
+        luaL_error(state, "cmd.run args exceeds maximum total scalar values (%zu)", budget.max_total_scalars);
     if (t == LUA_TNIL)
         return nullptr;
     if (t == LUA_TBOOLEAN)
@@ -185,7 +187,7 @@ nlohmann::json lua_table_to_cmd_json(
         } else if (kt == LUA_TNUMBER) {
             const double kd = lua_tonumber(state, -2);
             if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 ||
-                kd > static_cast<double>(limits::kCmdArrayValuesMax)) {
+                kd > static_cast<double>(budget.max_array_values)) {
                 lua_pop(state, 2);
                 luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
             }
@@ -198,7 +200,7 @@ nlohmann::json lua_table_to_cmd_json(
             luaL_error(state, "cmd.run args table keys must be strings or 1..n integers");
         }
         const bool flat_numeric_array = (depth > 1) && has_int_key && !has_string_key && all_number_values;
-        const std::size_t max_entries = flat_numeric_array ? limits::kCmdArrayValuesMax : kCmdArgsMaxContainerEntries;
+        const std::size_t max_entries = flat_numeric_array ? budget.max_array_values : kCmdArgsMaxContainerEntries;
         if (total_keys > max_entries) {
             lua_pop(state, 2);
             luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", max_entries);
@@ -641,7 +643,8 @@ int l_sources_tensor(lua_State* state) {
     }
     const UiTensorData& entry = *entry_ptr;
     const std::size_t nshape = entry.shape.size();
-    const std::size_t nvals = entry.values.size();
+    const std::size_t nvals = std::min<std::size_t>(entry.values.size(), self->limits.max_tensor_values);
+    const bool truncated = entry.truncated || (entry.values.size() > nvals);
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
 
@@ -674,7 +677,7 @@ int l_sources_tensor(lua_State* state) {
     if (found_nan)
         self->record_nan_source("sources.tensor(" + slot_name + ")");
 
-    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_pushboolean(state, truncated ? 1 : 0);
     lua_setfield(state, -2, "truncated");
 
     lua_setreadonly(state, -1, 1);
@@ -716,8 +719,9 @@ int l_sources_table(lua_State* state) {
     const UiTableData& entry = it->second;
     const std::size_t ncols = std::min<std::size_t>(entry.columns.size(), limits::kTableColumnsMax);
     const std::size_t nrows = entry.rows.is_array()
-        ? std::min<std::size_t>(entry.rows.size(), limits::kTableRowsMax)
+        ? std::min<std::size_t>(entry.rows.size(), self->limits.max_table_rows)
         : 0;
+    const bool truncated = entry.truncated || (entry.rows.is_array() && entry.rows.size() > nrows);
     if (nrows == 0)
         self->record_empty_source("sources.table(" + slot_name + ")");
 
@@ -763,7 +767,7 @@ int l_sources_table(lua_State* state) {
     lua_pushnumber(state, static_cast<double>(entry.total_rows));
     lua_setfield(state, -2, "total_rows");
 
-    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_pushboolean(state, truncated ? 1 : 0);
     lua_setfield(state, -2, "truncated");
 
     lua_setreadonly(state, -1, 1);
@@ -785,8 +789,9 @@ int l_sources_resource(lua_State* state) {
     const UiResourceData& entry = it->second;
     const std::size_t nfields = entry.fields.size();
     const std::size_t nvals = entry.values.is_array()
-        ? std::min<std::size_t>(entry.values.size(), 65536)
+        ? std::min<std::size_t>(entry.values.size(), self->limits.max_resource_elements)
         : 0;
+    const bool truncated = entry.truncated || (entry.values.is_array() && entry.values.size() > nvals);
     if (entry.count == 0 && nvals == 0)
         self->record_empty_source("sources.resource(" + res_name + ")");
 
@@ -829,7 +834,7 @@ int l_sources_resource(lua_State* state) {
     if (found_nan)
         self->record_nan_source("sources.resource(" + res_name + ")");
 
-    lua_pushboolean(state, entry.truncated ? 1 : 0);
+    lua_pushboolean(state, truncated ? 1 : 0);
     lua_setfield(state, -2, "truncated");
 
     lua_setreadonly(state, -1, 1);
@@ -1358,6 +1363,8 @@ int l_cmd_run(lua_State* state) {
             luaL_error(state, "cmd.run args must be a table or nil");
         std::vector<const void*> ancestors;
         CmdJsonBudget budget;
+        budget.max_array_values = self->limits.max_cmd_array_values;
+        budget.max_total_scalars = self->limits.max_cmd_array_values + kCmdArgsMaxContainerEntries;
         args = lua_table_to_cmd_json(state, 2, 1, ancestors, budget);
     }
 
@@ -2732,7 +2739,10 @@ DecodedUiImage parse_and_rasterize_ui_image(
     return out;
 }
 
-UiCheckResult check_and_compile_ui_piece(std::string_view source, double timeout_ms) {
+UiCheckResult check_and_compile_ui_piece(
+    std::string_view source,
+    double timeout_ms,
+    std::size_t max_source_bytes) {
     UiCheckResult out;
 
     static std::once_flag s_init_heap_limit;
@@ -2740,11 +2750,11 @@ UiCheckResult check_and_compile_ui_piece(std::string_view source, double timeout
         FInt::DebugLuauTypeFunctionRuntimeHeapLimit.value = kTypeFunctionHeapLimitBytes;
     });
 
-    if (source.size() > limits::kSourceBytesMax) {
+    if (max_source_bytes > 0 && source.size() > max_source_bytes) {
         out.diagnostic.code = caliper_codes::kPieceUiParseError;
         out.diagnostic.message =
             "UI piece source exceeds maximum size of " +
-            std::to_string(limits::kSourceBytesMax) + " bytes (" +
+            std::to_string(max_source_bytes) + " bytes (" +
             std::to_string(source.size()) + " bytes).";
         return out;
     }
@@ -3268,7 +3278,10 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->memory.last_collected_live_bytes = 0;
     impl_->memory.exceeded = false;
 
-    const UiCheckResult checked = check_and_compile_ui_piece(source);
+    const UiCheckResult checked = check_and_compile_ui_piece(
+        source,
+        limits::kTypeCheckMsMax,
+        lim.max_source_bytes);
     if (!checked.ok()) {
         impl_->diagnostic = checked.diagnostic;
         return false;

@@ -20,6 +20,13 @@ inline constexpr std::size_t kVectorBatchTrianglesMax = 16384;
 
 }  // namespace vector_limits
 
+struct VectorLimits {
+    std::size_t max_primitives = vector_limits::kVectorPrimitivesMax;
+    std::size_t max_path_points = vector_limits::kVectorPathPointsMax;
+    std::size_t max_subpaths = vector_limits::kVectorSubpathsMax;
+    std::size_t max_transform_depth = vector_limits::kVectorTransformDepthMax;
+};
+
 enum class FillRule {
     NonZero,
     EvenOdd,
@@ -346,9 +353,14 @@ public:
         const TextOptions& opts = {});
 
     // Per-frame telemetry and error reporting
+    void set_limits(const VectorLimits& limits) { limits_ = limits; }
+    const VectorLimits& limits() const { return limits_; }
     const std::string& live_hit_id() const { return live_hit_id_; }
     bool pointer_inside_clip() const { return pointer_inside_clip_; }
     std::size_t primitives_emitted() const { return primitives_; }
+    std::size_t peak_path_points() const { return peak_path_points_; }
+    std::size_t peak_subpaths() const { return peak_subpaths_; }
+    std::size_t peak_transform_depth() const { return peak_transform_depth_; }
     std::size_t vertices_emitted() const { return vertices_emitted_; }
     std::size_t triangles_emitted() const { return triangles_emitted_; }
     bool has_error() const { return !last_error_.empty(); }
@@ -481,7 +493,11 @@ private:
     std::vector<ImDrawVert> batch_verts_;
     std::vector<std::uint16_t> batch_indices_;
 
+    VectorLimits limits_{};
     std::size_t primitives_ = 0;
+    std::size_t peak_path_points_ = 0;
+    std::size_t peak_subpaths_ = 0;
+    std::size_t peak_transform_depth_ = 0;
     std::size_t vertices_emitted_ = 0;
     std::size_t triangles_emitted_ = 0;
     std::string last_error_;

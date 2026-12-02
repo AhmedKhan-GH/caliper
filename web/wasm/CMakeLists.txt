@@ -235,3 +235,20 @@ add_custom_command(TARGET caliper-views POST_BUILD
             ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js
             ${CMAKE_CURRENT_SOURCE_DIR}/demo.html
             $<TARGET_FILE_DIR:caliper-views>/)
+
+# Optional repeatable WASM 100 ms UI guard benchmark (not shipped in _web/).
+add_executable(caliper-ui-bench EXCLUDE_FROM_ALL
+    ${CALIPER_ROOT}/tests/ui_piece/bench_ui_guards.cpp
+)
+set_target_properties(caliper-ui-bench PROPERTIES SUFFIX ".cjs")
+target_compile_options(caliper-ui-bench PRIVATE -fwasm-exceptions)
+target_link_libraries(caliper-ui-bench PRIVATE caliper_view_layer)
+target_link_options(caliper-ui-bench PRIVATE
+    -fwasm-exceptions
+    -sENVIRONMENT=node,web
+    -sFILESYSTEM=0
+    -sINITIAL_MEMORY=16MB
+    -sALLOW_MEMORY_GROWTH=1
+    -sMAXIMUM_MEMORY=2048MB
+    -sERROR_ON_UNDEFINED_SYMBOLS=1
+)

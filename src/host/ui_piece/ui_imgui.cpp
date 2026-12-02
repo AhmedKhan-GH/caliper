@@ -168,21 +168,146 @@ ImFont* font_or_current(ImFont* font) {
 }
 
 bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
-    return a.max_memory_bytes == b.max_memory_bytes &&
+    return a.max_source_bytes == b.max_source_bytes &&
+           a.max_memory_bytes == b.max_memory_bytes &&
            a.max_steps == b.max_steps &&
            a.max_frame_ms == b.max_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
+           a.max_cmd_array_values == b.max_cmd_array_values &&
            a.max_canvas_primitives == b.max_canvas_primitives &&
+           a.max_vector_primitives == b.max_vector_primitives &&
+           a.max_vector_path_points == b.max_vector_path_points &&
+           a.max_vector_subpaths == b.max_vector_subpaths &&
+           a.max_vector_transform_depth == b.max_vector_transform_depth &&
            a.max_heatmap_cells == b.max_heatmap_cells &&
            a.max_image_pixels == b.max_image_pixels &&
+           a.max_tensor_values == b.max_tensor_values &&
+           a.max_table_rows == b.max_table_rows &&
+           a.max_resource_elements == b.max_resource_elements &&
            a.max_scene_views == b.max_scene_views &&
            a.max_scene_points == b.max_scene_points &&
            a.max_anim_channels == b.max_anim_channels;
 }
 
+VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
+    VectorLimits vl;
+    vl.max_primitives = lim.max_vector_primitives;
+    vl.max_path_points = lim.max_vector_path_points;
+    vl.max_subpaths = lim.max_vector_subpaths;
+    vl.max_transform_depth = lim.max_vector_transform_depth;
+    return vl;
+}
+
+constexpr std::size_t kTextureUploadMinPixels = 4096;
+
 }  // namespace
+
+UiImageTexturePool::~UiImageTexturePool() {
+    clear();
+}
+
+void UiImageTexturePool::clear() {
+    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
+    for (Entry& e : live_) {
+        if (e.tex) {
+            if (has_ctx)
+                ImGui::UnregisterUserTexture(e.tex);
+            IM_DELETE(e.tex);
+        }
+    }
+    live_.clear();
+    for (ImTextureData* t : dying_) {
+        if (t) {
+            if (has_ctx)
+                ImGui::UnregisterUserTexture(t);
+            IM_DELETE(t);
+        }
+    }
+    dying_.clear();
+}
+
+void UiImageTexturePool::begin_frame() {
+    for (Entry& e : live_)
+        e.used_this_frame = false;
+}
+
+ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rgba_pixels) {
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || !rgba_pixels)
+        return nullptr;
+    if (!ImGui::GetCurrentContext())
+        return nullptr;
+    if ((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) == 0)
+        return nullptr;
+
+    const std::size_t byte_count =
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::uint32_t);
+    for (Entry& e : live_) {
+        if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr) {
+            e.used_this_frame = true;
+            e.source_key.clear();
+            e.source_digest = 0;
+            if (std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) != 0) {
+                std::memcpy(e.tex->GetPixels(), rgba_pixels, byte_count);
+                if (e.tex->Status != ImTextureStatus_WantCreate) {
+                    const ImTextureRect full{
+                        0,
+                        0,
+                        static_cast<unsigned short>(w),
+                        static_cast<unsigned short>(h),
+                    };
+                    e.tex->UpdateRect = full;
+                    e.tex->Updates.clear();
+                    e.tex->Updates.push_back(full);
+                    e.tex->SetStatus(ImTextureStatus_WantUpdates);
+                }
+            }
+            return e.tex;
+        }
+    }
+
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, w, h);
+    std::memcpy(t->GetPixels(), rgba_pixels, byte_count);
+    t->UseColors = true;
+    ImGui::RegisterUserTexture(t);
+    live_.push_back(Entry{t, w, h, true});
+    return t;
+}
+
+void UiImageTexturePool::end_frame() {
+    for (std::size_t i = 0; i < live_.size();) {
+        if (!live_[i].used_this_frame) {
+            ImTextureData* t = live_[i].tex;
+            live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (t) {
+                t->WantDestroyNextFrame = true;
+                dying_.push_back(t);
+            }
+        } else {
+            ++i;
+        }
+    }
+    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
+    for (std::size_t i = 0; i < dying_.size();) {
+        ImTextureData* t = dying_[i];
+        const bool gone =
+            !t ||
+            t->Status == ImTextureStatus_Destroyed ||
+            (t->TexID == ImTextureID_Invalid && t->Status != ImTextureStatus_OK);
+        if (gone) {
+            if (t) {
+                if (has_ctx)
+                    ImGui::UnregisterUserTexture(t);
+                IM_DELETE(t);
+            }
+            dying_.erase(dying_.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
 
 bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
     if (button < 0 || button >= IM_ARRAYSIZE(io.MouseDragMaxDistanceSqr))
@@ -200,78 +325,34 @@ bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
     return false;
 }
 
-UiCpuTextureCache::~UiCpuTextureCache() {
-    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
-    for (auto& [k, e] : entries_) {
-        (void)k;
-        if (e.tex) {
-            if (has_ctx)
-                ImGui::UnregisterUserTexture(e.tex);
-            IM_DELETE(e.tex);
-            e.tex = nullptr;
-        }
-    }
-    entries_.clear();
-    for (ImTextureData* t : dying_) {
-        if (has_ctx)
-            ImGui::UnregisterUserTexture(t);
-        IM_DELETE(t);
-    }
-    dying_.clear();
-}
-
-void UiCpuTextureCache::collect() {
-    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
-    for (std::size_t i = 0; i < dying_.size();) {
-        ImTextureData* t = dying_[i];
-        const bool gone =
-            t->Status == ImTextureStatus_Destroyed ||
-            (t->TexID == ImTextureID_Invalid && t->Status != ImTextureStatus_OK);
-        if (gone && has_ctx) {
-            ImGui::UnregisterUserTexture(t);
-            IM_DELETE(t);
-            dying_.erase(dying_.begin() + static_cast<std::ptrdiff_t>(i));
-        } else {
-            ++i;
-        }
-    }
-}
-
-ImTextureData* UiCpuTextureCache::resolve(
+ImTextureData* UiImageTexturePool::resolve(
     std::string_view widget_key,
     const UiSourceImageRequest& req,
     int* out_w,
     int* out_h) {
-    if (!ImGui::GetCurrentContext())
-        return nullptr;
     const std::uint64_t digest = source_image_request_digest(req);
-    const auto it = entries_.find(widget_key);
-    if (it != entries_.end() && it->second.tex != nullptr && it->second.digest == digest) {
-        if (out_w) *out_w = it->second.width;
-        if (out_h) *out_h = it->second.height;
-        return it->second.tex;
+    for (Entry& e : live_) {
+        if (e.tex && e.source_key == widget_key && e.source_digest == digest) {
+            e.used_this_frame = true;
+            if (out_w) *out_w = e.w;
+            if (out_h) *out_h = e.h;
+            return e.tex;
+        }
     }
-
     int w = 0;
     int h = 0;
     std::vector<std::uint8_t> rgba;
     if (!render_source_image_cpu_rgba(req, &w, &h, &rgba))
         return nullptr;
-
-    ImTextureData* tex = IM_NEW(ImTextureData)();
-    tex->Create(ImTextureFormat_RGBA32, w, h);
-    std::memcpy(tex->GetPixels(), rgba.data(), rgba.size());
-    tex->UseColors = true;
-    ImGui::RegisterUserTexture(tex);
-
-    if (it != entries_.end()) {
-        if (it->second.tex) {
-            it->second.tex->WantDestroyNextFrame = true;
-            dying_.push_back(it->second.tex);
+    ImTextureData* tex = acquire(w, h, reinterpret_cast<const std::uint32_t*>(rgba.data()));
+    if (!tex)
+        return nullptr;
+    for (Entry& e : live_) {
+        if (e.tex == tex) {
+            e.source_key = widget_key;
+            e.source_digest = digest;
+            break;
         }
-        it->second = Entry{digest, w, h, tex};
-    } else {
-        entries_.emplace(std::string(widget_key), Entry{digest, w, h, tex});
     }
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
@@ -285,14 +366,17 @@ ImGuiUiBackend::ImGuiUiBackend(
     std::vector<UiWidgetRect>& widgets,
     std::string panel_id,
     UiSceneProvider* scene_provider,
-    UiCpuTextureCache* cpu_textures)
+    UiImageTexturePool* image_pool,
+    const VectorLimits& vector_limits)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
       widgets_(widgets),
       panel_id_(std::move(panel_id)),
       scene_provider_(scene_provider),
-      cpu_textures_(cpu_textures) {}
+      image_pool_(image_pool) {
+    vector_surface_.set_limits(vector_limits);
+}
 
 ImGuiUiBackend::~ImGuiUiBackend() {
     scene_abort();
@@ -639,10 +723,25 @@ void ImGuiUiBackend::draw_rgba_image(
     if (disp_w <= 0.0f || disp_h <= 0.0f)
         return;
 
+    const std::size_t total_pixels =
+        static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h);
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (total_pixels > kTextureUploadMinPixels && image_pool_ != nullptr) {
+        if (ImTextureData* tex = image_pool_->acquire(img_w, img_h, rgba_pixels)) {
+            dl->AddImage(tex->GetTexRef(), rmin, rmax);
+            if (border) {
+                const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+                dl->AddRect(rmin, rmax, rule_col, 0.0f, 1.0f);
+            }
+            dl->PopClipRect();
+            return;
+        }
+    }
+
     const float cw = disp_w / static_cast<float>(img_w);
     const float ch = disp_h / static_cast<float>(img_h);
+    const bool allow_vtx_offset = (dl->Flags & ImDrawListFlags_AllowVtxOffset) != 0;
 
-    dl->PushClipRect(clip_min, clip_max, true);
     for (int r = 0; r < img_h; ++r) {
         const float y0 = std::round(rmin.y + static_cast<float>(r) * ch);
         const float y1 = std::round(rmin.y + static_cast<float>(r + 1) * ch);
@@ -657,6 +756,14 @@ void ImGuiUiBackend::draw_rgba_image(
             while (c_end < img_w && row[c_end] == col)
                 ++c_end;
             if ((col & 0xff000000u) != 0u) {
+                if constexpr (sizeof(ImDrawIdx) == 2) {
+                    if (!allow_vtx_offset &&
+                        static_cast<std::size_t>(dl->_VtxCurrentIdx) + 4u > 65535u) {
+                        c = img_w;
+                        r = img_h;
+                        break;
+                    }
+                }
                 const float x0 = std::round(rmin.x + static_cast<float>(c) * cw);
                 const float x1 = std::round(rmin.x + static_cast<float>(c_end) * cw);
                 if (x1 > x0)
@@ -690,10 +797,10 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
             return true;
         }
     }
-    if (cpu_textures_) {
+    if (image_pool_) {
         int w = 0;
         int h = 0;
-        if (ImTextureData* tex = cpu_textures_->resolve(widget_key, req, &w, &h)) {
+        if (ImTextureData* tex = image_pool_->resolve(widget_key, req, &w, &h)) {
             *out_ref = ImTextureRef(tex);
             *out_w = w;
             *out_h = h;
@@ -1148,12 +1255,12 @@ bool draw_ui_foreign_review_card(
 
 struct UiPanelHost::Impl {
     UiVm vm;
+    UiImageTexturePool image_pool;
     std::string program_id;
     std::string piece_hash;
     std::string source;
     UiFrameLimits limits;
     UiSceneProvider* scene_provider = nullptr;
-    UiCpuTextureCache cpu_textures;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -1267,7 +1374,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         active_input = &*adjusted_input;
     }
 
-    impl_->cpu_textures.collect();
 
     const auto draw_t0 = std::chrono::steady_clock::now();
     ImGui::SetCursorScreenPos(content_min);
@@ -1294,6 +1400,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             ImGuiWindowFlags_NoBackground);
     }
 
+    impl_->image_pool.begin_frame();
     ImGuiUiBackend backend(
         look,
         content_min,
@@ -1301,7 +1408,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.widgets,
         active_input->panel_id,
         impl_->scene_provider,
-        &impl_->cpu_textures);
+        &impl_->image_pool,
+        vector_limits_from_frame(impl_->limits));
     UiFrameResult res = impl_->vm.frame(*active_input, backend);
     const double elapsed_ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - draw_t0)
@@ -1343,6 +1451,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopID();
+    impl_->image_pool.end_frame();
 
     ++impl_->frames;
     out.frames = impl_->frames;

@@ -2143,13 +2143,15 @@ std::vector<CanvasPoint3D> parse_canvas_points(
     lua_pop(state, 1);
 
     if (elem1_type == LUA_TTABLE) {
+        const UiVm::Impl* self = UiVm::Impl::from_state(state);
+        const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n);
-        if (pair_count > limits::kCanvasPathPointsMax) {
+        if (pair_count > max_pts) {
             luaL_error(
                 state,
                 "%s exceeded vector path point limit (max %zu)",
                 fn_name,
-                limits::kCanvasPathPointsMax);
+                max_pts);
         }
         pts.reserve(pair_count);
         for (int i = 1; i <= n; ++i) {
@@ -2197,13 +2199,15 @@ std::vector<CanvasPoint3D> parse_canvas_points(
                 fn_name,
                 n);
         }
+        const UiVm::Impl* self = UiVm::Impl::from_state(state);
+        const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n / 2);
-        if (pair_count > limits::kCanvasPathPointsMax) {
+        if (pair_count > max_pts) {
             luaL_error(
                 state,
                 "%s exceeded vector path point limit (max %zu)",
                 fn_name,
-                limits::kCanvasPathPointsMax);
+                max_pts);
         }
         pts.reserve(pair_count);
         for (std::size_t k = 0; k < pair_count; ++k) {
@@ -2692,16 +2696,16 @@ int l_canvas_with_space(lua_State* state) {
 int l_canvas_push_transform(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.push_transform");
-    if (self->canvas_transform_depth >= limits::kCanvasTransformDepthMax) {
+    if (self->canvas_transform_depth >= self->limits.max_vector_transform_depth) {
         luaL_error(
             state,
             "vector transform stack limit exceeded (max %zu)",
-            limits::kCanvasTransformDepthMax);
+            self->limits.max_vector_transform_depth);
     }
 
     std::string err;
     const bool ok = self->active_backend->canvas_push_transform(&err);
-    check_canvas_backend_ok(state, ok, err, "vector transform stack limit exceeded (max 64)");
+    check_canvas_backend_ok(state, ok, err, "vector transform stack limit exceeded");
     ++self->canvas_transform_depth;
     return 0;
 }

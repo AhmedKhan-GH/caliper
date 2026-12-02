@@ -20,26 +20,29 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
-// Headless CPU fallback texture cache used only when no GPU UiSceneProvider is attached.
-class UiCpuTextureCache {
+class UiImageTexturePool {
 public:
-    UiCpuTextureCache() = default;
-    ~UiCpuTextureCache();
-    UiCpuTextureCache(const UiCpuTextureCache&) = delete;
-    UiCpuTextureCache& operator=(const UiCpuTextureCache&) = delete;
+    UiImageTexturePool() = default;
+    ~UiImageTexturePool();
+    UiImageTexturePool(const UiImageTexturePool&) = delete;
+    UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
+    void begin_frame();
+    ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
-    void collect();
+    void end_frame();
+    void clear();
 
 private:
     struct Entry {
-        std::uint64_t digest = 0;
-        int width = 0;
-        int height = 0;
         ImTextureData* tex = nullptr;
+        int w = 0;
+        int h = 0;
+        bool used_this_frame = false;
+        std::string source_key;
+        std::uint64_t source_digest = 0;
     };
-
-    std::map<std::string, Entry, std::less<>> entries_;
+    std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
 };
 
@@ -52,10 +55,13 @@ public:
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
-        UiCpuTextureCache* cpu_textures = nullptr);
+    UiImageTexturePool* image_pool = nullptr,
+        const VectorLimits& vector_limits = {});
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
+    void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
+    void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
 
     // Implemented in ui_imgui_widgets.cpp
     void row_begin() override;
@@ -721,7 +727,7 @@ public:
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;
-    UiCpuTextureCache* cpu_textures_ = nullptr;
+    UiImageTexturePool* image_pool_ = nullptr;
     bool next_scene_suppress_left_drag_ = false;
     bool scene_open_ = false;
     bool scene_splitter_active_ = false;
