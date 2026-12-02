@@ -444,7 +444,7 @@ The C++ runtime owns pointer capture, drag constraints, region selection, and `E
 
 `DragOpts` constrains motion in `"pixels"`, `"plot"`, or `"world"` space and defaults to `canvas.get_space()`. Set `axis = "x"` or `"y"` to lock motion along one axis from the press origin. Set `path` to a polyline `{ { x1, y1 }, ... }` to project motion onto segments and report arc-length `t` in `[0, 1]`. Use `min_x`, `max_x`, `min_y`, and `max_y` to clamp coordinates. Use `snap_x`, `snap_y`, or `snap_values` to quantize coordinates or path progress `t`.
 
-`canvas.brush(id, opts?)` and `canvas.lasso(id, opts?)` select marks on the same frame across `canvas`, `plot`, and `scene` scopes. Script-drawn marks register centers through `key` on `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageOpts`, or `PlotSpec`. Series calls (`plot.scatter`, `plot.bars`, and `plot.line`) also accept `keys`, and scripts can register marks with `canvas.mark` or `opts.marks`. Both gestures filter by optional `space_id` and return `(enclosed_keys, state)` on the same frame. When the user presses `Escape`, the gesture cancels and restores the previous selection. An empty click clears the selection unless `clear_on_click` is `false`.
+`canvas.brush(id, opts?)` and `canvas.lasso(id, opts?)` select marks on the same frame across `canvas`, `plot`, and `scene` scopes. Script-drawn marks register centers through `key` on `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageOpts`, or `PlotSpec`. Series calls (`plot.scatter`, `plot.bars`, and `plot.line`) also accept `keys`, and scripts can register marks with `canvas.mark` or `opts.marks`. Both gestures filter by optional `key_space` and return `(enclosed_keys, state)` on the same frame. When the user presses `Escape`, the gesture cancels and restores the previous selection. An empty click clears the selection unless `clear_on_click` is `false`.
 
 `canvas.brush` draws a Sternbild selection box (`theme.accent` at `0.14` alpha and a `1 px` `theme.accent` border) unless `opts.draw` is `false`. Inside `plot.begin`, `RegionGestureState.plot_bounds` reports the brushed axis domain. `canvas.lasso` decimates points at `2.0 px` minimum spacing up to `32,768` vertices (`limits::kGestureLassoVerticesMax`) and tests marks with even-odd point-in-polygon math. Unless `opts.draw` is `false`, `canvas.lasso` paints a closed Sternbild fill with a `theme.ground` halo and a `theme.accent` stroke. Inside `scene.begin`, both gestures also publish `UiRegionGesture` to `UiSceneProvider::stage_region_gesture` for GPU selection passes. Static lint (`ui_lint.cpp`) treats `canvas.drag`, `canvas.brush`, and `canvas.lasso` as first-class continuous gestures.
 
@@ -529,24 +529,24 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
 | `AreaOpts` | `order: number?`, `bg: number?`, `border: boolean?`, `padding: number?`, `scroll: boolean?`, `interactive: boolean?` |
 | `PlotOpts` | `width: number?`, `height: number?`, `x_label: string?`, `y_label: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `x_log: boolean?`, `y_log: boolean?`, `legend: boolean?` |
-| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?`, `key: MarkKey?`, `keys: ({ number } \| { string } \| { MarkKey })?`, `space_id: string?` |
+| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?`, `key: MarkKey?`, `keys: ({ number } \| { string } \| { MarkKey })?`, `key_space: string?` |
 | `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
 | `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
 | `PlotLimits` | `x_min: number`, `x_max: number`, `y_min: number`, `y_max: number` |
 | `CoordSpace` | `"pixels" \| "plot" \| "world"` |
 | `MarkKey` | `number \| string` |
-| `CanvasMarkOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?` |
+| `CanvasMarkOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?` |
 | `DragOpts` | `space: CoordSpace?`, `z: number?`, `axis: ("x" \| "y")?`, `path: { { number } }?`, `min_x: number?`, `max_x: number?`, `min_y: number?`, `max_y: number?`, `snap_x: number?`, `snap_y: number?`, `snap_values: { number }?`, `radius: number?` |
 | `DragState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `hovered: boolean`, `dx: number`, `dy: number`, `t: number?` |
-| `GestureMark` | `key: MarkKey`, `x: number`, `y: number`, `z: number?`, `space_id: string?` |
-| `BrushOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
-| `LassoOpts` | `space: CoordSpace?`, `z: number?`, `space_id: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
+| `GestureMark` | `key: MarkKey`, `x: number`, `y: number`, `z: number?`, `key_space: string?` |
+| `BrushOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
+| `LassoOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
 | `RegionBounds` | `x0: number`, `y0: number`, `x1: number`, `y1: number` |
 | `RegionGestureState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `cleared: boolean`, `has_selection: boolean`, `x0: number`, `y0: number`, `x1: number`, `y1: number`, `plot_bounds: RegionBounds?`, `points: { { number } }?` |
-| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
-| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
-| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
-| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `space_id: string?` |
+| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
+| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
+| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
+| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
 | `CanvasLocalPointer` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `released: boolean`, `clicked: boolean`, `double_clicked: boolean` |
 | `SceneOpts` | `camera: string?`, `interactive: boolean?`, `y_down: boolean?`, `center_x: number?`, `center_y: number?`, `half_height: number?`, `lock_view: boolean?`, `target: { number }?`, `distance: number?`, `azimuth: number?`, `elevation: number?`, `up: string?`, `axes: boolean?`, `labels: boolean?`, `scale_bar: boolean?`, `program: string?`, `panel: string?`, `live_scene: string?` |
 | `ScenePointsOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?` |

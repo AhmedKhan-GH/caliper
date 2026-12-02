@@ -939,9 +939,12 @@ UiPickData ImGuiUiBackend::build_source_texel_pick(
     const std::int64_t texel_index =
         static_cast<std::int64_t>(cy) * static_cast<std::int64_t>(img_w) + static_cast<std::int64_t>(cx);
 
+    const std::string resolved_space = !req.key_space.empty() ? req.key_space : req.source.source_id;
     UiPickData pk;
+    pk.key = req.key.has_value() ? *req.key : UiPickKey::from_int(texel_index);
+    pk.panel = panel_id_;
     pk.entity = req.source.source_id.empty() ? std::string(fallback_entity) : req.source.source_id;
-    pk.space = req.source.source_id;
+    pk.space = resolved_space.empty() ? std::string("default") : resolved_space;
     pk.index = texel_index;
     pk.row = static_cast<std::int64_t>(cy);
     pk.column = static_cast<std::int64_t>(cx);
@@ -960,6 +963,256 @@ UiPickData ImGuiUiBackend::build_source_texel_pick(
         }
     }
     return pk;
+}
+
+void ImGuiUiBackend::set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* spaces) {
+    key_spaces_ = spaces;
+    if (scene_provider_)
+        scene_provider_->set_key_spaces(spaces);
+}
+
+UiSourceMarkPick ImGuiUiBackend::consume_last_mark_pick() {
+    UiSourceMarkPick out = std::move(last_mark_pick_);
+    last_mark_pick_ = UiSourceMarkPick{};
+    return out;
+}
+
+void ImGuiUiBackend::mark_highlight_colors(
+    bool hovered,
+    bool selected,
+    ImU32* ring_out,
+    ImU32* halo_out) const {
+    const ImU32 accent = look_.accent ? look_.accent : sternbild::col::bronze;
+    const ImU32 focus = sternbild::col::focus;
+    if (selected && hovered) {
+        if (ring_out) *ring_out = accent;
+        if (halo_out) *halo_out = sternbild::with_alpha(focus, 110);
+    } else if (selected) {
+        if (ring_out) *ring_out = accent;
+        if (halo_out) *halo_out = sternbild::with_alpha(accent, 84);
+    } else {
+        if (ring_out) *ring_out = focus;
+        if (halo_out) *halo_out = sternbild::with_alpha(focus, 88);
+    }
+}
+
+void ImGuiUiBackend::query_key_highlight(
+    std::string_view space,
+    const UiPickKey& key,
+    bool just_hovered,
+    bool just_clicked,
+    bool* hovered_out,
+    bool* selected_out) const {
+    bool is_hov = just_hovered;
+    bool is_sel = just_clicked;
+    if (key_spaces_ && !space.empty() && !key.empty()) {
+        const auto it = key_spaces_->find(std::string(space));
+        if (it != key_spaces_->end()) {
+            if (it->second.is_key_hovered(key))
+                is_hov = true;
+            if (it->second.is_key_selected(key))
+                is_sel = true;
+        }
+    }
+    if (hovered_out) *hovered_out = is_hov;
+    if (selected_out) *selected_out = is_sel;
+}
+
+void ImGuiUiBackend::draw_image_rect_highlights(
+    ImDrawList* dl,
+    ImVec2 clip_min,
+    ImVec2 clip_max,
+    ImVec2 rmin,
+    ImVec2 rmax,
+    std::string_view space,
+    const std::optional<UiPickKey>& single_key,
+    int img_w,
+    int img_h,
+    bool auto_highlight,
+    const std::optional<UiPickData>& just_hovered,
+    const std::optional<UiPickData>& just_clicked) const {
+    if (!dl || !auto_highlight || space.empty())
+        return;
+    if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+        return;
+    const float disp_w = rmax.x - rmin.x;
+    const float disp_h = rmax.y - rmin.y;
+    if (disp_w <= 0.0f || disp_h <= 0.0f)
+        return;
+
+    auto draw_box = [&](ImVec2 bmin, ImVec2 bmax, bool hov, bool sel) {
+        ImU32 ring = 0;
+        ImU32 halo = 0;
+        mark_highlight_colors(hov, sel, &ring, &halo);
+        dl->AddRect(
+            ImVec2(bmin.x - 1.5f, bmin.y - 1.5f),
+            ImVec2(bmax.x + 1.5f, bmax.y + 1.5f),
+            halo,
+            0.0f,
+            4.5f,
+            ImDrawFlags_None);
+        dl->AddRect(bmin, bmax, ring, 0.0f, 2.0f, ImDrawFlags_None);
+    };
+
+    if (single_key.has_value()) {
+        const bool jh = just_hovered.has_value() && just_hovered->key == *single_key;
+        const bool jc = just_clicked.has_value() && just_clicked->key == *single_key;
+        bool is_hov = false;
+        bool is_sel = false;
+        query_key_highlight(space, *single_key, jh, jc, &is_hov, &is_sel);
+        if (is_hov || is_sel) {
+            dl->PushClipRect(clip_min, clip_max, true);
+            draw_box(rmin, rmax, is_hov, is_sel);
+            dl->PopClipRect();
+        }
+        return;
+    }
+
+    if (img_w <= 0 || img_h <= 0)
+        return;
+    const std::int64_t total_texels = static_cast<std::int64_t>(img_w) * static_cast<std::int64_t>(img_h);
+    std::map<std::int64_t, std::pair<bool, bool>> active_texels;
+    auto mark_pk = [&](const std::optional<UiPickData>& pk, bool is_sel) {
+        if (!pk.has_value())
+            return;
+        auto add_k = [&](const UiPickKey& k) {
+            if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && *iv < total_texels) {
+                auto& flags = active_texels[*iv];
+                if (is_sel)
+                    flags.second = true;
+                else
+                    flags.first = true;
+            }
+        };
+        if (!pk->keys.empty()) {
+            for (const UiPickKey& k : pk->keys)
+                add_k(k);
+        } else if (pk->key.has_value()) {
+            add_k(*pk->key);
+        } else if (pk->index.has_value()) {
+            add_k(UiPickKey::from_int(*pk->index));
+        }
+    };
+    if (key_spaces_) {
+        if (const auto it = key_spaces_->find(std::string(space)); it != key_spaces_->end()) {
+            mark_pk(it->second.hovered, false);
+            mark_pk(it->second.selection, true);
+        }
+    }
+    mark_pk(just_hovered, false);
+    mark_pk(just_clicked, true);
+    if (active_texels.empty())
+        return;
+
+    const float cw = disp_w / static_cast<float>(img_w);
+    const float ch = disp_h / static_cast<float>(img_h);
+    dl->PushClipRect(clip_min, clip_max, true);
+    for (const auto& [idx, flags] : active_texels) {
+        const int tx = static_cast<int>(idx % img_w);
+        const int ty = static_cast<int>(idx / img_w);
+        const ImVec2 bmin(rmin.x + static_cast<float>(tx) * cw, rmin.y + static_cast<float>(ty) * ch);
+        const ImVec2 bmax(rmin.x + static_cast<float>(tx + 1) * cw, rmin.y + static_cast<float>(ty + 1) * ch);
+        draw_box(bmin, bmax, flags.first, flags.second);
+    }
+    dl->PopClipRect();
+}
+
+void ImGuiUiBackend::draw_image_quad_highlights(
+    ImDrawList* dl,
+    ImVec2 clip_min,
+    ImVec2 clip_max,
+    ImVec2 p0,
+    ImVec2 p1,
+    ImVec2 p2,
+    ImVec2 p3,
+    std::string_view space,
+    const std::optional<UiPickKey>& single_key,
+    int img_w,
+    int img_h,
+    bool auto_highlight,
+    const std::optional<UiPickData>& just_hovered,
+    const std::optional<UiPickData>& just_clicked) const {
+    if (!dl || !auto_highlight || space.empty())
+        return;
+    if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+        return;
+
+    auto bilerp = [&](float u, float v) -> ImVec2 {
+        const float top_x = p0.x + (p1.x - p0.x) * u;
+        const float top_y = p0.y + (p1.y - p0.y) * u;
+        const float bot_x = p3.x + (p2.x - p3.x) * u;
+        const float bot_y = p3.y + (p2.y - p3.y) * u;
+        return ImVec2(top_x + (bot_x - top_x) * v, top_y + (bot_y - top_y) * v);
+    };
+    auto draw_quad_hl = [&](ImVec2 q0, ImVec2 q1, ImVec2 q2, ImVec2 q3, bool hov, bool sel) {
+        ImU32 ring = 0;
+        ImU32 halo = 0;
+        mark_highlight_colors(hov, sel, &ring, &halo);
+        dl->AddQuad(q0, q1, q2, q3, halo, 5.0f);
+        dl->AddQuad(q0, q1, q2, q3, ring, 2.0f);
+    };
+
+    if (single_key.has_value()) {
+        const bool jh = just_hovered.has_value() && just_hovered->key == *single_key;
+        const bool jc = just_clicked.has_value() && just_clicked->key == *single_key;
+        bool is_hov = false;
+        bool is_sel = false;
+        query_key_highlight(space, *single_key, jh, jc, &is_hov, &is_sel);
+        if (is_hov || is_sel) {
+            dl->PushClipRect(clip_min, clip_max, true);
+            draw_quad_hl(p0, p1, p2, p3, is_hov, is_sel);
+            dl->PopClipRect();
+        }
+        return;
+    }
+
+    if (img_w <= 0 || img_h <= 0)
+        return;
+    const std::int64_t total_texels = static_cast<std::int64_t>(img_w) * static_cast<std::int64_t>(img_h);
+    std::map<std::int64_t, std::pair<bool, bool>> active_texels;
+    auto mark_pk = [&](const std::optional<UiPickData>& pk, bool is_sel) {
+        if (!pk.has_value())
+            return;
+        auto add_k = [&](const UiPickKey& k) {
+            if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && *iv < total_texels) {
+                auto& flags = active_texels[*iv];
+                if (is_sel)
+                    flags.second = true;
+                else
+                    flags.first = true;
+            }
+        };
+        if (!pk->keys.empty()) {
+            for (const UiPickKey& k : pk->keys)
+                add_k(k);
+        } else if (pk->key.has_value()) {
+            add_k(*pk->key);
+        } else if (pk->index.has_value()) {
+            add_k(UiPickKey::from_int(*pk->index));
+        }
+    };
+    if (key_spaces_) {
+        if (const auto it = key_spaces_->find(std::string(space)); it != key_spaces_->end()) {
+            mark_pk(it->second.hovered, false);
+            mark_pk(it->second.selection, true);
+        }
+    }
+    mark_pk(just_hovered, false);
+    mark_pk(just_clicked, true);
+    if (active_texels.empty())
+        return;
+
+    dl->PushClipRect(clip_min, clip_max, true);
+    for (const auto& [idx, flags] : active_texels) {
+        const int tx = static_cast<int>(idx % img_w);
+        const int ty = static_cast<int>(idx / img_w);
+        const float u0 = static_cast<float>(tx) / static_cast<float>(img_w);
+        const float u1 = static_cast<float>(tx + 1) / static_cast<float>(img_w);
+        const float v0 = static_cast<float>(ty) / static_cast<float>(img_h);
+        const float v1 = static_cast<float>(ty + 1) / static_cast<float>(img_h);
+        draw_quad_hl(bilerp(u0, v0), bilerp(u1, v0), bilerp(u1, v1), bilerp(u0, v1), flags.first, flags.second);
+    }
+    dl->PopClipRect();
 }
 
 void ImGuiUiBackend::draw_source_texture_rect(
@@ -2064,7 +2317,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.frames = impl_->frames;
     out.state_writes = std::move(res.state_writes);
     out.pick_write = std::move(res.pick_write);
+    out.pick_writes = std::move(res.pick_writes);
     out.hover_pick = std::move(res.hover_pick);
+    out.hover_writes = std::move(res.hover_writes);
     out.cursor_writes = std::move(res.cursor_writes);
     out.commands = std::move(res.commands);
     out.commands_queued = res.commands_queued;

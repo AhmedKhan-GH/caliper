@@ -261,12 +261,12 @@ return {
             snap_x = 5,
             radius = 12,
         })
-        canvas.circle_filled(hx, hy, 8, theme.accent, { id = "knob", key = "k0", space_id = "main" })
-        canvas.rect(10, 10, 20, 20, theme.line, 1, { key = 1, space_id = "main" })
-        canvas.text(40, 20, "lbl", theme.text, { key = "t1", space_id = "main" })
-        canvas.mark("m1", 120, 80, { space = "pixels", space_id = "main" })
-        local bkeys, bstate = canvas.brush("b1", { space_id = "main", draw = true, clear_on_click = true })
-        local lkeys, lstate = canvas.lasso("l1", { space_id = "main", draw = false })
+        canvas.circle_filled(hx, hy, 8, theme.accent, { id = "knob", key = "k0", key_space = "main" })
+        canvas.rect(10, 10, 20, 20, theme.line, 1, { key = 1, key_space = "main" })
+        canvas.text(40, 20, "lbl", theme.text, { key = "t1", key_space = "main" })
+        canvas.mark("m1", 120, 80, { space = "pixels", key_space = "main" })
+        local bkeys, bstate = canvas.brush("b1", { key_space = "main", draw = true, clear_on_click = true })
+        local lkeys, lstate = canvas.lasso("l1", { key_space = "main", draw = false })
         if bstate.changed then
             state.set("brushed", bkeys)
         end
@@ -276,8 +276,8 @@ return {
         canvas.finish()
 
         if plot.begin("p", { x_min = 0, x_max = 10, y_min = 0, y_max = 10, width = 200, height = 140 }) then
-            plot.scatter("pts", { 1, 2, 3 }, { 2, 4, 6 }, { keys = { 10, 20, 30 }, space_id = "pts" })
-            local pkeys, pstate = canvas.brush("pb", { space_id = "pts" })
+            plot.scatter("pts", { 1, 2, 3 }, { 2, 4, 6 }, { keys = { 10, 20, 30 }, key_space = "pts" })
+            local pkeys, pstate = canvas.brush("pb", { key_space = "pts" })
             if pstate.has_selection and pstate.plot_bounds ~= nil then
                 state.set("pkeys", pkeys)
             end
@@ -629,11 +629,11 @@ return {
             canvas.circle_filled(wx, wy, 7, theme.warning, { space = "world", screen_space = true, id = "w_knob" })
 
             -- Three world-space marks: mA at (0.5, 0.2) -> (250, 80), mB at (1.0, -0.2) -> (300, 120), mC at (-1.5, 0.8) -> (50, 20)
-            canvas.mark("mA", 0.5, 0.2, { space = "world", space_id = "gpu_pts" })
-            canvas.mark("mB", 1.0, -0.2, { space = "world", space_id = "gpu_pts" })
-            canvas.mark("mC", -1.5, 0.8, { space = "world", space_id = "gpu_pts" })
+            canvas.mark("mA", 0.5, 0.2, { space = "world", key_space = "gpu_pts" })
+            canvas.mark("mB", 1.0, -0.2, { space = "world", key_space = "gpu_pts" })
+            canvas.mark("mC", -1.5, 0.8, { space = "world", key_space = "gpu_pts" })
 
-            local lkeys, lstate = canvas.lasso("scene_lasso", { space_id = "gpu_pts" })
+            local lkeys, lstate = canvas.lasso("scene_lasso", { key_space = "gpu_pts" })
             state.set("wx", wx)
             state.set("wy", wy)
             state.set("lkeys", lkeys)
@@ -1136,18 +1136,18 @@ return {
     CHECK_FALSE(lasso_vm.has_active_gesture_capture());
 }
 
-TEST_CASE("ui_gestures: strict Luau accepts per-mark space_id in GestureMark opts.marks") {
+TEST_CASE("ui_gestures: strict Luau accepts per-mark key_space in GestureMark opts.marks") {
     constexpr const char* kSrc = R"(--!strict
 return {
     draw = function(_ctx: UiContext): ()
         canvas.begin("mark_spaces", 240, 160)
         local marks: { GestureMark } = {
-            { key = "a1", x = 60, y = 60, space_id = "grp_a" },
-            { key = "b1", x = 60, y = 60, space_id = "grp_b" },
-            { key = "a2", x = 180, y = 120, z = 0, space_id = "grp_a" },
+            { key = "a1", x = 60, y = 60, key_space = "grp_a" },
+            { key = "b1", x = 60, y = 60, key_space = "grp_b" },
+            { key = "a2", x = 180, y = 120, z = 0, key_space = "grp_a" },
         }
-        local bkeys, _bs = canvas.brush("b_space", { space_id = "grp_a", marks = marks })
-        local lkeys, _ls = canvas.lasso("l_space", { space_id = "grp_b", draw = false, marks = marks })
+        local bkeys, _bs = canvas.brush("b_space", { key_space = "grp_a", marks = marks })
+        local lkeys, _ls = canvas.lasso("l_space", { key_space = "grp_b", draw = false, marks = marks })
         state.set("bkeys", bkeys)
         state.set("lkeys", lkeys)
         canvas.finish()

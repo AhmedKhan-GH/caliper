@@ -59,6 +59,8 @@ struct UiPieceAnalysis {
     std::vector<std::string> state_keys_read;
     // All blueprint source slots read via sources.* or source-bound view calls.
     std::vector<std::string> sources_read;
+    // Key spaces referenced by keyed marks or source bindings.
+    std::vector<std::string> key_spaces_used;
 };
 
 struct UiCheckResult {
@@ -151,9 +153,89 @@ struct UiStateWrite {
     nlohmann::json value;
 };
 
+struct UiPickKey {
+    enum class Kind : std::uint8_t { None, Int, Number, String };
+    Kind kind = Kind::None;
+    std::int64_t int_value = 0;
+    double num_value = 0.0;
+    std::string str_value;
+
+    bool empty() const { return kind == Kind::None; }
+    bool is_int() const { return kind == Kind::Int; }
+    bool is_number() const { return kind == Kind::Int || kind == Kind::Number; }
+    bool is_string() const { return kind == Kind::String; }
+
+    static UiPickKey from_int(std::int64_t v) {
+        UiPickKey k;
+        k.kind = Kind::Int;
+        k.int_value = v;
+        k.num_value = static_cast<double>(v);
+        return k;
+    }
+    static UiPickKey from_double(double v);
+    static UiPickKey from_string(std::string s) {
+        UiPickKey k;
+        k.kind = Kind::String;
+        k.str_value = std::move(s);
+        return k;
+    }
+    static UiPickKey from_json(const nlohmann::json& j);
+    nlohmann::json to_json() const;
+    std::optional<std::int64_t> as_int() const {
+        if (kind == Kind::Int)
+            return int_value;
+        return std::nullopt;
+    }
+
+    bool operator==(const UiPickKey& o) const;
+    bool operator!=(const UiPickKey& o) const { return !(*this == o); }
+    bool operator<(const UiPickKey& o) const;
+};
+
+struct UiPickData {
+    std::optional<UiPickKey> key;
+    std::vector<UiPickKey> keys;
+    std::optional<std::string> panel;
+    std::uint64_t version = 0;
+    std::optional<std::string> entity;
+    std::optional<std::string> space;
+    std::optional<std::int64_t> index;
+    std::optional<std::int64_t> row_id;
+    std::optional<std::int64_t> row;
+    std::optional<std::int64_t> column;
+    std::optional<double> x;
+    std::optional<double> y;
+    std::optional<double> z;
+    std::optional<double> value;
+    std::optional<std::int64_t> step;
+    std::optional<std::string> annotation;
+    std::optional<std::string> program;
+    std::optional<std::int64_t> item;
+    std::map<std::string, double> fields;
+};
+
+struct UiKeySpaceSnapshot {
+    std::optional<UiPickData> hovered;
+    std::optional<UiPickData> selection;
+    std::uint64_t version = 0;
+    std::uint64_t hover_seq = 0;
+    std::uint64_t selection_seq = 0;
+
+    bool is_key_hovered(const UiPickKey& k) const;
+    bool is_key_selected(const UiPickKey& k) const;
+};
+
 struct UiPickWrite {
     bool clear = false;
     nlohmann::json fields = nlohmann::json::object();
+    std::string space;
+};
+
+struct UiHoverWrite {
+    bool clear = false;
+    std::string space;
+    std::optional<UiPickData> pick;
+    bool explicit_write = false;
 };
 
 struct UiCursorInfo {
@@ -230,9 +312,13 @@ struct UiFrameInput {
     std::map<std::string, UiTableData> tables;
     std::map<std::string, UiResourceData> resources;
     std::map<std::string, UiRawSource> raw_sources;
+    std::map<std::string, std::string> slot_to_source;
     UiSourceResolver source_resolver;
     nlohmann::json selections = nlohmann::json::object();
     nlohmann::json hovered = nullptr;
+    std::map<std::string, UiKeySpaceSnapshot> key_spaces;
+    std::uint64_t picks_global_version = 0;
+    std::uint64_t picks_next_seq = 0;
     UiCursorInfo cursor;
 };
 
@@ -279,6 +365,12 @@ struct UiPlotOptions {
     std::optional<bool> legend;
 };
 
+struct UiColumnRef {
+    std::optional<int> index_1based;
+    std::string name;
+    bool present() const { return index_1based.has_value() || !name.empty(); }
+};
+
 struct UiPlotSpec {
     std::optional<std::uint32_t> color;
     std::optional<float> line_weight;
@@ -288,9 +380,14 @@ struct UiPlotSpec {
     std::optional<float> marker_size;
     double bar_size = 0.67;
     bool horizontal = false;
-    std::optional<UiMarkKey> key;
-    std::vector<UiMarkKey> keys;
-    std::string space_id;
+    std::optional<UiPickKey> key;
+    std::vector<UiPickKey> keys;
+    std::string key_space;
+    std::string source;
+    UiColumnRef x;
+    UiColumnRef y;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiCanvasRect {
@@ -337,8 +434,10 @@ struct UiCanvasFillOptions {
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
     bool screen_space = false;
-    std::optional<UiMarkKey> key;
-    std::string space_id;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiCanvasStrokeOptions {
@@ -350,8 +449,10 @@ struct UiCanvasStrokeOptions {
     float hit_padding = 0.0f;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
-    std::optional<UiMarkKey> key;
-    std::string space_id;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiCanvasTextOptions {
@@ -362,8 +463,21 @@ struct UiCanvasTextOptions {
     std::string id;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
-    std::optional<UiMarkKey> key;
-    std::string space_id;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
+};
+
+struct UiCanvasMarkOptions {
+    UiPickKey key;
+    std::string key_space;
+    std::string id;
+    float hit_padding = 0.0f;
+    std::optional<UiCoordSpace> space;
+    std::optional<double> z;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiCanvasLocalPointer {
@@ -383,24 +497,6 @@ struct UiCanvasLocalPointer {
     bool released = false;
     bool clicked = false;
     bool double_clicked = false;
-};
-
-struct UiPickData {
-    std::optional<std::string> entity;
-    std::optional<std::string> space;
-    std::optional<std::int64_t> index;
-    std::optional<std::int64_t> row_id;
-    std::optional<std::int64_t> row;
-    std::optional<std::int64_t> column;
-    std::optional<double> x;
-    std::optional<double> y;
-    std::optional<double> z;
-    std::optional<double> value;
-    std::optional<std::int64_t> step;
-    std::optional<std::string> annotation;
-    std::optional<std::string> program;
-    std::optional<std::int64_t> item;
-    std::map<std::string, double> fields;
 };
 
 struct UiCanvasInput {
@@ -442,8 +538,9 @@ struct UiImageOptions {
     bool selectable = true;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
-    std::optional<UiMarkKey> key;
-    std::string space_id;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
 };
 
 struct UiSourceImageRequest {
@@ -454,6 +551,9 @@ struct UiSourceImageRequest {
     bool col_major = false;
     bool border = true;
     bool selectable = true;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
 };
 
 struct UiSourceMarkPick {
@@ -474,6 +574,8 @@ struct UiHeatmapOptions {
     std::optional<double> y_max;
     bool col_major = false;
     bool selectable = true;
+    std::string key_space;
+    bool auto_highlight = true;
 };
 
 struct UiPlotDragOptions {
@@ -513,12 +615,6 @@ struct UiSceneOpts {
     std::string live_scene;
 };
 
-struct UiColumnRef {
-    std::optional<int> index_1based;
-    std::string name;
-    bool present() const { return index_1based.has_value() || !name.empty(); }
-};
-
 struct UiScenePoints {
     const float* xs = nullptr;
     const float* ys = nullptr;
@@ -528,6 +624,11 @@ struct UiScenePoints {
     std::optional<std::uint32_t> color;         // packed IM_COL32 (r | g<<8 | b<<16 | a<<24)
     const float* radii = nullptr;               // nullptr -> screen-pixel size
     std::optional<float> size;                  // screen pixels
+    std::optional<UiPickKey> key;
+    std::vector<UiPickKey> keys;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiSceneSourcePoints {
@@ -542,6 +643,10 @@ struct UiSceneSourcePoints {
     std::optional<float> vmin;
     std::optional<float> vmax;
     std::optional<float> size;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiSceneLines {
@@ -553,6 +658,11 @@ struct UiSceneLines {
     std::optional<std::uint32_t> color;         // packed IM_COL32 (r | g<<8 | b<<16 | a<<24)
     std::optional<float> width;                 // screen pixels
     bool strip = false;
+    std::optional<UiPickKey> key;
+    std::vector<UiPickKey> keys;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiSceneSourceLines {
@@ -567,6 +677,10 @@ struct UiSceneSourceLines {
     std::optional<float> vmax;
     std::optional<float> width;
     bool strip = false;
+    std::optional<UiPickKey> key;
+    std::string key_space;
+    bool auto_highlight = true;
+    bool selectable = true;
 };
 
 struct UiSceneInput {
@@ -749,6 +863,16 @@ public:
         float /*disp_h*/,
         bool /*border*/) {
         return UiCanvasInput{};
+    }
+    virtual UiCanvasInput image_ex(
+        std::string_view id,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        float disp_w,
+        float disp_h,
+        const UiImageOptions& opts) {
+        return image(id, img_w, img_h, rgba_pixels, disp_w, disp_h, opts.border);
     }
     virtual UiCanvasInput image_source(
         std::string_view /*id*/,
@@ -1193,6 +1317,17 @@ public:
         int /*img_h*/,
         const std::uint32_t* /*rgba_pixels*/,
         bool /*border*/) {}
+    virtual void canvas_image_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        const UiImageOptions& opts) {
+        canvas_image(x, y, w, h, img_w, img_h, rgba_pixels, opts.border);
+    }
     virtual UiSourceMarkPick canvas_image_source(
         float /*x*/,
         float /*y*/,
@@ -1201,6 +1336,19 @@ public:
         const UiSourceImageRequest& /*req*/) {
         return {};
     }
+    virtual bool canvas_mark(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        const UiCanvasMarkOptions& /*opts*/,
+        std::string* /*error_out*/) {
+        return false;
+    }
+
+    // Key-space hover/selection observation & same-frame hit reporting.
+    virtual void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
+    virtual UiSourceMarkPick consume_last_mark_pick() { return {}; }
 
     // Embedded GPU scene viewports.
     virtual bool scene_begin(
@@ -1263,6 +1411,16 @@ public:
         const std::vector<UiStateWrite>& /*state_writes*/,
         const std::optional<UiPickWrite>& /*pick_write*/,
         const std::vector<UiCursorWrite>& /*cursor_writes*/) {}
+    virtual void scene_pre_render_ex(
+        const std::vector<UiStateWrite>& state_writes,
+        const std::vector<UiPickWrite>& pick_writes,
+        const std::vector<UiHoverWrite>& /*hover_writes*/,
+        const std::vector<UiCursorWrite>& cursor_writes) {
+        std::optional<UiPickWrite> last_pick;
+        if (!pick_writes.empty())
+            last_pick = pick_writes.back();
+        scene_pre_render(state_writes, last_pick, cursor_writes);
+    }
     virtual UiSceneInput scene_finish() { return UiSceneInput{}; }
     virtual void scene_abort() {}
 
@@ -1304,8 +1462,11 @@ bool parse_ui_source_image_dims(
     std::uint64_t* out_side = nullptr,
     std::uint64_t* out_texels = nullptr);
 
-// Converts a structured UiPickData record to JSON fields for UiPickWrite / hover payloads.
+// Converts a structured UiPickData record to/from JSON fields for UiPickWrite / hover payloads.
 nlohmann::json ui_pick_data_to_json(const UiPickData& pick);
+UiPickData ui_pick_data_from_json(const nlohmann::json& obj);
+void normalize_ui_pick_data(UiPickData& pick, std::string_view fallback_space = "default");
+
 struct UiGuardEntry {
     std::uint64_t used = 0;
     std::uint64_t limit = 0;
@@ -1316,7 +1477,9 @@ struct UiFrameResult {
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::vector<UiPickWrite> pick_writes;
     std::optional<UiPickData> hover_pick;
+    std::vector<UiHoverWrite> hover_writes;
     std::vector<UiCursorWrite> cursor_writes;
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;

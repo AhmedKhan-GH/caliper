@@ -225,7 +225,7 @@ bool is_canvas_vector_draw_method(std::string_view method) {
            method == "ellipse" || method == "ellipse_filled" || method == "polygon" || method == "polyline" ||
            method == "bezier_cubic" || method == "bezier_quad" || method == "move_to" || method == "line_to" ||
            method == "quad_to" || method == "cubic_to" || method == "arc" || method == "fill" || method == "stroke" ||
-           method == "image" || method == "text";
+           method == "image" || method == "text" || method == "mark";
 }
 
 bool is_geometric_draw_call(const ApiCall& api) {
@@ -309,6 +309,20 @@ std::optional<std::string_view> find_table_string_field(Luau::AstExprTable* tbl,
         }
     }
     return std::nullopt;
+}
+
+bool table_has_field(Luau::AstExprTable* tbl, std::string_view field) {
+    if (!tbl) return false;
+    for (const Luau::AstExprTable::Item& item : tbl->items) {
+        if ((item.kind == Luau::AstExprTable::Item::Kind::Record ||
+             item.kind == Luau::AstExprTable::Item::Kind::General) &&
+            item.key != nullptr) {
+            if (auto key = extract_const_string(item.key); key && *key == field) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // Pass 1: collect local/global/table-member functions, helper wrappers around state.get/state.set,
@@ -647,6 +661,39 @@ struct LintVisitor : Luau::AstVisitor {
     std::unordered_set<const Luau::AstLocal*> slider_changed_locals;
     std::set<std::string> state_keys_read;
     std::set<std::string> sources_read;
+    std::set<std::string> key_spaces_used;
+
+    void record_mark_opts_table(Luau::AstExpr* expr, std::string_view implicit_source = {}) {
+        Luau::AstExpr* e = unwrap_group(expr);
+        auto* tbl = e ? e->as<Luau::AstExprTable>() : nullptr;
+        std::string_view src = implicit_source;
+        if (tbl) {
+            if (auto s = find_table_string_field(tbl, "source"); s && !s->empty()) {
+                sources_read.emplace(*s);
+                src = *s;
+            }
+        }
+        const auto auto_hl = tbl ? find_table_bool_field(tbl, "auto_highlight") : std::nullopt;
+        const bool highlight_on = !auto_hl.has_value() || *auto_hl;
+        if (!highlight_on)
+            return;
+        if (tbl) {
+            if (auto ks = find_table_string_field(tbl, "key_space"); ks && !ks->empty()) {
+                key_spaces_used.emplace(*ks);
+                return;
+            }
+            if (!src.empty()) {
+                key_spaces_used.emplace(src);
+                return;
+            }
+            if (table_has_field(tbl, "key") || table_has_field(tbl, "keys")) {
+                key_spaces_used.emplace("default");
+                return;
+            }
+        } else if (!src.empty()) {
+            key_spaces_used.emplace(src);
+        }
+    }
 
     // Location of first plot.begin for stock chart stack reporting
     bool has_plot_loc = false;
@@ -842,6 +889,18 @@ struct LintVisitor : Luau::AstVisitor {
                 has_custom_geometry = true;
             } else if (is_canvas_vector_draw_method(api->method)) {
                 has_custom_geometry = true;
+                if (api->method == "image" && call->args.size >= 5) {
+                    if (auto src = extract_const_string(call->args.data[4]); src && !src->empty()) {
+                        sources_read.emplace(*src);
+                        Luau::AstExpr* opts_arg = (call->args.size >= 6) ? call->args.data[5] : nullptr;
+                        record_mark_opts_table(opts_arg, *src);
+                    } else {
+                        for (std::size_t i = 4; i < call->args.size; ++i)
+                            record_mark_opts_table(call->args.data[i]);
+                    }
+                } else if (call->args.size >= 1) {
+                    record_mark_opts_table(call->args.data[call->args.size - 1]);
+                }
             } else if (api->method == "local_pointer" || api->method == "input") {
                 has_canvas_continuous_input = true;
             } else if (api->method == "drag" || api->method == "brush" || api->method == "lasso") {
@@ -881,12 +940,7 @@ struct LintVisitor : Luau::AstVisitor {
                 }
             } else if (api->method == "points" || api->method == "lines") {
                 if (call->args.size >= 2) {
-                    Luau::AstExpr* opts_expr = unwrap_group(call->args.data[1]);
-                    if (auto* tbl = opts_expr ? opts_expr->as<Luau::AstExprTable>() : nullptr) {
-                        if (auto src = find_table_string_field(tbl, "source"); src && !src->empty()) {
-                            sources_read.emplace(*src);
-                        }
-                    }
+                    record_mark_opts_table(call->args.data[1]);
                 }
             } else if (api->method == "world_to_pixels" || api->method == "pixels_to_world") {
                 has_scene_coord_transform = true;
@@ -902,6 +956,19 @@ struct LintVisitor : Luau::AstVisitor {
             } else if (api->method == "heatmap" && call->args.size >= 2) {
                 if (auto src = extract_const_string(call->args.data[1]); src && !src->empty()) {
                     sources_read.emplace(*src);
+                    Luau::AstExpr* opts_arg = (call->args.size >= 3) ? call->args.data[2] : nullptr;
+                    record_mark_opts_table(opts_arg, *src);
+                } else if (call->args.size >= 3) {
+                    record_mark_opts_table(call->args.data[call->args.size - 1]);
+                }
+            } else if ((api->method == "scatter" || api->method == "bars") && call->args.size >= 2) {
+                if (auto src = extract_const_string(call->args.data[1]); src && !src->empty()) {
+                    sources_read.emplace(*src);
+                    Luau::AstExpr* opts_arg = (call->args.size >= 3) ? call->args.data[2] : nullptr;
+                    record_mark_opts_table(opts_arg, *src);
+                } else {
+                    for (std::size_t i = 1; i < call->args.size; ++i)
+                        record_mark_opts_table(call->args.data[i]);
                 }
             } else if (is_plot_drag_call(*api)) {
                 has_custom_geometry = true;
@@ -913,6 +980,10 @@ struct LintVisitor : Luau::AstVisitor {
                 if (call->args.size >= 2) {
                     if (auto src = extract_const_string(call->args.data[1]); src && !src->empty()) {
                         sources_read.emplace(*src);
+                        Luau::AstExpr* opts_arg = (call->args.size >= 3) ? call->args.data[2] : nullptr;
+                        record_mark_opts_table(opts_arg, *src);
+                    } else if (call->args.size >= 3) {
+                        record_mark_opts_table(call->args.data[call->args.size - 1]);
                     }
                 }
             } else if (api->method == "begin_table") {
@@ -947,8 +1018,16 @@ struct LintVisitor : Luau::AstVisitor {
             if (api->method == "selection") {
                 has_discrete_selection = true;
                 reads_picks = true;
-            } else if (api->method == "hovered") {
+                if (call->args.size >= 1) {
+                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty())
+                        key_spaces_used.emplace(*ks);
+                }
+            } else if (api->method == "hovered" || api->method == "version") {
                 reads_picks = true;
+                if (call->args.size >= 1) {
+                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty())
+                        key_spaces_used.emplace(*ks);
+                }
             }
         } else if (api->table == "cursor") {
             if (api->method == "set" || api->method == "step") {
@@ -1618,6 +1697,7 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
     out.slider_written_states.assign(slider_states.begin(), slider_states.end());
     out.state_keys_read.assign(visitor.state_keys_read.begin(), visitor.state_keys_read.end());
     out.sources_read.assign(visitor.sources_read.begin(), visitor.sources_read.end());
+    out.key_spaces_used.assign(visitor.key_spaces_used.begin(), visitor.key_spaces_used.end());
     if (out.has_geometric_view) {
         for (const std::string& key : visitor.state_keys_read) {
             if (!slider_drives_local_geometry && slider_states.count(key) > 0) continue;

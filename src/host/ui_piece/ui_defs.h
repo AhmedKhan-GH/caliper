@@ -46,7 +46,15 @@ export type ResourceData = {
     truncated: boolean?,
 }
 
+export type PickKey = number | string
+
+export type ColumnRef = string | number
+
 export type PickData = {
+    key: PickKey?,
+    keys: { PickKey }?,
+    panel: string?,
+    version: number,
     entity: string?,
     space: string?,
     index: number?,
@@ -64,8 +72,10 @@ export type PickData = {
     fields: { [string]: number }?,
 }
 
-export type PickTarget = number | {
+export type PickTarget = number | string | {
     clear: boolean?,
+    key: PickKey?,
+    keys: { PickKey }?,
     entity: string?,
     space: string?,
     index: number?,
@@ -135,9 +145,14 @@ export type PlotSpec = {
     marker_size: number?,
     bar_size: number?,
     horizontal: boolean?,
-    key: MarkKey?,
-    keys: ({ number } | { string } | { MarkKey })?,
-    space_id: string?,
+    key: PickKey?,
+    keys: { PickKey }?,
+    key_space: string?,
+    source: string?,
+    x: ColumnRef?,
+    y: ColumnRef?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type CanvasRect = {
@@ -169,8 +184,10 @@ export type FillOpts = {
     space: CoordSpace?,
     z: number?,
     screen_space: boolean?,
-    key: MarkKey?,
-    space_id: string?,
+    key: PickKey?,
+    key_space: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type StrokeOpts = {
@@ -182,8 +199,10 @@ export type StrokeOpts = {
     hit_padding: number?,
     space: CoordSpace?,
     z: number?,
-    key: MarkKey?,
-    space_id: string?,
+    key: PickKey?,
+    key_space: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type CanvasTextOpts = {
@@ -194,14 +213,21 @@ export type CanvasTextOpts = {
     id: string?,
     space: CoordSpace?,
     z: number?,
-    key: MarkKey?,
-    space_id: string?,
+    key: PickKey?,
+    key_space: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type CanvasMarkOpts = {
+    key: PickKey?,
+    key_space: string?,
+    id: string?,
+    hit_padding: number?,
     space: CoordSpace?,
     z: number?,
-    space_id: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type DragOpts = {
@@ -236,13 +262,13 @@ export type GestureMark = {
     x: number,
     y: number,
     z: number?,
-    space_id: string?,
+    key_space: string?,
 }
 
 export type BrushOpts = {
     space: CoordSpace?,
     z: number?,
-    space_id: string?,
+    key_space: string?,
     draw: boolean?,
     clear_on_click: boolean?,
     marks: { GestureMark }?,
@@ -251,7 +277,7 @@ export type BrushOpts = {
 export type LassoOpts = {
     space: CoordSpace?,
     z: number?,
-    space_id: string?,
+    key_space: string?,
     draw: boolean?,
     clear_on_click: boolean?,
     marks: { GestureMark }?,
@@ -365,8 +391,9 @@ export type ImageOpts = {
     selectable: boolean?,
     space: CoordSpace?,
     z: number?,
-    key: MarkKey?,
-    space_id: string?,
+    key: PickKey?,
+    key_space: string?,
+    auto_highlight: boolean?,
 }
 
 export type HeatmapOpts = {
@@ -382,6 +409,8 @@ export type HeatmapOpts = {
     y_max: number?,
     col_major: boolean?,
     selectable: boolean?,
+    key_space: string?,
+    auto_highlight: boolean?,
 }
 
 export type PlotDragOpts = {
@@ -448,8 +477,6 @@ export type SceneOpts = {
     live_scene: string?,
 }
 
-export type ColumnRef = string | number
-
 export type ScenePointsOpts = {
     xs: { number }?,
     ys: { number }?,
@@ -467,6 +494,11 @@ export type ScenePointsOpts = {
     colormap: string?,
     vmin: number?,
     vmax: number?,
+    key: PickKey?,
+    keys: { PickKey }?,
+    key_space: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type SceneLinesOpts = {
@@ -485,6 +517,11 @@ export type SceneLinesOpts = {
     colormap: string?,
     vmin: number?,
     vmax: number?,
+    key: PickKey?,
+    keys: { PickKey }?,
+    key_space: string?,
+    auto_highlight: boolean?,
+    selectable: boolean?,
 }
 
 export type SceneInput = {
@@ -571,9 +608,13 @@ declare plot: {
     begin: (title: string, opts: PlotOpts?) -> boolean,
     line: ((label: string, ys: { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
-    scatter: (label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> (),
+    scatter: ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
+        & ((label: string, source: string, style: PlotSpec?) -> ())
+        & ((label: string, opts: PlotSpec) -> ()),
     bars: ((label: string, values: { number }, style: PlotSpec?) -> ())
-        & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
+        & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
+        & ((label: string, source: string, style: PlotSpec?) -> ())
+        & ((label: string, opts: PlotSpec) -> ()),
     shaded: ((label: string, xs: { number }, y1: { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, y1: { number }, y2: { number } | number, style: PlotSpec?) -> ()),
     vline: (label: string, xs: { number } | number, style: PlotSpec?) -> (),
@@ -610,7 +651,8 @@ declare canvas: {
     drag: (id: string, x: number, y: number, opts: DragOpts?) -> (number, number, DragState),
     brush: (id: string, opts: BrushOpts?) -> ({ MarkKey }, RegionGestureState),
     lasso: (id: string, opts: LassoOpts?) -> ({ MarkKey }, RegionGestureState),
-    mark: (key: MarkKey, x: number, y: number, opts: CanvasMarkOpts?) -> (),
+    mark: ((key: MarkKey, x: number, y: number, opts: CanvasMarkOpts?) -> ())
+        & ((x: number, y: number, w: number, h: number, opts: CanvasMarkOpts) -> boolean),
     set_space: (space: CoordSpace) -> (),
     get_space: () -> CoordSpace,
     with_space: (space: CoordSpace, fn: () -> ()) -> (),
@@ -726,9 +768,11 @@ declare sources: {
 }
 
 declare picks: {
-    selection: (panel_id: string?) -> PickData?,
-    hovered: () -> PickData?,
+    selection: (space_or_panel: string?) -> PickData?,
+    hovered: (space_or_panel: string?) -> PickData?,
     select: (target: PickTarget?) -> (),
+    hover: (target: PickTarget?) -> (),
+    version: (space: string?) -> number,
 }
 
 declare cursor: {

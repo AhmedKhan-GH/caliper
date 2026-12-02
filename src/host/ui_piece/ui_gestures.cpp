@@ -84,7 +84,7 @@ void compute_polygon_bounds(
 
 std::vector<UiMarkKey> collect_marks_in_rect(
     const std::vector<UiRegisteredMark>& marks,
-    const std::optional<std::string>& space_id_filter,
+    const std::optional<std::string>& key_space_filter,
     float x0,
     float y0,
     float x1,
@@ -95,7 +95,7 @@ std::vector<UiMarkKey> collect_marks_in_rect(
     std::unordered_set<UiMarkKey, MarkKeyHash> seen;
     seen.reserve(std::min<std::size_t>(marks.size(), 256));
     for (const UiRegisteredMark& m : marks) {
-        if (space_id_filter.has_value() && !space_id_filter->empty() && m.space_id != *space_id_filter)
+        if (key_space_filter.has_value() && !key_space_filter->empty() && m.key_space != *key_space_filter)
             continue;
         if (m.px >= x0 && m.px <= x1 && m.py >= y0 && m.py <= y1) {
             if (seen.insert(m.key).second)
@@ -107,7 +107,7 @@ std::vector<UiMarkKey> collect_marks_in_rect(
 
 std::vector<UiMarkKey> collect_marks_in_polygon(
     const std::vector<UiRegisteredMark>& marks,
-    const std::optional<std::string>& space_id_filter,
+    const std::optional<std::string>& key_space_filter,
     const std::vector<std::pair<float, float>>& poly,
     float x0,
     float y0,
@@ -119,7 +119,7 @@ std::vector<UiMarkKey> collect_marks_in_polygon(
     std::unordered_set<UiMarkKey, MarkKeyHash> seen;
     seen.reserve(std::min<std::size_t>(marks.size(), 256));
     for (const UiRegisteredMark& m : marks) {
-        if (space_id_filter.has_value() && !space_id_filter->empty() && m.space_id != *space_id_filter)
+        if (key_space_filter.has_value() && !key_space_filter->empty() && m.key_space != *key_space_filter)
             continue;
         if (m.px < x0 - 1e-4f || m.px > x1 + 1e-4f || m.py < y0 - 1e-4f || m.py > y1 + 1e-4f)
             continue;
@@ -1042,7 +1042,7 @@ UiRegionResult UiGestureStore::step_brush(
     }
 
     if (entry.has_selection) {
-        res.keys = collect_marks_in_rect(marks, opts.space_id, entry.x0, entry.y0, entry.x1, entry.y1);
+        res.keys = collect_marks_in_rect(marks, opts.key_space, entry.x0, entry.y0, entry.x1, entry.y1);
     }
 
     if (res.keys != entry.last_keys &&
@@ -1068,7 +1068,7 @@ UiRegionResult UiGestureStore::step_brush(
         g.active = res.state.active;
         g.released = res.state.released;
         g.cancelled = res.state.cancelled;
-        g.space = opts.space_id;
+        g.space = opts.key_space;
         g.seq = ++gesture_seq_;
         res.scene_gesture = std::move(g);
     }
@@ -1240,7 +1240,7 @@ UiRegionResult UiGestureStore::step_lasso(
 
     if (entry.has_selection && entry.vertices.size() >= 3) {
         res.keys = collect_marks_in_polygon(
-            marks, opts.space_id, entry.vertices, entry.x0, entry.y0, entry.x1, entry.y1);
+            marks, opts.key_space, entry.vertices, entry.x0, entry.y0, entry.x1, entry.y1);
     }
 
     if (res.keys != entry.last_keys &&
@@ -1269,7 +1269,7 @@ UiRegionResult UiGestureStore::step_lasso(
         g.active = res.state.active;
         g.released = res.state.released;
         g.cancelled = res.state.cancelled;
-        g.space = opts.space_id;
+        g.space = opts.key_space;
         g.seq = ++gesture_seq_;
         res.scene_gesture = std::move(g);
     }

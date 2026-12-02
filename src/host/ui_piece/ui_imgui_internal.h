@@ -193,6 +193,14 @@ public:
         float disp_w,
         float disp_h,
         bool border) override;
+    UiCanvasInput image_ex(
+        std::string_view id,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        float disp_w,
+        float disp_h,
+        const UiImageOptions& opts) override;
     UiCanvasInput image_source(
         std::string_view id,
         const UiSourceImageRequest& req,
@@ -511,12 +519,31 @@ public:
         int img_h,
         const std::uint32_t* rgba_pixels,
         bool border) override;
+    void canvas_image_ex(
+        float x,
+        float y,
+        float w,
+        float h,
+        int img_w,
+        int img_h,
+        const std::uint32_t* rgba_pixels,
+        const UiImageOptions& opts) override;
     UiSourceMarkPick canvas_image_source(
         float x,
         float y,
         float w,
         float h,
         const UiSourceImageRequest& req) override;
+    bool canvas_mark(
+        float x,
+        float y,
+        float w,
+        float h,
+        const UiCanvasMarkOptions& opts,
+        std::string* error_out) override;
+
+    void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override;
+    UiSourceMarkPick consume_last_mark_pick() override;
 
     bool scene_begin(
         std::string_view id,
@@ -572,6 +599,11 @@ public:
         const std::vector<UiStateWrite>& state_writes,
         const std::optional<UiPickWrite>& pick_write,
         const std::vector<UiCursorWrite>& cursor_writes) override;
+    void scene_pre_render_ex(
+        const std::vector<UiStateWrite>& state_writes,
+        const std::vector<UiPickWrite>& pick_writes,
+        const std::vector<UiHoverWrite>& hover_writes,
+        const std::vector<UiCursorWrite>& cursor_writes) override;
     UiSceneInput scene_finish() override;
     void scene_abort() override;
 
@@ -620,6 +652,49 @@ public:
         bool owns_wheel_x) const;
     UiCanvasInput capture_last_item_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
     UiCanvasInput capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
+    bool plot_is_hovered_zero_lag() const;
+    void mark_highlight_colors(bool hovered, bool selected, ImU32* ring_out, ImU32* halo_out) const;
+    void query_key_highlight(
+        std::string_view space,
+        const UiPickKey& key,
+        bool just_hovered,
+        bool just_clicked,
+        bool* hovered_out,
+        bool* selected_out) const;
+    void record_canvas_mark_hit_and_highlight(
+        const std::optional<UiPickKey>& key,
+        std::string_view key_space,
+        bool auto_highlight,
+        bool selectable,
+        bool hit);
+    void draw_image_rect_highlights(
+        ImDrawList* dl,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        std::string_view space,
+        const std::optional<UiPickKey>& single_key,
+        int img_w,
+        int img_h,
+        bool auto_highlight,
+        const std::optional<UiPickData>& just_hovered,
+        const std::optional<UiPickData>& just_clicked) const;
+    void draw_image_quad_highlights(
+        ImDrawList* dl,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        ImVec2 p0,
+        ImVec2 p1,
+        ImVec2 p2,
+        ImVec2 p3,
+        std::string_view space,
+        const std::optional<UiPickKey>& single_key,
+        int img_w,
+        int img_h,
+        bool auto_highlight,
+        const std::optional<UiPickData>& just_hovered,
+        const std::optional<UiPickData>& just_clicked) const;
     ImDrawList* active_surface_draw_list() const;
     ImVec2 active_surface_clip_min() const;
     ImVec2 active_surface_clip_max() const;
@@ -801,6 +876,8 @@ public:
     UiSceneProvider* scene_provider_ = nullptr;
     UiImageTexturePool* image_pool_ = nullptr;
     bool next_scene_suppress_left_drag_ = false;
+    const std::map<std::string, UiKeySpaceSnapshot>* key_spaces_ = nullptr;
+    UiSourceMarkPick last_mark_pick_;
     bool scene_open_ = false;
     bool scene_splitter_active_ = false;
     ImDrawList* scene_draw_list_ = nullptr;

@@ -99,7 +99,9 @@ struct UiPanelDrawOutput {
     bool foreign_approved = false;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::vector<UiPickWrite> pick_writes;
     std::optional<UiPickData> hover_pick;
+    std::vector<UiHoverWrite> hover_writes;
     std::vector<UiCursorWrite> cursor_writes;
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
@@ -172,6 +174,8 @@ public:
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
 
+    virtual void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
+
     virtual void pre_render_writes(
         std::string_view /*panel_id*/,
         const std::vector<UiStateWrite>& /*state_writes*/,
@@ -181,6 +185,17 @@ public:
     virtual void set_next_suppress_left_drag(bool /*suppress*/) {}
     virtual void suppress_left_drag_camera() {}
     virtual void stage_region_gesture(const UiRegionGesture& /*gesture*/) {}
+    virtual void pre_render_writes_ex(
+        std::string_view panel_id,
+        const std::vector<UiStateWrite>& state_writes,
+        const std::vector<UiPickWrite>& pick_writes,
+        const std::vector<UiHoverWrite>& /*hover_writes*/,
+        const std::vector<UiCursorWrite>& cursor_writes) {
+        std::optional<UiPickWrite> last_pick;
+        if (!pick_writes.empty())
+            last_pick = pick_writes.back();
+        pre_render_writes(panel_id, state_writes, last_pick, cursor_writes);
+    }
 
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
     virtual std::shared_ptr<const void> take_viewport_texture_lease() { return {}; }

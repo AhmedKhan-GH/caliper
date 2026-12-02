@@ -55,7 +55,7 @@ struct UiRegisteredMark {
     UiMarkKey key;
     float px = 0.0f;          // surface-local logical pixels
     float py = 0.0f;
-    std::string space_id;
+    std::string key_space;
 };
 
 struct UiGesturePointer {
@@ -149,7 +149,7 @@ struct UiRegionBounds {
 struct UiRegionOptions {
     std::optional<UiCoordSpace> space;
     double z = 0.0;
-    std::optional<std::string> space_id;
+    std::optional<std::string> key_space;
     bool draw = true;
     bool clear_on_click = true;
     bool has_explicit_marks = false;

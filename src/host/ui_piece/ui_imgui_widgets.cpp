@@ -1663,6 +1663,19 @@ UiCanvasInput ImGuiUiBackend::image(
     float disp_w,
     float disp_h,
     bool border) {
+    UiImageOptions opts;
+    opts.border = border;
+    return image_ex(id, img_w, img_h, rgba_pixels, disp_w, disp_h, opts);
+}
+
+UiCanvasInput ImGuiUiBackend::image_ex(
+    std::string_view id,
+    int img_w,
+    int img_h,
+    const std::uint32_t* rgba_pixels,
+    float disp_w,
+    float disp_h,
+    const UiImageOptions& opts) {
     before_item();
 
     const float eff_w = std::max(1.0f, disp_w);
@@ -1690,8 +1703,38 @@ UiCanvasInput ImGuiUiBackend::image(
         inp.tex_y = std::clamp(ty, 0, img_h - 1);
     }
 
+    const std::string space = opts.key.has_value()
+        ? (opts.key_space.empty() ? std::string("default") : opts.key_space)
+        : std::string();
+    if (opts.key.has_value()) {
+        inp.space = space;
+        if (inp.hovered || inp.clicked.left) {
+            UiPickData pk;
+            pk.key = *opts.key;
+            pk.space = space;
+            pk.panel = panel_id_;
+            pk.entity = id_str;
+            if (auto iv = opts.key->as_int()) {
+                pk.index = *iv;
+                pk.row = *iv;
+            }
+            pk.x = static_cast<double>(inp.x);
+            pk.y = static_cast<double>(inp.y);
+            if (inp.hovered)
+                inp.hover_pick = pk;
+            if (inp.clicked.left && opts.selectable)
+                inp.pick = std::move(pk);
+        }
+    }
+
     if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
-        draw_rgba_image(dl, panel_min_, panel_max_, rmin, rmax, img_w, img_h, rgba_pixels, border);
+        draw_rgba_image(dl, panel_min_, panel_max_, rmin, rmax, img_w, img_h, rgba_pixels, opts.border);
+        if (opts.key.has_value()) {
+            draw_image_rect_highlights(
+                dl, panel_min_, panel_max_, rmin, rmax,
+                space, opts.key, img_w, img_h, opts.auto_highlight,
+                inp.hover_pick, inp.pick);
+        }
     }
 
     return inp;
@@ -1729,9 +1772,10 @@ UiCanvasInput ImGuiUiBackend::image_source(
 
     record_rect_item("image", id_str, rmin, rmax);
 
+    const std::string resolved_space = !req.key_space.empty() ? req.key_space : req.source.source_id;
     UiCanvasInput inp = capture_last_item_canvas_input(rmin, rmax);
-    if (!req.source.source_id.empty())
-        inp.space = req.source.source_id;
+    if (!resolved_space.empty())
+        inp.space = resolved_space;
 
     if (img_w > 0 && img_h > 0 && (inp.hovered || inp.clicked.left)) {
         const float actual_w = std::max(1.0f, rmax.x - rmin.x);
@@ -1753,13 +1797,17 @@ UiCanvasInput ImGuiUiBackend::image_source(
         UiPickData pk = build_source_texel_pick(req, id_str, img_w, img_h, channels, tx, ty);
         if (inp.hovered)
             inp.hover_pick = pk;
-        if (inp.clicked.left)
+        if (inp.clicked.left && req.selectable)
             inp.pick = std::move(pk);
     }
 
     if (has_tex) {
         if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
             draw_source_texture_rect(dl, panel_min_, panel_max_, rmin, rmax, tex_ref, img_w, img_h, req.border);
+            draw_image_rect_highlights(
+                dl, panel_min_, panel_max_, rmin, rmax,
+                resolved_space, req.key, img_w, img_h, req.auto_highlight,
+                inp.hover_pick, inp.pick);
         }
     }
 
