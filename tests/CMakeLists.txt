@@ -230,6 +230,15 @@ sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:calip
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
 
+# 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
+# and flat post-GC Luau VM heap after warmup.
+add_executable(caliper_ui_soak_tests test_main.cpp ui_piece/test_ui_soak.cpp)
+target_link_libraries(caliper_ui_soak_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
+target_compile_definitions(caliper_ui_soak_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+set_target_properties(caliper_ui_soak_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_ui_soak_tests COMMAND caliper_ui_soak_tests)
+set_tests_properties(caliper_ui_soak_tests PROPERTIES LABELS "ui;soak" TIMEOUT 120)
+
 # Standalone C++17 2-D vector surface core tests (src/host/ui_piece/ui_vector.*):
 # headless, no GPU, runs on macOS and Windows even when CALIPER_WITH_BUILDER=OFF.
 add_executable(caliper_ui_vector_tests test_main.cpp ui_piece/test_ui_vector.cpp)

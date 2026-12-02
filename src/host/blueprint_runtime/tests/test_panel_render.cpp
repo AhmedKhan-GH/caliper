@@ -1053,4 +1053,92 @@ return {
     s.close();
 }
 
+TEST_CASE("blueprint.check: 256x256 heatmap and ui.image draw on Metal GPU with zero refusal") {
+    if (!canvas()) return;
+
+    caliper_builder::blueprint::Piece piece;
+    piece.name = "map_256_gpu";
+    piece.version = 1;
+    piece.ui = caliper_builder::blueprint::Ui{16.0};
+    piece.files["ui.luau"] = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("map256")
+        if t == nil then
+            ui.text("missing")
+            return
+        end
+        if plot.begin("h256", { width = 260, height = 260 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.heatmap("map", t, { colormap = "viridis", scale_min = 0.0, scale_max = 1.0 })
+            plot.finish()
+        end
+        ui.same_line()
+        ui.image("img256", t, { width = 256, height = 256, colormap = "magma", min = 0.0, max = 1.0 })
+    end,
+}
+)luau";
+    piece.hash = caliper_builder::programs::piece_hash(piece);
+
+    caliper_builder::blueprint::Blueprint bp;
+    bp.version = caliper_builder::blueprint::kFormatVersion;
+    bp.instrument.title = "Map 256x256 GPU";
+    caliper_builder::blueprint::StateVar sv;
+    sv.id = "v";
+    sv.type = caliper_builder::blueprint::StateType::number;
+    sv.default_value = 0.5;
+    bp.states.push_back(sv);
+
+    caliper_builder::blueprint::Source src;
+    src.id = "map256_src";
+    src.catalog = "live:map256";
+    bp.sources.push_back(src);
+
+    caliper_builder::blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = caliper_builder::blueprint::Primitive::ui;
+    panel.title = "Map 256x256";
+    panel.bind["map256"] = caliper_builder::blueprint::SlotValue{{"map256_src"}};
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(piece);
+
+    caliper_builder::blueprint::Program prog;
+    prog.id = "main_ui";
+    prog.panel = "main";
+    prog.piece = caliper_builder::blueprint::PieceRef{
+        piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    const std::string ws = fresh_dir("check-map256");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    std::vector<float> vals(256u * 256u);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            vals[static_cast<std::size_t>(y) * 256u + static_cast<std::size_t>(x)] =
+                static_cast<float>(x + y) / 510.0f;
+        }
+    }
+    auto live = std::make_shared<SyntheticLiveSource>();
+    live->set_tensor("live:map256", make_f32_tensor({256, 256}, vals));
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    const json r = ok(s, "blueprint.check", {{"text", caliper_builder::blueprint::to_toml(bp)}, {"width", 720}, {"height", 420}});
+    INFO("map256_gpu=", r.dump());
+    CHECK(r["runtime_errors"].empty());
+    CHECK(r["ok"] == true);
+    CHECK(r["guard_usage"]["tensor_values"]["used"].get<std::uint64_t>() == 65536u);
+    CHECK(r["guard_usage"]["heatmap_cells"]["used"].get<std::uint64_t>() == 65536u);
+    CHECK(r["guard_usage"]["image_pixels"]["used"].get<std::uint64_t>() == 65536u);
+
+    s.set_host(nullptr);
+    s.close();
+}
+
 }  // TEST_SUITE("gpu")

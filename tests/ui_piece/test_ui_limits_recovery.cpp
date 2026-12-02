@@ -485,3 +485,121 @@ return {
     CHECK_FALSE(over.ok());
     CHECK(over.error.code == caliper_codes::kProgramUiOverLimits);
 }
+
+TEST_CASE("ui_piece: 256x256 map and 100,000-point script scene draw with zero refusal") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    SUBCASE("256x256 heatmap and 256x256 ui.image draw cleanly from bound tensor") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("map256")
+        if t == nil then
+            ui.text("missing")
+            return
+        end
+        if plot.begin("heat256", { width = 260, height = 260 }) then
+            plot.heatmap("cells", t, { colormap = "viridis", scale_min = 0.0, scale_max = 1.0 })
+            plot.finish()
+        end
+        ui.image("img256", t, { width = 256, height = 256, colormap = "magma", min = 0.0, max = 1.0 })
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_map_256", "sha256:map_256", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        caliper_ui::UiTensorData td;
+        td.shape = {256, 256};
+        td.dtype = "f32";
+        td.values.resize(256u * 256u);
+        for (int y = 0; y < 256; ++y) {
+            for (int x = 0; x < 256; ++x) {
+                td.values[static_cast<std::size_t>(y) * 256u + static_cast<std::size_t>(x)] =
+                    static_cast<double>(x + y) / 510.0;
+            }
+        }
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 640.0f));
+        ImGui::Begin("Map256 Host");
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "p_map256";
+        in.frame = 1;
+        in.tensors["map256"] = std::move(td);
+        const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(620.0f, 620.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK_FALSE(out.error_card);
+        REQUIRE(out.guard_usage.count("tensor_values") == 1);
+        REQUIRE(out.guard_usage.count("heatmap_cells") == 1);
+        REQUIRE(out.guard_usage.count("image_pixels") == 1);
+        CHECK(out.guard_usage.at("tensor_values").used == 65536u);
+        CHECK(out.guard_usage.at("heatmap_cells").used == 65536u);
+        CHECK(out.guard_usage.at("image_pixels").used == 65536u);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("100,000-point Luau script scene.points draws with zero refusal") {
+        const std::string src = R"luau(
+--!strict
+local N = 100000
+local xs: { number } = table.create(N, 0.0)
+local ys: { number } = table.create(N, 0.0)
+local built = false
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if not built then
+            for i = 1, N do
+                local t = (i - 1) / (N - 1)
+                xs[i] = -0.8 + 1.6 * ((i * 2654435761 % 65536) / 65535.0)
+                ys[i] = -0.8 + 1.6 * t
+            end
+            built = true
+        end
+        if scene.begin("cloud100k", 380, 320, { center_x = 0.0, center_y = 0.0, half_height = 1.0, interactive = false }) then
+            scene.points("pts", {
+                xs = xs,
+                ys = ys,
+                color = theme.accent,
+                size = 2.0,
+            })
+            scene.finish()
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_scene_100k", "sha256:scene_100k", src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Scene100k Host");
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "p_scene100k";
+        in.frame = 1;
+        const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(620.0f, 460.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK_FALSE(out.error_card);
+        REQUIRE(out.guard_usage.count("scene_points") == 1);
+        REQUIRE(out.guard_usage.count("steps") == 1);
+        CHECK(out.guard_usage.at("scene_points").used == 100000u);
+        CHECK(out.guard_usage.at("steps").used < caliper_ui::limits::kStepsMax);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+}
