@@ -4,6 +4,7 @@ nav:
       - widget-agent-setup.md
   - Concepts:
       - agent-roles.md
+      - instrument-design.md
   - Reference:
       - side-chat.md
       - widget-agent.md

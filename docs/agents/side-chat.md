@@ -1,6 +1,6 @@
 # Side Chat
 
-The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Antigravity, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper Agent.
+The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Antigravity, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper Agent. When you ask the chat agent for a custom model view, [Instrument Design](instrument-design.md) explains the design method and lint rules.
 
 ## Side Chat Access
 

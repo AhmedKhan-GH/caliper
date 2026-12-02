@@ -401,7 +401,7 @@ params = { digit = { state = "digit" }, picked = { selection = "digits", field =
 
 ### UI Piece Panels
 
-A piece can add `ui.luau` and a `[ui]` manifest table to draw custom controls, charts, and overlays on a `primitive = "ui"` panel. Use a UI piece when declarative panels and controls cannot express a custom layout, readout, or pointer tool. A `ui` panel accepts at most one `[ui]` program plus up to 16 `[draw]` programs, or one hybrid piece with both halves. `piece.check` runs the strict Luau checker on `ui.luau`, and [UI Pieces](../development/ui-pieces.md) lists every module signature, option key, and record type.
+A piece can add `ui.luau` and a `[ui]` manifest table to draw custom controls, charts, and overlays on a `primitive = "ui"` panel. Use a UI piece when declarative panels and controls cannot express a custom layout, readout, or pointer tool. A `ui` panel accepts at most one `[ui]` program plus up to 16 `[draw]` programs, or one hybrid piece with both halves. `piece.check` runs the strict Luau checker on `ui.luau`, and [UI Pieces](../development/ui-pieces.md) lists every module signature, option key, and record type. [Instrument Design](instrument-design.md) covers visual choices, continuous gestures, linked updates, and the UI lint rules of `piece.check`.
 
 ### Continuous Frame Interaction
 
