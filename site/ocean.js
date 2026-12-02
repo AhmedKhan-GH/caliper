@@ -7,8 +7,13 @@ const SINK_TOTAL = 22;
 const MAX_POINTS = 40000;
 // Plankton depth range in world units. Nothing sits nearer than NEAR, so no point is ever on the lens.
 const NEAR = 4, FAR = 18;
-const TRAIL_SIZE = 32;
-const TRAIL_LIFE = 1.6;
+// Pointer trail: each sample is a segment from the previous sample, so a stroke is continuous. A sample
+// lives between TRAIL_MIN and TRAIL_LIFE seconds by the speed of the stroke, fading to nothing in width and
+// brightness over that time. SPEED_REF is the stroke speed, in screen heights per second, that counts as fast.
+const TRAIL_SIZE = 64;
+const TRAIL_LIFE = 1.8;
+const SAMPLE_GAP = 30; // ms between samples while moving
+const SPEED_REF = 1.6;
 // Sea surface seen from below: the camera starts SURF_H0 units under it, looking up PITCH0 radians.
 // The pitch eases to level by sink PITCH_END, and the surface fades out between sink FADE_A and FADE_B.
 const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A = 3, FADE_B = 6;
@@ -46,6 +51,7 @@ function start() {
     uCount: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uAspect: { value: 1 },
     uTanHalf: { value: Math.tan(THREE.MathUtils.degToRad(FOV / 2)) },
     uTrail: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, 0)) },
+    uTrail2: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, -100)) },
     uTrailCount: { value: 0 },
     uPitch: { value: 0 }, uSurfH: { value: SURF_H0 }, uSurface: { value: 1 }, uGlow: { value: 0 },
   };
@@ -95,7 +101,7 @@ function start() {
   let raf = 0, lastNow = 0, lastRender = 0, prevFull = false;
   let lastInput = performance.now();
   let easing = true, stopped = false, lost = false;
-  let trailIndex = 0, trailLast = -1e9, lastPx = null, lastPy = null, lastSampleAt = -1e9;
+  let trailIndex = 0, trailLast = -1e9, lastPx = null, lastPy = null, lastSampleAt = -1e9, lastSink = 0, lastSpeed = 0;
   // Frame budget: 60 frames per second. A display that runs faster still passes; a scene that cannot
   // hold 60 sheds points. No measurement delays the first frame.
   const refresh = 1000 / 60;
@@ -270,10 +276,18 @@ function start() {
     if (target_ && target_.closest && target_.closest(IGNORE)) return;
     const now = performance.now();
     const moved = lastPx === null ? 99 : Math.hypot(x - lastPx, y - lastPy);
-    if (!force && !(moved > 48 || (moved > 3 && now - trailLast > 50))) return;
-    lastPx = x; lastPy = y; trailLast = now;
+    const dtMs = now - trailLast;
+    if (!force && !((moved > 48 && dtMs > SAMPLE_GAP) || (moved > 3 && dtMs > 50))) return;
+    // Stroke speed in screen heights per second, smoothed. A press with no motion counts as a gentle touch.
+    const raw = lastPx === null || dtMs > 300 ? 0.3 : Math.min(2, (moved / cssH) / (Math.max(dtMs, 8) / 1000)) / SPEED_REF;
+    const speed = Math.min(1, lastPx === null || dtMs > 300 ? raw : 0.5 * lastSpeed + 0.5 * raw);
     const slot = trailIndex % TRAIL_SIZE;
-    U.uTrail.value[slot].set((x / cssW) * 2 - 1, 1 - (y / cssH) * 2, oceanTime, sink);
+    const nx = (x / cssW) * 2 - 1, ny = 1 - (y / cssH) * 2;
+    const joined = lastPx !== null && dtMs <= 300 && Math.abs(sink - lastSink) < 0.05;
+    const prev = joined ? U.uTrail.value[(trailIndex - 1 + TRAIL_SIZE) % TRAIL_SIZE] : null;
+    U.uTrail2.value[slot].set(prev ? prev.x : nx, prev ? prev.y : ny, speed, prev ? prev.z : oceanTime);
+    U.uTrail.value[slot].set(nx, ny, oceanTime, sink);
+    lastPx = x; lastPy = y; trailLast = now; lastSink = sink; lastSpeed = speed;
     trailIndex++;
     lastSampleAt = oceanTime;
   }
@@ -479,6 +493,7 @@ in vec4 aC; // twinkle rate, twinkle phase, brightness random, kind
 uniform float uTime, uSink, uWater, uSwell, uTwinkle, uDensity, uPatch, uSens, uCount, uAspect, uTanHalf;
 uniform vec2 uRes, uDrift;
 uniform vec4 uTrail[${TRAIL_SIZE}];
+uniform vec4 uTrail2[${TRAIL_SIZE}];
 uniform int uTrailCount;
 out vec2 vUv;
 out vec3 vCol;
@@ -534,12 +549,24 @@ void main() {
   for (int i = 0; i < ${TRAIL_SIZE}; i++) {
     if (i >= uTrailCount) break;
     vec4 s = uTrail[i];
+    vec4 s2 = uTrail2[i];
     float age = t - s.z;
-    if (age < 0.0 || age > 1.6) continue;
-    vec2 p = vec2(x / halfW, (y - (uSink - s.w)) / halfH);
-    vec2 dd = (p - s.xy) * vec2(uAspect, 1.0);
-    float r = 0.08 + 0.1 * age;
-    float st = exp(-dot(dd, dd) / (r * r)) * exp(-age / 0.45) * smoothstep(0.0, 0.08, age);
+    float spd = s2.z;
+    float life = mix(0.9, ${TRAIL_LIFE.toFixed(1)}, spd);
+    if (age < 0.0 || age >= life) continue;
+    // Distance to the stroke segment from the previous sample to this one; the age along it is interpolated.
+    vec2 pc = vec2(x / halfW, (y - (uSink - s.w)) / halfH);
+    vec2 ab = (s.xy - s2.xy) * vec2(uAspect, 1.0);
+    vec2 ap = (pc - s2.xy) * vec2(uAspect, 1.0);
+    float l2 = dot(ab, ab);
+    float hh = l2 > 1e-6 ? clamp(dot(ap, ab) / l2, 0.0, 1.0) : 1.0;
+    vec2 dd = ap - ab * hh;
+    float u = mix(t - s2.w, age, hh) / life;
+    if (u >= 1.0) continue;
+    // Slow strokes are thin and dim, fast ones wider and brighter; both taper to nothing as they age.
+    float r = mix(0.045, 0.1, spd) * (1.0 - 0.75 * u) + 0.01;
+    float amp = mix(0.5, 1.3, spd);
+    float st = exp(-dot(dd, dd) / (r * r)) * (1.0 - u) * (1.0 - u) * amp * smoothstep(0.0, 0.08, age);
     flare = max(flare, st);
   }
   float depthW = smoothstep(5.0, 7.5, d) * (1.0 - 0.45 * smoothstep(12.0, 18.0, d));
