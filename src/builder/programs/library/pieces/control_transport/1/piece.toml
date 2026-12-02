@@ -1,0 +1,7 @@
+# Library piece control_transport@1: time-cursor transport control row in the Sternbild look.
+name = "control_transport"
+version = 1
+description = "Time-cursor transport bar with step back, hold or play, step forward, live follow, speed menu, and step readout"
+
+[ui]
+frame_ms = 4

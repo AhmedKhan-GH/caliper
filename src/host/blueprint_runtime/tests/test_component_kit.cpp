@@ -87,16 +87,19 @@ TEST_CASE("component kit: panel and control naming covers every primitive and co
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::transport) == "control_transport");
 }
 
-TEST_CASE("component kit: find_library_ui_component resolves and caches control_slider@1") {
-    const caliper_host::LibraryUiComponent* a = caliper_host::find_library_ui_component("control_slider");
-    const caliper_host::LibraryUiComponent* b = caliper_host::find_library_ui_component("control_slider", 1);
-    REQUIRE(a != nullptr);
-    CHECK(a == b);
-    CHECK(a->name == "control_slider");
-    CHECK(a->version == 1u);
-    CHECK(a->hash.rfind("sha256:", 0) == 0);
-    CHECK(a->frame_ms == doctest::Approx(4.0));
-    CHECK(!a->ui_source.empty());
+TEST_CASE("component kit: find_library_ui_component resolves and caches all three control components") {
+    for (const char* name : {"control_slider", "control_button", "control_transport"}) {
+        CAPTURE(name);
+        const caliper_host::LibraryUiComponent* a = caliper_host::find_library_ui_component(name);
+        const caliper_host::LibraryUiComponent* b = caliper_host::find_library_ui_component(name, 1);
+        REQUIRE(a != nullptr);
+        CHECK(a == b);
+        CHECK(a->name == name);
+        CHECK(a->version == 1u);
+        CHECK(a->hash.rfind("sha256:", 0) == 0);
+        CHECK(a->frame_ms == doctest::Approx(4.0));
+        CHECK(!a->ui_source.empty());
+    }
 
     CHECK(caliper_host::find_library_ui_component("control_slider", 0) == nullptr);
     CHECK(caliper_host::find_library_ui_component("control_nonexistent", 1) == nullptr);
@@ -166,7 +169,7 @@ TEST_CASE("component kit: token-only verifier rejects non-token styles and passe
                       (check.violations.empty() ? std::string() : check.violations[0].code + ": " + check.violations[0].message));
         ++kit_components_checked;
     }
-    CHECK(kit_components_checked >= 1);
+    CHECK(kit_components_checked >= 3);
 }
 
 TEST_CASE("component kit: host cache persists across frames and collects stale entries") {
@@ -203,28 +206,31 @@ TEST_CASE("component kit: host cache persists across frames and collects stale e
     });
 }
 
-TEST_CASE("component kit: control_slider@1 renders standalone without props") {
+TEST_CASE("component kit: control components render standalone without props") {
     HeadlessUi ui;
-    const caliper_host::LibraryUiComponent* comp = caliper_host::find_library_ui_component("control_slider");
-    REQUIRE(comp != nullptr);
-
     caliper_host::BlueprintLook look;
-    caliper_ui::UiPanelDrawOutput out;
-    ui.frame([&] {
-        const ImGuiID id = ImGui::GetID("standalone_slider");
-        caliper_ui::UiPanelHost* host = caliper_host::acquire_component_host(id, *comp, "standalone:slider");
-        REQUIRE(host != nullptr);
-        caliper_ui::UiFrameInput input;
-        input.panel_id = "standalone";
-        input.width = 400.0f;
-        input.height = 30.0f;
-        input.flush_padding = true;
-        out = host->draw(ImVec2(0, 0), ImVec2(400, 30), input, caliper_host::component_ui_look(look));
-    });
-    CHECK(out.error.ok());
-    CHECK_FALSE(out.error_card);
-    CHECK(out.clipped_text.empty());
-    CHECK(out.overlapping_text.empty());
+    for (const char* name : {"control_slider", "control_button", "control_transport"}) {
+        CAPTURE(name);
+        const caliper_host::LibraryUiComponent* comp = caliper_host::find_library_ui_component(name);
+        REQUIRE(comp != nullptr);
+        caliper_ui::UiPanelDrawOutput out;
+        ui.frame([&] {
+            const ImGuiID id = ImGui::GetID(name);
+            caliper_ui::UiPanelHost* host = caliper_host::acquire_component_host(id, *comp, std::string("standalone:") + name);
+            REQUIRE(host != nullptr);
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "standalone";
+            input.width = 560.0f;
+            input.height = 30.0f;
+            input.flush_padding = true;
+            input.control_chrome = true;
+            out = host->draw(ImVec2(0, 0), ImVec2(560, 30), input, caliper_host::component_ui_look(look));
+        });
+        CHECK(out.error.ok());
+        CHECK_FALSE(out.error_card);
+        CHECK(out.clipped_text.empty());
+        CHECK(out.overlapping_text.empty());
+    }
 }
 
 TEST_CASE("component kit: state-bound slider updates ValueStore live during multi-frame drag and emits once on release") {

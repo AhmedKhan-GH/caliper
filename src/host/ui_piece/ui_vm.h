@@ -312,6 +312,7 @@ struct UiFrameInput {
     std::optional<std::int64_t> step;
     bool viewer_only = false;
     bool flush_padding = false;
+    bool control_chrome = false;
     nlohmann::json props = nullptr;
     nlohmann::json states = nlohmann::json::object();
     std::map<std::string, double> params;

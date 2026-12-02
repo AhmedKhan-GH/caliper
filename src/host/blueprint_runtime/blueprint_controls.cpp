@@ -33,17 +33,11 @@
 
 #include <caliper_builder/blueprint/state.h>
 
-#include "scene/label_layout.h"   // fit_with_ellipsis
-
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cctype>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <map>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -54,22 +48,6 @@ namespace {
 namespace cb = caliper_builder;
 namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
-
-// `text` cut to `width` with an ellipsis at the current font (label_layout.h).
-std::string fit_row_text(const std::string& text, float width) {
-    return fit_with_ellipsis(text, width, [](std::string_view t) {
-        return ImGui::CalcTextSize(t.data(), t.data() + t.size()).x;
-    });
-}
-
-// The whole of a cut text as a tooltip while the pointer is over `hover` in
-// this window. A text that fits needs none.
-void cut_text_tooltip(const std::string& text, const std::string& shown, const ImRect& hover) {
-    if (shown == text || text.empty()) return;
-    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseHoveringRect(hover.Min, hover.Max))
-        ImGui::SetTooltip("%s", text.c_str());
-}
 
 // A value the person set that the script has not shown yet: the slider keeps
 // showing it until the script's value or pending value matches it, or for a
@@ -224,79 +202,6 @@ bool write(BlueprintLiveHost& host, const blueprint::Control& c, const json& v, 
     return true;
 }
 
-struct Style {
-    int colors = 0;
-    int vars = 0;
-    bool font = false;
-    Style(const BlueprintLook& look) {
-        if (look.ui) {
-            ImGui::PushFont(look.ui, look.ui_size * look.text_scale);
-            font = true;
-        }
-        const auto col = [&](ImGuiCol c, ImU32 v) {
-            ImGui::PushStyleColor(c, v);
-            ++colors;
-        };
-        col(ImGuiCol_Text, look.text);
-        col(ImGuiCol_TextDisabled, look.faint);
-        col(ImGuiCol_FrameBg, look.plate);
-        col(ImGuiCol_FrameBgHovered, look.plate_hover);
-        col(ImGuiCol_FrameBgActive, look.plate_hover);
-        col(ImGuiCol_SliderGrab, look.accent);
-        col(ImGuiCol_SliderGrabActive, look.line);
-        col(ImGuiCol_Button, look.plate);
-        col(ImGuiCol_ButtonHovered, look.plate_hover);
-        col(ImGuiCol_ButtonActive, look.rule);
-        col(ImGuiCol_Border, look.rule_faint);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-        ++vars;
-    }
-    ~Style() {
-        ImGui::PopStyleVar(vars);
-        ImGui::PopStyleColor(colors);
-        if (font) ImGui::PopFont();
-    }
-};
-
-// The rectangle of the widget: the row's right part, one frame high, in the
-// middle of the row; the title takes the left part.
-struct Row {
-    ImRect title, widget;
-};
-Row row_of(const ImRect& rect, const BlueprintLook& look, const std::string& title, bool with_title) {
-    const float pad = std::round(6.0f * look.text_scale);
-    const float frame_h = ImGui::GetFrameHeight();
-    const float y = std::round(rect.Min.y + std::max(0.0f, (rect.GetHeight() - frame_h) * 0.5f));
-    Row r;
-    float x = rect.Min.x + pad;
-    if (with_title) {
-        const float want = ImGui::CalcTextSize(title.c_str()).x + 2.0f * pad;
-        const float w = std::min(want, std::max(0.0f, rect.GetWidth() * 0.35f));
-        r.title = ImRect(x, y, x + w, y + frame_h);
-        x += w;
-    }
-    r.widget = ImRect(x, y, std::max(x + 1.0f, rect.Max.x - pad), y + frame_h);
-    return r;
-}
-
-void draw_title(const Row& row, const std::string& title, const BlueprintLook& look) {
-    if (row.title.GetWidth() <= 0.0f) return;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float ty = row.title.Min.y + (row.title.GetHeight() - ImGui::GetTextLineHeight()) * 0.5f;
-    // A title wider than its part of the row ends in an ellipsis before the
-    // widget's gap, and a hover shows it whole.
-    const float gap = std::round(6.0f * look.text_scale);
-    const std::string shown = fit_row_text(title, std::max(0.0f, row.title.GetWidth() - gap));
-    dl->PushClipRect(row.title.Min, row.title.Max, true);
-    dl->AddText(ImVec2(row.title.Min.x, ty), look.secondary, shown.c_str());
-    dl->PopClipRect();
-    cut_text_tooltip(title, shown, row.title);
-}
-
-void disabled_tooltip(const std::string& why) {
-    if (!why.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", why.c_str());
-}
-
 bool draw_slider_component(const blueprint::Control& c, const blueprint::ControlTarget& t, const std::string& title,
                            const ImRect& rect, const BlueprintLook& look, BlueprintLiveHost& host) {
     const LibraryUiComponent* comp = find_library_ui_component(control_component_name(blueprint::ControlKind::slider));
@@ -376,6 +281,7 @@ bool draw_slider_component(const blueprint::Control& c, const blueprint::Control
     input.width = rect.GetWidth();
     input.height = rect.GetHeight();
     input.flush_padding = true;
+    input.control_chrome = true;
     input.props = std::move(props);
     if (std::isfinite(shown)) {
         if (t.kind == blueprint::ControlTarget::Kind::param) input.params[t.name] = shown;
@@ -435,36 +341,68 @@ bool draw_slider_component(const blueprint::Control& c, const blueprint::Control
     return false;
 }
 
-bool draw_button(const blueprint::Control& c, const blueprint::ControlTarget& t, const Row& row, BlueprintLiveHost& host) {
+bool draw_button_component(const blueprint::Control& c, const blueprint::ControlTarget& t, const ImRect& rect,
+                           const BlueprintLook& look, BlueprintLiveHost& host) {
+    const LibraryUiComponent* comp = find_library_ui_component(control_component_name(blueprint::ControlKind::button));
+    if (!comp) return false;
+
     const cb::RunState st = host.run ? host.run->state() : cb::RunState{};
     std::string why = why_disabled(host, st);
     const std::string label = blueprint_button_label(c, st);
     const bool pause = st.state != "paused";
+    std::string bind_kind;
+    std::string bind_name;
     if (t.kind == blueprint::ControlTarget::Kind::action) {
+        bind_kind = "action";
+        bind_name = t.name;
         if (why.empty() && !find_action(st, t.name)) why = "The script " + st.script + " has no action " + t.name + ".";
     } else if (t.kind == blueprint::ControlTarget::Kind::run_pause) {
+        bind_kind = "run_pause";
+        bind_name = pause ? "pause" : "resume";
         if (why.empty() && (st.state == "none" || !st.step))
             why = "The script has not made its first step; a run pauses only at a step.";
     } else {
         why = "A button binds an action or run:pause.";
     }
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    const bool disabled = !why.empty();
-    ImGui::BeginDisabled(disabled);
-    const bool pressed = ImGui::Button((label + "###button").c_str(), row.widget.GetSize());
-    ImGui::EndDisabled();
-    disabled_tooltip(why);
-    if (!disabled && t.kind == blueprint::ControlTarget::Kind::action && ImGui::IsItemHovered())
-        ImGui::SetTooltip("A click runs the action %s of %s.", t.name.c_str(), st.script.c_str());
-    if (!pressed || disabled) return false;
-    if (t.kind == blueprint::ControlTarget::Kind::action) {
-        host.run->run_action(t.name);
-        push_control_event(host, c, true);
-    } else {
-        host.run->pause(pause ? cb::RunPauseOp::pause : cb::RunPauseOp::resume, 1);
-        push_control_event(host, c, pause ? "pause" : "resume");
+
+    json props = json::object();
+    props["id"] = c.id;
+    props["label"] = label;
+    props["bind_kind"] = bind_kind;
+    props["bind_name"] = bind_name;
+    props["script"] = st.script;
+    props["disabled"] = !why.empty();
+    props["disabled_reason"] = why;
+
+    const ImGuiID host_id = ImGui::GetID("##component_kit_host");
+    caliper_ui::UiPanelHost* ui_host = acquire_component_host(host_id, *comp, "control:" + c.id);
+    if (!ui_host) return false;
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = c.id;
+    input.width = rect.GetWidth();
+    input.height = rect.GetHeight();
+    input.flush_padding = true;
+    input.control_chrome = true;
+    input.props = std::move(props);
+
+    const caliper_ui::UiPanelDrawOutput out = ui_host->draw(rect.Min, rect.Max, input, component_ui_look(look));
+    record_component_draw_output(host_id, out);
+    if (!why.empty() || !out.error.ok() || !host.run) return false;
+
+    bool acted = false;
+    for (const caliper_ui::UiCommandCall& cmd : out.commands) {
+        if (cmd.name == "run.action" && t.kind == blueprint::ControlTarget::Kind::action) {
+            host.run->run_action(t.name);
+            push_control_event(host, c, true);
+            acted = true;
+        } else if (cmd.name == "run.pause" && t.kind == blueprint::ControlTarget::Kind::run_pause) {
+            host.run->pause(pause ? cb::RunPauseOp::pause : cb::RunPauseOp::resume, 1);
+            push_control_event(host, c, pause ? "pause" : "resume");
+            acted = true;
+        }
     }
-    return true;
+    return acted;
 }
 
 }  // namespace
@@ -487,25 +425,17 @@ float blueprint_control_height(const caliper_builder::blueprint::Control& contro
 bool draw_blueprint_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look,
                        BlueprintLiveHost& host) {
     if (rect.GetWidth() <= 1.0f || rect.GetHeight() <= 1.0f) return false;
+    if (control.kind == blueprint::ControlKind::transport)
+        return draw_transport_control(control, rect, look, host, /*show_title=*/true);
     const ImVec2 cursor = ImGui::GetCursorScreenPos();
     ImGui::PushID(control.id.c_str());
     bool changed = false;
-    {
-        Style style(look);
-        const std::string title = control.title.value_or(control.id);
-        const blueprint::ControlTarget t = target_of(control.bind);
-        const bool button = control.kind == blueprint::ControlKind::button;
-        if (control.kind == blueprint::ControlKind::slider) {
-            changed = draw_slider_component(control, t, title, rect, look, host);
-        } else {
-            const Row row = row_of(rect, look, title, !button);
-            if (!button) draw_title(row, title, look);
-            if (button) {
-                changed = draw_button(control, t, row, host);
-            } else if (control.kind == blueprint::ControlKind::transport) {
-                changed = draw_transport_control(control, row.widget, look, host);   // blueprint_transport.h
-            }
-        }
+    const std::string title = control.title.value_or(control.id);
+    const blueprint::ControlTarget t = target_of(control.bind);
+    if (control.kind == blueprint::ControlKind::slider) {
+        changed = draw_slider_component(control, t, title, rect, look, host);
+    } else if (control.kind == blueprint::ControlKind::button) {
+        changed = draw_button_component(control, t, rect, look, host);
     }
     ImGui::PopID();
     ImGui::SetCursorScreenPos(cursor);

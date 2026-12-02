@@ -4,6 +4,7 @@
 // into the value store, so that references to the state `cursor` and the
 // panels that read kept steps follow it. A hold never pauses the run.
 #include "blueprint_runtime/blueprint_transport.h"
+#include "blueprint_runtime/component_kit.h"
 #include "ui/sternbild_theme.h"
 
 #include <caliper_builder/session/events.h>
@@ -13,9 +14,7 @@
 
 #include "implot.h"
 
-#include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <string>
 
 namespace caliper_host {
@@ -24,9 +23,6 @@ namespace cb = caliper_builder;
 namespace blueprint = caliper_builder::blueprint;
 
 namespace {
-
-// The speeds of the speed menu, in steps a second.
-constexpr double kSpeeds[] = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000};
 
 // Records a move of the cursor by the person: the value store follows it,
 // and a `cursor` event says how it changed (Cursor Events).
@@ -95,93 +91,84 @@ const blueprint::Control* transport_of(const blueprint::Blueprint& s) {
     return nullptr;
 }
 
-std::string speed_text(double speed) {
-    char buf[32];
-    if (speed >= 10 || std::fabs(speed - std::round(speed)) < 1e-9)
-        std::snprintf(buf, sizeof buf, "%.0f/s", speed);
-    else
-        std::snprintf(buf, sizeof buf, "%.1f/s", speed);
-    return buf;
-}
-
 }  // namespace
 
 bool draw_transport_control(const blueprint::Control& control, const ImRect& rect, const BlueprintLook& look,
-                            BlueprintLiveHost& host) {
-    (void)control;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (!host.history) {
-        dl->AddText(ImVec2(rect.Min.x, rect.Min.y + (rect.GetHeight() - ImGui::GetTextLineHeight()) * 0.5f),
-                    look.faint, "No kept steps in this view");
+                            BlueprintLiveHost& host, bool show_title) {
+    if (rect.GetWidth() <= 1.0f || rect.GetHeight() <= 1.0f) return false;
+    const LibraryUiComponent* comp = find_library_ui_component(control_component_name(blueprint::ControlKind::transport));
+    if (!comp) return false;
+
+    const ImVec2 cursor_pos = ImGui::GetCursorScreenPos();
+    ImGui::PushID(control.id.c_str());
+    const ImGuiID host_id = ImGui::GetID("##component_kit_host");
+    caliper_ui::UiPanelHost* ui_host = acquire_component_host(host_id, *comp, "control:" + control.id);
+    if (!ui_host) {
+        ImGui::PopID();
+        ImGui::SetCursorScreenPos(cursor_pos);
         return false;
     }
-    cb::StepHistory& h = *host.history;
-    const cb::CursorState c = h.cursor();
-    const bool kept = !h.kept_steps().empty();
-    const float pad = std::round(4.0f * look.text_scale);
-    const float fh = rect.GetHeight();
-    float x = rect.Min.x;
-    bool changed = false;
-    auto button = [&](const char* label, const char* id, float w, bool enabled, const char* tip) {
-        ImGui::SetCursorScreenPos(ImVec2(x, rect.Min.y));
-        ImGui::BeginDisabled(!enabled);
-        const bool pressed = ImGui::Button((std::string(label) + "###" + id).c_str(), ImVec2(w, fh));
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tip);
-        x += w + pad;
-        return pressed && enabled;
-    };
-    auto text_w = [&](const char* s) { return ImGui::CalcTextSize(s).x + 2.0f * ImGui::GetStyle().FramePadding.x; };
-    const float square = fh;
-    if (button("<", "back", square, kept, "Step back")) changed = act(host, Act::back);
-    const bool holding = c.live || c.playing;
-    const char* hold = holding ? "Hold" : "Play";
-    if (button(hold, "play", std::max(text_w("Hold"), text_w("Play")), kept,
-               holding ? "Hold view" : "Play the kept steps toward the newest step"))
-        changed = act(host, Act::play_hold);
-    if (button(">", "forward", square, kept, "Step forward")) changed = act(host, Act::forward);
-    if (button("Live", "live", text_w("Live"), !c.live, "Follow the newest step")) changed = act(host, Act::live);
 
-    // The speed menu.
-    const float speed_w = text_w("1000/s") + fh;
-    ImGui::SetCursorScreenPos(ImVec2(x, rect.Min.y));
-    ImGui::SetNextItemWidth(speed_w);
-    if (ImGui::BeginCombo("###speed", speed_text(c.speed).c_str())) {
-        for (double s : kSpeeds) {
-            if (ImGui::Selectable(speed_text(s).c_str(), std::fabs(s - c.speed) < 1e-9)) {
-                cb::CursorState want = c;
-                want.speed = s;
-                h.set_cursor(want);
-                if (host.values) host.values->set_cursor(h.cursor());
+    const bool has_history = host.history != nullptr;
+    const cb::CursorState c = has_history ? host.history->cursor() : cb::CursorState{};
+    const bool has_kept = has_history && !host.history->kept_steps().empty();
+    const bool run_paused = host.run && host.run->state().state == "paused";
+
+    nlohmann::json props = nlohmann::json::object();
+    props["id"] = control.id;
+    props["title"] = control.title.value_or(control.id);
+    props["show_title"] = show_title;
+    props["has_history_host"] = has_history;
+    props["has_kept"] = has_kept;
+    props["live"] = c.live;
+    props["playing"] = c.playing;
+    props["step"] = c.step;
+    props["latest"] = c.latest;
+    props["speed"] = std::isfinite(c.speed) ? c.speed : 10.0;
+    props["run_paused"] = run_paused;
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = control.id;
+    input.width = rect.GetWidth();
+    input.height = rect.GetHeight();
+    input.flush_padding = true;
+    input.control_chrome = true;
+    input.props = std::move(props);
+    input.cursor.has_history = has_kept;
+    input.cursor.step = c.step;
+    input.cursor.first = c.first;
+    input.cursor.latest = c.latest;
+    input.cursor.live = c.live;
+    input.cursor.playing = c.playing;
+    input.cursor.speed = c.speed;
+
+    const caliper_ui::UiPanelDrawOutput out = ui_host->draw(rect.Min, rect.Max, input, component_ui_look(look));
+    record_component_draw_output(host_id, out);
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(cursor_pos);
+    if (!out.error.ok() || !host.history) return false;
+
+    bool changed = false;
+    for (const caliper_ui::UiCommandCall& cmd : out.commands) {
+        if (!cmd.args.is_object()) continue;
+        if (cmd.name == "transport.act") {
+            const std::string op = cmd.args.value("op", std::string());
+            if (op == "back") changed = act(host, Act::back) || changed;
+            else if (op == "play_hold") changed = act(host, Act::play_hold) || changed;
+            else if (op == "forward") changed = act(host, Act::forward) || changed;
+            else if (op == "live") changed = act(host, Act::live) || changed;
+        } else if (cmd.name == "transport.speed") {
+            if (cmd.args.contains("speed") && cmd.args["speed"].is_number()) {
+                const double speed = cmd.args["speed"].get<double>();
+                if (std::isfinite(speed) && speed > 0.0) {
+                    cb::CursorState want = host.history->cursor();
+                    want.speed = speed;
+                    host.history->set_cursor(want);
+                    if (host.values) host.values->set_cursor(host.history->cursor());
+                }
             }
         }
-        ImGui::EndCombo();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play speed in steps a second");
-    x += speed_w + pad * 2.0f;
-
-    // The step as text: "Live 1234", or "Held 120 / 450" while the run goes on.
-    const cb::CursorState after = h.cursor();
-    std::string state;
-    if (!kept) state = "No kept steps yet";
-    else if (after.live) state = "Live " + std::to_string(after.step);
-    else state = std::string(after.playing ? "Playing " : "Held ") + std::to_string(after.step) + " / " +
-                 std::to_string(after.latest);
-    const float ty = rect.Min.y + (fh - ImGui::GetTextLineHeight()) * 0.5f;
-    dl->PushClipRect(ImVec2(x, rect.Min.y), rect.Max, true);
-    dl->AddText(ImVec2(x, ty), after.live ? look.text : look.accent, state.c_str());
-    x += ImGui::CalcTextSize(state.c_str()).x + pad * 3.0f;
-    // A chip while the run is paused, which the cursor never causes.
-    const bool paused = host.run && host.run->state().state == "paused";
-    if (paused) {
-        const char* chip = "Run Paused";
-        const ImVec2 sz = ImGui::CalcTextSize(chip);
-        const ImVec2 a(x, ty - 2.0f), b(x + sz.x + 2.0f * pad, ty + sz.y + 2.0f);
-        dl->AddRectFilled(a, b, look.plate, 3.0f);
-        dl->AddRect(a, b, look.rule, 3.0f);
-        dl->AddText(ImVec2(x + pad, ty), look.secondary, chip);
-    }
-    dl->PopClipRect();
     return changed;
 }
 

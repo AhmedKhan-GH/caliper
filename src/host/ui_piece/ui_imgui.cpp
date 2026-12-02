@@ -2140,6 +2140,34 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
 
+    int control_colors_pushed = 0;
+    int control_vars_pushed = 0;
+    bool control_font_pushed = false;
+    if (active_input->control_chrome) {
+        if (look.ui_font) {
+            const float sz = look.ui_size > 0.0f ? look.ui_size : ImGui::GetFontSize();
+            ImGui::PushFont(look.ui_font, sz);
+            control_font_pushed = true;
+        }
+        auto push_col = [&](ImGuiCol idx, ImU32 fallback, ImU32 custom) {
+            ImGui::PushStyleColor(idx, custom ? custom : fallback);
+            ++control_colors_pushed;
+        };
+        push_col(ImGuiCol_Text, sternbild::col::parchment, look.text);
+        push_col(ImGuiCol_TextDisabled, sternbild::col::faint, look.faint);
+        push_col(ImGuiCol_FrameBg, sternbild::col::plate, look.plate);
+        push_col(ImGuiCol_FrameBgHovered, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_FrameBgActive, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_SliderGrab, sternbild::col::bronze, look.accent);
+        push_col(ImGuiCol_SliderGrabActive, sternbild::col::parchment, look.line);
+        push_col(ImGuiCol_Button, sternbild::col::plate, look.plate);
+        push_col(ImGuiCol_ButtonHovered, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_ButtonActive, sternbild::col::rule, look.rule);
+        push_col(ImGuiCol_Border, sternbild::col::rule_faint, look.rule_faint);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ++control_vars_pushed;
+    }
+
     ImGui::PushID(impl_->program_id.c_str());
     if (active_input->flush_padding) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -2185,6 +2213,12 @@ UiPanelDrawOutput UiPanelHost::draw(
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         ImGui::PopID();
+        if (control_vars_pushed > 0)
+            ImGui::PopStyleVar(control_vars_pushed);
+        if (control_colors_pushed > 0)
+            ImGui::PopStyleColor(control_colors_pushed);
+        if (control_font_pushed)
+            ImGui::PopFont();
     };
 
     impl_->image_pool.begin_frame();
