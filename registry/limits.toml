@@ -805,8 +805,8 @@ copies = [
 ]
 
 [limit.piece_ui_frame_ms_default]
-summary = "Default wall-clock frame watchdog limit in milliseconds for one UI piece panel."
-source = "Estimate of 4 ms in src/host/ui_piece/ui_limits.h so four UI panels fit inside one 60 Hz frame."
+summary = "Default per-panel quality frame budget in milliseconds when a UI piece omits frame_ms."
+source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h."
 status = "active"
 class = "wait"
 value = 4
@@ -815,18 +815,29 @@ copies = [
 ]
 
 [limit.piece_ui_frame_ms_max]
-summary = "Maximum configurable wall-clock frame watchdog limit in milliseconds for a UI piece panel."
+summary = "Quality frame budget ceiling in milliseconds for a UI piece panel in blueprint.check."
 source = "Matches one 60 Hz display frame interval (16 ms) and piece_limits::kFrameMsMax in src/host/ui_piece/ui_limits.h."
 status = "active"
 class = "wait"
 value = 16
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsMax = (?P<value>\d+)\.0;' },
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kQualityFrameMs = (?P<value>\d+)\.0;' },
+]
+
+[limit.piece_ui_runaway_frame_ms]
+summary = "Runtime runaway watchdog ceiling in milliseconds for one UI piece panel frame."
+source = "Measured 100 ms single-panel runaway budget for native arm64 and browser wasm32 builds in src/host/ui_piece/ui_limits.h."
+status = "active"
+class = "wait"
+value = 100
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kRunawayFrameMs = (?P<value>\d+)\.0;' },
 ]
 
 [limit.piece_ui_typecheck_ms_max]
 summary = "Maximum wall-clock time in milliseconds for Luau strict static type checking of one ui.luau file."
-source = "Estimate of 500 ms passed to Luau::FrontendOptions::moduleTimeLimitSec in src/host/ui_piece/ui_limits.h."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp (load avg 3.59-4.82 Mac, 3.28-3.51 WASM): 256 KiB source checks in ~70 ms and 966 KiB (Mac) / 1,015 KiB (WASM) checks within 500 ms."
 status = "active"
 class = "wait"
 value = 500
@@ -3268,60 +3279,61 @@ copies = [
 
 [limit.piece_ui_source_max]
 summary = "Maximum UTF-8 byte length of one ui.luau UI piece script source file."
-source = "Matches piece_limits::kFileBytes (64 KiB) in src/host/ui_piece/ui_limits.h."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp at 100 ms parse+typecheck+compile (Mac arm64: 372,736 B at 97.75 ms, load avg 3.59-4.82; WASM wasm32: 352,256 B at 98.62 ms, load avg 3.28-3.51); 256 KiB sits below both."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 262144
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSourceBytesMax = (?P<value>\d+);' },
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kUiFileBytes = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_memory_bytes_max]
 summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
-source = "Estimate of 8 MiB in src/host/ui_piece/ui_limits.h, about 32 times the measured 251 KiB baseline Luau VM heap."
+source = "Measured across all 10 MNIST exemplar UI pieces (max 3.68 MiB over 2,000 frames), 10K-point stress (12.02 MiB), and 128 MiB GC sweep (Mac: 16.25 ms, load avg 3.59-4.82; WASM: 11.53 ms, load avg 3.28-3.51). 64 MiB fits four runaway panels under the 2,048 MiB WASM heap ceiling."
 status = "active"
 class = "input_safety"
-value = 8388608
+value = 67108864
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kMemoryBytesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_steps_max]
 summary = "Maximum Luau VM safepoint interrupt ticks allowed during one UI piece frame or load."
-source = "Estimate of 100,000 interrupt ticks in src/host/ui_piece/ui_limits.h enforced by lua_callbacks::interrupt."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp at 100 ms (Mac arm64: 30,175,002 steps at 97.83 ms, load avg 3.59-4.82; WASM wasm32: 18,400,002 steps at 98.68 ms, load avg 3.28-3.51); guard takes 16,000,000 below lower count."
 status = "active"
 class = "input_safety"
-value = 100000
+value = 16000000
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kStepsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_widgets_max]
 summary = "Maximum UI widget calls permitted during one UI piece panel frame."
-source = "Estimate of 512 widgets per frame in src/host/ui_piece/ui_limits.h to bound Dear ImGui vertex buffers."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp visible text+button+slider mix at 100 ms (Mac arm64: 512,000 at 99.72 ms, load avg 3.59-4.82; WASM wasm32: 294,912 at 98.37 ms, load avg 3.28-3.51); guard takes 262,144 below lower count."
 status = "active"
 class = "input_safety"
-value = 512
+value = 262144
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kWidgetsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_plot_points_max]
 summary = "Maximum total plot points submitted across plot calls during one UI piece panel frame."
-source = "Estimate of 65,536 plot points per frame in src/host/ui_piece/ui_limits.h to bound ImPlot vertex buffers."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp plot.line (Mac arm64: >4,194,304 at 68.50 ms, load avg 3.59-4.82; WASM wasm32: 1,048,576 at 24.78 ms, load avg 3.28-3.51), clamped to 1,048,576 for 32-bit WASM ImDrawList and 64 MiB VM heap safety."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kPlotPointsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_commands_per_frame_max]
 summary = "Maximum state writes or outbound commands emitted during one UI piece panel frame."
-source = "Estimate of 8 outbound commands per frame in src/host/ui_piece/ui_limits.h."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp cmd.run at 100 ms (Mac arm64: 720,896 at 98.40 ms, load avg 3.59-4.82; WASM wasm32: 454,656 at 96.42 ms, load avg 3.28-3.51), clamped to 256 so four panels stay within the 1,024-slot CommandQueue capacity."
 status = "active"
 class = "input_safety"
-value = 8
+value = 256
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCommandsPerFrameMax = (?P<value>\d+);' },
 ]
@@ -3358,90 +3370,100 @@ copies = [
 
 [limit.piece_ui_canvas_primitives_max]
 summary = "Maximum clipped 2-D canvas draw primitives permitted during one UI piece panel frame."
-source = "Matches kVectorPrimitivesMax (65,536) in src/host/ui_piece/ui_vector.h and kCanvasPrimitivesMax in src/host/ui_piece/ui_limits.h, based on measured 35,840 mixed-primitive 60 fps capacity and 16,384-triangle VtxOffset chunks."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp mixed rect+circle+line at 100 ms (Mac arm64: 290,816 at 96.79 ms, load avg 3.59-4.82; WASM wasm32: 221,184 at 99.74 ms, load avg 3.28-3.51); guard takes 200,000 below lower count."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 200000
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPrimitivesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_tensor_values_max]
 summary = "Maximum scalar elements exposed by sources.tensor(slot) during one UI piece panel frame."
-source = "Estimate of 65,536 elements matching kPlotPointsMax in src/host/ui_piece/ui_limits.h to bound per-frame Luau table allocations."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp sources.tensor (Mac arm64: >4,194,304 at 16.64 ms, load avg 3.59-4.82; WASM wasm32: >2,097,152 at 13.45 ms, load avg 3.28-3.51; 65,536 in 0.28/0.38 ms), clamped to 1,048,576 (16 MiB Luau table, 25 percent of 64 MiB VM heap)."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTensorValuesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_table_rows_max]
 summary = "Maximum tabular rows exposed by sources.table(slot) during one UI piece panel frame."
-source = "Estimate of 1,024 rows in src/host/ui_piece/ui_limits.h matching kReadMax in resource_commands.cpp."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp 4-column rows at 100 ms (Mac arm64: 802,816 at 98.92 ms, load avg 3.59-4.82; WASM wasm32: 581,632 at 99.67 ms, load avg 3.28-3.51), clamped to 262,144 to fit inside the 64 MiB VM heap."
 status = "active"
 class = "input_safety"
-value = 1024
+value = 262144
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTableRowsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_resource_elements_max]
 summary = "Maximum decoded resource elements exposed by sources.resource(name) during one UI piece panel frame."
-source = "Matches kResourceKeepMax (4,096) in src/builder/include/caliper_builder/session/history.h and src/host/ui_piece/ui_limits.h."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp 4-field structs at 100 ms (Mac arm64: 413,696 at 97.16 ms, load avg 3.59-4.82; WASM wasm32: 260,096 at 92.24 ms, load avg 3.28-3.51), clamped to 131,072 to fit inside the 64 MiB VM heap."
 status = "active"
 class = "input_safety"
-value = 4096
+value = 131072
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kResourceElementsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_heatmap_cells_max]
 summary = "Maximum total heatmap cells submitted across plot.heatmap calls during one UI piece panel frame."
-source = "Estimate of 65,536 heatmap cells per frame matching kTensorValuesMax and kPlotPointsMax in src/host/ui_piece/ui_limits.h."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp plot.heatmap (Mac arm64: >4,194,304 at 40.09 ms, 256x256 in 0.65 ms CPU / 1.84 ms Metal, load avg 3.59-4.82; WASM wasm32: 1,048,576 at 17.53 ms, 256x256 in 1.30 ms, load avg 3.28-3.51), clamped to 1,048,576 (1024x1024) for WASM ImDrawList safety."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kHeatmapCellsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_image_pixels_max]
 summary = "Maximum total pixels rasterized across ui.image and canvas.image calls during one UI piece panel frame."
-source = "Estimate of 16,384 pixels (128 by 128) per small-tensor image call in src/host/ui_piece/ui_limits.h so worst-case unmerged pixel quads fit inside a 16-bit Dear ImGui index buffer."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp ui.image with ImTextureData pooling (Mac arm64: >8,388,608 at 43.52 ms, 256x256 in 0.39 ms CPU / 1.23 ms Metal, load avg 3.59-4.82; WASM wasm32: >2,097,152 at 17.04 ms, 256x256 in 1.12 ms, load avg 3.28-3.51), clamped to 1,048,576 (1024x1024) for 64 MiB VM heap safety."
 status = "active"
 class = "input_safety"
-value = 16384
+value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kImagePixelsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_cmd_array_values_max]
 summary = "Maximum finite numeric elements in one flat array argument passed to cmd.run in a UI piece."
-source = "Estimate of 16,384 elements in src/host/ui_piece/ui_limits.h matching eval_input_elements_max and piece_ui_image_pixels_max."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp cmd.run flat array (Mac arm64: >4,194,304 at 51.93 ms, load avg 3.59-4.82; WASM wasm32: >2,097,152 at 45.18 ms, load avg 3.28-3.51), clamped to 262,144 to bound per-command JSON expansion while larger inputs use binary buffer or source slots."
 status = "active"
 class = "input_safety"
-value = 16384
+value = 262144
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCmdArrayValuesMax = (?P<value>\d+);' },
 ]
 
-[limit.piece_ui_scene_views_max]
-summary = "Maximum GPU scene viewports that scene.begin opens during one UI panel frame."
-source = "Estimate of 8 scene viewports per frame in src/host/ui_piece/ui_limits.h to bound offscreen render targets."
+[limit.piece_ui_cmd_buffer_bytes_max]
+summary = "Maximum raw byte length of one Luau buffer argument passed to cmd.run in a UI piece."
+source = "Bounded to 16 MiB (4,194,304 float32 values) to fit within 25 percent of the 64 MiB VM heap and the 64 MiB Caliper Net frame ceiling while carrying 3x512x512 float32 inputs (3 MiB)."
 status = "active"
 class = "input_safety"
-value = 8
+value = 16777216
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCmdBufferBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_scene_views_max]
+summary = "Maximum GPU scene viewports that scene.begin opens during one UI panel frame."
+source = "Measured via tests/ui_piece/bench_ui_gpu.cpp on Metal (32 viewports in 0.91 ms, load avg 3.60) and bench_ui_guards.cpp CPU (>2,048 in 2.44 ms Mac / 4.12 ms WASM), clamped to UiSceneHost::kMaxCachedViewports (32) in src/host/live/ui_scene_host.cpp."
+status = "active"
+class = "input_safety"
+value = 32
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kSceneViewsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_scene_points_max]
 summary = "Maximum total vertices submitted across scene.points and scene.lines calls during one UI panel frame."
-source = "Estimate of 65,536 vertices per frame in src/host/ui_piece/ui_limits.h, equal to kPlotPointsMax."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp and bench_ui_gpu.cpp (Mac arm64: 2,097,152 at 68.17 ms, 100,000 in 3.15 ms CPU / 2.36 ms Metal, load avg 3.59-4.82; WASM wasm32: 1,048,576 at 47.00 ms, 100,000 in 4.44 ms, load avg 3.28-3.51); guard takes 1,048,576 fitting the 64 MiB VM heap."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kScenePointsMax = (?P<value>\d+);' },
 ]
@@ -3498,20 +3520,20 @@ copies = [
 
 [limit.piece_ui_vector_primitives_max]
 summary = "Maximum 2-D vector surface draw primitives emitted during one UI piece frame."
-source = "Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp direct VectorSurface at 100 ms (Mac arm64: 319,488 at 98.65 ms, load avg 3.59-4.82; WASM wasm32: 243,712 at 96.75 ms, load avg 3.28-3.51); synced with piece_ui_canvas_primitives_max at 200,000."
 status = "active"
 class = "input_safety"
-value = 65536
+value = 200000
 copies = [
     { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorPrimitivesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_vector_path_points_max]
 summary = "Maximum flattened vertices permitted in one 2-D vector surface path."
-source = "Estimate of 16,384 flattened path points in src/host/ui_piece/ui_vector.h to bound adaptive curve subdivision and triangulation time."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp wavy polygon fill+stroke at 100 ms (Mac arm64: 851,968 at 99.33 ms, load avg 3.59-4.82; WASM wasm32: 630,784 at 99.09 ms, load avg 3.28-3.51); guard takes 524,288 below lower count."
 status = "active"
 class = "input_safety"
-value = 16384
+value = 524288
 copies = [
     { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorPathPointsMax = (?P<value>\d+);' },
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPathPointsMax = (?P<value>\d+);' },
@@ -3519,20 +3541,21 @@ copies = [
 
 [limit.piece_ui_vector_subpaths_max]
 summary = "Maximum subpaths permitted in one 2-D vector surface path."
-source = "Estimate of 256 subpaths in src/host/ui_piece/ui_vector.h to bound multi-contour hole classification and bridging."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp multi-hole bridging fill at 100 ms (Mac arm64: 3,456 at 98.45 ms, load avg 3.59-4.82; WASM wasm32: 3,136 at 97.74 ms, load avg 3.28-3.51); guard takes 3,072 below lower count."
 status = "active"
 class = "input_safety"
-value = 256
+value = 3072
 copies = [
     { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorSubpathsMax = (?P<value>\d+);' },
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasSubpathsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_vector_transform_depth_max]
 summary = "Maximum nested transform pushes permitted on a 2-D vector surface."
-source = "Estimate of 64 nested transform states in src/host/ui_piece/ui_vector.h to prevent unbounded transform stack growth."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp nested push+draw+pop at 100 ms (Mac arm64: 303,104 at 97.09 ms, load avg 3.59-4.82; WASM wasm32: 194,560 at 93.45 ms, load avg 3.28-3.51), clamped to 16,384 below the Luau 20,000 call-frame limit."
 status = "active"
 class = "input_safety"
-value = 64
+value = 16384
 copies = [
     { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorTransformDepthMax = (?P<value>\d+);' },
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasTransformDepthMax = (?P<value>\d+);' },

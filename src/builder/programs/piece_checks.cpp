@@ -793,10 +793,10 @@ private:
         auto it = p_.files.find("ui.luau");
         if (it == p_.files.end() || it->second.empty())
             return fail(kPieceBadManifest, "The piece has a ui table but no ui.luau.", "files.ui");
-        if (it->second.size() > pl::kFileBytes)
+        if (it->second.size() > pl::kUiFileBytes)
             return fail(kPieceBadPath,
                         "The file ui.luau has " + std::to_string(it->second.size()) +
-                            " bytes; a file of a piece holds at most " + std::to_string(pl::kFileBytes) + " bytes.",
+                            " bytes; ui.luau holds at most " + std::to_string(pl::kUiFileBytes) + " bytes.",
                         "files.ui");
 #if defined(CALIPER_HAVE_UI_VM)
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(it->second);

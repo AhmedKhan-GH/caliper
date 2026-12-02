@@ -191,10 +191,11 @@ struct UiFrameLimits {
     std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
     std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
+    std::size_t max_cmd_buffer_bytes = limits::kCmdBufferBytesMax;
     std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
     std::size_t max_vector_primitives = limits::kCanvasPrimitivesMax;
     std::size_t max_vector_path_points = limits::kCanvasPathPointsMax;
-    std::size_t max_vector_subpaths = 256;
+    std::size_t max_vector_subpaths = limits::kCanvasSubpathsMax;
     std::size_t max_vector_transform_depth = limits::kCanvasTransformDepthMax;
     std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
     std::size_t max_image_pixels = limits::kImagePixelsMax;

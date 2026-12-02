@@ -180,6 +180,7 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kDrawBuffers` | `4` | buffers that the draw half keeps between frames |
 | `kTargets` | `4` | offscreen targets |
 | `kFileBytes` | `65,536` | each WGSL file |
+| `kUiFileBytes` | `262,144` | ui.luau source file |
 | `kSampleBytes` | `1,048,576 (1 MiB)` | all sample files of a piece |
 | `kInstancesMax` | `4,194,304` | Piece limit |
 | `kVerticesMax` | `65,536` | vertices of one instance |

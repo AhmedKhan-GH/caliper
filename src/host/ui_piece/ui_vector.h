@@ -12,10 +12,10 @@ namespace caliper_ui {
 
 namespace vector_limits {
 
-inline constexpr std::size_t kVectorPrimitivesMax = 65536;
-inline constexpr std::size_t kVectorPathPointsMax = 16384;
-inline constexpr std::size_t kVectorSubpathsMax = 256;
-inline constexpr std::size_t kVectorTransformDepthMax = 64;
+inline constexpr std::size_t kVectorPrimitivesMax = 200000;
+inline constexpr std::size_t kVectorPathPointsMax = 524288;
+inline constexpr std::size_t kVectorSubpathsMax = 3072;
+inline constexpr std::size_t kVectorTransformDepthMax = 16384;
 inline constexpr std::size_t kVectorBatchTrianglesMax = 16384;
 
 }  // namespace vector_limits

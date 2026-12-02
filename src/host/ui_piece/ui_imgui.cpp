@@ -176,6 +176,7 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
            a.max_cmd_array_values == b.max_cmd_array_values &&
+           a.max_cmd_buffer_bytes == b.max_cmd_buffer_bytes &&
            a.max_canvas_primitives == b.max_canvas_primitives &&
            a.max_vector_primitives == b.max_vector_primitives &&
            a.max_vector_path_points == b.max_vector_path_points &&
@@ -1160,12 +1161,15 @@ bool draw_ui_foreign_review_card(
 
             std::string limits_line = info.limits_summary;
             if (limits_line.empty()) {
-                char lbuf[128];
+                char lbuf[160];
                 std::snprintf(
                     lbuf,
                     sizeof lbuf,
-                    "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000",
-                    info.frame_ms);
+                    "frame_ms <= %.1f ms (guard %.0f ms), memory <= %zu MiB, steps <= %llu",
+                    info.frame_ms,
+                    limits::kRunawayFrameMs,
+                    limits::kMemoryBytesMax >> 20,
+                    static_cast<unsigned long long>(limits::kStepsMax));
                 limits_line = lbuf;
             }
             ImGui::TextUnformatted(limits_line.data(), limits_line.data() + limits_line.size());

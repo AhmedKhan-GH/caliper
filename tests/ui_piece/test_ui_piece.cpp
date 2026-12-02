@@ -1683,17 +1683,12 @@ return {
         CHECK(res.commands_queued == 0);
     }
 
-    SUBCASE("exceeding 8 commands in one frame trips program.ui_over_limits") {
-        const std::string over_src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        for _i = 1, 9 do
-            cmd.run("run.pause", { op = "pause" })
-        end
-    end,
-}
-)luau";
+    SUBCASE("exceeding kCommandsPerFrameMax commands in one frame trips program.ui_over_limits") {
+        const std::string over_src =
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        for _i = 1, " +
+            std::to_string(caliper_ui::limits::kCommandsPerFrameMax + 1) +
+            " do\n            cmd.run(\"run.pause\", { op = \"pause\" })\n        end\n    end,\n}\n";
         caliper_ui::UiVm vm;
         REQUIRE_MESSAGE(vm.load(over_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
         RecordingBackend backend;
@@ -1826,7 +1821,9 @@ return {
         };
         for (const char* bad_src : rejected_sources) {
             caliper_ui::UiVm vm;
-            REQUIRE_MESSAGE(vm.load(bad_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            caliper_ui::UiFrameLimits cap_lim;
+            cap_lim.max_cmd_array_values = 16384;
+            REQUIRE_MESSAGE(vm.load(bad_src, cap_lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
             RecordingBackend backend;
             caliper_ui::UiFrameInput input;
             input.viewer_only = false;
@@ -3185,6 +3182,7 @@ return {
         caliper_ui::UiVm vm;
         caliper_ui::UiFrameLimits lim;
         lim.max_frame_ms = 5000.0;
+        lim.max_image_pixels = 16384;
         REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
         RecordingBackend backend;
@@ -3241,7 +3239,9 @@ return {
 }
 )luau";
         caliper_ui::UiVm vm;
-        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        caliper_ui::UiFrameLimits lim;
+        lim.max_resource_elements = 4096;
+        REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
         caliper_ui::UiFrameInput in;
         in.cursor.step = 4200;
@@ -3268,9 +3268,9 @@ return {
         CHECK(arr[4].get<double>() == 1.0);
         CHECK(arr[5].get<double>() == 25.0);
         CHECK(arr[6].get<double>() == 1.0);
-        CHECK(arr[7].get<double>() == static_cast<double>(caliper_ui::limits::kResourceElementsMax));
-        // Keeps the newest kResourceElementsMax entries (5000 - 4096 + 1 = 905 .. 5000).
-        CHECK(arr[8].get<double>() == static_cast<double>(5000 - caliper_ui::limits::kResourceElementsMax + 1));
+        CHECK(arr[7].get<double>() == 4096.0);
+        // Keeps the newest max_resource_elements entries (5000 - 4096 + 1 = 905 .. 5000).
+        CHECK(arr[8].get<double>() == static_cast<double>(5000 - 4096 + 1));
         CHECK(arr[9].get<double>() == 5000.0);
     }
 
@@ -3438,22 +3438,15 @@ return {
     }
 
     SUBCASE("cursor writes do not consume kCommandsPerFrameMax and coalesce 1000 loop calls") {
-        // (a) cursor.set / cursor.step / cursor.follow + 8 cmd.run calls in the same frame succeed.
+        // (a) cursor.set / cursor.step / cursor.follow + kCommandsPerFrameMax cmd.run calls in the same frame succeed.
         {
-            const std::string src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        cursor.set(10)
-        cursor.step(1)
-        cursor.set({ playing = true, speed = 20 })
-        cursor.follow()
-        for i = 1, 8 do
-            cmd.run("session.ping", { idx = i })
-        end
-    end,
-}
-)luau";
+            const std::string src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+                "        cursor.set(10)\n        cursor.step(1)\n"
+                "        cursor.set({ playing = true, speed = 20 })\n        cursor.follow()\n"
+                "        for i = 1, " +
+                std::to_string(caliper_ui::limits::kCommandsPerFrameMax) +
+                " do\n            cmd.run(\"session.ping\", { idx = i })\n        end\n    end,\n}\n";
             caliper_ui::UiVm vm;
             REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
@@ -3701,23 +3694,17 @@ return {
     }
 
     SUBCASE("enforces kSceneViewsMax, kScenePointsMax, mismatched lengths, and non-finite inputs") {
-        CHECK(caliper_ui::limits::kSceneViewsMax == 8);
-        CHECK(caliper_ui::limits::kScenePointsMax == 65536);
+        CHECK(caliper_ui::limits::kSceneViewsMax == 32);
+        CHECK(caliper_ui::limits::kScenePointsMax == 1048576);
 
-        // Exceeding kSceneViewsMax = 8 fails with program.ui_over_limits.
+        // Exceeding kSceneViewsMax = 32 fails with program.ui_over_limits.
         {
-            const std::string src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        for i = 1, 9 do
-            if scene.begin("v" .. tostring(i), 80, 80) then
-                scene.finish()
-            end
-        end
-    end,
-}
-)luau";
+            const std::string src =
+                "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+                "        for i = 1, " +
+                std::to_string(caliper_ui::limits::kSceneViewsMax + 1) +
+                " do\n            if scene.begin(\"v\" .. tostring(i), 80, 80) then\n"
+                "                scene.finish()\n            end\n        end\n    end,\n}\n";
             caliper_ui::UiVm vm;
             REQUIRE(vm.load(src));
             RecordingBackend backend;
@@ -4137,6 +4124,8 @@ public:
     ImVec2 canvas_origin{100.0f, 50.0f};
     std::size_t last_triangles = 0;
     std::size_t last_primitives = 0;
+
+    void set_limits(const caliper_ui::VectorLimits& vl) { surface_.set_limits(vl); }
 
     static caliper_ui::FillOptions to_fill(const caliper_ui::UiCanvasFillOptions& o) {
         caliper_ui::FillOptions out;
@@ -4782,8 +4771,16 @@ return {
             caliper_ui::UiFrameLimits lim;
             lim.max_steps = 200000;
             lim.max_frame_ms = 5000.0;
+            lim.max_vector_transform_depth = 64;
+            lim.max_vector_subpaths = 256;
+            lim.max_vector_path_points = 16384;
             REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
             HeadlessVectorBackend backend;
+            caliper_ui::VectorLimits vl;
+            vl.max_transform_depth = 64;
+            vl.max_subpaths = 256;
+            vl.max_path_points = 16384;
+            backend.set_limits(vl);
             caliper_ui::UiFrameInput in;
             const auto res = vm.frame(in, backend);
             CHECK_FALSE(res.ok());
@@ -5021,19 +5018,14 @@ return {
         CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
 
-        // 65,537 vector primitives trips program.ui_over_limits cleanly.
-        const std::string over_65k_src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        canvas.begin("stress_65k", 300, 200)
-        for i = 1, 65537 do
-            canvas.rect_filled(i % 200, 0, 2, 2, theme.accent)
-        end
-        canvas.finish()
-    end,
-}
-)luau";
+        // Exceeding kCanvasPrimitivesMax trips program.ui_over_limits cleanly.
+        const std::string over_65k_src =
+            "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n"
+            "        canvas.begin(\"stress_cap\", 300, 200)\n"
+            "        for i = 1, " +
+            std::to_string(caliper_ui::limits::kCanvasPrimitivesMax + 1) +
+            " do\n            canvas.rect_filled(i % 200, 0, 2, 2, theme.accent)\n"
+            "        end\n        canvas.finish()\n    end,\n}\n";
         caliper_ui::UiFrameLimits lim_65k;
         lim_65k.max_steps = 500000;
         lim_65k.max_frame_ms = 5000.0;

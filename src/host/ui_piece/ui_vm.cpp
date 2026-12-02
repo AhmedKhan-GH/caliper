@@ -1151,7 +1151,7 @@ int l_cursor_get(lua_State* state) {
     lua_pushboolean(state, cur.has_history ? 1 : 0);
     lua_setfield(state, -2, "has_history");
 
-    const std::size_t nsteps = std::min<std::size_t>(cur.steps.size(), limits::kResourceElementsMax);
+    const std::size_t nsteps = std::min<std::size_t>(cur.steps.size(), self->limits.max_resource_elements);
     const std::size_t start = cur.steps.size() - nsteps;
     lua_createtable(state, static_cast<int>(nsteps), 0);
     for (std::size_t i = 0; i < nsteps; ++i) {
@@ -3445,8 +3445,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
     cursor_frame.working_cursor = input.cursor;
-    if (cursor_frame.working_cursor.steps.size() > limits::kResourceElementsMax) {
-        const std::size_t drop = cursor_frame.working_cursor.steps.size() - limits::kResourceElementsMax;
+    if (cursor_frame.working_cursor.steps.size() > impl_->limits.max_resource_elements) {
+        const std::size_t drop = cursor_frame.working_cursor.steps.size() - impl_->limits.max_resource_elements;
         cursor_frame.working_cursor.steps.erase(
             cursor_frame.working_cursor.steps.begin(),
             cursor_frame.working_cursor.steps.begin() + static_cast<std::ptrdiff_t>(drop));

@@ -13566,7 +13566,7 @@
                   },
                   "ui": {
                     "description": "ui.luau: the sandboxed Luau script for a ui panel.",
-                    "maxLength": 65536,
+                    "maxLength": 262144,
                     "type": "string"
                   }
                 },
@@ -16073,7 +16073,7 @@
                   },
                   "ui": {
                     "description": "ui.luau: the sandboxed Luau script for a ui panel.",
-                    "maxLength": 65536,
+                    "maxLength": 262144,
                     "type": "string"
                   }
                 },
@@ -17262,7 +17262,7 @@
                   },
                   "ui": {
                     "description": "ui.luau: the sandboxed Luau script for a ui panel.",
-                    "maxLength": 65536,
+                    "maxLength": 262144,
                     "type": "string"
                   }
                 },
@@ -18325,7 +18325,7 @@
                   },
                   "ui": {
                     "description": "ui.luau: the sandboxed Luau script for a ui panel.",
-                    "maxLength": 65536,
+                    "maxLength": 262144,
                     "type": "string"
                   }
                 },

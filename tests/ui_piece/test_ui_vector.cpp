@@ -1539,7 +1539,7 @@ TEST_CASE("ui_vector: batching without AllowVtxOffset clamps safely below 65536 
 
         // 256 single-point round dots at radius 2000 -> 256 * 64 tris = 16,384 tris = 49,152 verts exact.
         surface.begin_path();
-        for (std::size_t i = 0; i < caliper_ui::vector_limits::kVectorSubpathsMax; ++i)
+        for (std::size_t i = 0; i < 256u; ++i)
             REQUIRE(surface.move_to(static_cast<float>(i), 10.0f));
         const int v0 = dl->VtxBuffer.Size;
         surface.stroke(IM_COL32(255, 255, 255, 255), 4000.0f, sopts);

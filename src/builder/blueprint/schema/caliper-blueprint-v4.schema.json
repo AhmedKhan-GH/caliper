@@ -1146,7 +1146,7 @@
             "common": {"type": "string", "maxLength": 65536},
             "derive": {"type": "string", "maxLength": 65536},
             "draw": {"type": "string", "maxLength": 65536},
-            "ui": {"type": "string", "maxLength": 65536}
+            "ui": {"type": "string", "maxLength": 262144}
           }
         }
       },
