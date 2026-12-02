@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+struct ImGuiWindow;
+
 namespace caliper_ui {
 
 class ImGuiUiBackend final : public UiBackend {
@@ -54,6 +56,15 @@ public:
     bool item_deactivated_after_edit() const override;
     bool scroll_begin(std::string_view id, float w, float h) override;
     void scroll_end() override;
+    bool area_begin(
+        std::string_view id,
+        float x,
+        float y,
+        float w,
+        float h,
+        const UiAreaOptions& opts) override;
+    void area_end() override;
+    void finalize_areas();
     bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;
     void table_setup_column(std::string_view label, float width) override;
     void table_headers_row() override;
@@ -523,6 +534,36 @@ public:
         int item_count = 0;
     };
 
+    struct AreaChildEntry {
+        ImGuiWindow* window = nullptr;
+        double order = 0.0;
+        std::size_t seq = 0;
+    };
+
+    struct AreaScope {
+        ImGuiWindow* parent_window = nullptr;
+        ImGuiWindow* child_window = nullptr;
+        ImVec2 saved_cursor_pos{};
+        ImVec2 saved_cursor_pos_prev_line{};
+        ImVec2 saved_cursor_max_pos{};
+        ImVec2 saved_ideal_max_pos{};
+        ImVec2 saved_prev_line_size{};
+        ImVec2 saved_curr_line_size{};
+        bool saved_is_same_line = false;
+        bool saved_is_set_pos = false;
+        ImVec2 saved_panel_min{};
+        ImVec2 saved_panel_max{};
+        std::vector<FlowScope> saved_flow_stack;
+        bool saved_manual_same_line_pending = false;
+        ImVec2 area_min{};
+        ImVec2 area_max{};
+        double order = 0.0;
+        std::size_t seq = 0;
+        bool border = false;
+        bool scroll = false;
+        bool visible = false;
+    };
+
     const UiLookColors& look_;
     ImVec2 panel_min_;
     ImVec2 panel_max_;
@@ -573,6 +614,10 @@ public:
     int plot_region_id_ = 0;
     int canvas_region_id_ = 0;
     int scene_region_id_ = 0;
+
+    std::vector<AreaScope> area_stack_;
+    std::vector<std::pair<ImGuiWindow*, std::vector<AreaChildEntry>>> area_children_by_parent_;
+    std::size_t next_area_seq_ = 0;
 };
 
 bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button);

@@ -3456,6 +3456,16 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAnimChannelsMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_area_depth_max]
+summary = "Maximum nested ui.area regions permitted during one UI panel frame."
+source = "Estimate of 8 nested ui.area child windows in src/host/ui_piece/ui_limits.h to bound Dear ImGui child window nesting."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAreaDepthMax = (?P<value>\d+);' },
+]
+
 [limit.piece_ui_vector_primitives_max]
 summary = "Maximum 2-D vector surface draw primitives emitted during one UI piece frame."
 source = "Estimate of 65,536 vector primitives in src/host/ui_piece/ui_vector.h, sixteen times the legacy canvas cap, paired with chunked VtxOffset batches."

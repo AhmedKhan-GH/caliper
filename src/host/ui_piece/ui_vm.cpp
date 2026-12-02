@@ -2861,6 +2861,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->tab_bar_depth = 0;
     impl_->tab_item_depth = 0;
     impl_->disabled_depth = 0;
+    impl_->area_depth = 0;
     impl_->state_writes.clear();
     impl_->pending_pick_write.reset();
     impl_->pending_commands.clear();

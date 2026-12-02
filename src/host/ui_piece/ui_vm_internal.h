@@ -71,6 +71,7 @@ struct UiVm::Impl {
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
     int disabled_depth = 0;
+    int area_depth = 0;
 
     const UiFrameInput* active_input = nullptr;
     UiBackend* active_backend = nullptr;

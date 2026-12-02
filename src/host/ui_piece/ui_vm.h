@@ -197,6 +197,15 @@ struct UiTableOptions {
     float height = 0.0f;
 };
 
+struct UiAreaOptions {
+    double order = 0.0;
+    std::optional<std::uint32_t> bg;
+    bool border = false;
+    float padding = 0.0f;
+    bool scroll = false;
+    bool interactive = true;
+};
+
 struct UiPlotOptions {
     float width = -1.0f;
     float height = 180.0f;
@@ -501,6 +510,16 @@ public:
     virtual bool item_deactivated_after_edit() const { return false; }
     virtual bool scroll_begin(std::string_view /*id*/, float /*w*/, float /*h*/) { return true; }
     virtual void scroll_end() {}
+    virtual bool area_begin(
+        std::string_view /*id*/,
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        const UiAreaOptions& /*opts*/) {
+        return true;
+    }
+    virtual void area_end() {}
     virtual bool begin_table(std::string_view /*id*/, int /*cols*/, const UiTableOptions& /*opts*/) { return true; }
     virtual void table_setup_column(std::string_view /*label*/, float /*width*/) {}
     virtual void table_headers_row() {}
