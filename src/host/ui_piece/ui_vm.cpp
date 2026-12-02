@@ -1359,6 +1359,7 @@ int setup_vm_protected(lua_State* state) {
 
     register_ui_module(state);
     register_plot_canvas_theme_modules(state);
+    register_anim_module(state);
     register_table_funcs(state, "state", kStateFuncs);
     register_table_funcs(state, "params", kParamsFuncs);
     register_table_funcs(state, "sources", kSourcesFuncs);
@@ -2425,6 +2426,7 @@ void UiVm::Impl::close() {
     canvas_transform_depth = 0;
     last_canvas_hits.clear();
     staged_canvas_hits.clear();
+    anim.clear();
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
@@ -2715,6 +2717,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->close();
     impl_->diagnostic = UiDiagnostic{};
     impl_->limits = lim;
+    impl_->anim.set_max_channels(lim.max_anim_channels);
     impl_->memory.peak_bytes = impl_->memory.current_bytes;
     impl_->memory.max_bytes = lim.max_memory_bytes;
     impl_->memory.last_collected_live_bytes = 0;
@@ -2867,6 +2870,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->working_states = input.states.is_object() ? input.states : nlohmann::json::object();
     impl_->active_input = &input;
     impl_->active_backend = &backend;
+    impl_->anim.begin_frame(static_cast<double>(input.dt));
     impl_->frame_start = std::chrono::steady_clock::now();
 
     CursorFrameState cursor_frame;
@@ -3004,6 +3008,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.frame_ms = std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - impl_->frame_start)
                        .count();
+    out.anim_settled = impl_->anim.all_settled_current_frame();
     out.missing_sources = std::move(impl_->missing_sources);
     out.empty_sources = std::move(impl_->empty_sources);
     out.nan_sources = std::move(impl_->nan_sources);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_piece/ui_anim.h"
 #include "ui_piece/ui_vm.h"
 
 #include "lua.h"
@@ -65,6 +66,7 @@ struct UiVm::Impl {
     std::size_t canvas_transform_depth = 0;
     std::unordered_map<std::string, std::string> last_canvas_hits;
     std::unordered_map<std::string, std::string> staged_canvas_hits;
+    UiAnimTable anim;
     int table_depth = 0;
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
