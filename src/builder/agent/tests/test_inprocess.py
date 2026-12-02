@@ -121,4 +121,8 @@ def test_a_context_block_goes_with_the_prompt_and_never_into_the_system_prompt(c
     prompt = messages[-1].parts[-1].content
     assert prompt == ["Widget context: a heatmap of tensor:attn_weights.", "Explain this widget."]
     assert instructions == SYSTEM_PROMPT.strip() or instructions.startswith(SYSTEM_PROMPT[:200])
+    assert "caliper://docs/agents/instrument-design.md" in SYSTEM_PROMPT
+    assert "piece.ui_lint_baked_data" in SYSTEM_PROMPT
+    assert "max_pending = 8" in SYSTEM_PROMPT
+    assert "[instrument].description" in SYSTEM_PROMPT
     assert "Widget context" not in instructions

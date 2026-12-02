@@ -189,6 +189,11 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     CHECK(init["result"]["capabilities"]["tools"]["listChanged"] == true);
     CHECK(init["result"]["capabilities"].contains("resources"));
     CHECK(init["result"]["instructions"].is_string());
+    const std::string instr = init["result"]["instructions"].get<std::string>();
+    CHECK(instr.find("caliper://docs/agents/instrument-design.md") != std::string::npos);
+    CHECK(instr.find("piece.ui_lint_baked_data") != std::string::npos);
+    CHECK(instr.find("max_pending = 8") != std::string::npos);
+    CHECK(instr.find("[instrument].description") != std::string::npos);
     CHECK_FALSE(init["result"].contains("resultType"));
     h.send({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
 

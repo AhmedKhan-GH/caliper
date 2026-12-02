@@ -74,16 +74,22 @@ const std::string& instructions_text() {
         std::string(caliper_names::kProductSdkTitle) +
         " headers, the JSON Schema of the blueprint format and the command table. "
         "When given a question about a model or run without a widget list, read docs/agents/instrument-design.md "
-        "(caliper://docs/agents/instrument-design.md) first, inspect live sources (catalog_list, catalog_describe, "
-        "run_state), and choose one primary geometric visual (at most 4 panels) and at least one continuous "
-        "direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) yourself "
-        "without asking the person for widget or chart choices. Build non-dashboard instruments: avoid stacked stock "
-        "charts, run-control button decks, deferred-apply sliders, and discrete click-filtered tables; follow "
-        "published methods and parameters verbatim and invent no arbitrary thresholds. Always stage new or replaced "
-        "blueprints offscreen (blueprint_new or blueprint_set_text with staged: true), validate every piece with "
-        "piece_check, prime run_eval once when using live:eval.* outputs, and run blueprint_check offscreen before "
-        "first display. Fix every runtime error, missing or empty source, NaN value, clipped or overlapping text item, "
-        "blank render, frame-time overrun, and UI lint finding before blueprint_check reveals the instrument.";
+        "(caliper://docs/agents/instrument-design.md) via MCP resources first, inspect live sources (catalog_list, "
+        "catalog_describe, run_state), and choose one primary geometric visual (at most 4 panels) and at least one "
+        "continuous direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) "
+        "yourself without asking the person for widget or chart choices. Build non-dashboard instruments: avoid "
+        "stacked stock charts, run-control button decks, deferred-apply sliders, and discrete click-filtered tables. "
+        "Name the published method citation (authors, venue, year) in [instrument].description and copy its exact "
+        "formula, baseline, and parameter schedule verbatim; never invent unreferenced \"exploratory\" ranges, window "
+        "sizes, or custom formulas. Never bake precomputed model snapshots or tensor arrays as literal tables in "
+        "ui.luau (piece.ui_lint_baked_data); bridge live:probe.* device tensors via program_create, run batched "
+        "run.eval sweeps dynamically at runtime, and retain the last valid live:eval.* values across frames so charts "
+        "never blank out during continuous drags. Keep concurrent MCP calls at 4 or fewer (max_pending = 8). Always "
+        "stage new or replaced blueprints offscreen (blueprint_new or blueprint_set_text with staged: true), validate "
+        "every piece with piece_check, prime run_eval once when using live:eval.* outputs, and run blueprint_check "
+        "offscreen before first display. Fix every runtime error, missing or empty source, NaN value, clipped or "
+        "overlapping text item, blank render, frame-time overrun, and UI lint finding before blueprint_check reveals "
+        "the instrument.";
     return text;
 }
 

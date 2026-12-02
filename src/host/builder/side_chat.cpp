@@ -212,10 +212,17 @@ json chat_opening_block() {
         "layout, and the workspace's loaders through them, since they are validated, journaled and undoable, rather "
         "than by editing blueprint files with your own tools. Caliper shows the person each blueprint edit and each "
         "destructive command for approval itself, so do not ask for permission before you call a caliper tool. "
-        "For question-only instrument requests, read docs/agents/instrument-design.md first, choose one primary "
-        "geometric visual (at most 4 panels) and a same-frame continuous control yourself without asking the person "
-        "for a widget list, stage the blueprint with staged: true, check every piece with piece_check, and pass "
-        "blueprint_check offscreen before showing the instrument."));
+        "For question-only instrument requests, read docs/agents/instrument-design.md "
+        "(caliper://docs/agents/instrument-design.md) first, choose one primary geometric visual (at most 4 panels) "
+        "and a same-frame continuous control yourself without asking the person for a widget list. Name the published "
+        "method citation (authors, venue, year) in [instrument].description and copy its exact formula, baseline, and "
+        "parameter schedule verbatim; never invent unreferenced \"exploratory\" ranges, window sizes, or custom "
+        "formulas. Never bake precomputed model snapshots or tensor arrays as literal tables in ui.luau "
+        "(piece.ui_lint_baked_data); bridge live:probe.* device tensors via program_create, run batched run.eval "
+        "sweeps dynamically at runtime, and retain the last valid live:eval.* values across frames so charts never "
+        "blank out during continuous drags. Keep concurrent MCP calls at 4 or fewer (max_pending = 8), stage the "
+        "blueprint with staged: true, check every piece with piece_check, and pass blueprint_check offscreen before "
+        "showing the instrument."));
 }
 
 // ---- names --------------------------------------------------------------------------------
