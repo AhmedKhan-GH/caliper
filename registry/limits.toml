@@ -5111,7 +5111,7 @@ copies = [
 
 [limit.piece_ui_lint_baked_numeric_literals_max]
 summary = "Maximum numeric constant literals in a ui.luau table literal before UI lint flags baked static data."
-source = "Estimate of 128 numeric constants per table literal in src/host/ui_piece/ui_limits.h. Color palettes and preset tables in examples/mnist/pieces/ hold at most 50 numbers, whereas a single baked 28x28 tensor (784 floats) or precomputed evaluation grid exceeds 128 (docs/agents/instrument-design.md#real-tensors-and-published-methods)."
+source = "Estimate of 128 numeric constants per table literal in src/host/ui_piece/ui_limits.h. Reference palettes hold at most 50 numbers, but a baked 28x28 tensor (784 floats) exceeds 128 (docs/agents/instrument-design.md#real-tensors-and-published-methods)."
 status = "active"
 class = "tuning"
 value = 128
