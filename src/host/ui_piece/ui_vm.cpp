@@ -2549,6 +2549,50 @@ DecodedUiImage parse_and_rasterize_ui_image(
         }
 
         read_opt_double("z", opts.z);
+
+        lua_pushstring(state, "key");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            const int kt = lua_type(state, -1);
+            if (kt == LUA_TNUMBER) {
+                const double kv = lua_tonumber(state, -1);
+                lua_pop(state, 1);
+                if (!std::isfinite(kv))
+                    luaL_error(state, "%s option 'key' must be a finite number or string", fn_name);
+                opts.key = UiMarkKey::from_number(kv);
+            } else if (kt == LUA_TSTRING) {
+                std::size_t klen = 0;
+                const char* ks = lua_tolstring(state, -1, &klen);
+                if (klen > limits::kInputTextBytesMax) {
+                    lua_pop(state, 1);
+                    luaL_error(state, "%s option 'key' string exceeds maximum byte length", fn_name);
+                }
+                opts.key = UiMarkKey::from_string(std::string(ks, klen));
+                lua_pop(state, 1);
+            } else {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'key' must be a finite number or string", fn_name);
+            }
+        } else {
+            lua_pop(state, 1);
+        }
+
+        lua_pushstring(state, "space_id");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'space_id' must be a string", fn_name);
+            }
+            std::size_t slen = 0;
+            const char* ss = lua_tolstring(state, -1, &slen);
+            if (slen > limits::kInputTextBytesMax) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'space_id' exceeds maximum byte length", fn_name);
+            }
+            opts.space_id = std::string(ss, slen);
+        }
+        lua_pop(state, 1);
     }
 
     const std::uint32_t* lut = lookup_colormap_lut(opts.colormap);
@@ -2906,12 +2950,16 @@ void UiVm::Impl::close() {
     active_plot_hit_key.clear();
     active_scene_hit_key.clear();
     active_canvas_cached_hit.clear();
+    active_canvas_cached_hit_x = 0.0f;
+    active_canvas_cached_hit_y = 0.0f;
+    active_canvas_cached_hit_has_pos = false;
     active_coord_space = UiCoordSpace::Pixels;
     canvas_transform_depth = 0;
     reset_path_recording();
     last_canvas_hits.clear();
     staged_canvas_hits.clear();
     anim.clear();
+    gestures.reset();
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
@@ -2968,13 +3016,22 @@ void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
         return;
     if (canvas_explicit_scope)
         luaL_error(state, "call canvas.finish() before calling ui.* or plot.*");
+    const UiGesturePointer ptr = active_backend->gesture_pointer();
+    const std::string scope_key = active_surface_scope_key();
     const std::string prev_hit = active_backend->canvas_finish();
-    if (!active_canvas_id.empty())
-        staged_canvas_hits[active_canvas_id] = prev_hit;
+    if (!active_canvas_id.empty()) {
+        staged_canvas_hits[active_canvas_id] = CachedCanvasHit{
+            prev_hit, ptr.local_x, ptr.local_y, ptr.valid};
+    }
+    if (!scope_key.empty())
+        gestures.end_scope(scope_key);
     canvas_reserved = false;
     canvas_explicit_scope = false;
     active_canvas_id.clear();
     active_canvas_cached_hit.clear();
+    active_canvas_cached_hit_x = 0.0f;
+    active_canvas_cached_hit_y = 0.0f;
+    active_canvas_cached_hit_has_pos = false;
     active_coord_space = UiCoordSpace::Pixels;
     canvas_transform_depth = 0;
     reset_path_recording();
@@ -3345,10 +3402,14 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->active_plot_hit_key.clear();
     impl_->active_scene_hit_key.clear();
     impl_->active_canvas_cached_hit.clear();
+    impl_->active_canvas_cached_hit_x = 0.0f;
+    impl_->active_canvas_cached_hit_y = 0.0f;
+    impl_->active_canvas_cached_hit_has_pos = false;
     impl_->active_coord_space = UiCoordSpace::Pixels;
     impl_->canvas_transform_depth = 0;
     impl_->reset_path_recording();
     impl_->staged_canvas_hits.clear();
+    impl_->gestures.begin_frame();
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
     impl_->tab_item_depth = 0;
@@ -3439,10 +3500,14 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->active_plot_hit_key.clear();
         impl_->active_scene_hit_key.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_canvas_cached_hit_x = 0.0f;
+        impl_->active_canvas_cached_hit_y = 0.0f;
+        impl_->active_canvas_cached_hit_has_pos = false;
         impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
         impl_->reset_path_recording();
         impl_->staged_canvas_hits.clear();
+        impl_->gestures.end_frame();
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
         out.frame_ms = std::chrono::duration<double, std::milli>(
@@ -3466,48 +3531,72 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
     if (impl_->scene_open) {
+        const UiGesturePointer ptr = backend.gesture_pointer();
         const std::string hit = backend.canvas_hit();
-        if (!impl_->active_scene_hit_key.empty())
-            impl_->staged_canvas_hits[impl_->active_scene_hit_key] = hit;
+        if (!impl_->active_scene_hit_key.empty()) {
+            impl_->staged_canvas_hits[impl_->active_scene_hit_key] = Impl::CachedCanvasHit{
+                hit, ptr.local_x, ptr.local_y, ptr.valid};
+            impl_->gestures.end_scope(impl_->active_scene_hit_key);
+        }
         impl_->notify_scene_pre_render();
         backend.scene_finish();
         impl_->scene_open = false;
         impl_->active_scene_hit_key.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_canvas_cached_hit_x = 0.0f;
+        impl_->active_canvas_cached_hit_y = 0.0f;
+        impl_->active_canvas_cached_hit_has_pos = false;
         impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
         impl_->reset_path_recording();
     }
     if (impl_->plot_open) {
+        const UiGesturePointer ptr = backend.gesture_pointer();
         const std::string hit = backend.canvas_hit();
-        if (!impl_->active_plot_hit_key.empty())
-            impl_->staged_canvas_hits[impl_->active_plot_hit_key] = hit;
+        if (!impl_->active_plot_hit_key.empty()) {
+            impl_->staged_canvas_hits[impl_->active_plot_hit_key] = Impl::CachedCanvasHit{
+                hit, ptr.local_x, ptr.local_y, ptr.valid};
+            impl_->gestures.end_scope(impl_->active_plot_hit_key);
+        }
         backend.plot_finish();
         impl_->plot_open = false;
         impl_->active_plot_hit_key.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_canvas_cached_hit_x = 0.0f;
+        impl_->active_canvas_cached_hit_y = 0.0f;
+        impl_->active_canvas_cached_hit_has_pos = false;
         impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
         impl_->reset_path_recording();
     }
     if (impl_->canvas_reserved) {
+        const UiGesturePointer ptr = backend.gesture_pointer();
+        const std::string scope_key = impl_->active_surface_scope_key();
         const std::string hit = backend.canvas_finish();
-        if (!impl_->active_canvas_id.empty())
-            impl_->staged_canvas_hits[impl_->active_canvas_id] = hit;
+        if (!impl_->active_canvas_id.empty()) {
+            impl_->staged_canvas_hits[impl_->active_canvas_id] = Impl::CachedCanvasHit{
+                hit, ptr.local_x, ptr.local_y, ptr.valid};
+        }
+        if (!scope_key.empty())
+            impl_->gestures.end_scope(scope_key);
         impl_->canvas_reserved = false;
         impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_canvas_cached_hit_x = 0.0f;
+        impl_->active_canvas_cached_hit_y = 0.0f;
+        impl_->active_canvas_cached_hit_has_pos = false;
         impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
         impl_->reset_path_recording();
     }
     impl_->last_canvas_hits.clear();
     for (auto& kv : impl_->staged_canvas_hits) {
-        if (!kv.second.empty())
+        if (!kv.second.id.empty())
             impl_->last_canvas_hits.emplace(kv.first, std::move(kv.second));
     }
     impl_->staged_canvas_hits.clear();
+    impl_->gestures.end_frame();
     while (impl_->tab_item_depth > 0) {
         backend.end_tab_item();
         --impl_->tab_item_depth;
@@ -3594,7 +3683,7 @@ std::string UiVm::last_canvas_hit(std::string_view canvas_id) const {
     const auto it = impl_->last_canvas_hits.find(std::string(canvas_id));
     if (it == impl_->last_canvas_hits.end())
         return {};
-    return it->second;
+    return it->second.id;
 }
 
 }  // namespace caliper_ui

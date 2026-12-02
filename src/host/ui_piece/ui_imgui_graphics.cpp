@@ -154,17 +154,47 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
     plot_explicit_y_span_ = (opts.y_min.has_value() && opts.y_max.has_value())
         ? std::optional<double>(std::fabs(*opts.y_max - *opts.y_min))
         : std::nullopt;
+    plot_pan_suppressed_ = next_plot_suppress_pan_;
+    next_plot_suppress_pan_ = false;
+    plot_has_pre_pan_limits_ = false;
     plot_region_id_ = next_region_id_++;
+
+    // Snapshot pre-input axis ranges and optionally suppress ImPlot left-drag pan
+    // before GetPlotPos() locks setup and runs ImPlot::UpdateInput().
+    ImPlotContext* gp = ImPlot::GetCurrentContext();
+    int saved_pan_mod = 0;
+    int saved_select_mod = 0;
+    if (gp && gp->CurrentPlot && gp->CurrentPlot->Initialized) {
+        plot_pre_pan_x_min_ = gp->CurrentPlot->Axes[ImAxis_X1].Range.Min;
+        plot_pre_pan_x_max_ = gp->CurrentPlot->Axes[ImAxis_X1].Range.Max;
+        plot_pre_pan_y_min_ = gp->CurrentPlot->Axes[ImAxis_Y1].Range.Min;
+        plot_pre_pan_y_max_ = gp->CurrentPlot->Axes[ImAxis_Y1].Range.Max;
+        plot_has_pre_pan_limits_ = true;
+    }
+    if (plot_pan_suppressed_ && gp) {
+        saved_pan_mod = gp->InputMap.PanMod;
+        saved_select_mod = gp->InputMap.SelectMod;
+        constexpr int kAllMods = ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiMod_Alt | ImGuiMod_Super;
+        gp->InputMap.PanMod = kAllMods;
+        gp->InputMap.SelectMod = kAllMods;
+    }
 
     // Finalize ImPlot layout/axes and bind VectorSurface to the inner plot rectangle.
     const ImVec2 plot_pos = ImPlot::GetPlotPos();
     const ImVec2 plot_size = ImPlot::GetPlotSize();
+
+    if (plot_pan_suppressed_ && gp) {
+        gp->InputMap.PanMod = saved_pan_mod;
+        gp->InputMap.SelectMod = saved_select_mod;
+    }
+
     const ImVec2 rmin = plot_pos;
     const ImVec2 rmax(
         plot_pos.x + std::max(0.0f, plot_size.x),
         plot_pos.y + std::max(0.0f, plot_size.y));
 
     plot_rect_min_ = rmin;
+    plot_rect_max_ = rmax;
     plot_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
     plot_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
 
@@ -628,6 +658,17 @@ std::pair<double, double> ImGuiUiBackend::pixels_to_plot(float px, float py) {
     return {pt.x, pt.y};
 }
 
+std::pair<double, double> ImGuiUiBackend::local_pixels_to_plot(float lx, float ly) {
+    if (!plot_style_active_)
+        return {0.0, 0.0};
+    const ImPlotPoint pt = ImPlot::PixelsToPlot(plot_rect_min_.x + lx, plot_rect_min_.y + ly);
+    return {pt.x, pt.y};
+}
+
+void ImGuiUiBackend::set_next_plot_suppress_pan(bool suppress) {
+    next_plot_suppress_pan_ = suppress;
+}
+
 UiPlotLimits ImGuiUiBackend::plot_limits() {
     if (!plot_style_active_)
         return UiPlotLimits{};
@@ -798,6 +839,8 @@ void ImGuiUiBackend::plot_finish() {
     pop_plot_style(plot_pushed_font_);
     plot_style_active_ = false;
     plot_tool_active_ = false;
+    plot_pan_suppressed_ = false;
+    plot_has_pre_pan_limits_ = false;
     active_plot_title_.clear();
 }
 
@@ -1024,6 +1067,7 @@ UiCanvasInput ImGuiUiBackend::canvas_begin(std::string_view id, float w, float h
     last_canvas_input_ = capture_last_item_canvas_input(rmin, rmax);
 
     canvas_rect_min_ = rmin;
+    canvas_rect_max_ = rmax;
     canvas_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
     canvas_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
     has_canvas_ = true;
@@ -1097,6 +1141,7 @@ UiCanvasRect ImGuiUiBackend::canvas_reserve(std::string_view id, float w, float 
     last_canvas_input_ = capture_last_item_canvas_input(rmin, rmax);
 
     canvas_rect_min_ = rmin;
+    canvas_rect_max_ = rmax;
     canvas_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
     canvas_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
     has_canvas_ = true;
@@ -1212,6 +1257,97 @@ std::pair<float, float> ImGuiUiBackend::canvas_to_screen(float lx, float ly) con
         return {sp.x, sp.y};
     }
     return {lx, ly};
+}
+
+std::pair<float, float> ImGuiUiBackend::canvas_to_surface_pixels(float lx, float ly) const {
+    ImVec2 sp(lx, ly);
+    if (vector_surface_.active())
+        sp = vector_surface_.to_screen(lx, ly);
+    ImVec2 origin(0.0f, 0.0f);
+    if (active_surface_kind_ == ActiveSurfaceKind::Plot)
+        origin = plot_rect_min_;
+    else if (active_surface_kind_ == ActiveSurfaceKind::Scene)
+        origin = scene_rect_min_;
+    else if (!canvas_legacy_mode_)
+        origin = canvas_rect_min_;
+    return {sp.x - origin.x, sp.y - origin.y};
+}
+
+bool ImGuiUiBackend::escape_pressed() const {
+    return ImGui::GetCurrentContext() != nullptr && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+}
+
+UiGesturePointer ImGuiUiBackend::gesture_pointer() const {
+    UiGesturePointer ptr;
+    if (!ImGui::GetCurrentContext())
+        return ptr;
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
+    ptr.valid = valid_mouse;
+    ptr.hovered = last_canvas_input_.hovered;
+    ptr.surface_active = last_canvas_input_.active;
+
+    ImVec2 origin(0.0f, 0.0f);
+    ImVec2 rmin(0.0f, 0.0f);
+    ImVec2 rmax(0.0f, 0.0f);
+    if (active_surface_kind_ == ActiveSurfaceKind::Plot) {
+        origin = plot_rect_min_;
+        rmin = plot_rect_min_;
+        rmax = plot_rect_max_;
+    } else if (active_surface_kind_ == ActiveSurfaceKind::Scene) {
+        origin = scene_rect_min_;
+        rmin = scene_rect_min_;
+        rmax = ImVec2(scene_rect_.x + scene_rect_.w, scene_rect_.y + scene_rect_.h);
+    } else {
+        rmin = canvas_rect_min_;
+        rmax = canvas_rect_max_;
+        origin = canvas_legacy_mode_ ? ImVec2(0.0f, 0.0f) : canvas_rect_min_;
+    }
+
+    if (valid_mouse) {
+        ptr.screen_x = io.MousePos.x;
+        ptr.screen_y = io.MousePos.y;
+        ptr.local_x = io.MousePos.x - origin.x;
+        ptr.local_y = io.MousePos.y - origin.y;
+    }
+    if (active_surface_kind_ != ActiveSurfaceKind::Canvas || !canvas_legacy_mode_) {
+        ptr.surface_w = std::max(0.0f, rmax.x - rmin.x);
+        ptr.surface_h = std::max(0.0f, rmax.y - rmin.y);
+    }
+    ptr.left_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    ptr.left_pressed = last_canvas_input_.pressed.left;
+    ptr.left_released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    ptr.escape_pressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    return ptr;
+}
+
+void ImGuiUiBackend::suppress_surface_navigation() {
+    if (active_surface_kind_ == ActiveSurfaceKind::Plot && plot_style_active_) {
+        plot_tool_active_ = true;
+        if (ImPlotContext* gp = ImPlot::GetCurrentContext(); gp && gp->CurrentPlot) {
+            ImPlotPlot& plot = *gp->CurrentPlot;
+            if (!plot_pan_suppressed_ && plot_has_pre_pan_limits_) {
+                plot.Axes[ImAxis_X1].SetRange(plot_pre_pan_x_min_, plot_pre_pan_x_max_);
+                plot.Axes[ImAxis_Y1].SetRange(plot_pre_pan_y_min_, plot_pre_pan_y_max_);
+                plot.Axes[ImAxis_X1].UpdateTransformCache();
+                plot.Axes[ImAxis_Y1].UpdateTransformCache();
+            }
+            plot.Held = false;
+            plot.Selecting = false;
+            plot_pan_suppressed_ = true;
+        }
+    } else if (active_surface_kind_ == ActiveSurfaceKind::Scene && scene_open_ && scene_provider_) {
+        scene_provider_->suppress_left_drag_camera();
+    }
+}
+
+void ImGuiUiBackend::stage_scene_region_gesture(const UiRegionGesture& gesture) {
+    if (active_surface_kind_ == ActiveSurfaceKind::Scene && scene_open_ && scene_provider_)
+        scene_provider_->stage_region_gesture(gesture);
+}
+
+void ImGuiUiBackend::set_next_scene_suppress_left_drag(bool suppress) {
+    next_scene_suppress_left_drag_ = suppress;
 }
 
 void ImGuiUiBackend::canvas_begin_path() {
@@ -2035,7 +2171,10 @@ bool ImGuiUiBackend::scene_begin(
         : 1.25;
     fallback_y_down_ = opts.y_down.value_or(false);
 
+    const bool suppress_left_drag = next_scene_suppress_left_drag_;
+    next_scene_suppress_left_drag_ = false;
     if (scene_provider_) {
+        scene_provider_->set_next_suppress_left_drag(suppress_left_drag);
         UiSceneProvider::BeginResult res =
             scene_provider_->begin_viewport(panel_id_, id_str, rmin, rmax, opts, canvas_inp, look_);
         if (!res.ok)

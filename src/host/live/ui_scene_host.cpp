@@ -496,6 +496,8 @@ struct UiSceneHost::Impl {
         std::optional<caliper_ui::UiPickData> hover_pick;
         bool has_hover_attempt = false;
         std::chrono::steady_clock::time_point last_hover_request{};
+        bool gesture_captured_this_frame = false;
+        std::optional<caliper_ui::UiRegionGesture> last_region_gesture;
         int last_used_frame = 0;
         std::uint64_t last_used_seq = 0;
     };
@@ -570,6 +572,7 @@ struct UiSceneHost::Impl {
     caliper_gfx::BindGroup cmap_group1;
     caliper_gfx::cmap::KeyBlockCache cmap_keys{64};
     ActiveViewport active;
+    bool next_suppress_left_drag = false;
     int fallback_frame = 0;
     std::uint64_t use_seq = 0;
 
@@ -1305,6 +1308,7 @@ void UiSceneHost::set_pre_render_writes_hook(PreRenderWritesHook fn) {
 void UiSceneHost::reset() {
     impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
+    impl_->next_suppress_left_drag = false;
     impl_->viewports.clear();
     impl_->release_all_source_textures();
 }
@@ -1323,6 +1327,15 @@ bool UiSceneHost::has_pending_click_pick() const {
             return true;
     }
     return false;
+}
+
+std::optional<caliper_ui::UiRegionGesture> UiSceneHost::viewport_region_gesture(
+    const std::string& panel_id,
+    const std::string& viewport_id) const {
+    const auto it = impl_->viewports.find(Impl::ViewportKey{panel_id, viewport_id});
+    if (it == impl_->viewports.end() || !it->second)
+        return std::nullopt;
+    return it->second->last_region_gesture;
 }
 
 caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
@@ -1461,17 +1474,23 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
         }
 
         // Interactive camera input (skipped when interactive == false or lock_view == true).
+        const bool suppress_left_drag = impl_->next_suppress_left_drag;
+        impl_->next_suppress_left_drag = false;
+        vp.gesture_captured_this_frame = false;
         const bool interactive = opts.interactive.value_or(true) && !opts.lock_view;
         if (interactive) {
             const ImGuiIO& io = ImGui::GetIO();
             const bool valid = ImGui::IsMousePosValid(&io.MousePos);
             if (ImGui::IsItemActivated() && valid) {
-                vp.drag_down = true;
-                vp.drag_button = ImGui::IsMouseClicked(ImGuiMouseButton_Right)    ? 1
-                                 : ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ? 2
-                                                                                  : 0;
-                vp.press = {};
-                camera_press_begin(vp.press, ScenePress{*view}, io.MousePos.x, io.MousePos.y);
+                const int clicked_button = ImGui::IsMouseClicked(ImGuiMouseButton_Right)    ? 1
+                                         : ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ? 2
+                                                                                          : 0;
+                if (!(suppress_left_drag && clicked_button == 0)) {
+                    vp.drag_down = true;
+                    vp.drag_button = clicked_button;
+                    vp.press = {};
+                    camera_press_begin(vp.press, ScenePress{*view}, io.MousePos.x, io.MousePos.y);
+                }
             }
             const bool is_pan =
                 vp.drag_button != 0 || io.KeyAlt || io.KeyCtrl ||
@@ -1490,7 +1509,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
                     view->zoom(canvas_input.wheel, mx, my, rect_w, rect_h);
                 });
             }
-            if (canvas_input.double_clicked.left) {
+            if (canvas_input.double_clicked.left && !suppress_left_drag) {
                 camera_press_change(vp.press, press_view, [&] {
                     if (!borrowed && has_explicit_camera_opts(opts))
                         view->restore_camera(vp.initial_camera, /*moved=*/true);
@@ -1502,6 +1521,9 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
             vp.drag_down = false;
             vp.press = {};
         }
+    } else {
+        impl_->next_suppress_left_drag = false;
+        vp.gesture_captured_this_frame = false;
     }
 
     bool saved_borrowed_state = false;
@@ -2797,6 +2819,34 @@ void UiSceneHost::pre_render_writes(
         impl_->pre_render_writes_hook(std::string(panel_id), state_writes, pick_write, cursor_writes);
 }
 
+void UiSceneHost::set_next_suppress_left_drag(bool suppress) {
+    impl_->next_suppress_left_drag = suppress;
+}
+
+void UiSceneHost::suppress_left_drag_camera() {
+    if (!impl_->active.open || !impl_->active.entry)
+        return;
+    Impl::ViewportEntry& vp = *impl_->active.entry;
+    vp.gesture_captured_this_frame = true;
+    if (vp.drag_down && vp.drag_button == 0) {
+        if (impl_->active.view && vp.press.down) {
+            const float rect_h = std::max(1.0f, impl_->active.rmax.y - impl_->active.rmin.y);
+            ScenePress press_view{*impl_->active.view, rect_h, false};
+            press_view.restore(vp.press.base);
+        }
+        vp.drag_down = false;
+        vp.press = {};
+    }
+}
+
+void UiSceneHost::stage_region_gesture(const caliper_ui::UiRegionGesture& gesture) {
+    if (!impl_->active.open || !impl_->active.entry)
+        return;
+    impl_->active.entry->last_region_gesture = gesture;
+    if (gesture.active || gesture.released || gesture.cancelled)
+        impl_->active.entry->gesture_captured_this_frame = true;
+}
+
 caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
     caliper_ui::UiSceneInput out;
     if (!impl_->active.open || !impl_->active.entry)
@@ -2878,10 +2928,11 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
         const float mx_phys = std::clamp(canvas_inp.x * kx, 0.0f, static_cast<float>(std::max<uint32_t>(view->width(), 1)));
         const float my_phys = std::clamp(canvas_inp.y * ky, 0.0f, static_cast<float>(std::max<uint32_t>(view->height(), 1)));
 
-        if (canvas_inp.clicked.left && view->width() > 0 && view->height() > 0) {
+        if (canvas_inp.clicked.left && !vp.gesture_captured_this_frame &&
+            view->width() > 0 && view->height() > 0) {
             impl_->request_pick_at(vp, *view, Impl::PickKind::Click, mx_phys, my_phys);
             impl_->poll_pending_pick(vp, *view);
-        } else if (canvas_inp.hovered && !vp.drag_down &&
+        } else if (canvas_inp.hovered && !vp.drag_down && !vp.gesture_captured_this_frame &&
                    !canvas_inp.down.left && !canvas_inp.down.right && !canvas_inp.down.middle &&
                    vp.pending_kind != Impl::PickKind::Click &&
                    view->width() > 0 && view->height() > 0) {

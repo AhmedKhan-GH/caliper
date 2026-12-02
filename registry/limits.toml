@@ -3548,6 +3548,16 @@ copies = [
     { file = "src/host/ui_piece/ui_vector.h", pattern = 'kVectorBatchTrianglesMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_gesture_lasso_vertices_max]
+summary = "Maximum freehand polygon vertices retained by one canvas.lasso host gesture."
+source = "Estimate of 2,048 vertices with 2.0 px decimation in src/host/ui_piece/ui_limits.h to bound point-in-polygon testing and GPU gesture upload cost."
+status = "active"
+class = "input_safety"
+value = 2048
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kGestureLassoVerticesMax = (?P<value>\d+);' },
+]
+
 [limit.line_diff_max_cells]
 summary = "Maximum dynamic-programming matrix cells allowed for a unified line diff."
 source = "Bounds worst-case LCS memory at 4,194,304 cells in src/builder/session/line_diff.cpp."

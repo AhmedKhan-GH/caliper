@@ -34,6 +34,7 @@ inline constexpr std::size_t kAreaDepthMax = 8;
 inline constexpr std::size_t kSourceTextureSideMax = 8192;
 inline constexpr std::size_t kSourceTextureTexelsMax = 16777216;
 inline constexpr std::size_t kSourceScenePointsMax = 4194304;
+inline constexpr std::size_t kGestureLassoVerticesMax = 2048;
 
 // Static UI lint thresholds (docs/agents/instrument-design.md).
 inline constexpr double kLintTextSizeMinPx = 9.0;

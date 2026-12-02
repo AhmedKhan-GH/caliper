@@ -157,7 +157,7 @@ bool is_visual_api_call(const ApiCall& api) {
                api.method != "finish" && api.method != "push_transform" && api.method != "pop_transform" &&
                api.method != "reset_transform" && api.method != "translate" && api.method != "rotate" &&
                api.method != "scale" && api.method != "set_space" && api.method != "get_space" &&
-               api.method != "with_space";
+               api.method != "with_space" && api.method != "mark";
     }
     if (api.table == "scene") {
         return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
@@ -216,7 +216,8 @@ bool is_geometric_draw_call(const ApiCall& api) {
     if (api.table == "ui") return api.method == "image";
     if (api.table == "canvas") {
         return api.method == "begin" || api.method == "reserve" || is_canvas_vector_draw_method(api.method) ||
-               api.method == "translate" || api.method == "rotate" || api.method == "scale";
+               api.method == "translate" || api.method == "rotate" || api.method == "scale" ||
+               api.method == "drag" || api.method == "brush" || api.method == "lasso";
     }
     if (api.table == "scene") {
         return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
@@ -607,6 +608,7 @@ struct LintVisitor : Luau::AstVisitor {
 
     // Rule 7 / UiPieceAnalysis signals
     bool has_canvas_continuous_input = false;
+    bool has_continuous_ui_gesture = false;
     bool has_interactive_scene = false;
     bool saw_noninteractive_scene = false;
     bool has_scene_coord_transform = false;
@@ -820,6 +822,11 @@ struct LintVisitor : Luau::AstVisitor {
                 has_custom_geometry = true;
             } else if (api->method == "local_pointer" || api->method == "input") {
                 has_canvas_continuous_input = true;
+            } else if (api->method == "drag" || api->method == "brush" || api->method == "lasso") {
+                has_custom_geometry = true;
+                has_canvas_continuous_input = true;
+                has_continuous_control_rule5 = true;
+                has_continuous_ui_gesture = true;
             } else if ((api->method == "set_space" || api->method == "with_space") && call->args.size >= 1) {
                 if (auto sp = extract_const_string(call->args.data[0]); sp && *sp == "world") {
                     has_scene_coord_transform = true;
@@ -1581,8 +1588,10 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         visitor.has_interactive_scene ||
         (visitor.saw_noninteractive_scene && visitor.has_scene_coord_transform && visitor.has_scene_input_drag);
 
-    out.has_continuous_gesture = visitor.has_canvas_continuous_input || interactive_scene || visitor.has_plot_drag ||
-                                 visitor.has_cursor_control || visitor.has_run_eval || slider_drives_local_geometry;
+    out.has_continuous_ui_gesture = visitor.has_continuous_ui_gesture;
+    out.has_continuous_gesture = visitor.has_continuous_ui_gesture || visitor.has_canvas_continuous_input ||
+                                 interactive_scene || visitor.has_plot_drag || visitor.has_cursor_control ||
+                                 visitor.has_run_eval || slider_drives_local_geometry;
 
     out.slider_written_states.assign(slider_states.begin(), slider_states.end());
     out.state_keys_read.assign(visitor.state_keys_read.begin(), visitor.state_keys_read.end());
