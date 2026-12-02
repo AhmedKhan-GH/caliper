@@ -1,0 +1,42 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Activation Map 1024x1024"
+description = "Source-bound 1024x1024 activation tensor rendered through GPU shader colormapping with zero Luau copy."
+
+[[source]]
+id = "conv_map"
+catalog = "live:conv_map"
+
+[[state]]
+id = "vmin"
+title = "Range Minimum"
+type = "number"
+default = 0.0
+min = -1.0
+max = 1.0
+
+[[state]]
+id = "vmax"
+title = "Range Maximum"
+type = "number"
+default = 1.0
+min = 0.0
+max = 2.0
+
+[[panel]]
+id = "activation_stage"
+primitive = "ui"
+title = "Activation Map 1024x1024"
+
+[panel.bind]
+conv_map = "conv_map"
+
+[[program]]
+id = "activation_stage_ui"
+title = "Activation Map UI"
+piece = { from = "workspace", hash = "sha256:6a2c26d3e52f30e6a9360849f2329f183b4c7bbcd2b13012e6a8134e05ca2308", name = "activation_1024", version = 1 }
+panel = "activation_stage"
+
+[layout]
+panel = "activation_stage"

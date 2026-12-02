@@ -68,8 +68,8 @@ name = "colormap"
 type = "u32"
 default = 0
 min = 0
-max = 3
-title = "Colormap (0 viridis, 1 magma, 2 rdbu, 3 greys)"
+max = 15
+title = "Colormap (an id of the host's colormaps, 0 viridis)"
 
 [[params]]
 name = "range"

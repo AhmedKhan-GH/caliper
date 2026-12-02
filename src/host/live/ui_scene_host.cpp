@@ -1,6 +1,10 @@
 #include "live/ui_scene_host.h"
 
 #include "caliper/live_net.h"
+#include "gfx/colormap_keys.h"
+#include "gfx/colormap_tables.h"
+#include "gfx/gfx.h"
+#include "gfx/shaders/generated/programs.h"
 #include "live/camera_drag.h"
 #include "live/camera_input.h"
 #include "live/live_scene.h"
@@ -10,7 +14,9 @@
 #include "scene/camera.h"
 #include "scene/path.h"
 #include "scene/pick.h"
+#include "scene/scene_palette.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_limits.h"
 
 #if defined(CALIPER_HAVE_DRAW)
 #include "draw/draw_host.h"
@@ -26,6 +32,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -42,6 +49,185 @@ constexpr int kViewportResizeHysteresisPx = 8;
 constexpr double kHoverPickIntervalMs = 33.0;  // ~30 Hz hover picking
 constexpr int kViewportIdleEvictFrames = 2;
 constexpr std::size_t kMaxCachedViewports = 32;
+constexpr int kSourceTextureIdleEvictFrames = 120;
+constexpr std::size_t kMaxCachedSourceTextures = 32;
+
+std::uint32_t float_bits(float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+double json_cell_number(const nlohmann::json& c) {
+    if (c.is_number())
+        return c.get<double>();
+    if (c.is_boolean())
+        return c.get<bool>() ? 1.0 : 0.0;
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+std::uint8_t to_u8_channel(double v, bool is_float_dtype) {
+    if (!std::isfinite(v))
+        return 0u;
+    const double scaled = is_float_dtype ? (v * 255.0) : v;
+    return static_cast<std::uint8_t>(std::clamp(std::lround(scaled), 0l, 255l));
+}
+
+bool source_table_dims(const caliper_ui::UiRawSource& src, std::size_t* out_rows, std::size_t* out_cols) {
+    if (!out_rows || !out_cols)
+        return false;
+    if (src.table_rows && src.table_rows->is_array()) {
+        const std::size_t rows = src.table_rows->size();
+        std::size_t cols = src.column_names.size();
+        if (cols == 0 && rows > 0 && (*src.table_rows)[0].is_array())
+            cols = (*src.table_rows)[0].size();
+        *out_rows = rows;
+        *out_cols = cols;
+        return rows > 0 && cols > 0;
+    }
+    if (!src.data || src.byte_len == 0)
+        return false;
+    if (src.row_stride > 0 && !src.field_offsets.empty()) {
+        const std::size_t max_rows = src.byte_len / src.row_stride;
+        const std::size_t shape_rows = (!src.shape.empty() && src.shape[0] > 0)
+            ? static_cast<std::size_t>(src.shape[0])
+            : max_rows;
+        *out_rows = std::min(shape_rows, max_rows);
+        *out_cols = src.field_offsets.size();
+        return *out_rows > 0 && *out_cols > 0;
+    }
+    if (src.shape.size() == 2 && src.shape[0] > 0 && src.shape[1] > 0) {
+        const std::size_t rows = static_cast<std::size_t>(src.shape[0]);
+        const std::size_t cols = static_cast<std::size_t>(src.shape[1]);
+        const std::size_t esz = caliper_ui::ui_raw_dtype_size(src.dtype);
+        if (esz == 0)
+            return false;
+        const std::size_t stride = src.row_stride > 0 ? static_cast<std::size_t>(src.row_stride) : (cols * esz);
+        if (stride < cols * esz)
+            return false;
+        const std::size_t max_rows = src.byte_len / stride;
+        *out_rows = std::min(rows, max_rows);
+        *out_cols = cols;
+        return *out_rows > 0 && *out_cols > 0;
+    }
+    return false;
+}
+
+bool resolve_source_column(
+    const caliper_ui::UiRawSource& src,
+    const caliper_ui::UiColumnRef& ref,
+    std::size_t ncols,
+    std::size_t* out_idx) {
+    if (!out_idx || ncols == 0)
+        return false;
+    if (ref.index_1based.has_value()) {
+        const int idx = *ref.index_1based;
+        if (idx < 1 || static_cast<std::size_t>(idx) > ncols)
+            return false;
+        *out_idx = static_cast<std::size_t>(idx - 1);
+        return true;
+    }
+    if (!ref.name.empty()) {
+        for (std::size_t i = 0; i < src.column_names.size() && i < ncols; ++i) {
+            if (src.column_names[i] == ref.name) {
+                *out_idx = i;
+                return true;
+            }
+        }
+        if (src.column_names.empty()) {
+            if (ref.name == "x" && ncols >= 1) { *out_idx = 0; return true; }
+            if (ref.name == "y" && ncols >= 2) { *out_idx = 1; return true; }
+            if (ref.name == "z" && ncols >= 3) { *out_idx = 2; return true; }
+        }
+    }
+    return false;
+}
+
+bool resolve_default_axis_column(
+    const caliper_ui::UiRawSource& src,
+    const caliper_ui::UiColumnRef& ref,
+    std::size_t ncols,
+    std::string_view default_name,
+    std::size_t default_index_0based,
+    std::size_t* out_idx) {
+    if (ref.present())
+        return resolve_source_column(src, ref, ncols, out_idx);
+    if (!out_idx || ncols == 0)
+        return false;
+    for (std::size_t i = 0; i < src.column_names.size() && i < ncols; ++i) {
+        if (src.column_names[i] == default_name) {
+            *out_idx = i;
+            return true;
+        }
+    }
+    if (default_index_0based < ncols) {
+        *out_idx = default_index_0based;
+        return true;
+    }
+    return false;
+}
+
+caliper_ui::UiRawDType source_column_dtype(const caliper_ui::UiRawSource& src, std::size_t col_idx) {
+    if (col_idx < src.field_dtypes.size())
+        return src.field_dtypes[col_idx];
+    return src.dtype;
+}
+
+double read_source_cell(
+    const caliper_ui::UiRawSource& src,
+    std::size_t row,
+    std::size_t col,
+    std::size_t ncols) {
+    if (src.table_rows && src.table_rows->is_array()) {
+        const nlohmann::json& r = (*src.table_rows)[row];
+        if (!r.is_array() || col >= r.size())
+            return std::numeric_limits<double>::quiet_NaN();
+        return json_cell_number(r[col]);
+    }
+    if (!src.data)
+        return std::numeric_limits<double>::quiet_NaN();
+    if (src.row_stride > 0 && col < src.field_offsets.size()) {
+        const caliper_ui::UiRawDType dt = source_column_dtype(src, col);
+        const std::size_t esz = caliper_ui::ui_raw_dtype_size(dt);
+        const std::size_t off = row * static_cast<std::size_t>(src.row_stride) + src.field_offsets[col];
+        if (esz == 0 || off + esz > src.byte_len)
+            return std::numeric_limits<double>::quiet_NaN();
+        return caliper_ui::ui_raw_read_scalar(src.data + off, dt);
+    }
+    const std::size_t esz = caliper_ui::ui_raw_dtype_size(src.dtype);
+    if (esz == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const std::size_t off = src.row_stride > 0
+        ? (row * static_cast<std::size_t>(src.row_stride) + col * esz)
+        : ((row * ncols + col) * esz);
+    if (off + esz > src.byte_len)
+        return std::numeric_limits<double>::quiet_NaN();
+    return caliper_ui::ui_raw_read_scalar(src.data + off, src.dtype);
+}
+
+std::uint32_t read_source_u32(
+    const caliper_ui::UiRawSource& src,
+    std::size_t row,
+    std::size_t col,
+    std::size_t ncols) {
+    if (!src.data) {
+        const double d = read_source_cell(src, row, col, ncols);
+        return std::isfinite(d) ? static_cast<std::uint32_t>(std::max(0.0, d)) : 0u;
+    }
+    std::size_t off = 0;
+    if (src.row_stride > 0 && col < src.field_offsets.size()) {
+        off = row * static_cast<std::size_t>(src.row_stride) + src.field_offsets[col];
+    } else if (src.row_stride > 0) {
+        off = row * static_cast<std::size_t>(src.row_stride) + col * 4u;
+    } else {
+        off = (row * ncols + col) * 4u;
+    }
+    if (off + 4u > src.byte_len)
+        return 0u;
+    std::uint32_t v = 0;
+    std::memcpy(&v, src.data + off, 4u);
+    return v;
+}
 
 std::uint64_t fnv1a_init() {
     return 14695981039346656037ull;
@@ -287,6 +473,7 @@ struct UiSceneHost::Impl {
         // Cached Luau staged batches (owned viewports only).
         std::map<PartKey, std::uint64_t> part_digests;
         std::map<std::string, std::string> path_to_part;
+        std::map<std::string, std::string> path_to_source;
         std::set<PartKey> emitted_this_frame;
 
 #if defined(CALIPER_HAVE_DRAW)
@@ -343,10 +530,208 @@ struct UiSceneHost::Impl {
     BeforeDrawHook before_draw_hook;
     PreRenderWritesHook pre_render_writes_hook;
 
+    struct SourceTextureKey {
+        std::string panel_id;
+        std::string widget_id;
+        bool operator<(const SourceTextureKey& o) const {
+            if (panel_id != o.panel_id) return panel_id < o.panel_id;
+            return widget_id < o.widget_id;
+        }
+    };
+
+    struct SourceTextureEntry {
+        std::uint64_t data_digest = 0;
+        std::uint64_t render_digest = 0;
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        float auto_vmin = 0.0f;
+        float auto_vmax = 1.0f;
+        caliper_gfx::Buffer values_buf;
+        std::size_t values_buf_bytes = 0;
+        caliper_gfx::Texture rgba_tex;
+        caliper_gfx::BindGroup group0;
+        int last_used_frame = 0;
+        std::uint64_t last_used_seq = 0;
+    };
+
+    struct DyingSourceTexture {
+        int retired_frame = 0;
+        caliper_gfx::BindGroup group0;
+        caliper_gfx::Texture rgba_tex;
+        caliper_gfx::Buffer values_buf;
+    };
+
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
+    std::map<SourceTextureKey, SourceTextureEntry> source_textures;
+    std::vector<DyingSourceTexture> dying_source_textures;
+    caliper_gfx::Program cmap_program;
+    caliper_gfx::Pipeline cmap_pipeline;
+    caliper_gfx::BindGroup cmap_group1;
+    caliper_gfx::cmap::KeyBlockCache cmap_keys{64};
     ActiveViewport active;
     int fallback_frame = 0;
     std::uint64_t use_seq = 0;
+
+    void release_source_texture_entry(SourceTextureEntry& e) {
+        if (gfx) {
+            if (e.group0) gfx->release(e.group0);
+            if (e.rgba_tex) gfx->release(e.rgba_tex);
+            if (e.values_buf) gfx->release(e.values_buf);
+        }
+        e.group0 = {};
+        e.rgba_tex = {};
+        e.values_buf = {};
+        e.values_buf_bytes = 0;
+        e.data_digest = 0;
+        e.render_digest = 0;
+        e.width = 0;
+        e.height = 0;
+        e.channels = 0;
+    }
+
+    void retire_source_texture_resources(
+        int cur_frame,
+        caliper_gfx::BindGroup& group0,
+        caliper_gfx::Texture& rgba_tex,
+        caliper_gfx::Buffer& values_buf) {
+        if (!group0 && !rgba_tex && !values_buf)
+            return;
+        dying_source_textures.push_back(DyingSourceTexture{cur_frame, group0, rgba_tex, values_buf});
+        group0 = {};
+        rgba_tex = {};
+        values_buf = {};
+    }
+
+    void retire_source_texture_entry(int cur_frame, SourceTextureEntry& e) {
+        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf);
+        e.values_buf_bytes = 0;
+        e.data_digest = 0;
+        e.render_digest = 0;
+        e.width = 0;
+        e.height = 0;
+        e.channels = 0;
+    }
+
+    void collect_dying_source_textures(int cur_frame) {
+        if (dying_source_textures.empty())
+            return;
+        std::vector<DyingSourceTexture> to_release;
+        std::size_t write = 0;
+        for (std::size_t i = 0; i < dying_source_textures.size(); ++i) {
+            DyingSourceTexture& d = dying_source_textures[i];
+            if (d.retired_frame == cur_frame) {
+                if (write != i)
+                    dying_source_textures[write] = d;
+                ++write;
+            } else {
+                to_release.push_back(d);
+            }
+        }
+        dying_source_textures.resize(write);
+        if (gfx && !to_release.empty()) {
+            for (DyingSourceTexture& d : to_release) {
+                if (d.group0) gfx->release(d.group0);
+            }
+            for (DyingSourceTexture& d : to_release) {
+                if (d.rgba_tex) gfx->release(d.rgba_tex);
+                if (d.values_buf) gfx->release(d.values_buf);
+            }
+        }
+    }
+
+    void release_all_source_textures() {
+        if (gfx) {
+            for (DyingSourceTexture& d : dying_source_textures) {
+                if (d.group0) gfx->release(d.group0);
+            }
+            for (DyingSourceTexture& d : dying_source_textures) {
+                if (d.rgba_tex) gfx->release(d.rgba_tex);
+                if (d.values_buf) gfx->release(d.values_buf);
+            }
+        }
+        dying_source_textures.clear();
+        for (auto& [k, e] : source_textures) {
+            (void)k;
+            release_source_texture_entry(e);
+        }
+        source_textures.clear();
+        if (gfx) {
+            if (cmap_group1) gfx->release(cmap_group1);
+            if (cmap_pipeline) gfx->release(cmap_pipeline);
+            if (cmap_program) gfx->release(cmap_program);
+        }
+        cmap_group1 = {};
+        cmap_pipeline = {};
+        cmap_program = {};
+    }
+
+    void evict_stale_source_textures(int cur_frame, const SourceTextureKey& keep_key) {
+        collect_dying_source_textures(cur_frame);
+        for (auto it = source_textures.begin(); it != source_textures.end();) {
+            const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
+                                  it->first.widget_id == keep_key.widget_id);
+            if (!is_keep && it->second.last_used_frame != cur_frame) {
+                const int last = it->second.last_used_frame;
+                if (cur_frame < last || (cur_frame - last) > kSourceTextureIdleEvictFrames) {
+                    retire_source_texture_entry(cur_frame, it->second);
+                    it = source_textures.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+        while (source_textures.size() > kMaxCachedSourceTextures) {
+            auto victim = source_textures.end();
+            for (auto it = source_textures.begin(); it != source_textures.end(); ++it) {
+                const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
+                                      it->first.widget_id == keep_key.widget_id);
+                if (is_keep || it->second.last_used_frame == cur_frame)
+                    continue;
+                if (victim == source_textures.end() ||
+                    it->second.last_used_seq < victim->second.last_used_seq) {
+                    victim = it;
+                }
+            }
+            if (victim == source_textures.end())
+                break;
+            retire_source_texture_entry(cur_frame, victim->second);
+            source_textures.erase(victim);
+        }
+    }
+
+    bool ensure_colormap_pipeline() {
+        if (cmap_program && cmap_pipeline && cmap_group1)
+            return true;
+        if (!ensure_backend())
+            return false;
+        const std::uint32_t prog_idx = static_cast<std::uint32_t>(caliper_gfx::shaders::ProgramId::colormap_texture);
+        if (!cmap_program) {
+            cmap_program = gfx->create_program(programs[prog_idx]);
+            if (!cmap_program)
+                return false;
+        }
+        if (!cmap_pipeline) {
+            caliper_gfx::ComputePipelineDesc cd;
+            cd.program = cmap_program;
+            cd.entry = "cs_colormap_texture";
+            cmap_pipeline = gfx->create_compute_pipeline(cd);
+            if (!cmap_pipeline)
+                return false;
+        }
+        if (!cmap_group1) {
+            caliper_gfx::BindGroupDesc g1;
+            g1.program = cmap_program;
+            g1.group = 1;
+            g1.entry_count = 1;
+            g1.entries[0].binding = 1;
+            g1.entries[0].buffer = caliper_gfx::kArena;
+            cmap_group1 = gfx->create_bind_group(g1);
+            if (!cmap_group1)
+                return false;
+        }
+        return true;
+    }
 
     void restore_borrowed_view() {
         if (active.open && active.borrowed && active.view && active.saved_borrowed_state) {
@@ -565,7 +950,11 @@ struct UiSceneHost::Impl {
         const caliper_scene::Hit& hit) const {
         caliper_ui::UiPickData out;
         const std::string raw_path = view.tree().path(hit.entity);
-        if (const auto it = vp.path_to_part.find(raw_path); it != vp.path_to_part.end()) {
+        if (const auto sit = vp.path_to_source.find(raw_path);
+            sit != vp.path_to_source.end() && !sit->second.empty()) {
+            out.entity = sit->second;
+            out.space = sit->second;
+        } else if (const auto it = vp.path_to_part.find(raw_path); it != vp.path_to_part.end()) {
             out.entity = it->second;
         } else if (raw_path.rfind("luau/", 0) == 0) {
             out.entity = raw_path.substr(5);
@@ -584,6 +973,8 @@ struct UiSceneHost::Impl {
                 : 0;
         }
         out.index = idx;
+        if (out.space.has_value() && !out.space->empty())
+            out.row = idx;
         out.row_id = view.row_id(raw_path, hit.primitive, idx);
 
         if (hit.has_position) {
@@ -915,6 +1306,7 @@ void UiSceneHost::reset() {
     impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
     impl_->viewports.clear();
+    impl_->release_all_source_textures();
 }
 
 SceneView* UiSceneHost::viewport_scene(const std::string& panel_id, const std::string& viewport_id) const {
@@ -951,6 +1343,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
         return res;
 
     const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
+    impl_->collect_dying_source_textures(cur_frame);
     Impl::ViewportKey key{std::string(panel_id), std::string(viewport_id)};
     impl_->evict_stale_viewports(cur_frame, key);
     std::unique_ptr<Impl::ViewportEntry>& slot = impl_->viewports[key];
@@ -988,6 +1381,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
                     vp.camera_initialized = false;
                     vp.part_digests.clear();
                     vp.path_to_part.clear();
+                    vp.path_to_source.clear();
                 }
             }
         }
@@ -1044,6 +1438,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
                 vp.camera_initialized = false;
                 vp.part_digests.clear();
                 vp.path_to_part.clear();
+                vp.path_to_source.clear();
             }
 
             if (!vp.camera_initialized || opts.lock_view) {
@@ -1173,6 +1568,7 @@ void UiSceneHost::stage_points(std::string_view part_id, const caliper_ui::UiSce
     }
 
     vp.path_to_part[path] = std::string(part_id);
+    vp.path_to_source.erase(path);
     vp.emitted_this_frame.insert(pkey);
 
     const bool is_3d = vp.is_3d;
@@ -1279,6 +1675,7 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
     }
 
     vp.path_to_part[path] = std::string(part_id);
+    vp.path_to_source.erase(path);
     vp.emitted_this_frame.insert(pkey);
 
     const bool is_3d = vp.is_3d;
@@ -1363,6 +1760,1004 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
         vp.part_digests[pkey] = digest;
 }
 
+void UiSceneHost::stage_points_source(
+    std::string_view part_id,
+    const caliper_ui::UiSceneSourcePoints& pts) {
+    if (!impl_->active.open || !impl_->active.entry || !impl_->active.view || impl_->active.borrowed)
+        return;
+    Impl::ViewportEntry& vp = *impl_->active.entry;
+    SceneView& view = *impl_->active.view;
+
+    const std::string path = luau_part_entity_path(part_id);
+    const Impl::PartKey pkey{path, /*is_lines=*/false};
+
+    std::size_t nrows = 0;
+    std::size_t ncols = 0;
+    if (!source_table_dims(pts.source, &nrows, &ncols))
+        return;
+    const std::size_t n = std::min<std::size_t>(nrows, caliper_ui::limits::kSourceScenePointsMax);
+    if (n == 0)
+        return;
+
+    std::size_t x_col = 0;
+    std::size_t y_col = 0;
+    if (!resolve_default_axis_column(pts.source, pts.x, ncols, "x", 0, &x_col) ||
+        !resolve_default_axis_column(pts.source, pts.y, ncols, "y", 1, &y_col)) {
+        return;
+    }
+
+    const bool is_3d = vp.is_3d;
+    bool has_z = false;
+    std::size_t z_col = 0;
+    if (is_3d) {
+        if (pts.z.present()) {
+            if (!resolve_source_column(pts.source, pts.z, ncols, &z_col))
+                return;
+            has_z = true;
+        } else {
+            for (std::size_t i = 0; i < pts.source.column_names.size() && i < ncols; ++i) {
+                if (pts.source.column_names[i] == "z") {
+                    z_col = i;
+                    has_z = true;
+                    break;
+                }
+            }
+            if (!has_z && ncols >= 3 && x_col == 0 && y_col == 1 && pts.source.column_names.empty()) {
+                z_col = 2;
+                has_z = true;
+            }
+        }
+    }
+
+    bool has_color_col = false;
+    std::size_t color_col = 0;
+    if (pts.color_col.present()) {
+        if (!resolve_source_column(pts.source, pts.color_col, ncols, &color_col))
+            return;
+        has_color_col = true;
+    }
+
+    bool has_size_col = false;
+    std::size_t size_col = 0;
+    if (pts.size_col.present()) {
+        if (!resolve_source_column(pts.source, pts.size_col, ncols, &size_col))
+            return;
+        has_size_col = true;
+    }
+
+    const std::string resolved_source =
+        pts.source.source_id.empty() ? std::string(part_id) : pts.source.source_id;
+    vp.path_to_part[path] = std::string(part_id);
+    vp.path_to_source[path] = resolved_source;
+    vp.emitted_this_frame.insert(pkey);
+
+    const std::uint32_t default_col =
+        impl_->active.look.flat_point ? impl_->active.look.flat_point : sternbild::col::flat_point;
+    const std::uint32_t uniform_col = pts.color.value_or(default_col);
+    const float size_px = std::clamp(pts.size.value_or(5.0f), 1.0f, 64.0f);
+    const int cmap_raw = pts.colormap.empty() ? 0 : caliper_ui::lookup_ui_colormap_id(pts.colormap);
+    const int cmap_id = cmap_raw >= 0 ? cmap_raw : 0;
+
+    // O(1) metadata digest: avoids scanning 12+ MiB of floats on every 60 Hz camera orbit frame.
+    std::uint64_t digest = fnv1a_init();
+    const std::uint8_t tag = 3u;
+    fnv1a_mix(digest, tag);
+    fnv1a_mix(digest, is_3d);
+    fnv1a_mix_bytes(digest, resolved_source.data(), resolved_source.size());
+    fnv1a_mix(digest, pts.source.serial);
+    fnv1a_mix(digest, pts.source.step);
+    const std::uintptr_t bytes_ptr = reinterpret_cast<std::uintptr_t>(pts.source.data);
+    const std::uintptr_t rows_ptr = reinterpret_cast<std::uintptr_t>(pts.source.table_rows);
+    fnv1a_mix(digest, bytes_ptr);
+    fnv1a_mix(digest, pts.source.byte_len);
+    fnv1a_mix(digest, rows_ptr);
+    const std::uint8_t dt_u8 = static_cast<std::uint8_t>(pts.source.dtype);
+    fnv1a_mix(digest, dt_u8);
+    fnv1a_mix(digest, pts.source.row_stride);
+    fnv1a_mix(digest, n);
+    fnv1a_mix(digest, ncols);
+    fnv1a_mix(digest, x_col);
+    fnv1a_mix(digest, y_col);
+    fnv1a_mix(digest, has_z);
+    fnv1a_mix(digest, z_col);
+    fnv1a_mix(digest, has_color_col);
+    fnv1a_mix(digest, color_col);
+    fnv1a_mix(digest, has_size_col);
+    fnv1a_mix(digest, size_col);
+    fnv1a_mix(digest, uniform_col);
+    fnv1a_mix(digest, size_px);
+    fnv1a_mix(digest, cmap_id);
+    const bool explicit_cmap = !pts.colormap.empty() || pts.vmin.has_value() || pts.vmax.has_value();
+    fnv1a_mix(digest, explicit_cmap);
+    const bool has_vmin = pts.vmin.has_value();
+    const bool has_vmax = pts.vmax.has_value();
+    const double vmin_opt = pts.vmin.value_or(0.0);
+    const double vmax_opt = pts.vmax.value_or(0.0);
+    fnv1a_mix(digest, has_vmin);
+    fnv1a_mix(digest, vmin_opt);
+    fnv1a_mix(digest, has_vmax);
+    fnv1a_mix(digest, vmax_opt);
+
+    if (const auto it = vp.part_digests.find(pkey); it != vp.part_digests.end() && it->second == digest)
+        return;
+
+    const std::size_t comps = is_3d ? 3u : 2u;
+    std::vector<float> pos;
+    const float* pos_ptr = nullptr;
+    std::size_t pos_bytes = 0;
+
+    enum class ColorMode { Flat, Values, PackedRgba, ClassIds };
+    ColorMode color_mode = ColorMode::Flat;
+    if (has_color_col) {
+        const caliper_ui::UiRawDType cdt = source_column_dtype(pts.source, color_col);
+        if (explicit_cmap || caliper_ui::ui_raw_dtype_is_float(cdt) || pts.source.table_rows != nullptr) {
+            color_mode = ColorMode::Values;
+        } else if (cdt == caliper_ui::UiRawDType::u32) {
+            color_mode = ColorMode::PackedRgba;
+        } else {
+            color_mode = ColorMode::ClassIds;
+        }
+    }
+
+    std::vector<float> vals;
+    std::vector<std::uint8_t> col_bytes;
+    std::vector<std::int32_t> class_ids;
+    std::vector<float> radii;
+
+    if (color_mode == ColorMode::Values)
+        vals.resize(n);
+    else if (color_mode == ColorMode::PackedRgba)
+        col_bytes.resize(n * 4u);
+    else if (color_mode == ColorMode::ClassIds)
+        class_ids.resize(n);
+    if (has_size_col)
+        radii.resize(n);
+
+    float min_x = std::numeric_limits<float>::infinity();
+    float max_x = -std::numeric_limits<float>::infinity();
+    float min_y = std::numeric_limits<float>::infinity();
+    float max_y = -std::numeric_limits<float>::infinity();
+    float min_z = is_3d ? std::numeric_limits<float>::infinity() : 0.0f;
+    float max_z = is_3d ? -std::numeric_limits<float>::infinity() : 0.0f;
+    float lo_val = std::numeric_limits<float>::infinity();
+    float hi_val = -std::numeric_limits<float>::infinity();
+
+    const bool dense_f32 =
+        pts.source.data != nullptr &&
+        pts.source.table_rows == nullptr &&
+        pts.source.row_stride == 0 &&
+        pts.source.field_offsets.empty() &&
+        pts.source.dtype == caliper_ui::UiRawDType::f32;
+
+    const bool direct_pos =
+        dense_f32 &&
+        ((!is_3d && ncols == 2 && x_col == 0 && y_col == 1) ||
+         (is_3d && has_z && ncols == 3 && x_col == 0 && y_col == 1 && z_col == 2));
+
+    if (dense_f32) {
+        const float* base = reinterpret_cast<const float*>(pts.source.data);
+        if (direct_pos) {
+            pos_ptr = base;
+            pos_bytes = n * comps * sizeof(float);
+            for (std::size_t i = 0; i < n; ++i) {
+                const float* row = base + i * ncols;
+                const float px = row[0];
+                const float py = row[1];
+                const float pz = is_3d ? row[2] : 0.0f;
+                if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                    if (px < min_x) min_x = px;
+                    if (px > max_x) max_x = px;
+                    if (py < min_y) min_y = py;
+                    if (py > max_y) max_y = py;
+                    if (is_3d) {
+                        if (pz < min_z) min_z = pz;
+                        if (pz > max_z) max_z = pz;
+                    }
+                }
+                if (color_mode == ColorMode::Values) {
+                    const float cv = row[color_col];
+                    vals[i] = cv;
+                    if (std::isfinite(cv)) {
+                        if (cv < lo_val) lo_val = cv;
+                        if (cv > hi_val) hi_val = cv;
+                    }
+                }
+                if (has_size_col)
+                    radii[i] = std::max(0.0f, row[size_col]);
+            }
+        } else {
+            pos.resize(n * comps);
+            pos_ptr = pos.data();
+            pos_bytes = pos.size() * sizeof(float);
+            float* out_p = pos.data();
+            for (std::size_t i = 0; i < n; ++i) {
+                const float* row = base + i * ncols;
+                const float px = row[x_col];
+                const float py = row[y_col];
+                const float pz = (is_3d && has_z) ? row[z_col] : 0.0f;
+                out_p[i * comps + 0] = px;
+                out_p[i * comps + 1] = py;
+                if (is_3d)
+                    out_p[i * comps + 2] = pz;
+                if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                    if (px < min_x) min_x = px;
+                    if (px > max_x) max_x = px;
+                    if (py < min_y) min_y = py;
+                    if (py > max_y) max_y = py;
+                    if (is_3d) {
+                        if (pz < min_z) min_z = pz;
+                        if (pz > max_z) max_z = pz;
+                    }
+                }
+                if (color_mode == ColorMode::Values) {
+                    const float cv = row[color_col];
+                    vals[i] = cv;
+                    if (std::isfinite(cv)) {
+                        if (cv < lo_val) lo_val = cv;
+                        if (cv > hi_val) hi_val = cv;
+                    }
+                }
+                if (has_size_col)
+                    radii[i] = std::max(0.0f, row[size_col]);
+            }
+        }
+    } else {
+        pos.resize(n * comps);
+        pos_ptr = pos.data();
+        pos_bytes = pos.size() * sizeof(float);
+        bool classes_valid = (color_mode == ColorMode::ClassIds);
+        bool seen_class[256] = {};
+        int distinct_classes = 0;
+
+        for (std::size_t i = 0; i < n; ++i) {
+            const float px = static_cast<float>(read_source_cell(pts.source, i, x_col, ncols));
+            const float py = static_cast<float>(read_source_cell(pts.source, i, y_col, ncols));
+            const float pz = (is_3d && has_z) ? static_cast<float>(read_source_cell(pts.source, i, z_col, ncols)) : 0.0f;
+            pos[i * comps + 0] = px;
+            pos[i * comps + 1] = py;
+            if (is_3d)
+                pos[i * comps + 2] = pz;
+            if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                if (px < min_x) min_x = px;
+                if (px > max_x) max_x = px;
+                if (py < min_y) min_y = py;
+                if (py > max_y) max_y = py;
+                if (is_3d) {
+                    if (pz < min_z) min_z = pz;
+                    if (pz > max_z) max_z = pz;
+                }
+            }
+            if (color_mode == ColorMode::Values) {
+                const float cv = static_cast<float>(read_source_cell(pts.source, i, color_col, ncols));
+                vals[i] = cv;
+                if (std::isfinite(cv)) {
+                    if (cv < lo_val) lo_val = cv;
+                    if (cv > hi_val) hi_val = cv;
+                }
+            } else if (color_mode == ColorMode::PackedRgba) {
+                const std::uint32_t c = read_source_u32(pts.source, i, color_col, ncols);
+                col_bytes[i * 4 + 0] = static_cast<std::uint8_t>(c & 0xffu);
+                col_bytes[i * 4 + 1] = static_cast<std::uint8_t>((c >> 8) & 0xffu);
+                col_bytes[i * 4 + 2] = static_cast<std::uint8_t>((c >> 16) & 0xffu);
+                col_bytes[i * 4 + 3] = static_cast<std::uint8_t>((c >> 24) & 0xffu);
+            } else if (color_mode == ColorMode::ClassIds) {
+                const double dv = read_source_cell(pts.source, i, color_col, ncols);
+                const std::int32_t iv = std::isfinite(dv) ? static_cast<std::int32_t>(std::llround(dv)) : 0;
+                class_ids[i] = iv;
+                if (classes_valid) {
+                    if (iv < 0 || iv > 255) {
+                        classes_valid = false;
+                    } else if (!seen_class[iv]) {
+                        seen_class[iv] = true;
+                        if (++distinct_classes > 16)
+                            classes_valid = false;
+                    }
+                }
+            }
+            if (has_size_col) {
+                const float sv = static_cast<float>(read_source_cell(pts.source, i, size_col, ncols));
+                radii[i] = (std::isfinite(sv) && sv > 0.0f) ? sv : 0.0f;
+            }
+        }
+
+        if (color_mode == ColorMode::ClassIds && !classes_valid) {
+            color_mode = ColorMode::Values;
+            vals.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const float cv = static_cast<float>(class_ids[i]);
+                vals[i] = cv;
+                if (cv < lo_val) lo_val = cv;
+                if (cv > hi_val) hi_val = cv;
+            }
+            class_ids.clear();
+        }
+    }
+
+    caliper_net::wire::SceneUpdate u;
+    u.seq = ++vp.next_seq;
+    u.path = path;
+    u.part = CALIPER_NET_PART_POINTS;
+    u.params = caliper_net::Json::object();
+
+    u.arrays.push_back(caliper_net::wire::Section::make(
+        "positions",
+        CALIPER_NET_DTYPE_F32,
+        {static_cast<std::int64_t>(n), static_cast<std::int64_t>(comps)},
+        pos_ptr,
+        pos_bytes));
+
+    double resolved_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val) : 0.0;
+    double resolved_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val) : 1.0;
+    if (resolved_lo == resolved_hi) {
+        resolved_lo -= 0.5;
+        resolved_hi += 0.5;
+    }
+
+    if (color_mode == ColorMode::Values) {
+        const double auto_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        const double auto_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        double eff_vmin = pts.vmin.has_value() ? static_cast<double>(*pts.vmin) : auto_lo;
+        double eff_vmax = pts.vmax.has_value() ? static_cast<double>(*pts.vmax) : auto_hi;
+        if (!pts.vmin.has_value() || !pts.vmax.has_value()) {
+            if (!std::isfinite(eff_vmin) || !std::isfinite(eff_vmax)) {
+                eff_vmin = 0.0;
+                eff_vmax = 1.0;
+            } else if (eff_vmin == eff_vmax) {
+                eff_vmin -= 0.5;
+                eff_vmax += 0.5;
+            }
+        }
+        u.params.set("colormap", caliper_net::Json(static_cast<std::int64_t>(cmap_id)));
+        u.params.set("vmin", caliper_net::Json(eff_vmin));
+        u.params.set("vmax", caliper_net::Json(eff_vmax));
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "values",
+            CALIPER_NET_DTYPE_F32,
+            {static_cast<std::int64_t>(n)},
+            vals.data(),
+            vals.size() * sizeof(float)));
+    } else if (color_mode == ColorMode::PackedRgba) {
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "colors",
+            CALIPER_NET_DTYPE_U8,
+            {static_cast<std::int64_t>(n), 4},
+            col_bytes.data(),
+            col_bytes.size()));
+    } else if (color_mode == ColorMode::ClassIds) {
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "class_ids",
+            CALIPER_NET_DTYPE_I32,
+            {static_cast<std::int64_t>(n)},
+            class_ids.data(),
+            class_ids.size() * sizeof(std::int32_t)));
+    } else {
+        u.params.set("color", unpack_color_json(uniform_col));
+    }
+
+    if (has_size_col) {
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "radii",
+            CALIPER_NET_DTYPE_F32,
+            {static_cast<std::int64_t>(n)},
+            radii.data(),
+            radii.size() * sizeof(float)));
+    }
+
+    if (std::isfinite(min_x) && std::isfinite(max_x) &&
+        std::isfinite(min_y) && std::isfinite(max_y) &&
+        std::isfinite(min_z) && std::isfinite(max_z)) {
+        caliper_net::Json stats = caliper_net::Json::array();
+        stats.push(caliper_net::Json(resolved_lo));
+        stats.push(caliper_net::Json(resolved_hi));
+        stats.push(caliper_net::Json(static_cast<double>(min_x)));
+        stats.push(caliper_net::Json(static_cast<double>(max_x)));
+        stats.push(caliper_net::Json(static_cast<double>(min_y)));
+        stats.push(caliper_net::Json(static_cast<double>(max_y)));
+        stats.push(caliper_net::Json(static_cast<double>(min_z)));
+        stats.push(caliper_net::Json(static_cast<double>(max_z)));
+        u.params.set("stats", std::move(stats));
+    }
+
+    std::string why;
+    if (view.apply(u, &why)) {
+        SceneView::BatchStyle st;
+        st.size_px = has_size_col ? 0.0f : size_px;
+        st.point_shape = caliper_scene::PointShape::Disc;
+        view.set_style(path, st);
+        vp.part_digests[pkey] = digest;
+    }
+}
+
+void UiSceneHost::stage_lines_source(
+    std::string_view part_id,
+    const caliper_ui::UiSceneSourceLines& lines) {
+    if (!impl_->active.open || !impl_->active.entry || !impl_->active.view || impl_->active.borrowed)
+        return;
+    Impl::ViewportEntry& vp = *impl_->active.entry;
+    SceneView& view = *impl_->active.view;
+
+    const std::string path = luau_part_entity_path(part_id);
+    const Impl::PartKey pkey{path, /*is_lines=*/true};
+
+    std::size_t nrows = 0;
+    std::size_t ncols = 0;
+    if (!source_table_dims(lines.source, &nrows, &ncols))
+        return;
+    std::size_t n = std::min<std::size_t>(nrows, caliper_ui::limits::kSourceScenePointsMax);
+    if (!lines.strip)
+        n = (n / 2u) * 2u;
+    if (n < 2)
+        return;
+
+    std::size_t x_col = 0;
+    std::size_t y_col = 0;
+    if (!resolve_default_axis_column(lines.source, lines.x, ncols, "x", 0, &x_col) ||
+        !resolve_default_axis_column(lines.source, lines.y, ncols, "y", 1, &y_col)) {
+        return;
+    }
+
+    const bool is_3d = vp.is_3d;
+    bool has_z = false;
+    std::size_t z_col = 0;
+    if (is_3d) {
+        if (lines.z.present()) {
+            if (!resolve_source_column(lines.source, lines.z, ncols, &z_col))
+                return;
+            has_z = true;
+        } else {
+            for (std::size_t i = 0; i < lines.source.column_names.size() && i < ncols; ++i) {
+                if (lines.source.column_names[i] == "z") {
+                    z_col = i;
+                    has_z = true;
+                    break;
+                }
+            }
+            if (!has_z && ncols >= 3 && x_col == 0 && y_col == 1 && lines.source.column_names.empty()) {
+                z_col = 2;
+                has_z = true;
+            }
+        }
+    }
+
+    bool has_color_col = false;
+    std::size_t color_col = 0;
+    if (lines.color_col.present()) {
+        if (!resolve_source_column(lines.source, lines.color_col, ncols, &color_col))
+            return;
+        has_color_col = true;
+    }
+
+    const std::string resolved_source =
+        lines.source.source_id.empty() ? std::string(part_id) : lines.source.source_id;
+    vp.path_to_part[path] = std::string(part_id);
+    vp.path_to_source[path] = resolved_source;
+    vp.emitted_this_frame.insert(pkey);
+
+    const std::uint32_t default_col =
+        impl_->active.look.line ? impl_->active.look.line : sternbild::col::parchment;
+    const std::uint32_t uniform_col = lines.color.value_or(default_col);
+    const double width_px = std::clamp(static_cast<double>(lines.width.value_or(2.0f)), 0.5, 128.0);
+    const int cmap_raw = lines.colormap.empty() ? 0 : caliper_ui::lookup_ui_colormap_id(lines.colormap);
+    const int cmap_id = cmap_raw >= 0 ? cmap_raw : 0;
+
+    std::uint64_t digest = fnv1a_init();
+    const std::uint8_t tag = 4u;
+    fnv1a_mix(digest, tag);
+    fnv1a_mix(digest, is_3d);
+    fnv1a_mix(digest, lines.strip);
+    fnv1a_mix(digest, width_px);
+    fnv1a_mix_bytes(digest, resolved_source.data(), resolved_source.size());
+    fnv1a_mix(digest, lines.source.serial);
+    fnv1a_mix(digest, lines.source.step);
+    const std::uintptr_t bytes_ptr = reinterpret_cast<std::uintptr_t>(lines.source.data);
+    const std::uintptr_t rows_ptr = reinterpret_cast<std::uintptr_t>(lines.source.table_rows);
+    fnv1a_mix(digest, bytes_ptr);
+    fnv1a_mix(digest, lines.source.byte_len);
+    fnv1a_mix(digest, rows_ptr);
+    const std::uint8_t dt_u8 = static_cast<std::uint8_t>(lines.source.dtype);
+    fnv1a_mix(digest, dt_u8);
+    fnv1a_mix(digest, lines.source.row_stride);
+    fnv1a_mix(digest, n);
+    fnv1a_mix(digest, ncols);
+    fnv1a_mix(digest, x_col);
+    fnv1a_mix(digest, y_col);
+    fnv1a_mix(digest, has_z);
+    fnv1a_mix(digest, z_col);
+    fnv1a_mix(digest, has_color_col);
+    fnv1a_mix(digest, color_col);
+    fnv1a_mix(digest, uniform_col);
+    fnv1a_mix(digest, cmap_id);
+    const bool explicit_cmap = !lines.colormap.empty() || lines.vmin.has_value() || lines.vmax.has_value();
+    fnv1a_mix(digest, explicit_cmap);
+    const bool has_vmin = lines.vmin.has_value();
+    const bool has_vmax = lines.vmax.has_value();
+    const double vmin_opt = lines.vmin.value_or(0.0);
+    const double vmax_opt = lines.vmax.value_or(0.0);
+    fnv1a_mix(digest, has_vmin);
+    fnv1a_mix(digest, vmin_opt);
+    fnv1a_mix(digest, has_vmax);
+    fnv1a_mix(digest, vmax_opt);
+
+    if (const auto it = vp.part_digests.find(pkey); it != vp.part_digests.end() && it->second == digest)
+        return;
+
+    const std::size_t comps = is_3d ? 3u : 2u;
+    std::vector<float> pos;
+    const float* pos_ptr = nullptr;
+    std::size_t pos_bytes = 0;
+
+    enum class LineColorMode { Flat, Values, PackedRgba };
+    LineColorMode color_mode = LineColorMode::Flat;
+    if (has_color_col) {
+        const caliper_ui::UiRawDType cdt = source_column_dtype(lines.source, color_col);
+        if (!explicit_cmap && cdt == caliper_ui::UiRawDType::u32 && lines.source.table_rows == nullptr)
+            color_mode = LineColorMode::PackedRgba;
+        else
+            color_mode = LineColorMode::Values;
+    }
+
+    std::vector<float> vals;
+    std::vector<std::uint8_t> col_bytes;
+    if (color_mode == LineColorMode::Values)
+        vals.resize(n);
+    else if (color_mode == LineColorMode::PackedRgba)
+        col_bytes.resize(n * 4u);
+
+    float min_x = std::numeric_limits<float>::infinity();
+    float max_x = -std::numeric_limits<float>::infinity();
+    float min_y = std::numeric_limits<float>::infinity();
+    float max_y = -std::numeric_limits<float>::infinity();
+    float min_z = is_3d ? std::numeric_limits<float>::infinity() : 0.0f;
+    float max_z = is_3d ? -std::numeric_limits<float>::infinity() : 0.0f;
+    float lo_val = std::numeric_limits<float>::infinity();
+    float hi_val = -std::numeric_limits<float>::infinity();
+
+    const bool dense_f32 =
+        lines.source.data != nullptr &&
+        lines.source.table_rows == nullptr &&
+        lines.source.row_stride == 0 &&
+        lines.source.field_offsets.empty() &&
+        lines.source.dtype == caliper_ui::UiRawDType::f32;
+    const bool direct_pos =
+        dense_f32 &&
+        ((!is_3d && ncols == 2 && x_col == 0 && y_col == 1) ||
+         (is_3d && has_z && ncols == 3 && x_col == 0 && y_col == 1 && z_col == 2));
+
+    if (dense_f32) {
+        const float* base = reinterpret_cast<const float*>(lines.source.data);
+        if (direct_pos) {
+            pos_ptr = base;
+            pos_bytes = n * comps * sizeof(float);
+            for (std::size_t i = 0; i < n; ++i) {
+                const float* row = base + i * ncols;
+                const float px = row[0];
+                const float py = row[1];
+                const float pz = is_3d ? row[2] : 0.0f;
+                if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                    if (px < min_x) min_x = px;
+                    if (px > max_x) max_x = px;
+                    if (py < min_y) min_y = py;
+                    if (py > max_y) max_y = py;
+                    if (is_3d) {
+                        if (pz < min_z) min_z = pz;
+                        if (pz > max_z) max_z = pz;
+                    }
+                }
+                if (color_mode == LineColorMode::Values) {
+                    const float cv = row[color_col];
+                    vals[i] = cv;
+                    if (std::isfinite(cv)) {
+                        if (cv < lo_val) lo_val = cv;
+                        if (cv > hi_val) hi_val = cv;
+                    }
+                }
+            }
+        } else {
+            pos.resize(n * comps);
+            pos_ptr = pos.data();
+            pos_bytes = pos.size() * sizeof(float);
+            for (std::size_t i = 0; i < n; ++i) {
+                const float* row = base + i * ncols;
+                const float px = row[x_col];
+                const float py = row[y_col];
+                const float pz = (is_3d && has_z) ? row[z_col] : 0.0f;
+                pos[i * comps + 0] = px;
+                pos[i * comps + 1] = py;
+                if (is_3d)
+                    pos[i * comps + 2] = pz;
+                if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                    if (px < min_x) min_x = px;
+                    if (px > max_x) max_x = px;
+                    if (py < min_y) min_y = py;
+                    if (py > max_y) max_y = py;
+                    if (is_3d) {
+                        if (pz < min_z) min_z = pz;
+                        if (pz > max_z) max_z = pz;
+                    }
+                }
+                if (color_mode == LineColorMode::Values) {
+                    const float cv = row[color_col];
+                    vals[i] = cv;
+                    if (std::isfinite(cv)) {
+                        if (cv < lo_val) lo_val = cv;
+                        if (cv > hi_val) hi_val = cv;
+                    }
+                }
+            }
+        }
+    } else {
+        pos.resize(n * comps);
+        pos_ptr = pos.data();
+        pos_bytes = pos.size() * sizeof(float);
+        for (std::size_t i = 0; i < n; ++i) {
+            const float px = static_cast<float>(read_source_cell(lines.source, i, x_col, ncols));
+            const float py = static_cast<float>(read_source_cell(lines.source, i, y_col, ncols));
+            const float pz = (is_3d && has_z) ? static_cast<float>(read_source_cell(lines.source, i, z_col, ncols)) : 0.0f;
+            pos[i * comps + 0] = px;
+            pos[i * comps + 1] = py;
+            if (is_3d)
+                pos[i * comps + 2] = pz;
+            if (std::isfinite(px) && std::isfinite(py) && (!is_3d || std::isfinite(pz))) {
+                if (px < min_x) min_x = px;
+                if (px > max_x) max_x = px;
+                if (py < min_y) min_y = py;
+                if (py > max_y) max_y = py;
+                if (is_3d) {
+                    if (pz < min_z) min_z = pz;
+                    if (pz > max_z) max_z = pz;
+                }
+            }
+            if (color_mode == LineColorMode::Values) {
+                const float cv = static_cast<float>(read_source_cell(lines.source, i, color_col, ncols));
+                vals[i] = cv;
+                if (std::isfinite(cv)) {
+                    if (cv < lo_val) lo_val = cv;
+                    if (cv > hi_val) hi_val = cv;
+                }
+            } else if (color_mode == LineColorMode::PackedRgba) {
+                const std::uint32_t c = read_source_u32(lines.source, i, color_col, ncols);
+                col_bytes[i * 4 + 0] = static_cast<std::uint8_t>(c & 0xffu);
+                col_bytes[i * 4 + 1] = static_cast<std::uint8_t>((c >> 8) & 0xffu);
+                col_bytes[i * 4 + 2] = static_cast<std::uint8_t>((c >> 16) & 0xffu);
+                col_bytes[i * 4 + 3] = static_cast<std::uint8_t>((c >> 24) & 0xffu);
+            }
+        }
+    }
+
+    const std::int32_t strip_len = static_cast<std::int32_t>(n);
+    caliper_net::wire::SceneUpdate u;
+    u.seq = ++vp.next_seq;
+    u.path = path;
+    u.part = CALIPER_NET_PART_LINES;
+    u.params = caliper_net::Json::object();
+    u.params.set("mode", caliper_net::Json(lines.strip ? CALIPER_NET_LINES_STRIPS : CALIPER_NET_LINES_SEGMENTS));
+    u.params.set("width", caliper_net::Json(width_px));
+
+    u.arrays.push_back(caliper_net::wire::Section::make(
+        "positions",
+        CALIPER_NET_DTYPE_F32,
+        {static_cast<std::int64_t>(n), static_cast<std::int64_t>(comps)},
+        pos_ptr,
+        pos_bytes));
+
+    if (lines.strip) {
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "strip_lengths",
+            CALIPER_NET_DTYPE_I32,
+            {1},
+            &strip_len,
+            sizeof(strip_len)));
+    }
+
+    double resolved_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val) : 0.0;
+    double resolved_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val) : 1.0;
+    if (resolved_lo == resolved_hi) {
+        resolved_lo -= 0.5;
+        resolved_hi += 0.5;
+    }
+
+    if (color_mode == LineColorMode::Values) {
+        const double auto_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        const double auto_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        double eff_vmin = lines.vmin.has_value() ? static_cast<double>(*lines.vmin) : auto_lo;
+        double eff_vmax = lines.vmax.has_value() ? static_cast<double>(*lines.vmax) : auto_hi;
+        if (!lines.vmin.has_value() || !lines.vmax.has_value()) {
+            if (!std::isfinite(eff_vmin) || !std::isfinite(eff_vmax)) {
+                eff_vmin = 0.0;
+                eff_vmax = 1.0;
+            } else if (eff_vmin == eff_vmax) {
+                eff_vmin -= 0.5;
+                eff_vmax += 0.5;
+            }
+        }
+        // SceneView::apply decodes wire params colormap/vmin/vmax into Batch, and
+        // ScenePieces::sync forwards range = 0 with Batch::vmin/vmax to lines@1.
+        u.params.set("colormap", caliper_net::Json(static_cast<std::int64_t>(cmap_id)));
+        u.params.set("vmin", caliper_net::Json(eff_vmin));
+        u.params.set("vmax", caliper_net::Json(eff_vmax));
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "values",
+            CALIPER_NET_DTYPE_F32,
+            {static_cast<std::int64_t>(n)},
+            vals.data(),
+            vals.size() * sizeof(float)));
+    } else if (color_mode == LineColorMode::PackedRgba) {
+        u.arrays.push_back(caliper_net::wire::Section::make(
+            "colors",
+            CALIPER_NET_DTYPE_U8,
+            {static_cast<std::int64_t>(n), 4},
+            col_bytes.data(),
+            col_bytes.size()));
+    } else {
+        u.params.set("color", unpack_color_json(uniform_col));
+    }
+
+    if (std::isfinite(min_x) && std::isfinite(max_x) &&
+        std::isfinite(min_y) && std::isfinite(max_y) &&
+        std::isfinite(min_z) && std::isfinite(max_z)) {
+        caliper_net::Json stats = caliper_net::Json::array();
+        stats.push(caliper_net::Json(resolved_lo));
+        stats.push(caliper_net::Json(resolved_hi));
+        stats.push(caliper_net::Json(static_cast<double>(min_x)));
+        stats.push(caliper_net::Json(static_cast<double>(max_x)));
+        stats.push(caliper_net::Json(static_cast<double>(min_y)));
+        stats.push(caliper_net::Json(static_cast<double>(max_y)));
+        stats.push(caliper_net::Json(static_cast<double>(min_z)));
+        stats.push(caliper_net::Json(static_cast<double>(max_z)));
+        u.params.set("stats", std::move(stats));
+    }
+
+    std::string why;
+    if (view.apply(u, &why))
+        vp.part_digests[pkey] = digest;
+}
+
+UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
+    std::string_view panel_id,
+    std::string_view widget_id,
+    const caliper_ui::UiSourceImageRequest& req) {
+    ResolvedTexture empty;
+    if (!impl_->ensure_backend())
+        return empty;
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    bool chw = false;
+    if (!caliper_ui::parse_ui_source_image_dims(
+            req.source, /*scalar_only=*/false, &width, &height, &channels, &chw)) {
+        return empty;
+    }
+    const std::size_t npix = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const std::size_t esz = caliper_ui::ui_raw_dtype_size(req.source.dtype);
+    if (npix == 0 || esz == 0 || !req.source.data ||
+        static_cast<std::size_t>(width) > caliper_ui::limits::kSourceTextureSideMax ||
+        static_cast<std::size_t>(height) > caliper_ui::limits::kSourceTextureSideMax ||
+        npix > caliper_ui::limits::kSourceTextureTexelsMax) {
+        return empty;
+    }
+
+    const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
+    const Impl::SourceTextureKey key{std::string(panel_id), std::string(widget_id)};
+    Impl::SourceTextureEntry& e = impl_->source_textures[key];
+    e.last_used_frame = cur_frame;
+    e.last_used_seq = ++impl_->use_seq;
+    impl_->evict_stale_source_textures(cur_frame, key);
+
+    std::uint64_t data_digest = fnv1a_init();
+    fnv1a_mix_bytes(data_digest, req.source.source_id.data(), req.source.source_id.size());
+    fnv1a_mix(data_digest, req.source.serial);
+    fnv1a_mix(data_digest, req.source.step);
+    const std::uintptr_t bytes_ptr = reinterpret_cast<std::uintptr_t>(req.source.data);
+    fnv1a_mix(data_digest, bytes_ptr);
+    fnv1a_mix(data_digest, req.source.byte_len);
+    const std::uint8_t dt_u8 = static_cast<std::uint8_t>(req.source.dtype);
+    fnv1a_mix(data_digest, dt_u8);
+    fnv1a_mix(data_digest, width);
+    fnv1a_mix(data_digest, height);
+    fnv1a_mix(data_digest, channels);
+    fnv1a_mix(data_digest, chw);
+    fnv1a_mix(data_digest, req.col_major);
+
+    const bool tex_size_changed = (!e.rgba_tex || e.width != width || e.height != height);
+    if (tex_size_changed) {
+        caliper_gfx::Buffer keep_buf;
+        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf);
+        e.rgba_tex = impl_->gfx->create_texture({
+            static_cast<std::uint32_t>(width),
+            static_cast<std::uint32_t>(height),
+            caliper_gfx::Format::RGBA8Unorm,
+            caliper_gfx::kSampled | caliper_gfx::kStorageTex | caliper_gfx::kCopyDstTex,
+            "ui_source_tex",
+        });
+        if (!e.rgba_tex)
+            return empty;
+        e.width = width;
+        e.height = height;
+        e.render_digest = 0;
+    }
+
+    if (channels == 1) {
+        if (!impl_->ensure_colormap_pipeline())
+            return empty;
+
+        const std::size_t need_bytes = npix * sizeof(float);
+        bool buf_recreated = false;
+        if (!e.values_buf || e.values_buf_bytes != need_bytes) {
+            caliper_gfx::Texture keep_tex;
+            impl_->retire_source_texture_resources(cur_frame, e.group0, keep_tex, e.values_buf);
+            e.values_buf = impl_->gfx->create_buffer({
+                need_bytes,
+                caliper_gfx::kStorage | caliper_gfx::kCopyDst,
+                false,
+                "ui_source_values",
+            });
+            if (!e.values_buf)
+                return empty;
+            e.values_buf_bytes = need_bytes;
+            e.data_digest = 0;
+            buf_recreated = true;
+        }
+
+        if (e.data_digest != data_digest || e.channels != 1 || buf_recreated) {
+            float auto_lo = std::numeric_limits<float>::infinity();
+            float auto_hi = -std::numeric_limits<float>::infinity();
+
+            if (req.source.dtype == caliper_ui::UiRawDType::f32 && !req.col_major) {
+                const float* src_f32 = reinterpret_cast<const float*>(req.source.data);
+                for (std::size_t i = 0; i < npix; ++i) {
+                    const float v = src_f32[i];
+                    if (std::isfinite(v)) {
+                        if (v < auto_lo) auto_lo = v;
+                        if (v > auto_hi) auto_hi = v;
+                    }
+                }
+                if (!impl_->gfx->write_buffer(e.values_buf, 0, src_f32, need_bytes))
+                    return empty;
+            } else {
+                std::vector<float> tmp(npix);
+                for (int r = 0; r < height; ++r) {
+                    for (int c = 0; c < width; ++c) {
+                        const std::size_t src_idx = req.col_major
+                            ? (static_cast<std::size_t>(c) * static_cast<std::size_t>(height) + static_cast<std::size_t>(r))
+                            : (static_cast<std::size_t>(r) * static_cast<std::size_t>(width) + static_cast<std::size_t>(c));
+                        const float v = static_cast<float>(
+                            caliper_ui::ui_raw_read_scalar(req.source.data + src_idx * esz, req.source.dtype));
+                        const std::size_t dst_idx =
+                            static_cast<std::size_t>(r) * static_cast<std::size_t>(width) + static_cast<std::size_t>(c);
+                        tmp[dst_idx] = v;
+                        if (std::isfinite(v)) {
+                            if (v < auto_lo) auto_lo = v;
+                            if (v > auto_hi) auto_hi = v;
+                        }
+                    }
+                }
+                if (!impl_->gfx->write_buffer(e.values_buf, 0, tmp.data(), need_bytes))
+                    return empty;
+            }
+
+            if (!std::isfinite(auto_lo) || !std::isfinite(auto_hi)) {
+                auto_lo = 0.0f;
+                auto_hi = 1.0f;
+            } else if (auto_lo == auto_hi) {
+                auto_lo -= 0.5f;
+                auto_hi += 0.5f;
+            }
+            e.auto_vmin = auto_lo;
+            e.auto_vmax = auto_hi;
+            e.data_digest = data_digest;
+            e.channels = 1;
+            e.render_digest = 0;
+        }
+
+        if (!e.group0) {
+            caliper_gfx::BindGroupDesc g0;
+            g0.program = impl_->cmap_program;
+            g0.group = 0;
+            g0.entry_count = 3;
+            g0.entries[0].binding = 0;
+            g0.entries[0].buffer = caliper_gfx::kArena;
+            g0.entries[1].binding = 1;
+            g0.entries[1].buffer = e.values_buf;
+            g0.entries[2].binding = 2;
+            g0.entries[2].texture = e.rgba_tex;
+            e.group0 = impl_->gfx->create_bind_group(g0);
+            if (!e.group0)
+                return empty;
+        }
+
+        const int32_t cmap_raw = req.colormap.empty() ? 0 : caliper_ui::lookup_ui_colormap_id(req.colormap);
+        const int32_t cmap_id = cmap_raw >= 0 ? cmap_raw : 0;
+        float eff_vmin = req.min_val.has_value() ? static_cast<float>(*req.min_val) : e.auto_vmin;
+        float eff_vmax = req.max_val.has_value() ? static_cast<float>(*req.max_val) : e.auto_vmax;
+        if (!std::isfinite(eff_vmin) || !std::isfinite(eff_vmax)) {
+            eff_vmin = 0.0f;
+            eff_vmax = 1.0f;
+        } else if (eff_vmin == eff_vmax) {
+            eff_vmin -= 0.5f;
+            eff_vmax += 0.5f;
+        }
+
+        std::uint64_t render_digest = data_digest;
+        fnv1a_mix(render_digest, cmap_id);
+        const std::uint32_t lo_bits = float_bits(eff_vmin);
+        const std::uint32_t hi_bits = float_bits(eff_vmax);
+        fnv1a_mix(render_digest, lo_bits);
+        fnv1a_mix(render_digest, hi_bits);
+
+        if (e.render_digest != render_digest) {
+            const caliper_gfx::shaders::Cmap* block = impl_->cmap_keys.block(cmap_id, eff_vmin, eff_vmax);
+            if (!block)
+                block = impl_->cmap_keys.block(0, eff_vmin, eff_vmax);
+            if (!block)
+                return empty;
+            caliper_gfx::Frame f;
+            const caliper_gfx::shaders::TexParams tp{
+                static_cast<std::uint32_t>(width),
+                static_cast<std::uint32_t>(height),
+                0u,
+                static_cast<std::uint32_t>(width),
+            };
+            const std::uint32_t offsets[2] = {
+                f.uniform(&tp, sizeof(tp)),
+                f.uniform(block, sizeof(*block)),
+            };
+            const caliper_gfx::BindGroup groups[2] = {e.group0, impl_->cmap_group1};
+            const std::uint32_t prog_idx =
+                static_cast<std::uint32_t>(caliper_gfx::shaders::ProgramId::colormap_texture);
+            const std::uint16_t* wg =
+                caliper_gfx::shaders::kProgramDescriptions[prog_idx].entries[0].workgroup_size;
+            f.dispatch(
+                impl_->cmap_pipeline,
+                groups,
+                offsets,
+                (static_cast<std::uint32_t>(width) + wg[0] - 1u) / wg[0],
+                (static_cast<std::uint32_t>(height) + wg[1] - 1u) / wg[1],
+                1u);
+            if (impl_->gfx->submit(std::move(f)) == 0)
+                return empty;
+            e.render_digest = render_digest;
+        }
+    } else {
+        if (e.data_digest != data_digest || e.channels != channels || e.render_digest != data_digest) {
+            const std::uint32_t row_bytes = static_cast<std::uint32_t>(width) * 4u;
+            if (!chw && channels == 4 && req.source.dtype == caliper_ui::UiRawDType::u8) {
+                if (!impl_->gfx->write_texture(e.rgba_tex, req.source.data, row_bytes))
+                    return empty;
+            } else {
+                std::vector<std::uint8_t> rgba(npix * 4u, 255u);
+                const bool is_float = caliper_ui::ui_raw_dtype_is_float(req.source.dtype);
+                for (std::size_t p = 0; p < npix; ++p) {
+                    std::uint8_t px[4] = {0u, 0u, 0u, 255u};
+                    for (int ch = 0; ch < channels; ++ch) {
+                        const std::size_t elem_idx = chw
+                            ? (static_cast<std::size_t>(ch) * npix + p)
+                            : (p * static_cast<std::size_t>(channels) + static_cast<std::size_t>(ch));
+                        px[ch] = to_u8_channel(
+                            caliper_ui::ui_raw_read_scalar(req.source.data + elem_idx * esz, req.source.dtype),
+                            is_float);
+                    }
+                    std::memcpy(rgba.data() + p * 4u, px, 4u);
+                }
+                if (!impl_->gfx->write_texture(e.rgba_tex, rgba.data(), row_bytes))
+                    return empty;
+            }
+            e.data_digest = data_digest;
+            e.render_digest = data_digest;
+            e.channels = channels;
+        }
+    }
+
+    const std::uint64_t tid = impl_->gfx->imgui_texture_id(e.rgba_tex);
+    if (tid == 0)
+        return empty;
+    return ResolvedTexture{static_cast<ImTextureID>(tid), width, height};
+}
+
 std::pair<float, float> UiSceneHost::world_to_pixels(double x, double y, double z) const {
     if (!impl_->active.open || !impl_->active.view)
         return {0.0f, 0.0f};
@@ -1434,8 +2829,10 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                     const bool still_used =
                         vp.part_digests.find(Impl::PartKey{cleared_path, false}) != vp.part_digests.end() ||
                         vp.part_digests.find(Impl::PartKey{cleared_path, true}) != vp.part_digests.end();
-                    if (!still_used)
+                    if (!still_used) {
                         vp.path_to_part.erase(cleared_path);
+                        vp.path_to_source.erase(cleared_path);
+                    }
                 } else {
                     ++it;
                 }

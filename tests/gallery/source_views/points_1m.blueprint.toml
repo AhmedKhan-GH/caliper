@@ -1,0 +1,50 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Manifold 1,000,000 Points"
+description = "Source-bound 1,000,000-point 3-D manifold rendered directly on GPU without copying into Luau."
+
+[[source]]
+id = "manifold"
+catalog = "live:manifold"
+
+[[state]]
+id = "azimuth"
+title = "Camera Azimuth"
+type = "number"
+default = 34.0
+min = -360.0
+max = 720.0
+
+[[state]]
+id = "elevation"
+title = "Camera Elevation"
+type = "number"
+default = 22.0
+min = -85.0
+max = 85.0
+
+[[state]]
+id = "distance"
+title = "Camera Distance"
+type = "number"
+default = 3.2
+min = 0.5
+max = 10.0
+
+[[panel]]
+id = "manifold_stage"
+primitive = "ui"
+title = "3-D Manifold (1,000,000 Points)"
+
+[panel.bind]
+manifold = "manifold"
+
+[[program]]
+id = "manifold_stage_ui"
+title = "Manifold UI"
+piece = { from = "workspace", hash = "sha256:9fe89670834cdd8cb0aa186468e651487115a5c3d0a76e8fe978ab2203ddaaa4", name = "points_1m", version = 1 }
+panel = "manifold_stage"
+
+[layout]
+panel = "manifold_stage"

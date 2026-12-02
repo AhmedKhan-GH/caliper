@@ -1488,6 +1488,87 @@ nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder:
     return values ? values->value(r) : r.fallback;
 }
 
+caliper_ui::UiRawDType map_builder_dtype(caliper_builder::DType dt) {
+    using D = caliper_builder::DType;
+    using R = caliper_ui::UiRawDType;
+    switch (dt) {
+        case D::f16: return R::f16;
+        case D::f32: return R::f32;
+        case D::f64: return R::f64;
+        case D::i8: return R::i8;
+        case D::u8: return R::u8;
+        case D::i16: return R::i16;
+        case D::u16: return R::u16;
+        case D::i32: return R::i32;
+        case D::u32: return R::u32;
+        case D::i64: return R::i64;
+        case D::u64: return R::u64;
+        case D::boolean: return R::boolean;
+    }
+    return R::f32;
+}
+
+bool raw_source_from_kept_resource(
+    const caliper_builder::KeptResource& kr,
+    const caliper_builder::ResourceVersion& rv,
+    caliper_ui::UiRawSource* out) {
+    if (!out || !rv.bytes || rv.bytes->empty())
+        return false;
+    *out = caliper_ui::UiRawSource{};
+    out->source_id = kr.key;
+    out->serial = rv.serial;
+    out->step = rv.step;
+    out->data = rv.bytes->data();
+    out->byte_len = rv.bytes->size();
+    out->owner = rv.bytes;
+    if (rv.width > 0 && rv.height > 0) {
+        if (rv.format == "r32float" || rv.format == "f32") {
+            out->dtype = caliper_ui::UiRawDType::f32;
+            out->shape = {static_cast<std::int64_t>(rv.height), static_cast<std::int64_t>(rv.width)};
+        } else {
+            out->dtype = caliper_ui::UiRawDType::u8;
+            out->shape = {static_cast<std::int64_t>(rv.height), static_cast<std::int64_t>(rv.width), 4};
+        }
+        return true;
+    }
+    if (rv.stride == 0 || rv.count == 0)
+        return false;
+    out->row_stride = rv.stride;
+    if (!kr.fields.empty()) {
+        for (const caliper_builder::ResourceField& rf : kr.fields) {
+            const ResourceFieldShape sh = resource_field_shape(rf.type);
+            if (sh.components == 0)
+                continue;
+            const caliper_ui::UiRawDType cdt =
+                sh.kind == 'i' ? caliper_ui::UiRawDType::i32
+                : sh.kind == 'u' ? caliper_ui::UiRawDType::u32
+                                 : caliper_ui::UiRawDType::f32;
+            static constexpr const char* kSuffix[4] = {".x", ".y", ".z", ".w"};
+            for (std::uint32_t c = 0; c < sh.components; ++c) {
+                const std::uint32_t off = rf.offset + 4u * c;
+                if (off + 4u > rv.stride)
+                    break;
+                out->column_names.push_back(sh.components == 1 ? rf.name : (rf.name + kSuffix[c]));
+                out->field_offsets.push_back(off);
+                out->field_dtypes.push_back(cdt);
+            }
+        }
+        if (!out->column_names.empty()) {
+            out->dtype = out->field_dtypes[0];
+            out->shape = {
+                static_cast<std::int64_t>(rv.count),
+                static_cast<std::int64_t>(out->column_names.size()),
+            };
+            return true;
+        }
+    }
+    const std::size_t cols = std::max<std::size_t>(1, rv.stride / 4u);
+    out->dtype = caliper_ui::UiRawDType::f32;
+    out->row_stride = (rv.stride == cols * 4u) ? 0u : rv.stride;
+    out->shape = {static_cast<std::int64_t>(rv.count), static_cast<std::int64_t>(cols)};
+    return true;
+}
+
 caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown, const std::string& panel_id,
                                               const blueprint::Program& prog, const ResolvedUiProgram& resolved,
                                               const ImRect& content, std::uint64_t frame, bool viewer_only,
@@ -1562,6 +1643,61 @@ caliper_ui::UiFrameInput build_ui_frame_input(const blueprint::Blueprint& shown,
     input.series = ui_data.series;
     input.tensors = ui_data.tensors;
     input.tables = ui_data.tables;
+
+    const std::int64_t active_step = input.step.value_or(0);
+    const std::int64_t rstep =
+        (history && !history->cursor().live) ? history->cursor().step : std::numeric_limits<std::int64_t>::max();
+    input.source_resolver =
+        [&ui_data, &prog, history, active_step, rstep](
+            std::string_view slot_name,
+            caliper_ui::UiRawSource* out) -> bool {
+        if (!out)
+            return false;
+        const std::string key(slot_name);
+        if (const auto it = ui_data.raw_sources.find(key); it != ui_data.raw_sources.end()) {
+            const PreparedUiRawSource& rs = it->second;
+            *out = caliper_ui::UiRawSource{};
+            out->source_id = rs.source_id.empty() ? key : rs.source_id;
+            out->serial = rs.serial;
+            out->step = rs.step.value_or(active_step);
+            if (rs.tensor.valid()) {
+                out->dtype = map_builder_dtype(rs.tensor.dtype());
+                out->shape = rs.tensor.shape();
+                out->data = rs.tensor.data();
+                out->byte_len = rs.tensor.nbytes();
+                return true;
+            }
+            if (rs.table_rows.is_array()) {
+                out->column_names = rs.column_names;
+                out->table_rows = &rs.table_rows;
+                return true;
+            }
+        }
+        if (history) {
+            const std::string own_prefix = prog.id + "/";
+            std::string bound_key;
+            if (const auto bit = prog.bind.find(key); bit != prog.bind.end()) {
+                if (bit->second.rfind("program:", 0) == 0)
+                    bound_key = bit->second.substr(8);
+            }
+            for (const caliper_builder::KeptResource& kr : history->kept_resources()) {
+                const bool match =
+                    (!bound_key.empty() && kr.key == bound_key) ||
+                    kr.key == key ||
+                    (kr.key.size() > own_prefix.size() &&
+                     kr.key.compare(0, own_prefix.size(), own_prefix) == 0 &&
+                     kr.key.compare(own_prefix.size(), std::string::npos, key) == 0);
+                if (!match)
+                    continue;
+                const std::optional<caliper_builder::ResourceVersion> rv = history->resource_at(kr.key, rstep);
+                if (!rv)
+                    continue;
+                if (raw_source_from_kept_resource(kr, *rv, out))
+                    return true;
+            }
+        }
+        return false;
+    };
     input.selections = nlohmann::json::object();
     if (values) {
         for (const blueprint::Panel& p : shown.panels) {
@@ -3337,6 +3473,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         for (const auto& cmd : out.commands)
                             ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, prog->id, cmd});
                     }
+                    if (out.hover_pick.has_value())
+                        ui_states_->last_hovered[panel_id] = caliper_ui::ui_pick_data_to_json(*out.hover_pick);
+                    else
+                        ui_states_->last_hovered.erase(panel_id);
                     ui_states_->outputs[panel_id] = std::move(out);
                     return true;
                 };

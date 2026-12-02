@@ -1102,6 +1102,68 @@ int l_ui_image(lua_State* state) {
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
 
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slot_len = 0;
+        const char* slot_raw = lua_tolstring(state, 2, &slot_len);
+        const std::string_view slot(slot_raw, slot_len);
+        const UiImageOptions opts = parse_ui_image_opts(state, 3, "ui.image", "greys");
+
+        UiRawSource raw;
+        if (!resolve_ui_raw_source(*self->active_input, slot, &raw)) {
+            self->record_missing_source(std::string(slot));
+            UiCanvasInput empty;
+            push_canvas_input_table(state, empty, /*include_tex=*/true);
+            return 1;
+        }
+        bool has_zero = raw.shape.empty() || raw.byte_len == 0;
+        for (std::int64_t d : raw.shape) {
+            if (d <= 0)
+                has_zero = true;
+        }
+        if (has_zero) {
+            self->record_empty_source(std::string(slot));
+            UiCanvasInput empty;
+            push_canvas_input_table(state, empty, /*include_tex=*/true);
+            return 1;
+        }
+
+        int img_w = 0;
+        int img_h = 0;
+        int channels = 1;
+        bool chw = false;
+        std::string dim_err;
+        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/false, &img_w, &img_h, &channels, &chw, &dim_err))
+            luaL_error(state, "ui.image source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+
+        if (raw.source_id.empty())
+            raw.source_id = std::string(slot);
+
+        const float default_w = img_w <= 128 ? static_cast<float>(img_w) * 4.0f : static_cast<float>(img_w);
+        const float default_h = img_h <= 128 ? static_cast<float>(img_h) * 4.0f : static_cast<float>(img_h);
+        const float disp_w = std::max(1.0f, opts.width > 0.0f ? opts.width : default_w);
+        const float disp_h = std::max(1.0f, opts.height > 0.0f ? opts.height : default_h);
+
+        UiSourceImageRequest req;
+        req.source = std::move(raw);
+        req.colormap = opts.colormap;
+        req.min_val = opts.min_val;
+        req.max_val = opts.max_val;
+        req.border = opts.border;
+        req.selectable = opts.selectable;
+
+        const UiCanvasInput inp = self->active_backend->image_source(
+            std::string_view(id, len),
+            req,
+            disp_w,
+            disp_h);
+        if (inp.hover_pick.has_value())
+            self->pending_hover_pick = inp.hover_pick;
+        if (inp.pick.has_value() && req.selectable)
+            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*inp.pick)};
+        push_canvas_input_table(state, inp, /*include_tex=*/true);
+        return 1;
+    }
+
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 2, "ui.image");
     const float disp_w = std::max(
         1.0f,

@@ -79,6 +79,7 @@ struct UiVm::Impl {
     nlohmann::json working_states = nlohmann::json::object();
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pending_pick_write;
+    std::optional<UiPickData> pending_hover_pick;
     std::vector<UiCommandCall> pending_commands;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
@@ -125,9 +126,15 @@ void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg*
 void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0, bool freeze = false);
 bool validate_ui_numeric_format(std::string_view fmt);
 bool validate_ui_int_format(std::string_view fmt);
+void push_pick_data_table(lua_State* state, const UiPickData& p);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
 void push_scene_input_table(lua_State* state, const UiSceneInput& inp);
 void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointer& lp);
+UiImageOptions parse_ui_image_opts(
+    lua_State* state,
+    int opts_idx,
+    const char* fn_name,
+    const char* default_colormap = "greys");
 DecodedUiImage parse_and_rasterize_ui_image(
     lua_State* state,
     UiVm::Impl* self,

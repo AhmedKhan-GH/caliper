@@ -1,0 +1,7 @@
+name = "points_1m"
+version = 1
+description = "Source-bound 1,000,000-point 3-D manifold rendered through points@1 with GPU turbo colormapping."
+hash = "sha256:9fe89670834cdd8cb0aa186468e651487115a5c3d0a76e8fe978ab2203ddaaa4"
+
+[ui]
+frame_ms = 4.0

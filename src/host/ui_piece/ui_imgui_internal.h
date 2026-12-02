@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,29 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+// Headless CPU fallback texture cache used only when no GPU UiSceneProvider is attached.
+class UiCpuTextureCache {
+public:
+    UiCpuTextureCache() = default;
+    ~UiCpuTextureCache();
+    UiCpuTextureCache(const UiCpuTextureCache&) = delete;
+    UiCpuTextureCache& operator=(const UiCpuTextureCache&) = delete;
+
+    ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
+    void collect();
+
+private:
+    struct Entry {
+        std::uint64_t digest = 0;
+        int width = 0;
+        int height = 0;
+        ImTextureData* tex = nullptr;
+    };
+
+    std::map<std::string, Entry, std::less<>> entries_;
+    std::vector<ImTextureData*> dying_;
+};
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -27,7 +51,8 @@ public:
         ImVec2 panel_max,
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
-        UiSceneProvider* scene_provider = nullptr);
+        UiSceneProvider* scene_provider = nullptr,
+        UiCpuTextureCache* cpu_textures = nullptr);
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
@@ -131,6 +156,11 @@ public:
         float disp_w,
         float disp_h,
         bool border) override;
+    UiCanvasInput image_source(
+        std::string_view id,
+        const UiSourceImageRequest& req,
+        float disp_w,
+        float disp_h) override;
 
     // Implemented in ui_imgui_graphics.cpp
     bool plot_begin(std::string_view title, const UiPlotOptions& opts) override;
@@ -172,6 +202,10 @@ public:
         const double* values,
         int rows,
         int cols,
+        const UiHeatmapOptions& opts) override;
+    UiSourceMarkPick plot_heatmap_source(
+        std::string_view label,
+        const UiSourceImageRequest& req,
         const UiHeatmapOptions& opts) override;
     bool plot_hovered() override;
     std::pair<double, double> plot_mouse_pos() override;
@@ -430,6 +464,12 @@ public:
         int img_h,
         const std::uint32_t* rgba_pixels,
         bool border) override;
+    UiSourceMarkPick canvas_image_source(
+        float x,
+        float y,
+        float w,
+        float h,
+        const UiSourceImageRequest& req) override;
 
     bool scene_begin(
         std::string_view id,
@@ -438,6 +478,8 @@ public:
         const UiSceneOpts& opts) override;
     void scene_points(std::string_view id, const UiScenePoints& pts) override;
     void scene_lines(std::string_view id, const UiSceneLines& lines) override;
+    void scene_points_source(std::string_view id, const UiSceneSourcePoints& pts) override;
+    void scene_lines_source(std::string_view id, const UiSceneSourceLines& lines) override;
     UiCanvasRect scene_rect() const override;
     UiSceneInput scene_input() const override;
     std::pair<float, float> scene_world_to_pixels(double x, double y, double z) const override;
@@ -528,6 +570,42 @@ public:
         int img_h,
         const std::uint32_t* rgba_pixels,
         bool border) const;
+    bool resolve_source_texture_ref(
+        std::string_view widget_key,
+        const UiSourceImageRequest& req,
+        ImTextureRef* out_ref,
+        int* out_w,
+        int* out_h) const;
+    UiPickData build_source_texel_pick(
+        const UiSourceImageRequest& req,
+        std::string_view fallback_entity,
+        int img_w,
+        int img_h,
+        int channels,
+        int tx,
+        int ty) const;
+    void draw_source_texture_rect(
+        ImDrawList* dl,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        ImVec2 rmin,
+        ImVec2 rmax,
+        ImTextureRef tex_ref,
+        int img_w,
+        int img_h,
+        bool border) const;
+    void draw_source_texture_quad(
+        ImDrawList* dl,
+        ImVec2 clip_min,
+        ImVec2 clip_max,
+        ImVec2 p0,
+        ImVec2 p1,
+        ImVec2 p2,
+        ImVec2 p3,
+        ImTextureRef tex_ref,
+        int img_w,
+        int img_h,
+        bool border) const;
 
     struct FlowScope {
         bool is_row = false;
@@ -578,6 +656,9 @@ public:
     bool plot_style_active_ = false;
     bool plot_pushed_font_ = false;
     bool plot_tool_active_ = false;
+    std::optional<double> plot_explicit_x_span_;
+    std::optional<double> plot_explicit_y_span_;
+    std::size_t canvas_source_image_seq_ = 0;
 
     bool has_canvas_ = false;
     bool canvas_legacy_mode_ = false;
@@ -591,6 +672,7 @@ public:
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;
+    UiCpuTextureCache* cpu_textures_ = nullptr;
     bool scene_open_ = false;
     bool scene_splitter_active_ = false;
     ImDrawList* scene_draw_list_ = nullptr;

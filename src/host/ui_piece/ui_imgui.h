@@ -92,12 +92,14 @@ struct UiPanelDrawOutput {
     bool foreign_approved = false;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::optional<UiPickData> hover_pick;
     std::vector<UiCursorWrite> cursor_writes;
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;
     std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
+    std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
@@ -123,6 +125,13 @@ public:
         UiSceneInput input;
     };
 
+    struct ResolvedTexture {
+        ImTextureID tex_id = 0;
+        int width = 0;
+        int height = 0;
+        bool ok() const { return tex_id != 0 && width > 0 && height > 0; }
+    };
+
     virtual BeginResult begin_viewport(
         std::string_view panel_id,
         std::string_view viewport_id,
@@ -134,6 +143,18 @@ public:
 
     virtual void stage_points(std::string_view part_id, const UiScenePoints& pts) = 0;
     virtual void stage_lines(std::string_view part_id, const UiSceneLines& lines) = 0;
+    virtual void stage_points_source(
+        std::string_view /*part_id*/,
+        const UiSceneSourcePoints& /*pts*/) {}
+    virtual void stage_lines_source(
+        std::string_view /*part_id*/,
+        const UiSceneSourceLines& /*lines*/) {}
+    virtual ResolvedTexture resolve_source_texture(
+        std::string_view /*panel_id*/,
+        std::string_view /*widget_id*/,
+        const UiSourceImageRequest& /*req*/) {
+        return {};
+    }
 
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;

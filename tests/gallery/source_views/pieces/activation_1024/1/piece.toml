@@ -1,0 +1,7 @@
+name = "activation_1024"
+version = 1
+description = "Source-bound 1024x1024 activation map with GPU shader colormapping and zoomed detail inset."
+hash = "sha256:6a2c26d3e52f30e6a9360849f2329f183b4c7bbcd2b13012e6a8134e05ca2308"
+
+[ui]
+frame_ms = 4.0
