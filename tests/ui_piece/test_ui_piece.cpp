@@ -2074,58 +2074,22 @@ return {
     }
 }
 
-TEST_CASE("ui_piece: every canvas.* function is refused inside plot.begin/plot.finish") {
+TEST_CASE("ui_piece: canvas scope creation is refused inside plot.begin/plot.finish while drawing works") {
     struct CanvasCallCase {
         const char* name;
         const char* call_stmt;
     };
 
-    const CanvasCallCase cases[] = {
+    const CanvasCallCase refused_cases[] = {
         {"begin", "local _i = canvas.begin(\"nested\", 40, 40)"},
         {"finish", "local _h = canvas.finish()"},
-        {"hit", "local _h = canvas.hit()"},
         {"reserve", "local _r, _i = canvas.reserve(\"nested\", 40, 40)"},
-        {"input", "local _i = canvas.input()"},
-        {"local_pointer", "local _lp = canvas.local_pointer()"},
-        {"push_transform", "canvas.push_transform()"},
-        {"pop_transform", "canvas.pop_transform()"},
-        {"reset_transform", "canvas.reset_transform()"},
-        {"translate", "canvas.translate(1, 2)"},
-        {"rotate", "canvas.rotate(0.5)"},
-        {"scale", "canvas.scale(2.0)"},
-        {"to_local", "local _x, _y = canvas.to_local(1, 2)"},
-        {"to_screen", "local _x, _y = canvas.to_screen(1, 2)"},
-        {"begin_path", "canvas.begin_path()"},
-        {"move_to", "canvas.move_to(0, 0)"},
-        {"line_to", "canvas.line_to(10, 10)"},
-        {"quad_to", "canvas.quad_to(5, 0, 10, 10)"},
-        {"cubic_to", "canvas.cubic_to(3, 0, 7, 10, 10, 10)"},
-        {"arc", "canvas.arc(5, 5, 4, 0, 3.14)"},
-        {"close_path", "canvas.close_path()"},
-        {"fill", "canvas.fill(theme.accent)"},
-        {"stroke", "canvas.stroke(theme.accent, 1.5)"},
-        {"polygon", "canvas.polygon({ 0, 0, 10, 0, 5, 10 }, theme.accent)"},
-        {"polyline", "canvas.polyline({ 0, 0, 10, 10 }, theme.accent)"},
-        {"line", "canvas.line(0, 0, 10, 10, theme.accent)"},
-        {"bezier_cubic", "canvas.bezier_cubic(0, 0, 3, 2, 7, 2, 10, 0, theme.accent)"},
-        {"bezier_quad", "canvas.bezier_quad(0, 0, 5, 4, 10, 0, theme.accent)"},
-        {"rect", "canvas.rect(0, 0, 10, 10, theme.accent)"},
-        {"rect_filled", "canvas.rect_filled(0, 0, 10, 10, theme.accent)"},
-        {"rounded_rect", "canvas.rounded_rect(0, 0, 10, 10, 2, theme.accent)"},
-        {"rounded_rect_filled", "canvas.rounded_rect_filled(0, 0, 10, 10, 2, theme.accent)"},
-        {"circle", "canvas.circle(5, 5, 4, theme.accent)"},
-        {"circle_filled", "canvas.circle_filled(5, 5, 4, theme.accent)"},
-        {"ellipse", "canvas.ellipse(5, 5, 4, 3, theme.accent)"},
-        {"ellipse_filled", "canvas.ellipse_filled(5, 5, 4, 3, theme.accent)"},
-        {"text", "canvas.text(0, 0, \"hi\", theme.text)"},
-        {"text_size", "local _w, _h = canvas.text_size(\"hi\")"},
-        {"image", "canvas.image(0, 0, 10, 10, { 0, 1, 1, 0 }, 2, 2)"},
     };
 
-    for (const CanvasCallCase& tc : cases) {
+    for (const CanvasCallCase& tc : refused_cases) {
         CAPTURE(tc.name);
         // Reserve a canvas before plot.begin so canvas_reserved is true, proving the
-        // inside-plot guard fires even after an earlier canvas.reserve.
+        // inside-plot scope-creation guard fires even after an earlier canvas.reserve.
         const std::string src =
             "--!strict\n"
             "return {\n"
@@ -2146,7 +2110,69 @@ TEST_CASE("ui_piece: every canvas.* function is refused inside plot.begin/plot.f
         const caliper_ui::UiFrameResult res = vm.frame(input, backend);
         CHECK_FALSE(res.ok());
         CHECK(res.error.code == caliper_codes::kProgramUiError);
-        CHECK(res.error.message.find("canvas cannot be used inside plot.begin/plot.finish") != std::string::npos);
+        CHECK(res.error.message.find("inside plot.begin/plot.finish") != std::string::npos);
+    }
+
+    const CanvasCallCase allowed_cases[] = {
+        {"hit", "local _h = canvas.hit()"},
+        {"input", "local _i = canvas.input()"},
+        {"local_pointer", "local _lp = canvas.local_pointer()"},
+        {"push_pop_transform", "canvas.push_transform(); canvas.pop_transform()"},
+        {"reset_transform", "canvas.reset_transform()"},
+        {"translate", "canvas.translate(1, 2)"},
+        {"rotate", "canvas.rotate(0.5)"},
+        {"scale", "canvas.scale(2.0)"},
+        {"to_local", "local _x, _y = canvas.to_local(1, 2)"},
+        {"to_screen", "local _x, _y = canvas.to_screen(1, 2)"},
+        {"set_get_space", "canvas.set_space(\"plot\"); local _sp = canvas.get_space()"},
+        {"with_space", "canvas.with_space(\"plot\", function(): () canvas.circle_filled(1, 2, 0.2, theme.accent) end)"},
+        {"begin_path", "canvas.begin_path()"},
+        {"move_to", "canvas.move_to(0, 0)"},
+        {"line_to", "canvas.line_to(10, 10)"},
+        {"quad_to", "canvas.quad_to(5, 0, 10, 10)"},
+        {"cubic_to", "canvas.cubic_to(3, 0, 7, 10, 10, 10)"},
+        {"arc", "canvas.arc(5, 5, 4, 0, 3.14)"},
+        {"close_path", "canvas.close_path()"},
+        {"fill", "canvas.begin_path(); canvas.move_to(0, 0); canvas.line_to(10, 0); canvas.line_to(5, 10); canvas.close_path(); canvas.fill(theme.accent)"},
+        {"stroke", "canvas.begin_path(); canvas.move_to(0, 0); canvas.line_to(10, 10); canvas.stroke(theme.accent, 1.5)"},
+        {"polygon", "canvas.polygon({ 0, 0, 10, 0, 5, 10 }, theme.accent)"},
+        {"polyline", "canvas.polyline({ 0, 0, 10, 10 }, theme.accent)"},
+        {"line", "canvas.line(0, 0, 10, 10, theme.accent)"},
+        {"bezier_cubic", "canvas.bezier_cubic(0, 0, 3, 2, 7, 2, 10, 0, theme.accent)"},
+        {"bezier_quad", "canvas.bezier_quad(0, 0, 5, 4, 10, 0, theme.accent)"},
+        {"rect", "canvas.rect(0, 0, 10, 10, theme.accent)"},
+        {"rect_filled", "canvas.rect_filled(0, 0, 10, 10, theme.accent)"},
+        {"rounded_rect", "canvas.rounded_rect(0, 0, 10, 10, 2, theme.accent)"},
+        {"rounded_rect_filled", "canvas.rounded_rect_filled(0, 0, 10, 10, 2, theme.accent)"},
+        {"circle", "canvas.circle(5, 5, 4, theme.accent)"},
+        {"circle_filled", "canvas.circle_filled(5, 5, 4, theme.accent)"},
+        {"ellipse", "canvas.ellipse(5, 5, 4, 3, theme.accent)"},
+        {"ellipse_filled", "canvas.ellipse_filled(5, 5, 4, 3, theme.accent)"},
+        {"text", "canvas.text(0, 0, \"hi\", theme.text)"},
+        {"text_size", "local _w, _h = canvas.text_size(\"hi\")"},
+        {"image", "canvas.image(0, 0, 10, 10, { 0, 1, 1, 0 }, 2, 2)"},
+    };
+
+    for (const CanvasCallCase& tc : allowed_cases) {
+        CAPTURE(tc.name);
+        const std::string src =
+            "--!strict\n"
+            "return {\n"
+            "    draw = function(_ctx: UiContext): ()\n"
+            "        if plot.begin(\"PlotCanvas\") then\n"
+            "            " +
+            std::string(tc.call_stmt) +
+            "\n"
+            "            plot.finish()\n"
+            "        end\n"
+            "    end,\n"
+            "}\n";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
     }
 
     SUBCASE("canvas.input before canvas.reserve fails cleanly") {

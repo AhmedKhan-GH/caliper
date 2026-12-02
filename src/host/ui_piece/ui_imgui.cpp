@@ -515,14 +515,15 @@ void ImGuiUiBackend::analyze_text_layout(
     }
 }
 
-UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2 /*rmax*/) const {
-    const bool hovered = ImGui::IsItemHovered();
-    const bool active = ImGui::IsItemActive();
-    const bool activated = ImGui::IsItemActivated();
-    const bool deactivated = ImGui::IsItemDeactivated();
-    const bool owns_wheel_y = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-    const bool owns_wheel_x = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
-
+UiCanvasInput ImGuiUiBackend::capture_canvas_input_from_flags(
+    ImVec2 rmin,
+    ImVec2 /*rmax*/,
+    bool hovered,
+    bool active,
+    bool activated,
+    bool deactivated,
+    bool owns_wheel_y,
+    bool owns_wheel_x) const {
     const ImGuiIO& io = ImGui::GetIO();
     const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
 
@@ -603,6 +604,17 @@ UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2
     inp.mods.alt = (io.KeyMods & ImGuiMod_Alt) != 0;
     inp.mods.super = (io.KeyMods & ImGuiMod_Super) != 0;
     return inp;
+}
+
+UiCanvasInput ImGuiUiBackend::capture_last_item_canvas_input(ImVec2 rmin, ImVec2 rmax) const {
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const bool owns_wheel_y = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+    const bool owns_wheel_x = ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
+    return capture_canvas_input_from_flags(
+        rmin, rmax, hovered, active, activated, deactivated, owns_wheel_y, owns_wheel_x);
 }
 
 void ImGuiUiBackend::draw_rgba_image(

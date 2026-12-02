@@ -2292,6 +2292,36 @@ UiImageOptions parse_ui_image_opts(
             opts.selectable = (lua_toboolean(state, -1) != 0);
         }
         lua_pop(state, 1);
+
+        lua_pushstring(state, "space");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'space' must be a string ('pixels', 'plot', or 'world')", fn_name);
+            }
+            std::size_t slen = 0;
+            const char* ss = lua_tolstring(state, -1, &slen);
+            const std::string space_str(ss, slen);
+            lua_pop(state, 1);
+            if (space_str == "pixels") {
+                opts.space = UiCoordSpace::Pixels;
+            } else if (space_str == "plot") {
+                opts.space = UiCoordSpace::Plot;
+            } else if (space_str == "world") {
+                opts.space = UiCoordSpace::World;
+            } else {
+                luaL_error(
+                    state,
+                    "unknown %s option 'space' value '%s' (expected 'pixels', 'plot', or 'world')",
+                    fn_name,
+                    space_str.c_str());
+            }
+        } else {
+            lua_pop(state, 1);
+        }
+
+        read_opt_double("z", opts.z);
     }
 
     if (!lookup_colormap_lut(opts.colormap))
@@ -2489,6 +2519,36 @@ DecodedUiImage parse_and_rasterize_ui_image(
             opts.selectable = (lua_toboolean(state, -1) != 0);
         }
         lua_pop(state, 1);
+
+        lua_pushstring(state, "space");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'space' must be a string ('pixels', 'plot', or 'world')", fn_name);
+            }
+            std::size_t slen = 0;
+            const char* ss = lua_tolstring(state, -1, &slen);
+            const std::string space_str(ss, slen);
+            lua_pop(state, 1);
+            if (space_str == "pixels") {
+                opts.space = UiCoordSpace::Pixels;
+            } else if (space_str == "plot") {
+                opts.space = UiCoordSpace::Plot;
+            } else if (space_str == "world") {
+                opts.space = UiCoordSpace::World;
+            } else {
+                luaL_error(
+                    state,
+                    "unknown %s option 'space' value '%s' (expected 'pixels', 'plot', or 'world')",
+                    fn_name,
+                    space_str.c_str());
+            }
+        } else {
+            lua_pop(state, 1);
+        }
+
+        read_opt_double("z", opts.z);
     }
 
     const std::uint32_t* lut = lookup_colormap_lut(opts.colormap);
@@ -2843,8 +2903,12 @@ void UiVm::Impl::close() {
     canvas_reserved = false;
     canvas_explicit_scope = false;
     active_canvas_id.clear();
+    active_plot_hit_key.clear();
+    active_scene_hit_key.clear();
     active_canvas_cached_hit.clear();
+    active_coord_space = UiCoordSpace::Pixels;
     canvas_transform_depth = 0;
+    reset_path_recording();
     last_canvas_hits.clear();
     staged_canvas_hits.clear();
     anim.clear();
@@ -2911,7 +2975,9 @@ void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
     canvas_explicit_scope = false;
     active_canvas_id.clear();
     active_canvas_cached_hit.clear();
+    active_coord_space = UiCoordSpace::Pixels;
     canvas_transform_depth = 0;
+    reset_path_recording();
 }
 
 void UiVm::Impl::consume_widget(lua_State* state) {
@@ -3276,8 +3342,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->canvas_reserved = false;
     impl_->canvas_explicit_scope = false;
     impl_->active_canvas_id.clear();
+    impl_->active_plot_hit_key.clear();
+    impl_->active_scene_hit_key.clear();
     impl_->active_canvas_cached_hit.clear();
+    impl_->active_coord_space = UiCoordSpace::Pixels;
     impl_->canvas_transform_depth = 0;
+    impl_->reset_path_recording();
     impl_->staged_canvas_hits.clear();
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
@@ -3346,7 +3416,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             backend.scene_abort();
             impl_->scene_open = false;
         }
-        if (impl_->canvas_reserved) {
+        if (impl_->canvas_reserved || impl_->plot_open) {
             backend.canvas_unwind();
             impl_->canvas_reserved = false;
         }
@@ -3361,8 +3431,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->tab_item_depth = 0;
         impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
+        impl_->active_plot_hit_key.clear();
+        impl_->active_scene_hit_key.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
+        impl_->reset_path_recording();
         impl_->staged_canvas_hits.clear();
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
@@ -3387,9 +3461,29 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     // Safely close any open immediate-mode scopes if the script returned cleanly without closing them.
     if (impl_->scene_open) {
+        const std::string hit = backend.canvas_hit();
+        if (!impl_->active_scene_hit_key.empty())
+            impl_->staged_canvas_hits[impl_->active_scene_hit_key] = hit;
         impl_->notify_scene_pre_render();
         backend.scene_finish();
         impl_->scene_open = false;
+        impl_->active_scene_hit_key.clear();
+        impl_->active_canvas_cached_hit.clear();
+        impl_->active_coord_space = UiCoordSpace::Pixels;
+        impl_->canvas_transform_depth = 0;
+        impl_->reset_path_recording();
+    }
+    if (impl_->plot_open) {
+        const std::string hit = backend.canvas_hit();
+        if (!impl_->active_plot_hit_key.empty())
+            impl_->staged_canvas_hits[impl_->active_plot_hit_key] = hit;
+        backend.plot_finish();
+        impl_->plot_open = false;
+        impl_->active_plot_hit_key.clear();
+        impl_->active_canvas_cached_hit.clear();
+        impl_->active_coord_space = UiCoordSpace::Pixels;
+        impl_->canvas_transform_depth = 0;
+        impl_->reset_path_recording();
     }
     if (impl_->canvas_reserved) {
         const std::string hit = backend.canvas_finish();
@@ -3399,7 +3493,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();
+        impl_->active_coord_space = UiCoordSpace::Pixels;
         impl_->canvas_transform_depth = 0;
+        impl_->reset_path_recording();
     }
     impl_->last_canvas_hits.clear();
     for (auto& kv : impl_->staged_canvas_hits) {
@@ -3407,10 +3503,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             impl_->last_canvas_hits.emplace(kv.first, std::move(kv.second));
     }
     impl_->staged_canvas_hits.clear();
-    if (impl_->plot_open) {
-        backend.plot_finish();
-        impl_->plot_open = false;
-    }
     while (impl_->tab_item_depth > 0) {
         backend.end_tab_item();
         --impl_->tab_item_depth;

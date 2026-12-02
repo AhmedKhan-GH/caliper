@@ -156,7 +156,8 @@ bool is_visual_api_call(const ApiCall& api) {
                api.method != "to_local" && api.method != "to_screen" && api.method != "text_size" &&
                api.method != "finish" && api.method != "push_transform" && api.method != "pop_transform" &&
                api.method != "reset_transform" && api.method != "translate" && api.method != "rotate" &&
-               api.method != "scale";
+               api.method != "scale" && api.method != "set_space" && api.method != "get_space" &&
+               api.method != "with_space";
     }
     if (api.table == "scene") {
         return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
@@ -202,17 +203,20 @@ bool is_layout_callback_call(const ApiCall& api) {
                                  api.method == "area");
 }
 
+bool is_canvas_vector_draw_method(std::string_view method) {
+    return method == "line" || method == "rect" || method == "rect_filled" || method == "rounded_rect" ||
+           method == "rounded_rect_filled" || method == "circle" || method == "circle_filled" ||
+           method == "ellipse" || method == "ellipse_filled" || method == "polygon" || method == "polyline" ||
+           method == "bezier_cubic" || method == "bezier_quad" || method == "move_to" || method == "line_to" ||
+           method == "quad_to" || method == "cubic_to" || method == "arc" || method == "fill" || method == "stroke" ||
+           method == "image" || method == "text";
+}
+
 bool is_geometric_draw_call(const ApiCall& api) {
     if (api.table == "ui") return api.method == "image";
     if (api.table == "canvas") {
-        return api.method == "begin" || api.method == "reserve" || api.method == "line" || api.method == "rect" ||
-               api.method == "rect_filled" || api.method == "rounded_rect" || api.method == "rounded_rect_filled" ||
-               api.method == "circle" || api.method == "circle_filled" || api.method == "ellipse" ||
-               api.method == "ellipse_filled" || api.method == "polygon" || api.method == "polyline" ||
-               api.method == "bezier_cubic" || api.method == "bezier_quad" || api.method == "move_to" ||
-               api.method == "line_to" || api.method == "quad_to" || api.method == "cubic_to" || api.method == "arc" ||
-               api.method == "translate" || api.method == "rotate" || api.method == "scale" || api.method == "image" ||
-               api.method == "text";
+        return api.method == "begin" || api.method == "reserve" || is_canvas_vector_draw_method(api.method) ||
+               api.method == "translate" || api.method == "rotate" || api.method == "scale";
     }
     if (api.table == "scene") {
         return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
@@ -812,11 +816,17 @@ struct LintVisitor : Luau::AstVisitor {
                 has_primary_geometric_view = true;
                 has_geometric_view = true;
                 has_custom_geometry = true;
+            } else if (is_canvas_vector_draw_method(api->method)) {
+                has_custom_geometry = true;
             } else if (api->method == "local_pointer" || api->method == "input") {
                 has_canvas_continuous_input = true;
             } else if (api->method == "image" && call->args.size >= 5) {
                 if (auto src = extract_const_string(call->args.data[4]); src && !src->empty()) {
                     sources_read.emplace(*src);
+                }
+            } else if ((api->method == "set_space" || api->method == "with_space") && call->args.size >= 1) {
+                if (auto sp = extract_const_string(call->args.data[0]); sp && *sp == "world") {
+                    has_scene_coord_transform = true;
                 }
             }
         } else if (api->table == "scene") {

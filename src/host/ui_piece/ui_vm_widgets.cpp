@@ -1165,6 +1165,8 @@ int l_ui_image(lua_State* state) {
     }
 
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 2, "ui.image");
+    if (img.opts.space.has_value() && *img.opts.space != UiCoordSpace::Pixels)
+        luaL_error(state, "ui.image only supports 'pixels' coordinate space");
     const float disp_w = std::max(
         1.0f,
         img.opts.width > 0.0f ? img.opts.width : static_cast<float>(img.width) * 4.0f);

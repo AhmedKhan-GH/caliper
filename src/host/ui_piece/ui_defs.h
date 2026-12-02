@@ -155,10 +155,15 @@ export type ModKeys = {
     super: boolean,
 }
 
+export type CoordSpace = "pixels" | "plot" | "world"
+
 export type FillOpts = {
     rule: string?,
     id: string?,
     hit_padding: number?,
+    space: CoordSpace?,
+    z: number?,
+    screen_space: boolean?,
 }
 
 export type StrokeOpts = {
@@ -168,6 +173,8 @@ export type StrokeOpts = {
     screen_space: boolean?,
     id: string?,
     hit_padding: number?,
+    space: CoordSpace?,
+    z: number?,
 }
 
 export type CanvasTextOpts = {
@@ -176,6 +183,8 @@ export type CanvasTextOpts = {
     align_x: number?,
     align_y: number?,
     id: string?,
+    space: CoordSpace?,
+    z: number?,
 }
 
 export type CanvasLocalPointer = {
@@ -261,6 +270,8 @@ export type ImageOpts = {
     max: number?,
     border: boolean?,
     selectable: boolean?,
+    space: CoordSpace?,
+    z: number?,
 }
 
 export type HeatmapOpts = {
@@ -499,6 +510,9 @@ declare canvas: {
     reserve: (id: string, w: number, h: number) -> (CanvasRect, CanvasInput),
     input: () -> CanvasInput,
     local_pointer: () -> CanvasLocalPointer,
+    set_space: (space: CoordSpace) -> (),
+    get_space: () -> CoordSpace,
+    with_space: (space: CoordSpace, fn: () -> ()) -> (),
 
     push_transform: () -> (),
     pop_transform: () -> (),
@@ -510,11 +524,11 @@ declare canvas: {
     to_screen: (lx: number, ly: number) -> (number, number),
 
     begin_path: () -> (),
-    move_to: (x: number, y: number) -> (),
-    line_to: (x: number, y: number) -> (),
-    quad_to: (cx: number, cy: number, x: number, y: number) -> (),
-    cubic_to: (c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) -> (),
-    arc: (cx: number, cy: number, r: number, a0: number, a1: number, ccw: boolean?) -> (),
+    move_to: (x: number, y: number, z: number?) -> (),
+    line_to: (x: number, y: number, z: number?) -> (),
+    quad_to: (cx: number, cy: number, x: number, y: number, cz: number?, z: number?) -> (),
+    cubic_to: (c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number, c1z: number?, c2z: number?, z: number?) -> (),
+    arc: (cx: number, cy: number, r: number, a0: number, a1: number, ccw: boolean?, z: number?) -> (),
     close_path: () -> (),
     fill: (color: number, opts: FillOpts?) -> (),
     stroke: (color: number, thickness: number?, opts: StrokeOpts?) -> (),

@@ -308,10 +308,19 @@ enum class UiCanvasLineCap {
     Square,
 };
 
+enum class UiCoordSpace {
+    Pixels,
+    Plot,
+    World,
+};
+
 struct UiCanvasFillOptions {
     UiCanvasFillRule rule = UiCanvasFillRule::NonZero;
     std::string id;
     float hit_padding = 0.0f;
+    std::optional<UiCoordSpace> space;
+    std::optional<double> z;
+    bool screen_space = false;
 };
 
 struct UiCanvasStrokeOptions {
@@ -321,6 +330,8 @@ struct UiCanvasStrokeOptions {
     bool screen_space = false;
     std::string id;
     float hit_padding = 0.0f;
+    std::optional<UiCoordSpace> space;
+    std::optional<double> z;
 };
 
 struct UiCanvasTextOptions {
@@ -329,6 +340,8 @@ struct UiCanvasTextOptions {
     float align_x = 0.0f;
     float align_y = 0.0f;
     std::string id;
+    std::optional<UiCoordSpace> space;
+    std::optional<double> z;
 };
 
 struct UiCanvasLocalPointer {
@@ -405,6 +418,8 @@ struct UiImageOptions {
     std::optional<double> max_val;
     bool border = true;
     bool selectable = true;
+    std::optional<UiCoordSpace> space;
+    std::optional<double> z;
 };
 
 struct UiSourceImageRequest {
@@ -791,6 +806,9 @@ public:
     }
     virtual std::pair<float, float> plot_to_pixels(double x, double y) {
         return {static_cast<float>(x), static_cast<float>(y)};
+    }
+    virtual std::pair<float, float> plot_to_local_pixels(double x, double y) {
+        return plot_to_pixels(x, y);
     }
     virtual std::pair<double, double> pixels_to_plot(float px, float py) {
         return {static_cast<double>(px), static_cast<double>(py)};
