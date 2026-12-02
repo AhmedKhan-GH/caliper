@@ -230,11 +230,11 @@ menu_summary = "On your own machine"
 status = "available"
 doc = "docs/introduction/installation.md"
 
-[entries.cloud]
-id = "caliper-cloud"
+[entries.compute]
+id = "caliper-compute"
 order = 2
-title = "Caliper Cloud"
-summary = "Hosted GPUs with `caliper` & <cloud>."
+title = "Caliper Compute"
+summary = "Hosted GPUs with `caliper` & <compute>."
 menu_summary = "Sessions on Sternbild's GPUs"
 status = "planned"
 
@@ -244,7 +244,7 @@ title = "Caliper Old"
 summary = "Should never appear."
 menu_summary = "Hidden"
 status = "retired"
-replaced_by = "cloud"
+replaced_by = "compute"
 """
 
 
@@ -360,8 +360,8 @@ class SiteListsGeneratorTest(unittest.TestCase):
                 "status_label": "",
             },
             {
-                "id": "caliper-cloud",
-                "title": "Caliper Cloud",
+                "id": "caliper-compute",
+                "title": "Caliper Compute",
                 "menu_summary": "Hosted GPUs",
                 "status_label": "Planned",
             },
@@ -430,7 +430,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
                 self.assertEqual(og["attrs"].get("aria-current"), o_cur)
                 self.assertEqual(
                     [lnk["attrs"]["href"] for lnk in og["links"]],
-                    [f"{o_pref}caliper-local", f"{o_pref}caliper-cloud", o_all],
+                    [f"{o_pref}caliper-local", f"{o_pref}caliper-compute", o_all],
                 )
                 self.assertNotIn("data-status", og["links"][0]["attrs"])
                 self.assertEqual(og["links"][1]["attrs"].get("data-status"), "Planned")
@@ -472,8 +472,8 @@ class SiteListsGeneratorTest(unittest.TestCase):
         # Status only.
         status_only = build_lists_mod.render_entry_row(
             {
-                "id": "caliper-cloud",
-                "title": "Caliper Cloud",
+                "id": "caliper-compute",
+                "title": "Caliper Compute",
                 "summary": "Hosted GPUs.",
                 "status_label": "Planned",
                 "doc": "",
@@ -529,7 +529,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             self.assertIn('<span class="entry-status">In progress</span>', iface_html)
 
             self.assertIn("Offerings intro with &amp; ampersand.", off_html)
-            self.assertIn("Hosted GPUs with <code>caliper</code> &amp; &lt;cloud&gt;.", off_html)
+            self.assertIn("Hosted GPUs with <code>caliper</code> &amp; &lt;compute&gt;.", off_html)
             self.assertNotIn("Caliper Old", off_html)
             self.assertNotIn("caliper-old", off_html)
             self.assertNotIn("caliper-old", index_html)
@@ -550,7 +550,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             self.assertEqual(build_lists_mod.main(["--root", str(root), "--check"]), 0)
 
             # Tampering with site/index.html causes --check-index to exit 1 without rewriting index.html.
-            tampered = index_html.replace("Caliper Cloud", "Caliper Tampered")
+            tampered = index_html.replace("Caliper Compute", "Caliper Tampered")
             (root / "site" / "index.html").write_text(tampered, encoding="utf-8", newline="\n")
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
@@ -687,9 +687,9 @@ class SiteListsGeneratorTest(unittest.TestCase):
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)
         self.assertEqual(off_parser.rows, [item["id"] for item in offerings])
-        self.assertEqual(len(off_parser.rows), 7)
+        self.assertEqual(len(off_parser.rows), 8)
         self.assertIn("../docs/introduction/installation/", off_parser.links)
-        self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 6)
+        self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 7)
         self.assertEqual(off_html.count("Docs →"), 1)
 
     def test_build_examples_substitutes_nav_menus_from_synthetic_root_and_allows_absent_placeholder(self) -> None:
@@ -704,7 +704,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             )
             self.assertNotIn(build_lists_mod.NAV_MENUS_PLACEHOLDER, rendered)
             self.assertIn('href="../interfaces/#caliper-app"', rendered)
-            self.assertIn('href="../offerings/#caliper-cloud"', rendered)
+            self.assertIn('href="../offerings/#caliper-compute"', rendered)
             self.assertEqual(rendered.count('aria-current="page"'), 1)
             self.assertIn('<nav-group label="Examples" aria-current="page">', rendered)
             self.assertIn('href="../docs/examples/digits/"', rendered)

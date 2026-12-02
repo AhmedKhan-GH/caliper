@@ -59,10 +59,10 @@ menu_summary = "On your own machine and GPU"
 status = "available"
 doc = "docs/introduction/installation.md"
 
-[entries.cloud]
-id = "caliper-cloud"
+[entries.compute]
+id = "caliper-compute"
 order = 2
-title = "Caliper Cloud"
+title = "Caliper Compute"
 summary = "Caliper sessions on hosted GPUs."
 menu_summary = "Sessions on hosted GPUs"
 status = "planned"
@@ -73,7 +73,7 @@ title = "Caliper Legacy"
 summary = "Retired preview tier."
 menu_summary = "Retired preview tier"
 status = "retired"
-replaced_by = "cloud"
+replaced_by = "compute"
 """
 
 
@@ -199,12 +199,12 @@ class OfferingsRegistryTest(unittest.TestCase):
             "Caliper Local runs on your own machine. Other offerings are planned.",
         )
         entries = loaded["entries"]
-        self.assertEqual([item["key"] for item in entries], ["local", "cloud"])
+        self.assertEqual([item["key"] for item in entries], ["local", "compute"])
         self.assertEqual(entries[0]["id"], "caliper-local")
         self.assertEqual(entries[0]["status"], "available")
         self.assertEqual(entries[0]["status_label"], "")
         self.assertEqual(entries[0]["doc"], "docs/introduction/installation.md")
-        self.assertEqual(entries[1]["id"], "caliper-cloud")
+        self.assertEqual(entries[1]["id"], "caliper-compute")
         self.assertEqual(entries[1]["status"], "planned")
         self.assertEqual(entries[1]["status_label"], "Planned")
         self.assertEqual(entries[1]["doc"], "")
@@ -237,7 +237,7 @@ class OfferingsRegistryTest(unittest.TestCase):
 
     def test_live_repository_offerings_registry_loads_and_matches_spec(self):
         data = registry.load_registry(REPO_ROOT, "offerings")
-        self.assertEqual(len(data["entries"]), 7)
+        self.assertEqual(len(data["entries"]), 8)
 
         loaded = registry_offerings.load_offerings(REPO_ROOT)
         self.assertTrue(loaded["intro"].startswith("Caliper Local is free and open source"))
@@ -246,6 +246,7 @@ class OfferingsRegistryTest(unittest.TestCase):
             [item["id"] for item in entries],
             [
                 "caliper-local",
+                "caliper-compute",
                 "caliper-cloud",
                 "caliper-bench",
                 "caliper-lab",
@@ -254,7 +255,7 @@ class OfferingsRegistryTest(unittest.TestCase):
                 "caliper-router",
             ],
         )
-        self.assertEqual([item["order"] for item in entries], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual([item["order"] for item in entries], [1, 2, 3, 4, 5, 6, 7, 8])
         self.assertEqual(entries[0]["status"], "available")
         self.assertEqual(entries[0]["status_label"], "")
         self.assertEqual(entries[0]["doc"], "docs/introduction/installation.md")
@@ -314,18 +315,18 @@ class OfferingsRegistryTest(unittest.TestCase):
 
         # Duplicate order is rejected.
         c1 = _sample_offering(entry_id="caliper-local", order=1)
-        c2 = _sample_offering(entry_id="caliper-cloud", order=1, status="planned", doc=None)
+        c2 = _sample_offering(entry_id="caliper-compute", order=1, status="planned", doc=None)
         with self.assertRaisesRegex(ValueError, "duplicates"):
             registry_offerings.validate_offerings(
-                {"schema_version": 1, "intro": "Hi.", "entries": {"local": c1, "cloud": c2}}
+                {"schema_version": 1, "intro": "Hi.", "entries": {"local": c1, "compute": c2}}
             )
 
         # Non-contiguous order is rejected.
         g1 = _sample_offering(entry_id="caliper-local", order=1)
-        g2 = _sample_offering(entry_id="caliper-cloud", order=3, status="planned", doc=None)
+        g2 = _sample_offering(entry_id="caliper-compute", order=3, status="planned", doc=None)
         with self.assertRaisesRegex(ValueError, "contiguous"):
             registry_offerings.validate_offerings(
-                {"schema_version": 1, "intro": "Hi.", "entries": {"local": g1, "cloud": g2}}
+                {"schema_version": 1, "intro": "Hi.", "entries": {"local": g1, "compute": g2}}
             )
 
         # Bool or zero order is rejected.
@@ -364,7 +365,7 @@ class OfferingsRegistryTest(unittest.TestCase):
 
         with self.subTest(status="available_with_replaced_by"):
             entry = _sample_offering(status="available")
-            entry["replaced_by"] = "cloud"
+            entry["replaced_by"] = "compute"
             with self.assertRaisesRegex(ValueError, "replaced_by"):
                 registry_offerings.validate_offerings(
                     {"schema_version": 1, "intro": "Hi.", "entries": {"local": entry}}
