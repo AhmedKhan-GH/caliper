@@ -498,3 +498,12 @@ features:
     depends_on: [EMB-07, STR-02]
     docs: docs/cpp/index.md
     issue: null
+
+  - id: STR-59
+    title: Per-Step Diffusion Stream
+    status: planned
+    scope: core
+    summary: M16 streams the 18 U-Net slabs, cross-attention token maps, and guided x0 preview of each Stable Diffusion evaluation live through Caliper Py.
+    depends_on: [PLT-22]
+    docs: docs/roadmap/milestones.md#built-in-demos
+    issue: null

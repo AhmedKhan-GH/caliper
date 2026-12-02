@@ -144,3 +144,12 @@ features:
     depends_on: [RUN-14]
     docs: docs/agents/managed-runs.md#two-runs-in-one-panel
     issue: null
+
+  - id: RUN-17
+    title: Adapter Fork Checkpoints
+    status: planned
+    scope: core
+    summary: M16 checkpoints only trainable LoRA weights and optimizer state in a hosted run, and forks Stable Diffusion inside the checkpoint budget.
+    depends_on: [PLT-22, RUN-15]
+    docs: docs/roadmap/milestones.md#built-in-demos
+    issue: null

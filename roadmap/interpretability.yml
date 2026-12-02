@@ -296,3 +296,30 @@ features:
     depends_on: [INT-38, INT-39, INT-40, INT-41]
     docs: docs/agents/interpretation.md#inference-runs
     issue: null
+
+  - id: INT-43
+    title: U-Net 3-D View
+    status: planned
+    scope: core
+    summary: Caliper App draws the 18 U-Net slabs and 12 skip connections in 3-D from the live stream and step cursor.
+    depends_on: [STR-59]
+    docs: docs/roadmap/milestones.md#built-in-demos
+    issue: null
+
+  - id: INT-44
+    title: Word Attribution View
+    status: planned
+    scope: core
+    summary: Caliper App draws DAAM token heatmaps over the Stable Diffusion image with a continuous gesture across words and steps.
+    depends_on: [STR-59]
+    docs: docs/roadmap/milestones.md#built-in-demos
+    issue: null
+
+  - id: INT-45
+    title: Fine-Tune Fork View
+    status: planned
+    scope: core
+    summary: Caliper App shows the parent LoRA run and its fork side by side on the same prompt and step.
+    depends_on: [RUN-17]
+    docs: docs/roadmap/milestones.md#built-in-demos
+    issue: null
