@@ -4,7 +4,7 @@ kind: concept
 
 # Run Control
 
-Run control lets attached viewers pause a C++ loop, advance single steps, adjust typed parameters, and run named actions. It also links item selections across views. All control requests arrive over Caliper Protocol 3.2 and apply cleanly at explicit checkpoints on the worker thread.
+Run control lets attached viewers pause a C++ loop, advance single steps, adjust typed parameters, and run named actions. It also links item selections across views. All control requests arrive over the Caliper Net wire protocol 3.2 and apply cleanly at explicit checkpoints on the worker thread.
 
 ```mermaid
 flowchart LR
@@ -76,7 +76,7 @@ Read the current sorted, deduplicated indices with `space.selection()`, update t
 
 ## Control Permissions
 
-Control rules match Caliper Python across every transport:
+Control rules match Caliper Py across every transport:
 
 | Transport | Default Control Policy | Configuration |
 |---|---|---|

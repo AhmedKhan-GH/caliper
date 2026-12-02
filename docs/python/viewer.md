@@ -94,7 +94,7 @@ The hover value of a heatmap comes from the shared slot. As a result, it can com
 
 ### Scene Windows
 
-A scene of `caliper.scene` ([Scene Calls](scene-calls.md)) reaches the app and Caliper Viewer on a stream, never through a shared-memory session. The viewer announces the `scenes` capability of [Caliper Protocol 3.2](../reference/wire-protocol-3-2.md), so the script lists its scenes and sends their messages. The window of a scene shows the scene drawn on the GPU: its batches of points, lines and meshes, with depth, under an orbit camera about the up axis of the scene. The camera frames the scene once, when the scene first has bounds. The entity transforms and the class table of a scene are not drawn yet, and the window lists each in its notes.
+A scene of `caliper.scene` ([Scene Calls](scene-calls.md)) reaches the app and Caliper Viewer on a stream, never through a shared-memory session. The viewer announces the `scenes` capability of [Caliper Net 3.2](../reference/wire-protocol-3-2.md), so the script lists its scenes and sends their messages. The window of a scene shows the scene drawn on the GPU: its batches of points, lines and meshes, with depth, under an orbit camera about the up axis of the scene. The camera frames the scene once, when the scene first has bounds. The entity transforms and the class table of a scene are not drawn yet, and the window lists each in its notes.
 
 | Input | Effect |
 |---|---|
@@ -121,7 +121,7 @@ A heatmap that keeps three dimensions shows the first one as a mosaic of tiles. 
 
 ### Run Bar
 
-A script on Caliper Protocol version 3.1 can take controls from its viewers. It calls a checkpoint one time for each training step with `caliper.step()`. It can register parameters and actions, and it can declare which axes of its views index the same items, such as the samples of a test set ([Controls](../reference/run-control-messages.md#controls) and [Item Spaces](../reference/linked-selection-messages.md#item-spaces)). The live page of the app and Caliper Viewer show these for a stream. A shared-memory session has no channel back to the script, and thus its page has no run bar.
+A script on Caliper Net wire protocol version 3.1 can take controls from its viewers. It calls a checkpoint one time for each training step with `caliper.step()`. It can register parameters and actions, and it can declare which axes of its views index the same items, such as the samples of a test set ([Controls](../reference/run-control-messages.md#controls) and [Item Spaces](../reference/linked-selection-messages.md#item-spaces)). The live page of the app and Caliper Viewer show these for a stream. A shared-memory session has no channel back to the script, and thus its page has no run bar.
 
 The run bar is under the page bar and above the views.
 

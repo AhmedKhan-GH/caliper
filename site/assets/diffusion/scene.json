@@ -1045,11 +1045,11 @@
         "up3": 51,
         "conv_out": 51
       },
-      "format": "Caliper Protocol 3.1 frames",
+      "format": "Caliper Net wire protocol 3.1 frames",
       "protocol_versions": [
         "3.1"
       ],
-      "sender": "Caliper Python"
+      "sender": "Caliper Py"
     }
   },
   "frame_count": 51,

@@ -4,7 +4,7 @@ kind: reference
 
 # Wire Frames
 
-This page defines the binary frame that carries every message of [Caliper Protocol](wire-protocol.md) version 3 and [Caliper Protocol 3.2](wire-protocol-3-2.md).
+This page defines the binary frame that carries every message of the [Caliper Net](wire-protocol.md) version 3 and [Caliper Net 3.2](wire-protocol-3-2.md).
 
 ## Frames
 
@@ -58,7 +58,7 @@ A raw section holds the product of `shape` times the item size bytes, little-end
 | 3 | `i64` | 8 | `<i8` | `BigInt64Array` |
 | 4 | `i32` | 4 | `<i4` | `Int32Array` |
 | 5 | `u8` | 1 | `u1` | `Uint8Array` |
-| 6 | `u16` | 2 | `<u2` | `Uint16Array` (added in [Caliper Protocol 3.2](wire-protocol-3-2.md#dtype-u16)) |
+| 6 | `u16` | 2 | `<u2` | `Uint16Array` (added in [Caliper Net 3.2](wire-protocol-3-2.md#dtype-u16)) |
 
 Producers of 3.1 send `f32` and `u8` payloads. Version 3.2 messages also carry `i32`, `i64`, and `u16` sections for scene indices, stamps, depth images, and segmentation masks. The remaining ids let a receiver name unsupported dtypes.
 
@@ -82,7 +82,7 @@ A receiver applies these checks in this order, so every implementation rejects a
 
 ## Worked Example
 
-This is the golden frame `tests/fixtures/wire_v3/series.bin`. It holds three values of the series `loss` for subscription 3: 2.5, 1.25 and 0.75. They are the first three values ever appended. The frame comes from a 3.0 sender, so its minor version is 0. A 3.1 sender writes 1 there, and 3.2 golden frames in `tests/fixtures/wire_v3/v3_2` write 2 ([Caliper Protocol 3.2](wire-protocol-3-2.md#golden-frames)).
+This is the golden frame `tests/fixtures/wire_v3/series.bin`. It holds three values of the series `loss` for subscription 3: 2.5, 1.25 and 0.75. They are the first three values ever appended. The frame comes from a 3.0 sender, so its minor version is 0. A 3.1 sender writes 1 there, and 3.2 golden frames in `tests/fixtures/wire_v3/v3_2` write 2 ([Caliper Net 3.2](wire-protocol-3-2.md#golden-frames)).
 
 ```text
 0000  43 41 4c 57 03 00 00 00 31 00 00 00 a4 00 00 00

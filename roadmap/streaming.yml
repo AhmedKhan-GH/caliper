@@ -2,22 +2,22 @@
 prefix: STR
 title: Live Data, Streaming and Recordings
 order: 3
-summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers Caliper Protocol and how a session will be recorded and replayed.
+summary: This pillar covers how a running script's tensors reach a viewer, over shared memory or a network stream, through the hub and into notebooks. It also covers Caliper Net and how a session will be recorded and replayed.
 features:
   - id: STR-01
-    title: Caliper Python
+    title: Caliper Py
     status: shipped
     scope: core
-    summary: Caliper Python is the Python package whose view calls, show, points, series, and histogram, send snapshots of a script's tensors to a viewer without making the training loop wait.
+    summary: Caliper Py is the Python package whose view calls, show, points, series, and histogram, send snapshots of a script's tensors to a viewer without making the training loop wait.
     depends_on: []
     docs: docs/python/caliper-lib-api.md
     issue: null
 
   - id: STR-02
-    title: Caliper Protocol
+    title: Caliper Net
     status: shipped
     scope: core
-    summary: Caliper Protocol defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas, and data views.
+    summary: The Caliper Net wire protocol defines the binary frames of a live stream over a WebSocket, including the session handshake, view subscriptions, snapshots, series deltas, and data views.
     depends_on: []
     docs: docs/reference/wire-protocol.md
     issue: null
@@ -77,10 +77,10 @@ features:
     issue: null
 
   - id: STR-09
-    title: Caliper Protocol 3.2
+    title: Caliper Net 3.2
     status: shipped
     scope: core
-    summary: Caliper Protocol 3.2 adds the scene, text, and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables, and clears, and the recording and cursor messages, in the C++, Python, and TypeScript codecs.
+    summary: Caliper Net wire protocol 3.2 adds the scene, text, and bar view kinds, timelines and stamps, the scene messages for points, lines, arrows, boxes, meshes, images, cameras, transforms, class tables, and clears, and the recording and cursor messages, in the C++, Python, and TypeScript codecs.
     depends_on: [STR-03]
     docs: docs/reference/wire-protocol-3-2.md#implementation-status
     issue: null
@@ -173,7 +173,7 @@ features:
     scope: supporting
     summary: Named shared memory through CreateFileMapping carries the local live session on Windows, with CUDA tensors copied on the device without blocking training.
     depends_on: [PLT-07]
-    design: design/windows-parity.md#3-caliper-python
+    design: design/windows-parity.md#3-caliper-py
     issue: null
 
   - id: STR-21
@@ -194,10 +194,10 @@ features:
     issue: null
 
   - id: STR-23
-    title: Timelines in Caliper Python
+    title: Timelines in Caliper Py
     status: built
     scope: peripheral
-    summary: Caliper Python stamps what it sends on step, time, and the script's own timelines, on both senders, and the hub forwards stamps only to viewers that announced timelines. The sprint4-time branch is an unfinished prototype.
+    summary: Caliper Py stamps what it sends on step, time, and the script's own timelines, on both senders, and the hub forwards stamps only to viewers that announced timelines. The sprint4-time branch is an unfinished prototype.
     depends_on: [STR-09]
     sprint: 4
     branches: [sprint4-time]
@@ -319,10 +319,10 @@ features:
     issue: null
 
   - id: STR-37
-    title: Smaller Caliper Python Wheel
+    title: Smaller Caliper Py Wheel
     status: idea
     scope: supporting
-    summary: A build of Caliper Python without the metrics and artifacts stores could make the wheel smaller.
+    summary: A build of Caliper Py without the metrics and artifacts stores could make the wheel smaller.
     depends_on: [STR-01]
     issue: null
 
@@ -372,7 +372,7 @@ features:
     title: Caliper Viewer
     status: shipped
     scope: core
-    summary: Caliper Viewer (caliper-viewer) is the standalone viewer in the Caliper Python wheel that lists live sessions and attaches to one without Caliper App.
+    summary: Caliper Viewer (caliper-viewer) is the standalone viewer in the Caliper Py wheel that lists live sessions and attaches to one without Caliper App.
     depends_on: [STR-04]
     docs: docs/python/script-attachment.md#standalone-caliper-viewer
     issue: null
@@ -399,7 +399,7 @@ features:
     title: Clock Exchange
     status: idea
     scope: supporting
-    summary: Caliper Protocol could gain a clock exchange, and a viewer could then show a stream's absolute latency.
+    summary: The Caliper Net wire protocol could gain a clock exchange, and a viewer could then show a stream's absolute latency.
     depends_on: [STR-02]
     issue: null
 
@@ -415,7 +415,7 @@ features:
     title: MLX Adapter
     status: planned
     scope: supporting
-    summary: Caliper Python takes MLX arrays through DLPack on Metal, with MLX's stream synchronization and module hooks, and a script written in MLX streams views and scenes as a PyTorch script does.
+    summary: Caliper Py takes MLX arrays through DLPack on Metal, with MLX's stream synchronization and module hooks, and a script written in MLX streams views and scenes as a PyTorch script does.
     depends_on: [STR-48]
     issue: null
 
@@ -423,7 +423,7 @@ features:
     title: JAX Adapter
     status: planned
     scope: supporting
-    summary: Caliper Python takes JAX arrays through DLPack on CUDA and on the CPU, with JAX's synchronization, and a script written in JAX streams views and scenes as a PyTorch script does.
+    summary: Caliper Py takes JAX arrays through DLPack on CUDA and on the CPU, with JAX's synchronization, and a script written in JAX streams views and scenes as a PyTorch script does.
     depends_on: [STR-48]
     issue: null
 
@@ -431,7 +431,7 @@ features:
     title: CuPy and NumPy Arrays
     status: planned
     scope: supporting
-    summary: Caliper Python takes any array that implements DLPack, such as a CuPy array on CUDA or a NumPy array on the CPU, through the same adapter interface.
+    summary: Caliper Py takes any array that implements DLPack, such as a CuPy array on CUDA or a NumPy array on the CPU, through the same adapter interface.
     depends_on: [STR-48]
     issue: null
 
@@ -439,7 +439,7 @@ features:
     title: TensorFlow Adapter
     status: idea
     scope: peripheral
-    summary: Caliper Python could take TensorFlow tensors through DLPack, with TensorFlow's synchronization, through the same adapter interface.
+    summary: Caliper Py could take TensorFlow tensors through DLPack, with TensorFlow's synchronization, through the same adapter interface.
     depends_on: [STR-48]
     issue: null
 

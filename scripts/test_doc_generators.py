@@ -369,7 +369,7 @@ value = "0.1.0"
         )
         self.assertIn("`Caliper::Caliper`, `Caliper::Embed`, `caliper::embed` (`include/caliper/embed.h`)", rendered)
         self.assertIn("| Caliper SDK | `caliper-sdk`", rendered)
-        self.assertIn("[Caliper Python Reference](../python/caliper-lib-api.md)", rendered)
+        self.assertIn("[Caliper Py Reference](../python/caliper-lib-api.md)", rendered)
         self.assertIn("[Caliper Viewer](../python/viewer.md)", rendered)
         self.assertIn("[Caliper JS Elements](../web/browser-elements.md)", rendered)
         self.assertIn("[Caliper C++](../cpp/index.md)", rendered)

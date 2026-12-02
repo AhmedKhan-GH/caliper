@@ -85,7 +85,7 @@ EXTRA_INFO = {
     "agent": (
         "Users",
         "`pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for the `caliper-agent` CLI.",
-        "Install when you run Caliper Agent outside a source checkout.",
+        "Install when you run Caliper AI outside a source checkout.",
     ),
     "test": (
         "**Contributors only**",
@@ -1000,7 +1000,7 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
         "The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.",
         scripts_sentence,
-        "See [Caliper Python Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
+        "See [Caliper Py Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
         "",
         "**Caliper JS** (%s %s from `web/package.json`) supplies `<caliper-view>`, `<caliper-controls>`, and `<caliper-replay>` custom elements."
         % (md_code(web_name), md_code(web_ver)),
@@ -1029,7 +1029,7 @@ def render_markdown(parsed: dict) -> str:
         "### Python Package Extras",
         "",
         "The `[project.optional-dependencies]` table in `pyproject.toml` splits optional Python packages by workflow.",
-        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or Caliper Agent.",
+        "User extras add PyTorch, the shipped examples, notebooks, interpretability tooling, or Caliper AI.",
         "The `[test]` and `[docs]` extras are for contributors only and never ship as user runtime requirements.",
         "",
         "| Extra | Audience | What It Adds | When to Install |",

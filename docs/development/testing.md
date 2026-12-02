@@ -1,6 +1,6 @@
 # Testing
 
-Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Python, Caliper JS, and shader targets. The native test sources live in `tests/` and module `tests/` directories under `src/`.
+Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Py, Caliper JS, and shader targets. The native test sources live in `tests/` and module `tests/` directories under `src/`.
 
 ## Suite Reference
 
@@ -8,8 +8,8 @@ Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Pyt
 |---|---|---|---|
 | Native CTest suites | `tests/`, `src/**/tests/` | `ctest --preset release` | Runs doctest binaries and Caliper CLI checks across CTest labels. |
 | Builder C++ suites | `src/builder/*/tests/`, `src/host/builder/tests/` | `ctest --test-dir cmake-build-release -R '^builder_'` | Runs when `CALIPER_WITH_BUILDER=ON`. |
-| Caliper Agent Python | `src/builder/agent/tests/` | `ctest --test-dir cmake-build-release -R '^builder_agent_py$'` | Uses `CALIPER_BUILDER_TEST_PYTHON` with agent test extras. |
-| Caliper Python | `python/tests/` | `PYTHONPATH=python pytest -q python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` | 46 `test_*.py` suites. Omit `-m` on a local macOS Metal host. |
+| Caliper AI Python | `src/builder/agent/tests/` | `ctest --test-dir cmake-build-release -R '^builder_agent_py$'` | Uses `CALIPER_BUILDER_TEST_PYTHON` with agent test extras. |
+| Caliper Py | `python/tests/` | `PYTHONPATH=python pytest -q python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` | 46 `test_*.py` suites. Omit `-m` on a local macOS Metal host. |
 | Interpretability fixtures | `tests/interp/` | `PYTHONPATH=python pytest -q tests/interp -m "not local_model and not gpu" --strict-markers` | 19 `test_*.py` suites for probes, leases, service, and sidecar RPC. |
 | Interpretability pieces | `tests/interp_pieces/` | `ctest --test-dir cmake-build-release -L interp` | Runs `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, `caliper_interp_hover_tests`, and `caliper_interp_piece_gpu`. |
 | Inference entry contract | `src/host/runner/tests/test_inference_entry.py` | `pytest -q src/host/runner/tests/test_inference_entry.py` | CPU subprocess checks for `caliper.interp._entry` prompt isolation. |
@@ -26,7 +26,7 @@ To run standalone pytest suites without `python/tests/conftest.py`, pass `--noco
 | `CALIPER_DATA_DIR` | Redirects the app-data root so tests never touch user data. Required for manual runs of test binaries and `--hidden`. |
 | `CALIPER_TEST_RUN` | Marks a test process for the app-data guard (`src/builder/cmake/CaliperOfflineTests.cmake` sets `1`). |
 | `CALIPER_MATCH_REFERENCES` | Overrides the saved image reference directory for match suites (`tests/match_references/`). |
-| `CALIPER_BUILDER_TEST_PYTHON` | Python interpreter with `numpy`, `pyarrow`, and Caliper Agent (`caliper-agent`) test packages for builder Python suites. |
+| `CALIPER_BUILDER_TEST_PYTHON` | Python interpreter with `numpy`, `pyarrow`, and Caliper AI (`caliper-agent`) test packages for builder Python suites. |
 | `CALIPER_BUILDER_TEST_APP` | Path to a `caliper` executable that `builder_mcp_app` launches. |
 | `CALIPER_ACCEPTANCE_PYTHON` | Python interpreter with PyTorch and `caliper._netio` for acceptance suites and `caliper_runner`. |
 | `CALIPER_REQUIRE_GPU` | Value `1` turns any missing-GPU skip into a test failure. |
@@ -174,7 +174,7 @@ Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidd
 - A network snapshot counts its copy into the slot, and series and histogram values count their copy at apply.
 - Browser CPU-memory import counts one copy per buffer on a stand-in renderer with no GPU.
 
-`caliper_live_views_tests` also checks that `CALIPER_METAL_STATS` records frame times, GPU times and updates by path, and `caliper_tests` checks the counts of the tensor bridge with its stub renderer. The live tests check the controls of Caliper Protocol (version 3.1) at three levels:
+`caliper_live_views_tests` also checks that `CALIPER_METAL_STATS` records frame times, GPU times and updates by path, and `caliper_tests` checks the counts of the tensor bridge with its stub renderer. The live tests check the controls of the Caliper Net wire protocol (version 3.1) at three levels:
 
 - The state of the live page on a scripted source: who may control, the rate of `set`, pending values, actions and selections.
 - The native stream against a fake script.
@@ -203,7 +203,7 @@ No test reads or writes your own app-data folder. ctest runs every entry with `C
 - Every command-line test has its own `CALIPER_DATA_DIR`.
 - Every test that starts the hidden app, `caliper shot` or a producer gives that process its own folder.
 
-`CALIPER_DATA_DIR` moves the entire app-data folder into the build folder. Stores, instrument data folders, `imgui.ini`, live session files, stream files, `api.json` files, and user instruments stay there. The Caliper Python tests (`python/tests/conftest.py`) set `CALIPER_TEST_RUN=1` and give every test a temporary `CALIPER_DATA_DIR`.
+`CALIPER_DATA_DIR` moves the entire app-data folder into the build folder. Stores, instrument data folders, `imgui.ini`, live session files, stream files, `api.json` files, and user instruments stay there. The Caliper Py tests (`python/tests/conftest.py`) set `CALIPER_TEST_RUN=1` and give every test a temporary `CALIPER_DATA_DIR`.
 
 The app-data guard backs this up ([Folders and Environment](../reference/folders-and-environment.md#app-data-folder)). A test or hidden run that would use your own app-data folder stops at once with exit code 1, before it creates anything there. The guard applies to `--hidden`, `CALIPER_HIDDEN=1`, any `CALIPER_TEST_*` variable and any test binary, because each binary links `tests/test_run_marker.cpp`. A test binary that you run by hand, from a shell or an IDE, thus needs `CALIPER_DATA_DIR`, as ctest gives it.
 
@@ -225,7 +225,7 @@ The app-data guard backs this up ([Folders and Environment](../reference/folders
 
 ## Builder Suites
 
-With `CALIPER_WITH_BUILDER` on, the default except on Windows, the build also compiles the builder under `src/builder/`. CTest then runs those tests beside the tests of Caliper App. Each module has a doctest executable registered as `builder_<module>`, such as `builder_blueprint`, `builder_loaders` and `builder_session`. Other entries run Caliper MCP (`caliper-mcp`), `caliper-acp-harness`, and `caliper-builder-host` as child processes against a stub agent. `builder_agent_py` runs the pytest suite of Caliper Agent (`caliper-agent`). The command `ctest --test-dir cmake-build-release -R '^builder_'` runs only these suites.
+With `CALIPER_WITH_BUILDER` on, the default except on Windows, the build also compiles the builder under `src/builder/`. CTest then runs those tests beside the tests of Caliper App. Each module has a doctest executable registered as `builder_<module>`, such as `builder_blueprint`, `builder_loaders` and `builder_session`. Other entries run Caliper MCP (`caliper-mcp`), `caliper-acp-harness`, and `caliper-builder-host` as child processes against a stub agent. `builder_agent_py` runs the pytest suite of Caliper AI (`caliper-agent`). The command `ctest --test-dir cmake-build-release -R '^builder_'` runs only these suites.
 
 Two environment variables control the entries that need outside tools:
 
@@ -241,7 +241,7 @@ The builder session in the app has its own entries. The entries that start the h
 | `caliper_app_live_entropy` and four `caliper_app_live_*` entries | The case "plot attention entropy per layer while it trains" (`tests/test_app_live.cpp`, macOS), and the landing screen and live page of the hidden app. `caliper-attention-producer` is a test tool with its own hub and no torch. The entries cover stream attach and detach, a second stream, Home from the live page, and dropped files. |
 | `caliper_app_save_new`, `caliper_app_save_open`, `caliper_app_save_close` | The "Save changes to <name>?" question, through the `save` and `close` steps of the input driver. `app.launch` never asks. |
 | `caliper_app_launch_mcp`, `caliper_app_launch_agent`, `caliper_app_launch_reply` | A launch from the origin `mcp` or `agent`, through `POST /v0/instruments/{id}/launch` and `app.launch`. Over unsaved changes it waits on an approval card and answers `PENDING_APPROVAL` until the person decides. |
-| `caliper_widget_surface`, `caliper_widget_surface_gpu`, `caliper_widget_surface_agent`, `caliper_widget_app` | The inline surface of Caliper Agent (`src/host/builder/widget_surface.h`), headless, offscreen, with the real `caliper-agent` on a scripted model, and in the hidden app. The agent entry skips without `CALIPER_BUILDER_TEST_PYTHON`. |
+| `caliper_widget_surface`, `caliper_widget_surface_gpu`, `caliper_widget_surface_agent`, `caliper_widget_app` | The inline surface of Caliper AI (`src/host/builder/widget_surface.h`), headless, offscreen, with the real `caliper-agent` on a scripted model, and in the hidden app. The agent entry skips without `CALIPER_BUILDER_TEST_PYTHON`. |
 | `caliper_approval_cards`, `caliper_approval_cards_app` | The approval cards (`src/host/builder/approval_cards.h`): Approve, Deny (`command.denied`), timeout, conflict and destructive commands, then the same through the real `caliper-mcp` and `CALIPER_TEST_APPROVALS`. |
 | `caliper_builder_pane`, `caliper_builder_pane_gpu`, `caliper_builder_app` | The builder pane (`src/host/builder/builder_pane.h`), headless, offscreen with `caliper-builder-shot`, and as a whole build in the hidden app. |
 
@@ -277,7 +277,7 @@ The ctest entry `caliper_gpu_programs_acceptance` (`tests/gpu_programs/driver.py
 
 The agent adds a geometry program over the weight `fc1.weight` and a pixels program over `fc2.weight`. Then it writes the piece `grid_material`, whose derive half places a point for each of the first 512 values of `fc1.weight` where the geometry program places it, and whose draw half colors each point from orange to yellow by its value. Its first version has a typo in its draw half: `piece.update` must refuse it with `program.compile_failed` and a message that names `draw.wgsl`. The corrected version goes into the workspace, and `program.create` places it in the scene panel with `fc1.weight` bound. Both halves must compile, the derive half must run in the script and the draw half must draw a resource version. Both must stay inside their budgets: the instance must still run, with a cadence `every` of at least 1 and the memory of each half within its limit. The driver takes a capture of the empty scene, one with the geometry, one with the image panel and one with the piece, and it compares them by counts of pixels, not by eye. The geometry must change at least 300 pixels of the empty scene. The piece must give at least 50 yellow pixels in the lower left quarter of the frame, and at least ten times the count of the capture before it. A program that declares the model tensor writable must fail with `program.writes_input` and must not appear in `program.status`. A program over its `time_ms` must stop with a `program` event of change `stopped` and the code `program.over_time`, while the step of the run keeps growing. `program.status` must report a cadence `every` of at least 1, a last pass time and the memory in use. Then the test waits up to 90 seconds until the measured `overhead_share` of the geometry program reaches its target of 0.04, the budget of the cadence. A share above 0.04 after the wait gives a warning, and a share above 0.08 fails. The test does not assert a value of N.
 
-A toggle bound to `intervene:fc1` is clicked through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes. The mean of five losses while the toggle is on must be above three times the mean before it, and the mean after its release must be below half of the mean while it was on. The driver takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Python before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid. The test waits on events and published state, never for a fixed time.
+A toggle bound to `intervene:fc1` is clicked through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes. The mean of five losses while the toggle is on must be above three times the mean before it, and the mean after its release must be below half of the mean while it was on. The driver takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Py before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid. The test waits on events and published state, never for a fixed time.
 
 `tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `gpu_programs` and `acceptance` and a timeout of 300 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, numpy, the native network sender `caliper._netio`, the producer module `caliper._producer` or the WGSL compiler library is missing. The producer module needs `CALIPER_BUILD_PYTHON=ON` and its file in `python/caliper/`, and the compiler library needs `CALIPER_WGSL_FROM_SOURCE=ON`, which needs Rust.
 
@@ -314,7 +314,7 @@ The driver writes three captures, `empty`, `drawn` and `picked`, into `piece-pat
 
 The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_graphics/driver.py`) is the acceptance test of programmable graphics. It starts the hidden app with no script and `caliper-mcp` as a child, and the model runner starts `python/caliper/examples/mnist.py` as a managed run. The driver sends the tool calls of an agent that has only Caliper MCP tools, builds the MNIST probe dashboard from the pieces of `tests/programmable_graphics/pieces`, and writes the calls it sent as `transcript.jsonl` into its work folder.
 
-1. It hashes the app, `caliper-mcp`, and Caliper Python.
+1. It hashes the app, `caliper-mcp`, and Caliper Py.
 2. It opens a blueprint file of a foreign colleague with an inline piece. The program of that piece has the state `review`.
 3. It starts the run and pauses it while the agent builds. `piece_list` of the library holds `points@1` and the four library modules, and `piece_show` of `points` has a draw file.
 4. `piece_check` accepts both `digit_ring` and `confusion_grid`, and `piece_update` writes them as version 1.
@@ -393,7 +393,7 @@ The driver checks each part by state, events and panel data, not by eye:
 - A person's drag changes `lr` in the run, and the toggle ablates `fc1` and releases it.
 - A source from `live:fc2.act` with a `surface` step runs as the program `operator.head_surface.0` in the script, draws as an entity and is removed again.
 
-The driver waits on events and published state, never for a fixed time. A terrain row comes with a step that the app keeps, at a pass of the shared cadence, thus the kept steps stand some steps apart. The driver takes that gap from the `x` values of the terrain where a check compares steps. It waits for 40 terrain rows before the checks that need a terrain. It prints the time from the first tool call to the first render of a terrain that has rows. It takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Python before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid.
+The driver waits on events and published state, never for a fixed time. A terrain row comes with a step that the app keeps, at a pass of the shared cadence, thus the kept steps stand some steps apart. The driver takes that gap from the `x` values of the terrain where a check compares steps. It waits for 40 terrain rows before the checks that need a terrain. It prints the time from the first tool call to the first render of a terrain that has rows. It takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Py before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid.
 
 `tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `instrument_building` and `acceptance` and a timeout of 600 seconds. It exits with code 77, which ctest reports as skipped, when the app, Metal, torch, torchvision, numpy, the native network sender `caliper._netio` or the producer module `caliper._producer` is missing. The macOS job of the workflow runs it in its own step.
 

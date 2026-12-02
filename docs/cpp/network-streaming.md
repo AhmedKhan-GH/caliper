@@ -4,7 +4,7 @@ kind: concept
 
 # Network Streaming
 
-Network streaming delivers live views, 3-D scenes, selections, controls, and GPU programs from a C++ process over loopback WebSocket. The transport implements [Caliper Protocol](../reference/wire-protocol.md) version 3.2 directly inside `libcaliper_cpp` with no Python runtime and no GIL.
+Network streaming delivers live views, 3-D scenes, selections, controls, and GPU programs from a C++ process over loopback WebSocket. The transport implements the [Caliper Net](../reference/wire-protocol.md) version 3.2 directly inside `libcaliper_cpp` with no Python runtime and no GIL.
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,7 @@ When you call `serve()` without a custom token, the session generates a random 1
 
 ## Capability Negotiation
 
-During the handshake, the session and each viewer exchange `HELLO` and `WELCOME` flags under [Caliper Protocol 3.2](../reference/wire-protocol-3-2.md).
+During the handshake, the session and each viewer exchange `HELLO` and `WELCOME` flags under [Caliper Net 3.2](../reference/wire-protocol-3-2.md).
 
 The session advertises controls when `ServeOptions::control` or `ConnectOptions::control` is `true`, and it advertises `programs` when `programs` is `true` or enabled through `enable_programs(true)`. It advertises `interventions` only when enabled through `enable_interventions(true)`. Viewers that advertise `scene_pieces` receive packed 3.2 piece resources for scene geometry, while viewers without that flag receive cameras, transforms, class tables, and clears.
 
@@ -57,6 +57,6 @@ The network sender binds exclusively to `127.0.0.1` and accepts loopback connect
 | Max Concurrent Connections | `64` (`kDefaultMaxConnections`, via `ServeOptions::max_connections`) |
 | Retained Series Capacity | `1,048,576` floats (`kSeriesNetworkRetain`, floor `4,096`) |
 | Scene Resource Split Size | `8` MiB per `RESOURCE` part |
-| Protocol Endpoint | `/v3/stream` (Caliper Protocol 3.2) |
+| Protocol Endpoint | `/v3/stream` (Caliper Net wire protocol 3.2) |
 
 Traffic stays unencrypted because connections never leave loopback. Treat any printed URL or token as a local secret, especially when the session enables run control.

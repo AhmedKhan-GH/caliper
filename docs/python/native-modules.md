@@ -4,18 +4,18 @@ kind: concept
 
 # Native Modules
 
-Caliper Python contains four optional C++ and nanobind extensions that handle rendering, shared memory, GIL-free network I/O, and GPU compute inside the training process. Pure Python modules sit above these extensions, and `import caliper` loads none of them until a script uses the matching feature.
+Caliper Py contains four optional C++ and nanobind extensions that handle rendering, shared memory, GIL-free network I/O, and GPU compute inside the training process. Pure Python modules sit above these extensions, and `import caliper` loads none of them until a script uses the matching feature.
 
 ```mermaid
 flowchart TB
-    pkg["Caliper Python"]
+    pkg["Caliper Py"]
     pkg -->|window, offscreen| native["caliper._native"]
     pkg -->|local live session| live["caliper._live"]
     pkg -->|serve, connect| netio["caliper._netio"]
     pkg -->|GPU derive passes| prod["caliper._producer"]
     native --> embed["Caliper C++ View Part C Interface"]
     live --> shm["POSIX Shared Memory and Metal"]
-    netio --> ws["Caliper Protocol WebSocket"]
+    netio --> ws["Caliper Net WebSocket"]
     prod --> wgsl["caliper-wgsl and Metal Compute"]
 ```
 
@@ -27,7 +27,7 @@ Each native extension isolates one runtime subsystem behind a narrow nanobind bo
 |---|---|---|---|
 | `caliper._native` | `python/src/_native.mm` | In-process `libcaliper` core, window, offscreen canvas, and Metal rendering | `caliper.window()`, `caliper.offscreen()`, or native constants |
 | `caliper._live` | `python/src/_live.mm` | POSIX shared-memory live session client, DLPack slots, and discovery | First view call (default) or `caliper.session()` |
-| `caliper._netio` | `python/src/_netio.cpp` | GIL-free WebSocket server and hub client for Caliper Protocol | `caliper.serve()` or `caliper.connect()` |
+| `caliper._netio` | `python/src/_netio.cpp` | GIL-free WebSocket server and hub client for the Caliper Net wire protocol | `caliper.serve()` or `caliper.connect()` |
 | `caliper._producer` | `python/src/_producer.mm` | Headless Metal WGSL derive runtime for sandboxed pieces and operators | First GPU program or piece sent to a watched run |
 
 ## Caliper C++ View Part Core
@@ -48,7 +48,7 @@ Each capsule retains a reference to its `CaliperLiveSegment` inside its DLPack d
 
 ## Network I/O Engine
 
-`caliper._netio` implements the GIL-free sender and receiver for Caliper Protocol behind `caliper.serve()` and `caliper.connect()`. It exports `Server` and `set_watch_capabilities` to `python/caliper/_net_native.py`. One C++ network thread handles TCP connections, HTTP static assets, WebSocket upgrades, handshakes, and ping timers. The same thread runs latest-wins snapshot queues, coalesced series deltas, binary frames, and outbound hub connections (`connect_upstream()`).
+`caliper._netio` implements the GIL-free sender and receiver for the Caliper Net wire protocol behind `caliper.serve()` and `caliper.connect()`. It exports `Server` and `set_watch_capabilities` to `python/caliper/_net_native.py`. One C++ network thread handles TCP connections, HTTP static assets, WebSocket upgrades, handshakes, and ping timers. The same thread runs latest-wins snapshot queues, coalesced series deltas, binary frames, and outbound hub connections (`connect_upstream()`).
 
 Keeping network framing out of Python avoids GIL contention with the training loop. The Python training thread reduces due snapshots on the device and queues non-blocking pinned host copies. A lightweight Python pump thread waits in `Server.control()` with the GIL released, polls `torch.mps.Event.query()` when copies wait, and passes completed bytes to `publish()` or `series_append()`. Those calls copy payload bytes with the GIL released so pinned host buffers return to the pool right away.
 

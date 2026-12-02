@@ -4,7 +4,7 @@ kind: concept
 
 # Data Views
 
-A data view lets each viewer select which slice, projection, or reduction of a tensor leaves the compute device. Caliper Python pairs seven live view kinds with this data-view engine. As a result, large tensors stay small on the wire and clear on screen.
+A data view lets each viewer select which slice, projection, or reduction of a tensor leaves the compute device. Caliper Py pairs seven live view kinds with this data-view engine. As a result, large tensors stay small on the wire and clear on screen.
 
 ```mermaid
 flowchart TB
@@ -21,7 +21,7 @@ A viewer request moves through indexing, reduction, mosaic layout, and budget en
 
 ## View Kinds
 
-Caliper Python provides seven live view kinds. Each call matches a distinct data shape and visual representation.
+Caliper Py provides seven live view kinds. Each call matches a distinct data shape and visual representation.
 
 | Call | View Kind | Visual Representation | Typical Data |
 |---|---|---|---|

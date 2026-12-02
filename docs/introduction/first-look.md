@@ -13,4 +13,4 @@ This Caliper Web replay shows the first training epoch of the MNIST example, rec
 ></caliper-replay>
 </div>
 
-Play advances one training step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason. Read [Installation](installation.md) for setup, then open [Caliper Python](../python/index.md) for view calls or [MNIST](../examples/mnist.md) for the full example.
+Play advances one training step per frame, and Reset returns every view to the first step. A browser without WebGPU shows a static screenshot with a notice that gives the reason. Read [Installation](installation.md) for setup, then open [Caliper Py](../python/index.md) for view calls or [MNIST](../examples/mnist.md) for the full example.

@@ -16,7 +16,7 @@ flowchart LR
 
 ## Recording File Format
 
-A `.calrec` file holds concatenated binary frames of [Caliper Protocol](../reference/wire-protocol.md) (`WELCOME`, `VIEWS`, `SNAPSHOT`, and `SERIES`). `ReplaySource` (`web/src/client/replay.ts`) parses those frames once, indexes snapshots by training step, and reconstructs series curves. It also computes one shared box across all 3-D point snapshots so the camera stays steady across steps.
+A `.calrec` file holds concatenated binary frames of the [Caliper Net](../reference/wire-protocol.md) (`WELCOME`, `VIEWS`, `SNAPSHOT`, and `SERIES`). `ReplaySource` (`web/src/client/replay.ts`) parses those frames once, indexes snapshots by training step, and reconstructs series curves. It also computes one shared box across all 3-D point snapshots so the camera stays steady across steps.
 
 When a view lacks a snapshot at a step, `ReplaySource` displays the latest recorded value at or before it. Static recordings are read-only, so viewer events never transmit over a network.
 

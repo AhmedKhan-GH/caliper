@@ -2,9 +2,9 @@
 kind: reference
 ---
 
-# Caliper Agent Session Protocol
+# Caliper AI Session Protocol
 
-This page defines how Caliper App opens a widget session with Caliper Agent, what a prompt holds, and what each answer carries.
+This page defines how Caliper App opens a widget session with Caliper AI, what a prompt holds, and what each answer carries.
 
 ## Widget Session Startup
 

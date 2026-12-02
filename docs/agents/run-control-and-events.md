@@ -6,7 +6,7 @@ Each command maps to one Caliper MCP tool with the first dot of its name replace
 
 ## Run Commands
 
-The run commands act on the script attached to the app. The app sends each request as a CONTROL message of Caliper Protocol 3.1 through its active viewer connection. The agent never talks to the script directly, and no request blocks on the script. A value or action reaches the script at its next step, and a `run` event reports the outcome.
+The run commands act on the script attached to the app. The app sends each request as a CONTROL message of the Caliper Net wire protocol 3.1 through its active viewer connection. The agent never talks to the script directly, and no request blocks on the script. A value or action reaches the script at its next step, and a `run` event reports the outcome.
 
 | Command | Arguments | Result |
 |---|---|---|

@@ -4,7 +4,7 @@ kind: procedure
 
 # Hub Streams
 
-`caliper serve` runs a standalone [Caliper Protocol](../reference/wire-protocol.md) hub for multiple training scripts. It relays streams to Caliper JS, notebook widgets, Caliper Viewer, and Caliper App. Because the hub runs in its own process, browser tabs stay open while scripts start, restart, or finish.
+`caliper serve` runs a standalone [Caliper Net](../reference/wire-protocol.md) hub for multiple training scripts. It relays streams to Caliper JS, notebook widgets, Caliper Viewer, and Caliper App. Because the hub runs in its own process, browser tabs stay open while scripts start, restart, or finish.
 
 ```mermaid
 flowchart LR

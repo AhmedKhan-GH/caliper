@@ -26,6 +26,6 @@ mkdocs serve -f design/mkdocs.yml -a 127.0.0.1:8001
 | [Renderer Core](renderer-core.md) | Remaining `caliper_gfx` texture migration, single-version graphics services, `HostRenderer` reduction, and Vulkan parity |
 | [Scenes](scenes.md) | Additive scene primitives, `text` and `bars` views, shared-memory scene arenas, data views, and `caliper.scene.v1` |
 | [Web Geometry](web-geometry.md) | Asynchronous WebGPU pipeline creation, browser frame decoding, byte budgets, parity rows, and Canvas 2D scene fallback |
-| [Caliper Agent](widget-agent.md) | Standalone Python runtime packaging for `caliper-agent` and `caliper-mcp`, source preview redraws, and open prompt fixes |
-| [Windows Parity](windows-parity.md) | Windows instrument platform, Caliper Python wheels, Winsock streaming and Caliper API, MSVC builder agents, and `caliper_gfx` Vulkan backend |
-| [Caliper Protocol 3.2 Draft](wire-protocol-3-2.md) | Unbuilt timeline stamps, `TEXT` and `BARS` messages, recording cursors, and hub playback |
+| [Caliper AI](widget-agent.md) | Standalone Python runtime packaging for `caliper-agent` and `caliper-mcp`, source preview redraws, and open prompt fixes |
+| [Windows Parity](windows-parity.md) | Windows instrument platform, Caliper Py wheels, Winsock streaming and Caliper API, MSVC builder agents, and `caliper_gfx` Vulkan backend |
+| [Caliper Net 3.2 Draft](wire-protocol-3-2.md) | Unbuilt timeline stamps, `TEXT` and `BARS` messages, recording cursors, and hub playback |

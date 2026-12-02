@@ -4,7 +4,7 @@ kind: reference
 
 # Session Messages
 
-This page lists the keys of the messages that open, choose, keep alive, and close a [Caliper Protocol](wire-protocol.md) version 3 connection.
+This page lists the keys of the messages that open, choose, keep alive, and close a [Caliper Net](wire-protocol.md) version 3 connection.
 
 Each message gives the keys of its metadata. Keys marked optional may be absent. The header of every message follows the [frame layout](wire-frames.md#frame-layout). The [message types](wire-protocol.md#message-types) table gives the type id of each message. All the messages on this page have no section.
 

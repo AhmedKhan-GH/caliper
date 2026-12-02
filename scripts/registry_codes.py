@@ -434,7 +434,7 @@ def render_codes_doc(data: dict[str, Any]) -> str:
         "# Refusal Codes",
         "",
         (
-            "Caliper App, Caliper CLI, Caliper MCP, Caliper API, Caliper Python, "
+            "Caliper App, Caliper CLI, Caliper MCP, Caliper API, Caliper Py, "
             "and Caliper Web return two-part `domain.reason` codes for refusals, errors, "
             "and warnings. "
             "Every code uses lowercase ASCII letters, digits, and underscores in both parts. "

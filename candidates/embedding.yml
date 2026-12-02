@@ -58,8 +58,8 @@ candidates:
     origin: field
     depends_on: [STR-01]
   - key: language-server-hints
-    title: "Language Server Hints for Caliper Python"
+    title: "Language Server Hints for Caliper Py"
     summary: "Completion and hover help for logging calls, names and view types."
-    serves: "Lowers the cost of learning Caliper Python."
+    serves: "Lowers the cost of learning Caliper Py."
     origin: field
     depends_on: [STR-01]

@@ -78,9 +78,9 @@ copies = [
 ]
 
 [entries.python_package]
-title = "Caliper Python"
+title = "Caliper Py"
 value = "0.1.0"
-summary = "Semantic version that tracks the caliper Python package and Caliper Agent."
+summary = "Semantic version that tracks the caliper Python package and Caliper AI."
 source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_versions_gen.py for pyproject.toml, python/caliper, and python/caliper/agent."
 status = "active"
 copies = []

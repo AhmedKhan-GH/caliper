@@ -5,7 +5,7 @@ figure: none
 
 # Scene Calls
 
-`caliper::Scene` logs 3-D and 2-D entity hierarchies over Caliper Protocol 3.2 in piece form ([Caliper Protocol 3.2](../reference/wire-protocol-3-2.md#piece-form)). Scenes travel on network transports (`serve()` and `connect()`) and retain state for late subscribers.
+`caliper::Scene` logs 3-D and 2-D entity hierarchies over the Caliper Net wire protocol 3.2 in piece form ([Caliper Net 3.2](../reference/wire-protocol-3-2.md#piece-form)). Scenes travel on network transports (`serve()` and `connect()`) and retain state for late subscribers.
 
 ## Scene Creation and Inspection
 

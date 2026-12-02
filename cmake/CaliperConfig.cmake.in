@@ -1,7 +1,7 @@
 # Caliper CMake package. find_package(Caliper CONFIG) provides:
 #
 #   Caliper::Caliper  Headless C++17 sending library (local shared memory and
-#                     Caliper Protocol 3.2 streaming, run control, scenes, and
+#                     Caliper Net wire protocol 3.2 streaming, run control, scenes, and
 #                     the header-only LibTorch / caliper::watch adapter). Links
 #                     no GPU, window, or LibTorch frameworks.
 #   Caliper::Embed    Optional component (macOS and Windows) providing the

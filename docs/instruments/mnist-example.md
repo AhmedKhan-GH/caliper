@@ -12,7 +12,7 @@ flowchart LR
     plots --> ui
 ```
 
-For the smallest torch-free instrument, see [Hello World](hello-world.md). The Caliper Python version of this workload lives in `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`). The standalone Caliper C++ training program lives in `examples/mnist/train.cpp` and shares the CNN, dataset lookup, and training step through `examples/mnist/mnist_common.hpp` ([MNIST](../examples/mnist.md#caliper-c-training-program)).
+For the smallest torch-free instrument, see [Hello World](hello-world.md). The Caliper Py version of this workload lives in `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`). The standalone Caliper C++ training program lives in `examples/mnist/train.cpp` and shares the CNN, dataset lookup, and training step through `examples/mnist/mnist_common.hpp` ([MNIST](../examples/mnist.md#caliper-c-training-program)).
 
 ## Model and Data
 

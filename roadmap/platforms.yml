@@ -61,12 +61,12 @@ features:
     issue: null
 
   - id: PLT-07
-    title: Caliper Python on Windows
+    title: Caliper Py on Windows
     status: planned
     scope: supporting
-    summary: Caliper Python gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
+    summary: Caliper Py gets Windows wheels built with MSVC, its network transport is verified and measured on CUDA, and its in-process window runs on Vulkan.
     depends_on: [PLT-05, STR-01]
-    design: design/windows-parity.md#3-caliper-python
+    design: design/windows-parity.md#3-caliper-py
     issue: null
 
   - id: PLT-08
@@ -117,7 +117,7 @@ features:
     title: Builder Agents on Windows
     status: planned
     scope: supporting
-    summary: Windows gets process spawning, the caliper-mcp HTTP client, and a Credential Manager key store, and the side chat and Caliper Agent then run there.
+    summary: Windows gets process spawning, the caliper-mcp HTTP client, and a Credential Manager key store, and the side chat and Caliper AI then run there.
     depends_on: [AGT-03, AGT-05, PLT-08]
     design: design/windows-parity.md#9-builder-agents
     issue: null
@@ -126,7 +126,7 @@ features:
     title: Linux arm64
     status: planned
     scope: peripheral
-    summary: Caliper builds, tests, and ships on Linux on arm64, including a Caliper Python wheel, once a Linux arm64 machine is available.
+    summary: Caliper builds, tests, and ships on Linux on arm64, including a Caliper Py wheel, once a Linux arm64 machine is available.
     depends_on: [PLT-15]
     issue: null
 
@@ -167,7 +167,7 @@ features:
     title: Release Workflow
     status: shipped
     scope: supporting
-    summary: A tag starts a release workflow that builds the app archive, the Caliper Python wheel, the WebAssembly views and their checksums into a draft release.
+    summary: A tag starts a release workflow that builds the app archive, the Caliper Py wheel, the WebAssembly views and their checksums into a draft release.
     depends_on: [EMB-04, PLT-03, STR-01]
     docs: docs/development/ci.md#workflows
     issue: null

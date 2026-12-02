@@ -1,17 +1,17 @@
 # Agent Roles
 
-Agents in Caliper App work in two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex, Antigravity, or opencode, handles conversations and larger tasks. **Caliper Agent** works inline on one target at a time, such as a panel, selection, dropped file, or property. It shows its change in place for you to accept or reject.
+Agents in Caliper App work in two roles. The **side chat** is a chat pane where your own agent, such as Claude Code, Codex, Antigravity, or opencode, handles conversations and larger tasks. **Caliper AI** works inline on one target at a time, such as a panel, selection, dropped file, or property. It shows its change in place for you to accept or reject.
 
 ```mermaid
 flowchart LR
-    request["Your request"] -->|one target| widget["Caliper Agent"]
+    request["Your request"] -->|one target| widget["Caliper AI"]
     request -->|bigger job| chat["Side chat"]
     widget -->|beyond one target| chat
     widget -->|preview, then Accept| commands["Command layer"]
     chat -->|commands| commands
 ```
 
-Both roles act on Caliper App through the command layer, and Caliper Agent hands larger requests to the side chat.
+Both roles act on Caliper App through the command layer, and Caliper AI hands larger requests to the side chat.
 
 ## Shared Traits
 
@@ -19,7 +19,7 @@ Both roles speak the Agent Client Protocol (ACP) to the app. Thus the app shows 
 
 Both roles act on the app through its command layer. Every blueprint edit is a command. The app validates each command against the blueprint format, records it in the workspace journal, and lets you undo it. Commands that delete or overwrite saved data, or execute a loader, require your approval in the app. An edit to the open blueprint waits for your review with its diff unless you turn review off. Because the command layer enforces review, this rule holds for every agent, and it also holds for outside agents that use Caliper MCP.
 
-The app identifies each command sender from the request token, not from request headers. Commands with the token in `api.json` from Caliper API require review. Commands from the chat agent and Caliper Agent use separate tokens and also require review. Only the session token that the app prints when the HTTP interface starts runs commands without review. The app writes that session token to no file ([Caliper API](http-api.md#command-origin)).
+The app identifies each command sender from the request token, not from request headers. Commands with the token in `api.json` from Caliper API require review. Commands from the chat agent and Caliper AI use separate tokens and also require review. Only the session token that the app prints when the HTTP interface starts runs commands without review. The app writes that session token to no file ([Caliper API](http-api.md#command-origin)).
 
 You review a pending change on its approval card. The card opens in a strip at the bottom of the window, above the jobs tray, on any page. It shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, or `API`), the command, and its target, such as "panel.patch · Loss and accuracy". For a blueprint edit, it shows each changed key with its old and new values, the validator warnings, and the full diff under Diff. For saved data, it shows what the command would overwrite or delete, such as "Instrument run42-dashboard overwritten".
 
@@ -33,15 +33,15 @@ The side chat handles conversations and multi-step tasks. For example, you can a
 
 The chat agent is your own program, and the app starts it as a separate process. The app detects Claude Code (through its ACP adapter), Codex (through its adapter), Antigravity, and opencode. You can also add any other ACP agent by its command. The chat agent calls Caliper tools through Caliper MCP. It also uses its own tools, such as file edits, shell commands, and web search, within its settings.
 
-## Caliper Agent
+## Caliper AI
 
-Caliper Agent in its widget role handles one small change or question about one target in a few seconds. For example, you select twelve points on a loss curve, press ⌘K (Ctrl+K on Windows), and type "Make a table of these points". A preview table of those rows appears in the layout beside the blueprint diff. Accept applies the change, Reject discards it, and Refine sends a follow-up request.
+Caliper AI in its widget role handles one small change or question about one target in a few seconds. For example, you select twelve points on a loss curve, press ⌘K (Ctrl+K on Windows), and type "Make a table of these points". A preview table of those rows appears in the layout beside the blueprint diff. Accept applies the change, Reject discards it, and Refine sends a follow-up request.
 
-Caliper Agent (`caliper-agent`) is Caliper's built-in ACP agent and runs in a separate process. In a widget session, the app supplies the target context: the blueprint fragment, data schema and sample, panel image, and selection. The session permits only the commands that apply to that target.
+Caliper AI (`caliper-agent`) is Caliper's built-in ACP agent and runs in a separate process. In a widget session, the app supplies the target context: the blueprint fragment, data schema and sample, panel image, and selection. The session permits only the commands that apply to that target.
 
 ## Role Differences
 
-| Aspect | Side Chat | Caliper Agent (Widget Role) |
+| Aspect | Side Chat | Caliper AI (Widget Role) |
 |---|---|---|
 | Purpose | Conversations and larger tasks: new dashboards, loader scripts, project code, and explanations | One panel, selection, dropped file, or property in a few seconds |
 | Agent | Your own ACP agent: Claude Code, Codex, Antigravity, opencode, or any custom command | `caliper-agent`, Caliper's built-in ACP agent |
@@ -56,18 +56,18 @@ Caliper Agent (`caliper-agent`) is Caliper's built-in ACP agent and runs in a se
 
 With the side chat, you pay for your external agent as you already do. Caliper adds no fee, but a long session counts against your plan limits like any other session. You sign in once with the agent's own command in your terminal.
 
-Caliper Agent bills each hosted request to your provider account by token usage. Each widget request stays small because the app supplies the target context up front, and the agent finishes in one or two rounds.
+Caliper AI bills each hosted request to your provider account by token usage. Each widget request stays small because the app supplies the target context up front, and the agent finishes in one or two rounds.
 
-For Claude, create a key in the Claude Console. The app stores the key in the macOS Keychain, shows only whether a key is set, and provides a control to remove it. The app passes the key only in the agent environment at startup. The key never appears in a file, log, journal, or command line. [Caliper Agent Setup](widget-agent-setup.md) lists the steps.
+For Claude, create a key in the Claude Console. The app stores the key in the macOS Keychain, shows only whether a key is set, and provides a control to remove it. The app passes the key only in the agent environment at startup. The key never appears in a file, log, journal, or command line. [Caliper AI Setup](widget-agent-setup.md) lists the steps.
 
 ## Local Operation
 
 Both roles can use a local model on your own machine. Local operation costs nothing per request, but your computer performs the inference.
 
 - **Side chat:** Runs any ACP agent with any model that the agent supports, local models included. The app needs no extra setup. One example is opencode with a model from Ollama.
-- **Caliper Agent:** Offers presets for Ollama and LM Studio without a key in its settings. A model must support tool calls to drive the app, and **Probe** checks both tool calls and image input. [Caliper Agent Conformance](widget-agent-conformance.md) lists model results on the test tasks.
+- **Caliper AI:** Offers presets for Ollama and LM Studio without a key in its settings. A model must support tool calls to drive the app, and **Probe** checks both tool calls and image input. [Caliper AI Conformance](widget-agent-conformance.md) lists model results on the test tasks.
 
-A local model shares hardware with everything else on your computer. On a Mac, it shares the GPU and memory with a training run that streams into the app, and both slow down. The Caliper Agent settings and the ⌘K prompt show Shared GPU while a live run attaches. The side chat header shows the same tag after you mark the chat agent with **Local model** in the agent picker. Because the app cannot detect where an external agent's model runs, [GPU Sharing](widget-agent-setup.md#gpu-sharing) gives advice for that case.
+A local model shares hardware with everything else on your computer. On a Mac, it shares the GPU and memory with a training run that streams into the app, and both slow down. The Caliper AI settings and the ⌘K prompt show Shared GPU while a live run attaches. The side chat header shows the same tag after you mark the chat agent with **Local model** in the agent picker. Because the app cannot detect where an external agent's model runs, [GPU Sharing](widget-agent-setup.md#gpu-sharing) gives advice for that case.
 
 ## Privacy
 
@@ -75,20 +75,20 @@ Both roles send your prompts, and any data that the agent reads through the app,
 
 The chat agent may also read files in the workspace folder or elsewhere with its own tools and send their contents to its provider. Its settings and mode, which the side chat shows, decide what it may do.
 
-Caliper Agent reads only what the app gives it and what its commands return. It talks only to its model provider and to the app on your machine. When you point it at a model server on another computer, the app warns you that your data leaves this machine.
+Caliper AI reads only what the app gives it and what its commands return. It talks only to its model provider and to the app on your machine. When you point it at a model server on another computer, the app warns you that your data leaves this machine.
 
 ## Role Permissions
 
 The chat agent can write a loader script, fix a file, or look up information. Its own tools act outside the app, thus a file edit made with them bypasses the app journal and undo history. An agent in a mode that skips permission prompts edits files without review. You keep control through its permission prompts, which the app shows, and through its settings and modes.
 
-Caliper Agent in its widget role can use only the commands that apply to its target and preview their change first. It cannot delete or overwrite saved data, run a loader, change files, or run shell commands. A rejected change leaves nothing behind.
+Caliper AI in its widget role can use only the commands that apply to its target and preview their change first. It cannot delete or overwrite saved data, run a loader, change files, or run shell commands. A rejected change leaves nothing behind.
 
 ## Chat Handoff
 
-Caliper Agent hands a request to the side chat in three cases:
+Caliper AI hands a request to the side chat in three cases:
 
 - You choose **Ask in chat** in its prompt.
 - The request goes beyond one target, such as a new dashboard, a loader, project code, or a long explanation. The agent says so and offers **Ask in chat**.
 - No provider is set up, or the chosen model lacks tool support. In that case, ⌘K offers only **Ask in chat**.
 
-The side chat receives your request together with what Caliper Agent knew. This context holds the blueprint fragment of the target, the schema and sample of its data, your selection, and a panel image when the chat agent accepts images. It also holds the conversation so far, with the proposed change marked as not applied. You see the whole message in the side chat, and the chat agent continues from there.
+The side chat receives your request together with what Caliper AI knew. This context holds the blueprint fragment of the target, the schema and sample of its data, your selection, and a panel image when the chat agent accepts images. It also holds the conversation so far, with the proposed change marked as not applied. You see the whole message in the side chat, and the chat agent continues from there.

@@ -80,7 +80,7 @@ Caliper App counts every copy of tensor or geometry data along the display path,
 
 Copies include host-to-GPU uploads (staged CPU textures, native or browser CPU point imports, and browser host colormaps) and host staging copies. They also include VRAM-to-VRAM copies (the Windows Vulkan buffer rung), network snapshot slot copies, series or histogram apply copies, and payload readbacks. An update pass that turns a payload into pixels is not a copy ([Zero-Copy Tensors](../python/zero-copy-tensors.md#terms)). Examples include a colormap dispatch, an `RGBA8` blit into a texture, or a draw pass. Colormap lookup tables do not count as tensor data.
 
-`HostRenderer::copy_count()` tracks total copies and bytes, while the core tracks per-view and per-frame counts. Counters stay enabled at all times and cost two integer additions per copy (zero on zero-copy routes). Counts belong to the process that renders. A Caliper Python producer takes one snapshot into its slot ([Live Streaming](../python/live-streaming.md#snapshot)), and the viewer reads that slot in place. Thus a shared-memory or in-process heatmap counts zero copies in the viewer.
+`HostRenderer::copy_count()` tracks total copies and bytes, while the core tracks per-view and per-frame counts. Counters stay enabled at all times and cost two integer additions per copy (zero on zero-copy routes). Counts belong to the process that renders. A Caliper Py producer takes one snapshot into its slot ([Live Streaming](../python/live-streaming.md#snapshot)), and the viewer reads that slot in place. Thus a shared-memory or in-process heatmap counts zero copies in the viewer.
 
 | Route | Copies per Update | Bytes |
 |---|---|---|
@@ -101,7 +101,7 @@ gpu ms update p50 0.014 p99 0.114 max 0.270 (480), view draw p50 0.119 p99 0.390
 frame p50 0.116 p99 0.472 max 0.924 (364); copies 224 (344024 bytes)
 ```
 
-The first frame usually sets `max` because pipeline compilation runs there. Caliper Viewer (`caliper-viewer --stats`) enables Metal statistics and prints a summary line every 2 s. That line reports window copy counts, frame percentiles, GPU percentiles (`gpu_update_ms_p50`, `gpu_draw_ms_p50`, `gpu_frame_ms_p50` with `p99` and `_n`), per-path `upd_<path>` counts, `now_ns`, and per-view copies. In Caliper Python, `view_info` and `live_view_info` return `copies`, `copy_bytes`, `last_copies`, and `last_copy_bytes`. `frame_stats(reset)` returns core frame and GPU statistics, and benchmarks in `python/bench/` report these metrics on every row (`python/bench/README.md`).
+The first frame usually sets `max` because pipeline compilation runs there. Caliper Viewer (`caliper-viewer --stats`) enables Metal statistics and prints a summary line every 2 s. That line reports window copy counts, frame percentiles, GPU percentiles (`gpu_update_ms_p50`, `gpu_draw_ms_p50`, `gpu_frame_ms_p50` with `p99` and `_n`), per-path `upd_<path>` counts, `now_ns`, and per-view copies. In Caliper Py, `view_info` and `live_view_info` return `copies`, `copy_bytes`, `last_copies`, and `last_copy_bytes`. `frame_stats(reset)` returns core frame and GPU statistics, and benchmarks in `python/bench/` report these metrics on every row (`python/bench/README.md`).
 
 ## Metal Queue Commit Ordering
 

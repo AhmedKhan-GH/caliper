@@ -1,6 +1,6 @@
 # Caliper API
 
-Caliper API is the HTTP interface to Caliper App. It lists instruments, launches an instrument, accepts data streams over [Caliper Protocol](../reference/wire-protocol.md), and returns captures of the frame the app draws. It also runs command layer operations for blueprints, loaders, and sources with undo, journaling, and approvals, and it serves Caliper Web for blueprint-based instruments. The HTTP interface listens on `127.0.0.1` only, and tokens protect every request. It stays off unless the app starts with `--api` or the [side chat or Open in browser starts it](#app-startup).
+Caliper API is the HTTP interface to Caliper App. It lists instruments, launches an instrument, accepts data streams over the [Caliper Net](../reference/wire-protocol.md), and returns captures of the frame the app draws. It also runs command layer operations for blueprints, loaders, and sources with undo, journaling, and approvals, and it serves Caliper Web for blueprint-based instruments. The HTTP interface listens on `127.0.0.1` only, and tokens protect every request. It stays off unless the app starts with `--api` or the [side chat or Open in browser starts it](#app-startup).
 
 Frame capture works in the app window on Metal and in windowless mode, `caliper shot --api`. Command endpoints exist in the app, `caliper dev`, and `caliper shot` when built with `CALIPER_WITH_BUILDER`. A build without the builder answers 404 on them, and `caliper-mcp` reads that as an app without a command layer. The Windows build refuses `--api`, as [Caliper CLI](../reference/cli.md#windows-limits) describes.
 
@@ -10,7 +10,7 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 | `GET /v0/instruments` | Instruments that the app lists, matching `caliper list` |
 | `POST /v0/instruments/{id}/launch` | Opens that instrument page |
 | `GET /v0/capture.png` | Frame that the app draws, as a PNG |
-| `GET /v3/stream` | WebSocket for Caliper Protocol, with the app as hub, at the protocol path |
+| `GET /v3/stream` | WebSocket for the Caliper Net wire protocol, with the app as hub, at the protocol path |
 | `GET /v0/stream` | Same WebSocket under the HTTP interface prefix |
 | `GET /v0/commands` | Command layer descriptor table |
 | `POST /v0/commands/{name}` | Runs one command with JSON body arguments and returns its result |
@@ -57,7 +57,7 @@ Every token is fresh for each run. Each token has 32 characters from `A-Z`, `a-z
 
 Two features in the app start Caliper API when the app started without `--api`. The first is the [Side Chat](side-chat.md). The second is ⌘O Open in browser on the blueprint page ([Builder Pane](../builder/builder-pane.md#browser-preview)), which opens a saved instrument in Caliper Web. In both cases, the HTTP interface follows `--api` rules, and no setting changes its address or port. The app reports startup in Activity and on standard error without printing a token. An HTTP interface started with `--api` stays untouched, and neither feature starts a second server or stops it.
 
-**Side chat startup.** The side chat starts the HTTP interface on your first message. The chat agent does not read `api.json`. Each agent session receives its own connection file, `api-agent-<pid>-<n>.json` in the app-data folder, with identical keys and mode 0600. Its token runs commands as origin `agent`, thus blueprint edits wait for your review. The app revokes that token and removes the file when the session ends. The Caliper Agent sidecar receives its own connection file in the same way. When the chat agent ends, the side chat stops the HTTP interface it started and removes the connection file. If Open in browser issued a link from that instance, the HTTP interface stays active until the app quits.
+**Side chat startup.** The side chat starts the HTTP interface on your first message. The chat agent does not read `api.json`. Each agent session receives its own connection file, `api-agent-<pid>-<n>.json` in the app-data folder, with identical keys and mode 0600. Its token runs commands as origin `agent`, thus blueprint edits wait for your review. The app revokes that token and removes the file when the session ends. The Caliper AI sidecar receives its own connection file in the same way. When the chat agent ends, the side chat stops the HTTP interface it started and removes the connection file. If Open in browser issued a link from that instance, the HTTP interface stays active until the app quits.
 
 **Open in browser startup.** ⌘O starts the HTTP interface if it is off. Then it opens the instrument link in the default browser:
 
@@ -114,7 +114,7 @@ The HTTP interface ignores `X-Caliper-Origin` for every token except the viewer 
 - Read only: reads, dry runs, and preview edits run. Every other change answers `command.denied` with an explanation.
 - Allow all: commands that would wait for an approval card run at once. An overwrite of a saved instrument and the replacement of a blueprint with unsaved changes still wait for your card. The app saves the mode until you choose another.
 
-Modes do not govern Caliper Agent in its widget role, your session token, or the viewer token. No endpoint and no command reads or sets a mode or rule. In every mode, an overwrite of a saved instrument and the replacement of a blueprint with unsaved changes still wait for your card, and no saved rule lets a Python loader run.
+Modes do not govern Caliper AI in its widget role, your session token, or the viewer token. No endpoint and no command reads or sets a mode or rule. In every mode, an overwrite of a saved instrument and the replacement of a blueprint with unsaved changes still wait for your card, and no saved rule lets a Python loader run.
 
 ## Endpoints
 
@@ -172,7 +172,7 @@ A capture answers 504 if no frame draws within 5 seconds.
 
 ### Wire Protocol Stream
 
-`GET /v3/stream` is the primary WebSocket endpoint for [Caliper Protocol](../reference/wire-protocol.md), and `api.json` advertises it in `stream_url`. `GET /v0/stream` is its `/v0/` alias on Caliper API with identical checks. Both paths run the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port with the app in the hub role. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
+`GET /v3/stream` is the primary WebSocket endpoint for the [Caliper Net](../reference/wire-protocol.md), and `api.json` advertises it in `stream_url`. `GET /v0/stream` is its `/v0/` alias on Caliper API with identical checks. Both paths run the hub of [`caliper serve`](../python/stream-links.md#hub-setup) on the HTTP interface port with the app in the hub role. Producers connect as sessions, and viewers list and attach to sessions under standard hub rules.
 
 Because the stream uses the protocol path, every wire client attaches unchanged: `NetSource` in the app, `caliper-viewer --url`, the attach pane link field, and `<caliper-view>`. Clients pass the token in the URL query. Your session token, the token in `api.json`, and an agent token open the stream, while the viewer token cannot.
 

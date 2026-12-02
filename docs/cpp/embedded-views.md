@@ -38,12 +38,12 @@ When a window resizes or changes display DPI, call `core.resize(width, height, s
 
 ## Live Stream Attachment
 
-On macOS, a core can display data from an active `caliper::Session`, a Caliper Python process, or a `caliper serve` hub (Windows hosts push views directly through `view_tensor()` and `show_*()`):
+On macOS, a core can display data from an active `caliper::Session`, a Caliper Py process, or a `caliper serve` hub (Windows hosts push views directly through `view_tensor()` and `show_*()`):
 
 | Attachment Call | Source |
 |---|---|
 | `core.attach(session)` | Attaches via WebSocket when `session.serving()` is true, else via POSIX shared memory when `session.local_open()` is true |
-| `core.attach_url(url)` | Attaches to any loopback `ws://` or `http://` Caliper Protocol stream link |
+| `core.attach_url(url)` | Attaches to any loopback `ws://` or `http://` Caliper Net stream link |
 | `core.attach_session(name)` | Attaches to a named macOS POSIX shared-memory live session |
 | `core.attach_pid(pid, data_root)` | Finds and attaches to the local macOS session opened by a process ID |
 

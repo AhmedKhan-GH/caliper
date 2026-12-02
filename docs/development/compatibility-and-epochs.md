@@ -88,7 +88,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Wire Protocol | `3.2` | Active | Latest version of the WebSocket protocol that carries live views, scenes, and programs. |
 | Wire Protocol (3.1 Baseline) | `3.1` | Active | Baseline version of the wire protocol that senders announce for controls and selection. |
 | Blueprint Format | `4` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
-| Caliper Python | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper Agent. |
+| Caliper Py | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper AI. |
 | Caliper C++ | `0.1.0` | Active | Semantic version that tracks the Caliper C++ CMake package. |
 | Caliper API Prefix | `v0` | Active | Path prefix that routes loopback HTTP endpoints on Caliper API. |
 | LibTorch | `2.5.1` | Active | Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link. |

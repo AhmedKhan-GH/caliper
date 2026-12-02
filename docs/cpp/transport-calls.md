@@ -59,7 +59,7 @@ std::string Session::session_id() const;
 int Session::attached() const;
 ```
 
-`serve()` starts a loopback HTTP and WebSocket server on `127.0.0.1` that speaks Caliper Protocol 3.2 at `/v3/stream`. `url()` returns `http://127.0.0.1:<port>/?token=<token>`, and `stream_url()` returns `ws://127.0.0.1:<port>/v3/stream?token=<token>`. Both return an empty string while the server does not listen. `attached()` returns the sum of attached WebSocket viewers plus `1` if a local shared-memory viewer heartbeat is fresh.
+`serve()` starts a loopback HTTP and WebSocket server on `127.0.0.1` that speaks Caliper Net wire protocol 3.2 at `/v3/stream`. `url()` returns `http://127.0.0.1:<port>/?token=<token>`, and `stream_url()` returns `ws://127.0.0.1:<port>/v3/stream?token=<token>`. Both return an empty string while the server does not listen. `attached()` returns the sum of attached WebSocket viewers plus `1` if a local shared-memory viewer heartbeat is fresh.
 
 | Field in `ServeOptions` | Type | Default | Purpose |
 |---|---|---|---|

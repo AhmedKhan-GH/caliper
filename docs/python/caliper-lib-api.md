@@ -1,8 +1,8 @@
-# Caliper Python Reference
+# Caliper Py Reference
 
-Caliper Python gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
+Caliper Py gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. It runs on Python 3.12 and macOS 14 (Sonoma) or later on Apple silicon, with a wheel tagged `macosx_14_0_arm64`. Setup steps live in [Installation](../introduction/installation.md).
 
-The calls of Caliper Python and `caliper.live` live on these pages:
+The calls of Caliper Py and `caliper.live` live on these pages:
 
 - [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, and `watch`, with the rate limit.
 - [Routes and Inspection](routes-and-inspection.md): routing, `session`, `window`, `offscreen`, `run`, `spin`, `flush`, `close`, `remove`, the inspection helpers, and `caliper.live`.

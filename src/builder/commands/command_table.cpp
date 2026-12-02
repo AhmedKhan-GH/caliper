@@ -46,7 +46,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "schema": {"type": "string", "description": "The table's DuckDB schema."},
         "table": {"type": "string", "description": "The table's or view's name in DuckDB."},
         "session": {"type": "string", "description": "The live session that publishes the view."},
-        "view": {"type": "string", "description": "The live view's name, as the training script published it with Caliper Python."},
+        "view": {"type": "string", "description": "The live view's name, as the training script published it with Caliper Py."},
         "view_type": {"type": "string", "description": "The live view's type: heatmap, points, histogram or series."},
         "service": {"type": "string", "description": "The app service that holds the data: feed for live telemetry, metrics for logged metrics."},
         "channel": {"type": "string", "description": "The feed channel's id, such as sys.cpu.util."},

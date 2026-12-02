@@ -385,7 +385,7 @@ TEST_CASE("approval cards: a new panel's card lists its keys, and the origins re
     inv.origin = CommandOrigin::agent;
     CHECK(approval_who(inv) == "Side chat");
     inv.preview = "widget-1";
-    CHECK(approval_who(inv) == "Caliper Agent");
+    CHECK(approval_who(inv) == "Caliper AI");
     inv.origin = CommandOrigin::api;
     CHECK(approval_who(inv) == "Caliper API");
     inv.name = "history.undo";

@@ -766,7 +766,7 @@ std::string runtime_setup_change_summary(const SetupEnvironmentState& state) {
         const char sep = (base.find('\\') != std::string::npos && base.find('/') == std::string::npos) ? '\\' : '/';
         venv_dir = shorten_home_path(base + sep + "venv", state.home_dir);
     }
-    return "Creates a Python 3.12 environment in " + venv_dir + " with Caliper Python and Caliper Agent.";
+    return "Creates a Python 3.12 environment in " + venv_dir + " with Caliper Py and Caliper AI.";
 }
 
 std::vector<std::string> build_feature_install_argv(const SetupEnvironmentState& state,

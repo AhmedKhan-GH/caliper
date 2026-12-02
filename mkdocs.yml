@@ -36,7 +36,7 @@ hooks:
   - docs-theme/hooks/header_links.py
   # Keeps legacy URLs working after documentation moves.
   - docs-theme/hooks/redirects.py
-# A local `mkdocs serve` rebuilds when the registry, Caliper Python, C headers, or dependency manifests change.
+# A local `mkdocs serve` rebuilds when the registry, Caliper Py, C headers, or dependency manifests change.
 watch:
   - roadmap
   - candidates
@@ -67,7 +67,7 @@ plugins:
       # The header shows the product name in Caliper Display.
       product_font: caliper
       icon: assets/brand/caliper-icon-minerals.svg
-  # The Caliper Python reference: `::: caliper.<name>` in a page renders that object from its docstring
+  # The Caliper Py reference: `::: caliper.<name>` in a page renders that object from its docstring
   # (Google style). The source is read statically, so the build imports neither caliper nor torch.
   - autorefs
   - mkdocstrings:

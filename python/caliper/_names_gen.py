@@ -5,7 +5,7 @@ from __future__ import annotations
 PRODUCTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "app": ("Caliper App", ("caliper",)),
     "cli": ("Caliper CLI", ("caliper <verb>",)),
-    "python": ("Caliper Python", ("import caliper",)),
+    "python": ("Caliper Py", ("import caliper",)),
     "sdk": ("Caliper SDK", ("caliper-sdk",)),
     "instrument_abi": ("Instrument ABI", ()),
     "cpp": ("Caliper C++", ("Caliper::Caliper", "Caliper::Embed", "caliper/embed.h")),
@@ -13,15 +13,15 @@ PRODUCTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "js": ("Caliper JS", ("<caliper-view>",)),
     "mcp": ("Caliper MCP", ("caliper-mcp",)),
     "http_api": ("Caliper API", ("/v0/…",)),
-    "wire_protocol": ("Caliper Protocol", ()),
+    "wire_protocol": ("Caliper Net", ()),
     "viewer": ("Caliper Viewer", ("caliper-viewer",)),
-    "agent": ("Caliper Agent", ("caliper-agent", "caliper.agent")),
+    "agent": ("Caliper AI", ("caliper-agent", "caliper.agent")),
 }
 
 PRODUCT_TITLES: dict[str, str] = {
     "app": "Caliper App",
     "cli": "Caliper CLI",
-    "python": "Caliper Python",
+    "python": "Caliper Py",
     "sdk": "Caliper SDK",
     "instrument_abi": "Instrument ABI",
     "cpp": "Caliper C++",
@@ -29,9 +29,9 @@ PRODUCT_TITLES: dict[str, str] = {
     "js": "Caliper JS",
     "mcp": "Caliper MCP",
     "http_api": "Caliper API",
-    "wire_protocol": "Caliper Protocol",
+    "wire_protocol": "Caliper Net",
     "viewer": "Caliper Viewer",
-    "agent": "Caliper Agent",
+    "agent": "Caliper AI",
 }
 
 FIXED: dict[str, str] = {

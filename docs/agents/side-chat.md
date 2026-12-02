@@ -1,6 +1,6 @@
 # Side Chat
 
-The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Antigravity, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper Agent. When you ask the chat agent for a custom model view, [Instrument Design](instrument-design.md) explains the design method and lint rules.
+The side chat is a pane in Caliper App where your own agent works with you over the Agent Client Protocol (ACP). It supports Claude Code and Codex through their adapters, Antigravity, opencode, and any other ACP agent that you add by command. [Agent Roles](agent-roles.md) explains when to use the side chat and when to use Caliper AI. When you ask the chat agent for a custom model view, [Instrument Design](instrument-design.md) explains the design method and lint rules.
 
 ## Side Chat Access
 
@@ -23,15 +23,15 @@ The app detects four agents by checks for their commands on `PATH`. It runs no p
 
 A custom agent has a name and one command line. The app splits the line into words as a POSIX shell does, with single quotes, double quotes, and backslashes only. It supports no variables, globbing, or redirection, and it executes the program without a shell. The chosen agent and the custom command belong to app settings, never to a workspace.
 
-Caliper Agent (`caliper-agent`), which powers ⌘K ([Caliper Agent](widget-agent.md#side-chat-use)), can also run in the side chat. When no provider is set up and local Ollama answers on its default loopback address, the side chat offers **Use Ollama** in the NO AGENT view and in the agent picker. That action runs Caliper Agent on the Ollama preset and an installed model with no settings-file edit. The same offer appears when settings already select the Ollama preset with a model.
+Caliper AI (`caliper-agent`), which powers ⌘K ([Caliper AI](widget-agent.md#side-chat-use)), can also run in the side chat. When no provider is set up and local Ollama answers on its default loopback address, the side chat offers **Use Ollama** in the NO AGENT view and in the agent picker. That action runs Caliper AI on the Ollama preset and an installed model with no settings-file edit. The same offer appears when settings already select the Ollama preset with a model.
 
-You can also configure Caliper Agent manually as a custom agent. It needs a Python interpreter with its dependencies and an Ollama model that supports tool calls. The command line is:
+You can also configure Caliper AI manually as a custom agent. It needs a Python interpreter with its dependencies and an Ollama model that supports tool calls. The command line is:
 
 ```text
 /usr/bin/env PYTHONPATH=/path/to/caliper/python /path/to/python -P -m caliper.agent --preset ollama --base-url http://127.0.0.1:11434/v1 --model <model>
 ```
 
-You can wrap this line in a small shell script and enter its absolute path as the custom command. On macOS, when Caliper App opens from Finder or the Dock (`SHLVL` and `TERM` unset), it reads the login-shell `PATH` and environment once at startup. This step uses `CALIPER_LOGIN_SHELL` with a two-second hang guard, thus coding agents and custom commands on that `PATH` start normally. Caliper Agent connects to Caliper API through the connection file of its session. Thus its edits wait on approval cards like those of any other chat agent.
+You can wrap this line in a small shell script and enter its absolute path as the custom command. On macOS, when Caliper App opens from Finder or the Dock (`SHLVL` and `TERM` unset), it reads the login-shell `PATH` and environment once at startup. This step uses `CALIPER_LOGIN_SHELL` with a two-second hang guard, thus coding agents and custom commands on that `PATH` start normally. Caliper AI connects to Caliper API through the connection file of its session. Thus its edits wait on approval cards like those of any other chat agent.
 
 The chat agent uses its own login. When it reports that it needs a login, the pane shows LOGIN with the login methods that the agent names. The app never asks for a key and runs no login flow. Sign in from your own terminal and choose Restart.
 
@@ -89,7 +89,7 @@ A command that runs without a card because of a mode or rule appears as an APPLI
 
 Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. The app reads Allow all only from a file without errors. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode.
 
-An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper Agent in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
+An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
 
 ## Local Models
 
@@ -99,4 +99,4 @@ While a training run streams into the app (the app attaches to a live session) a
 
 ## Ask in Chat Action
 
-Ask in chat in the Caliper Agent prompt on the blueprint page opens the side chat with a draft. The draft holds your request in the input and, above it, one chip for each context block. The blocks hold the blueprint fragment of the target, its sources, the panel render, the widget conversation, the preview diff marked as not applied, and the target ids. The app sends nothing until you submit the draft, and Clear drops the context. The app sends the blocks as embedded resources if the chat agent accepts them and as text if not. A handoff in the app omits the panel render.
+Ask in chat in the Caliper AI prompt on the blueprint page opens the side chat with a draft. The draft holds your request in the input and, above it, one chip for each context block. The blocks hold the blueprint fragment of the target, its sources, the panel render, the widget conversation, the preview diff marked as not applied, and the target ids. The app sends nothing until you submit the draft, and Clear drops the context. The app sends the blocks as embedded resources if the chat agent accepts them and as text if not. A handoff in the app omits the panel render.

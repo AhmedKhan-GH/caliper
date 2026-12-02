@@ -15,11 +15,11 @@ entries:
   - REN-09
   - REN-11
 - heading: What is built and what is planned
-  item: The points live view of Caliper Python, which becomes the points primitive of a scene.
+  item: The points live view of Caliper Py, which becomes the points primitive of a scene.
   ids:
   - STR-01
 - heading: What is built and what is planned
-  item: Protocol v2 shared-memory session and Caliper Protocol 3.1 with data views, events, controls and
+  item: Protocol v2 shared-memory session and Caliper Net wire protocol 3.1 with data views, events, controls and
     linked selection.
   ids:
   - STR-04
@@ -158,8 +158,8 @@ entries:
     and range selects.
   ids:
   - REN-52
-- heading: Caliper Python
-  item: Section heading for the Caliper Python calls of scenes, text and bars.
+- heading: Caliper Py
+  item: Section heading for the Caliper Py calls of scenes, text and bars.
   ids:
   - STR-10
 - heading: scene
@@ -203,7 +203,7 @@ entries:
   ids:
   - REN-42
 - heading: Index-pair edges
-  item: Tests of index-pair edges in Caliper Python and against references natively and in Chromium.
+  item: Tests of index-pair edges in Caliper Py and against references natively and in Chromium.
   ids:
   - REN-42
 - heading: text and bars
@@ -422,7 +422,7 @@ entries:
   ids:
   - REN-21
 - heading: Later Scene Work
-  item: Mesh files through sprint 3's loaders and a URDF helper in Caliper Python.
+  item: Mesh files through sprint 3's loaders and a URDF helper in Caliper Py.
   ids:
   - REN-18
   - REN-19

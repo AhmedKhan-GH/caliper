@@ -50,14 +50,14 @@ copies = [
 ]
 
 [products.python]
-title = "Caliper Python"
+title = "Caliper Py"
 code_names = ["import caliper"]
 summary = "Python package (`caliper`) that publishes GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web."
-glossary = "Python package `caliper` that scripts import to publish GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Python Reference](../python/caliper-lib-api.md)."
+glossary = "Python package `caliper` that scripts import to publish GPU and CPU tensors to Caliper App, Caliper Viewer, or Caliper Web. See [Caliper Py Reference](../python/caliper-lib-api.md)."
 source = "pyproject.toml packages `python/caliper` as the `caliper` Python module."
 status = "active"
 site_order = 3
-site_id = "caliper-python"
+site_id = "caliper-py"
 site_summary = "Stream from Python scripts and notebooks, and show live views in Jupyter."
 menu_summary = "Stream from Python and Jupyter"
 site_doc = "docs/python/index.md"
@@ -177,16 +177,16 @@ copies = [
 ]
 
 [products.wire_protocol]
-title = "Caliper Protocol"
+title = "Caliper Net"
 code_names = []
-summary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls."
-glossary = "WebSocket binary format (`version 3.2`, `/v3/stream`) that carries views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Protocol](wire-protocol.md)."
+summary = "Layer installed on a compute node to join the planned Sternbild compute network so others can run jobs on it; today it exists only as its WebSocket binary wire protocol (`version 3.2`, `/v3/stream`) for live views, selections, and run controls."
+glossary = "Layer installed on a compute node to make it part of the planned Sternbild compute network so others can run jobs on it. Today it exists only as its WebSocket binary wire protocol (`version 3.2`, `/v3/stream`), which carries live views, selections, and run controls between producers, hubs, and stream consumers. See [Caliper Net](wire-protocol.md)."
 source = "include/caliper/live_net.h defines the binary frame header, constants, and `/v3/stream` endpoint."
 status = "active"
 site_order = 9
-site_id = "caliper-protocol"
-site_summary = "The WebSocket format that carries live views, selections and run controls between Caliper programs."
-menu_summary = "WebSocket format for views and controls"
+site_id = "caliper-net"
+site_summary = "The layer that joins a compute node to the planned Sternbild compute network. Today it is the WebSocket protocol that carries live views, selections, and run controls."
+menu_summary = "Compute node layer and wire protocol"
 site_doc = "docs/reference/wire-protocol.md"
 copies = [
     { file = "include/caliper/live_net.h", pattern = '^ \* caliper/live_net\.h: wire protocol v3,' },
@@ -206,14 +206,14 @@ copies = [
 ]
 
 [products.agent]
-title = "Caliper Agent"
+title = "Caliper AI"
 code_names = ["caliper-agent", "caliper.agent"]
 summary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs in the side chat of Caliper App."
-glossary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs as a custom agent in the side chat of Caliper App. See [Caliper Agent](../agents/widget-agent.md)."
+glossary = "Agent executable (`caliper-agent`) that powers inline widget sessions and runs as a custom agent in the side chat of Caliper App. See [Caliper AI](../agents/widget-agent.md)."
 source = "pyproject.toml defines the `caliper-agent` script entry point for `python/caliper/agent`."
 status = "active"
 site_order = 6
-site_id = "caliper-agent"
+site_id = "caliper-ai"
 site_summary = "The agent in Caliper App's side chat that builds instruments."
 menu_summary = "Side-chat agent that builds instruments"
 site_doc = "docs/agents/widget-agent.md"
@@ -437,7 +437,7 @@ copies = [
 [fixed.program_agent]
 category = "program"
 value = "caliper-agent"
-summary = "Executable name of Caliper Agent."
+summary = "Executable name of Caliper AI."
 source = "pyproject.toml registers `caliper-agent` under `[project.scripts]`."
 status = "active"
 copies = [
@@ -527,10 +527,10 @@ term = "Caliper LIB"
 retired_on = "2026-11-28"
 case_sensitive = true
 allowed_paths = []
-summary = "Former name for the Caliper Python package."
-source = "Documentation uses `Caliper Python` instead of the `LIB` acronym."
+summary = "Former name for the Caliper Py package."
+source = "Documentation uses `Caliper Py` instead of the `LIB` acronym."
 status = "retired"
-replaced_by = "Caliper Python"
+replaced_by = "Caliper Py"
 copies = []
 
 [retired.browser_view]
@@ -610,10 +610,10 @@ term = "Caliper Wire Protocol"
 retired_on = "2026-12-01"
 case_sensitive = true
 allowed_paths = []
-summary = "Former product title for the Caliper Protocol."
-source = "The founder shortened the title. The format keeps its identifiers, version `3.2`, and the `/v3/stream` path."
+summary = "Former product title for the Caliper Net wire protocol."
+source = "The founder shortened the title and later renamed the product to Caliper Net. The format keeps its identifiers, version `3.2`, and the `/v3/stream` path."
 status = "retired"
-replaced_by = "Caliper Protocol"
+replaced_by = "Caliper Net"
 copies = []
 
 [retired.caliper_platform]
@@ -625,4 +625,37 @@ summary = "Former title for the planned instrument and widget exchange, now Cali
 source = "The founder renamed the offering. Its entry in `registry/offerings.toml` is `caliper-hub`."
 status = "retired"
 replaced_by = "Caliper Hub"
+copies = []
+
+[retired.caliper_agent]
+term = "Caliper Agent"
+retired_on = "2026-12-02"
+case_sensitive = true
+allowed_paths = []
+summary = "Former title for Caliper AI, the agent executable (`caliper-agent`)."
+source = "The founder renamed the product to Caliper AI; `caliper-agent` and `caliper.agent` keep their code names."
+status = "retired"
+replaced_by = "Caliper AI"
+copies = []
+
+[retired.caliper_python]
+term = "Caliper Python"
+retired_on = "2026-12-02"
+case_sensitive = true
+allowed_paths = []
+summary = "Former title for Caliper Py, the `caliper` Python package."
+source = "The founder shortened the title to Caliper Py; the `caliper` package and `import caliper` keep their code names."
+status = "retired"
+replaced_by = "Caliper Py"
+copies = []
+
+[retired.caliper_protocol]
+term = "Caliper Protocol"
+retired_on = "2026-12-02"
+case_sensitive = true
+allowed_paths = []
+summary = "Former title for Caliper Net, the compute node layer and its wire protocol."
+source = "The founder renamed the product to Caliper Net. The WebSocket wire protocol keeps its identifiers, version `3.2`, and the `/v3/stream` path."
+status = "retired"
+replaced_by = "Caliper Net"
 copies = []

@@ -4,7 +4,7 @@ kind: procedure
 
 # Caliper Viewer Attachment
 
-A viewer attaches to an active Python script or notebook, displays its live views, and detaches while the script trains. Install Caliper Python and optional notebook dependencies through [Installation](../introduction/installation.md).
+A viewer attaches to an active Python script or notebook, displays its live views, and detaches while the script trains. Install Caliper Py and optional notebook dependencies through [Installation](../introduction/installation.md).
 
 ```mermaid
 sequenceDiagram

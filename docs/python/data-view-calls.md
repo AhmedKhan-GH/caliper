@@ -9,7 +9,7 @@ The data view arguments and calls let a producer and its viewers choose which pa
 
 ## Data Views
 
-A data view decides which data of a tensor travels. It is a slice, selection, projection or aggregation that the producer computes on the device of the tensor. [Data Views](data-views.md) explains the idea, and [Data View Messages](../reference/data-view-messages.md#data-views) defines the Caliper Protocol rules. A view offers data views when its tensors have named dimensions:
+A data view decides which data of a tensor travels. It is a slice, selection, projection or aggregation that the producer computes on the device of the tensor. [Data Views](data-views.md) explains the idea, and [Data View Messages](../reference/data-view-messages.md#data-views) defines the Caliper Net wire-protocol rules. A view offers data views when its tensors have named dimensions:
 
 ```python
 caliper.show(t, name="tensor", ..., *, dims=None, data_view=None)

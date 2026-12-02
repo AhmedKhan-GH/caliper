@@ -1,6 +1,6 @@
-# Caliper Protocol 3.2
+# Caliper Net 3.2
 
-This page specifies the built parts of Caliper Protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots from the two senders of `caliper.serve()` ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Protocol](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
+This page specifies the built parts of Caliper Net wire protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots from the two senders of `caliper.serve()` ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Net](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
 
 !!! note "Status"
     A draft. The minor version 2, the capabilities, the kinds 6 to 8, the message types `0x0070` to `0x0074`, `0x0078` to `0x007B` and `0x0080` to `0x0082`, the dtype 6 and the error codes are proposals that the owners of the protocol have not confirmed, so they may still be renumbered. They are one line each in a separate block at the end of `include/caliper/live_net.h` and of each codec. Senders keep writing minor 1 in their frames until 3.2 is confirmed; a peer decides by a capability, never by the minor version. Every 3.1 message keeps its meaning and its encoding.
@@ -15,16 +15,16 @@ This page specifies the built parts of Caliper Protocol version 3.2. Producers, 
 | Dtype | `u16` (6) |
 | Data view | The default scene data view, resolved |
 | Codecs | Python `python/caliper/_wire.py` (`_wire_frame.py`, `_wire_messages.py`, `_wire_dataview.py`, `_wire_controls.py`, `_wire_scenes.py`, `_wire_programs.py`, `_wire_recordings.py`), C++ `src/host/net/wire.h` and `src/host/net/wire.cpp` (`wire_controls.cpp`, `wire_scene.cpp`, `wire_programs.cpp`, `wire_timelines.cpp`), and TypeScript `web/src/protocol/codec.ts` (`frame.ts`, `messages.ts`, `controls.ts`, `param-text.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`), verified against `tests/fixtures/wire_v3/v3_2` |
-| Producer | `caliper.scene` in Caliper Python on `caliper.serve()`, for both the Python and native senders ([Scene Calls](../python/scene-calls.md)) |
+| Producer | `caliper.scene` in Caliper Py on `caliper.serve()`, for both the Python and native senders ([Scene Calls](../python/scene-calls.md)) |
 | Hub | Forwards the scene messages to the viewers that announced `scenes` and keeps a scene's state for a late viewer ([Hub Forwarding](#hub-forwarding)) |
-| GPU programs | The capabilities `programs` and `interventions`, PROGRAM and PROGRAM_STATE, CONTROL op `intervene`, and CONTROLS key `interventions` in all three codecs. Caliper Python on both senders, the hub, and Caliper App send and forward them ([GPU Programs and Interventions](#gpu-programs-and-interventions)) |
+| GPU programs | The capabilities `programs` and `interventions`, PROGRAM and PROGRAM_STATE, CONTROL op `intervene`, and CONTROLS key `interventions` in all three codecs. Caliper Py on both senders, the hub, and Caliper App send and forward them ([GPU Programs and Interventions](#gpu-programs-and-interventions)) |
 | Programmable graphics | The capability `resources`, RESOURCE, and the instance form of PROGRAM in all three codecs. The hub forwards and retains them for late viewers. Caliper App announces `resources`, sends instances, and keeps resource versions ([Programmable Graphics](#programmable-graphics)) |
 | Text parameters | The capability `text_params` and parameter type `text` up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 UTF-8 bytes without NUL) across all three codecs (`web/src/protocol/param-text.ts`, `src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`) |
 | Interpretation RPC | The capability `interpretation`, `CONTROL` op `interpret`, and `CONTROL_REPLY` with `queued` and deferred `ok` (`result` up to 262,144 bytes) or `error` across all three codecs, `RunConnection`, `Hub`, and `InterpretationService` |
 | Colormaps | All 16 live wire colormaps (`0` to `15`), generated from `scripts/shared_colors.json` |
 | Viewers | Caliper App, Caliper Viewer, and Caliper JS announce `scenes` and draw every part except encoded images with one scene view. They also apply SCENE_TRANSFORMS and SCENE_CLASSES. The TypeScript client announces `scenes` and hands scenes from `<caliper-view>` and the browser page to the WebAssembly views |
 
-Both senders of `caliper.serve()` and Caliper App support timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)). To a peer that announces `timelines`, each sender declares `step` and `time` and stamps each SNAPSHOT with the step at that view call. The app announces `timelines` and stores the step of the newest snapshot of each live view. Other senders, series timelines, text logs, bar charts in Caliper Python and viewers, split updates, and server recordings exist only in the codecs. Non-default scene data views and scene events are not built yet. [Versioning](#versioning) states how a receiver handles each case.
+Both senders of `caliper.serve()` and Caliper App support timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)). To a peer that announces `timelines`, each sender declares `step` and `time` and stamps each SNAPSHOT with the step at that view call. The app announces `timelines` and stores the step of the newest snapshot of each live view. Other senders, series timelines, text logs, bar charts in Caliper Py and viewers, split updates, and server recordings exist only in the codecs. Non-default scene data views and scene events are not built yet. [Versioning](#versioning) states how a receiver handles each case.
 
 ## Capability
 
@@ -223,7 +223,7 @@ The rules of [Flow control](wire-protocol.md#flow-control) hold, with these addi
 - Per subscription, a sender keeps at most one pending SCENE_UPDATE for each entity path and part, which a newer one replaces. Pending entity transforms merge into one SCENE_TRANSFORMS, the newest per path and the static ones apart, and a newer SCENE_CLASSES replaces a pending one.
 - A scene's state goes before any later message of that scene, and a SCENE_CLEAR is never dropped; it drops the pending updates and entity transforms it clears that were queued before it.
 - `max_rate` applies to each entity part of a scene. Entity transforms, cameras, class tables and clears are not limited.
-- Among pending data, series go first, then scene messages, then snapshots. The native sender in Caliper Python queues its scene messages as control frames, with at most two frames queued at once. Thus they still coalesce in the producer while a viewer drains slowly.
+- Among pending data, series go first, then scene messages, then snapshots. The native sender in Caliper Py queues its scene messages as control frames, with at most two frames queued at once. Thus they still coalesce in the producer while a viewer drains slowly.
 
 ## Hub Forwarding
 
@@ -269,7 +269,7 @@ The hub announces `scenes` to producers and viewers. It removes the views of kin
 | `CALIPER_NET_SCENE_DEFAULT_MAX_EXTENT` | 1,024 | Default `max_extent` |
 | `CALIPER_NET_SCENE_LIMIT_MAX_EXTENT` | 8,192 | Largest `max_extent` |
 
-A scene batch can hold up to `CALIPER_NET_MAX_UPDATE_BYTES` (512 MiB), and Caliper Python refuses a larger batch at the call. In the piece form (`scene_pieces`), Caliper Python splits each resource above 8 MiB into RESOURCE parts. Each buffer resource holds up to 128 MiB (`CALIPER_NET_RESOURCE_VERSION_MAX_BYTES`), and each texture resource holds up to 256 MiB (`CALIPER_NET_RESOURCE_TEXTURE_VERSION_MAX_BYTES`). For array-form SCENE_UPDATE messages above 64 MiB, `caliper._wire.split_update` splits an update into up to `CALIPER_NET_MAX_PIECES` (16) pieces.
+A scene batch can hold up to `CALIPER_NET_MAX_UPDATE_BYTES` (512 MiB), and Caliper Py refuses a larger batch at the call. In the piece form (`scene_pieces`), Caliper Py splits each resource above 8 MiB into RESOURCE parts. Each buffer resource holds up to 128 MiB (`CALIPER_NET_RESOURCE_VERSION_MAX_BYTES`), and each texture resource holds up to 256 MiB (`CALIPER_NET_RESOURCE_TEXTURE_VERSION_MAX_BYTES`). For array-form SCENE_UPDATE messages above 64 MiB, `caliper._wire.split_update` splits an update into up to `CALIPER_NET_MAX_PIECES` (16) pieces.
 
 ## Error Codes and Check Order
 
@@ -294,7 +294,7 @@ A receiver of this version handles the rest of the 3.2 draft by the rules of [Ve
 | A section the viewer does not use, such as `stamp` | Ignores the section, says so in the scene view, and draws the rest of the message |
 | An unknown part, a bad entity path, a section of the wrong dtype or shape, strip lengths that do not add up, or a batch over a limit | Answers ERROR `bad_request` |
 
-A 3.1 peer does not announce `scenes`, thus it receives no scene view and no scene message. A 3.1 decoder finds the 3.2 frames well formed, with their message types unknown to it. Caliper Python sends drawable batches in the piece form (`scene_pieces`). A viewer that announces `scenes` without `scene_pieces` receives scene structure only: cameras, entity transforms, class tables, and clears. This rule applies both directly from Caliper Python and behind a hub. Codecs and `SplitUpdates` continue to decode and assemble per-shape and split updates.
+A 3.1 peer does not announce `scenes`, thus it receives no scene view and no scene message. A 3.1 decoder finds the 3.2 frames well formed, with their message types unknown to it. Caliper Py sends drawable batches in the piece form (`scene_pieces`). A viewer that announces `scenes` without `scene_pieces` receives scene structure only: cameras, entity transforms, class tables, and clears. This rule applies both directly from Caliper Py and behind a hub. Codecs and `SplitUpdates` continue to decode and assemble per-shape and split updates.
 
 ## Readings of the Draft
 
@@ -307,8 +307,8 @@ Where the draft of 3.2 is silent or ambiguous, this version reads it as follows:
 | `stats` | Accepted on every part but `camera`, since the scene view fits its camera to the bounds; a depth image's are its range in scene units |
 | Image keys | One list for every form; a receiver uses the keys that apply to the form |
 | `format` of an encoded image and `convention` of a camera | Required, as the draft lists them without "optional" |
-| `cx` and `cy` of a camera | Required. Caliper Python fills the image center |
-| An entry of the class table | `id`, `label`, and `color` are all required. Caliper Python fills a color from the categorical palette when the script gives none |
+| `cx` and `cy` of a camera | Required. Caliper Py fills the image center |
+| An entry of the class table | `id`, `label`, and `color` are all required. Caliper Py fills a color from the categorical palette when the script gives none |
 | `normals` of a mesh | (V, 3) in every space |
 | An empty class table, an empty batch | Well formed: they empty the table or remove the part |
 | The keys `first` and `rows` of `split` | Objects from array names to rows, so that a piece names the arrays it holds; the stamp is not cut and travels whole in every piece |
@@ -367,7 +367,7 @@ An update whose frame would pass 64 MiB travels as 2 to 16 SCENE_UPDATE pieces w
 | `first` | An object from the name of each array section of this piece to the first row of the whole array that it holds |
 | `rows` | Piece 0 only: an object from the name of each array of the update to its rows |
 
-A piece holds a contiguous range of rows of some arrays, cut along their first axis, and the stamp whole; piece 0 carries the part's keys. The codecs check a piece's `split` and that `first` names exactly its arrays, and put the update together: `SplitUpdates` in Python and TypeScript and `wire::SplitUpdates` in C++ allocate each array when its first rows arrive, refuse a whole update over 512 MiB (`CALIPER_NET_MAX_UPDATE_BYTES`), overlapping rows, a piece twice or a piece that differs from piece 0, and check the whole update as an unsplit one once every piece and row has arrived. A newer update of the same entity part discards an incomplete one, and at most 2 incomplete updates are held per subscription, the oldest going first. In Caliper Python, `caliper._wire.split_update` creates these pieces for array-form updates and recording fixtures. Production senders use RESOURCE parts.
+A piece holds a contiguous range of rows of some arrays, cut along their first axis, and the stamp whole; piece 0 carries the part's keys. The codecs check a piece's `split` and that `first` names exactly its arrays, and put the update together: `SplitUpdates` in Python and TypeScript and `wire::SplitUpdates` in C++ allocate each array when its first rows arrive, refuse a whole update over 512 MiB (`CALIPER_NET_MAX_UPDATE_BYTES`), overlapping rows, a piece twice or a piece that differs from piece 0, and check the whole update as an unsplit one once every piece and row has arrived. A newer update of the same entity part discards an incomplete one, and at most 2 incomplete updates are held per subscription, the oldest going first. In Caliper Py, `caliper._wire.split_update` creates these pieces for array-form updates and recording fixtures. Production senders use RESOURCE parts.
 
 ### Recording Messages
 
@@ -389,7 +389,7 @@ An agent writes a GPU program in WGSL over a live tensor of a training script, a
 | `programs` | PROGRAM and PROGRAM_STATE, and the SNAPSHOT key `cadence` |
 | `interventions` | The CONTROLS key `interventions` and the CONTROL op `intervene` ([Run control messages](run-control-messages.md#interventions)) |
 
-Caliper Python announces both only while `caliper.watch(model, optimizer)` is active, and only beside `controls`. A peer that connected before that call does not get them. A viewer sends PROGRAM only to a server that announced `programs`, and through a hub only to a session whose producer announced it. A PROGRAM needs the same permission as CONTROL: a server that does not allow control answers it with ERROR `forbidden`.
+Caliper Py announces both only while `caliper.watch(model, optimizer)` is active, and only beside `controls`. A peer that connected before that call does not get them. A viewer sends PROGRAM only to a server that announced `programs`, and through a hub only to a session whose producer announced it. A PROGRAM needs the same permission as CONTROL: a server that does not allow control answers it with ERROR `forbidden`.
 
 The wire protocol says that no message carries code. PROGRAM is the one exception. Its WGSL runs only on the GPU, after the sandbox checks of the script, with each tensor bound read-only, and never on the CPU.
 
@@ -469,7 +469,7 @@ A reader that does not know the key ignores it.
 
 ## Programmable Graphics
 
-An agent declares a whole graphic as a piece: a manifest and WGSL files with a derive half, which runs in the training script, and a draw half, which runs in the viewer. A program of an instrument is an instance of a piece. The capability `resources` adds the instance form of PROGRAM and the message RESOURCE, which carries the arrays that the derive half publishes. Caliper Python announces `resources` only beside `programs`, under `caliper.watch(model, optimizer)`. A viewer that draws pieces announces it in HELLO, and a hub announces it to producers and to viewers.
+An agent declares a whole graphic as a piece: a manifest and WGSL files with a derive half, which runs in the training script, and a draw half, which runs in the viewer. A program of an instrument is an instance of a piece. The capability `resources` adds the instance form of PROGRAM and the message RESOURCE, which carries the arrays that the derive half publishes. Caliper Py announces `resources` only beside `programs`, under `caliper.watch(model, optimizer)`. A viewer that draws pieces announces it in HELLO, and a hub announces it to producers and to viewers.
 
 ### Instance Form of `program`
 
@@ -563,7 +563,7 @@ Two capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without addin
 
 ## Wire Colormaps
 
-Caliper Protocol supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)). Indices `0` through `7` are `viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, and `turbo`. Indices `8` through `15` are `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, and `berlin`.
+The Caliper Net wire protocol supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)). Indices `0` through `7` are `viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, and `turbo`. Indices `8` through `15` are `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, and `berlin`.
 
 ## Golden Frames
 

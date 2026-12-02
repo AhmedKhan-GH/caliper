@@ -6,7 +6,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 
 | Milestone | Scope | Status | Pull Request |
 |---|---|---|---|
-| M0, Reconciled Base | Graphics layer, scenes, Caliper Protocol 3.2, picking | Done | [#24](https://github.com/AhmedKhan-GH/caliper/pull/24) |
+| M0, Reconciled Base | Graphics layer, scenes, Caliper Net wire protocol 3.2, picking | Done | [#24](https://github.com/AhmedKhan-GH/caliper/pull/24) |
 | M1, Agent-Built Instruments | Live scene panels, controls, run control, and events over Caliper MCP in blueprint-based instruments | Done | [#25](https://github.com/AhmedKhan-GH/caliper/pull/25) |
 | M2, GPU Programs | Agent-written WGSL over live tensors, stages, sandbox, first ablation | Done | [#27](https://github.com/AhmedKhan-GH/caliper/pull/27) |
 | M3, Instrument Building | Tensor-derived entities, operators, shared state, time cursor, annotations and all control kinds in blueprint-based instruments | Done | [#28](https://github.com/AhmedKhan-GH/caliper/pull/28) |
@@ -63,9 +63,9 @@ The original M5 induction-head demo left the product repository during product f
 
 ## Graphics Consolidation
 
-M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces, and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view, and Caliper Web draw through these pieces. Caliper Python keeps `caliper.scene` as the interface for a script that logs common shapes.
+M6 supplies library pieces for points, lines, arrows, boxes, meshes, images, depth maps, segmentation masks, camera frustums, surfaces, and paths. The pieces use the same manifest and WGSL contract as an agent's own graphics. The scene view, points view, and Caliper Web draw through these pieces. Caliper Py keeps `caliper.scene` as the interface for a script that logs common shapes.
 
-Piece resources accept `u8` and `u16` elements and typed textures. Large resource versions travel in parts, then each viewer assembles a complete version before it draws. The [piece reference](../agents/pieces.md#piece-sources) lists the capacities, and [Caliper Protocol 3.2](../reference/wire-protocol-3-2.md#resource-parts) defines the parts.
+Piece resources accept `u8` and `u16` elements and typed textures. Large resource versions travel in parts, then each viewer assembles a complete version before it draws. The [piece reference](../agents/pieces.md#piece-sources) lists the capacities, and [Caliper Net 3.2](../reference/wire-protocol-3-2.md#resource-parts) defines the parts.
 
 [Instrument ABI epoch 3](../development/compatibility-and-epochs.md#instrument-abi-epoch-and-service-revisions) removed the geometry and export services, and legacy demos and archived C++ instruments that depended on them left the repository. Instrument ABI epoch 4 later unified the C interface under Instrument ABI.
 
@@ -85,7 +85,7 @@ Phase 2 ([#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https:
 
 ## Packaged Install
 
-M10 delivered a one-command install on Apple Silicon macOS ([Installation](../introduction/installation.md#packaged-install)). The install script verifies release checksums, places `Caliper.app` with an ad-hoc code signature, and links `caliper` on `PATH`. It also builds a private Python 3.12 environment for Caliper Python and Caliper Agent with `uv`. Users add optional stacks (`torch`, `examples`, `interp`, and `notebook`) on demand through `caliper setup` or Settings (**⌘,** -> **Python Features**).
+M10 delivered a one-command install on Apple Silicon macOS ([Installation](../introduction/installation.md#packaged-install)). The install script verifies release checksums, places `Caliper.app` with an ad-hoc code signature, and links `caliper` on `PATH`. It also builds a private Python 3.12 environment for Caliper Py and Caliper AI with `uv`. Users add optional stacks (`torch`, `examples`, `interp`, and `notebook`) on demand through `caliper setup` or Settings (**⌘,** -> **Python Features**).
 
 When Caliper App opens from Finder or the Dock, it loads the login-shell `PATH` and environment once at startup under a two-second hang guard. As a result, coding agents and custom commands on that `PATH` start normally. A release workflow creates draft Apple Silicon releases with checksums after clean-prefix acceptance checks pass, while Developer ID signing and notarization remain planned.
 

@@ -1,7 +1,7 @@
 [project]
 name = "caliper-agent-runtime"
 version = "0.1.0"
-description = "Locked dependency set for the private Caliper Agent Python environment"
+description = "Locked dependency set for the private Caliper AI Python environment"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy",

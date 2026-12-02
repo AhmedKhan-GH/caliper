@@ -4,7 +4,7 @@ kind: page
 source: design/windows-parity.md
 ref: main
 summary: The plan page design/windows-parity.md on main, covering the ten steps for Windows parity across
-  the instrument platform, Caliper Python, Winsock streaming and Caliper API, Caliper JS, Caliper C++, caliper_gfx
+  the instrument platform, Caliper Py, Winsock streaming and Caliper API, Caliper JS, Caliper C++, caliper_gfx
   Vulkan backend, builder agents, scenes and recordings, and distribution.
 not_features:
 - Steps
@@ -34,7 +34,7 @@ entries:
   - EMB-07
   - PLT-05
 - heading: Where Windows Stands
-  item: Winsock net and Caliper Protocol compile on Windows, while caliper serve, caliper build, --api, --url and
+  item: Winsock net and Caliper Net compile on Windows, while caliper serve, caliper build, --api, --url and
     live attachment are refused or skipped until their Windows steps land.
   ids:
   - PLT-06
@@ -65,7 +65,7 @@ entries:
   - PLT-06
   - COR-08
   - COR-10
-- heading: 3. Caliper Python
+- heading: 3. Caliper Py
   item: Portable C++ extensions and MSVC wheels, CreateFileMapping plus exportable CUDA session and scene
     arenas, caliper.serve() and Vulkan window on Windows, CUDA benchmarks, and JAX/CuPy DLPack inputs.
   ids:
@@ -121,7 +121,7 @@ entries:
   - AGT-10
 - heading: 9. Builder Agents
   item: Win32 Process with Job Objects, caliper-mcp Winsock HTTP client, Credential Manager KeyStore,
-    CALIPER_WITH_BUILDER=ON with POSIX calls ported, and Ctrl+K Caliper Agent verification.
+    CALIPER_WITH_BUILDER=ON with POSIX calls ported, and Ctrl+K Caliper AI verification.
   ids:
   - PLT-13
   - AGT-02
@@ -143,7 +143,7 @@ entries:
   - REN-27
   - REN-53
 - heading: Order
-  item: Baseline and instrument platform first, then Caliper Python, streaming and Caliper JS, early Win32 subprocess
+  item: Baseline and instrument platform first, then Caliper Py, streaming and Caliper JS, early Win32 subprocess
     helper for build and agents, the Caliper C++ view part, caliper_gfx Vulkan backend, scenes and recordings, and packaging.
   ids:
   - PLT-05

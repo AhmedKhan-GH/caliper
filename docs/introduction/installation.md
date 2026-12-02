@@ -7,9 +7,9 @@ kind: procedure
 This page covers packaged installation on Apple Silicon macOS, optional Python features, demo setup, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
-2. **Caliper Python** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
+2. **Caliper Py** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
 
-Every `caliper` subcommand runs through the app executable. The Caliper Python wheel installs `caliper`, **Caliper Viewer** (`caliper-viewer`), and **Caliper Agent** (`caliper-agent`).
+Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs `caliper`, **Caliper Viewer** (`caliper-viewer`), and **Caliper AI** (`caliper-agent`).
 
 ## Packaged Install
 
@@ -28,7 +28,7 @@ Install Caliper App from the Apple Silicon disk image:
 On first open, Caliper App checks for the `caliper` command and the private Python environment. When either item is absent, Caliper App offers **First-Launch Setup** in its own interface:
 
 - **`caliper` Command:** Links `~/.local/bin/caliper` to `Caliper.app/Contents/MacOS/caliper` and adds `~/.local/bin` to `PATH` in `~/.zprofile`. Plain text states each change before you confirm it.
-- **Private Python Environment:** Creates a managed virtual environment for Python 3.12 in `~/Library/Application Support/Caliper/venv/` with `uv`, Caliper Python, and Caliper Agent. It then offers optional Python features (**PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**).
+- **Private Python Environment:** Creates a managed virtual environment for Python 3.12 in `~/Library/Application Support/Caliper/venv/` with `uv`, Caliper Py, and Caliper AI. It then offers optional Python features (**PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**).
 
 You can skip either step on first open and run it later in **Settings** (**⌘,**). Both steps run the bundled installer at `Caliper.app/Contents/Resources/install.sh` with `--cli-only` or `--runtime-only`, thus the disk image and the install script share one setup layout.
 
@@ -62,7 +62,7 @@ sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only --demo
 |---|---|---|---|
 | **Caliper App** | `/Applications/Caliper.app` if `/Applications` is writable, else `~/Applications/Caliper.app` | `<prefix>/Applications/Caliper.app` | Bundle identifier `ai.caliperapp.caliper`. Holds `caliper`, `caliper-mcp`, house fonts, `Contents/PlugIns/`, and `Contents/Resources/install.sh`. |
 | **Caliper CLI** | `~/.local/bin/caliper` | `<prefix>/bin/caliper` | Symlink to `Caliper.app/Contents/MacOS/caliper`, plus an idempotent `PATH` block in `~/.zprofile` when needed. |
-| **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed virtual environment for Python 3.12 built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Python (with native extensions and WebAssembly views) and pinned dependencies for Caliper Agent. |
+| **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed virtual environment for Python 3.12 built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Py (with native extensions and WebAssembly views) and pinned dependencies for Caliper AI. |
 
 ## Feature Setup
 
@@ -120,7 +120,7 @@ You can also select demos at install time with `install.sh --demos <list>`. Pass
 On macOS, each external demo installs into its own folder at `~/Library/Application Support/Caliper/demos/<id>/`. That path maps to `<app_data>/demos/<id>/` and follows `CALIPER_DATA_DIR` ([App-Data Folder](../reference/folders-and-environment.md#app-data-folder)). Each demo folder holds three isolated subdirectories:
 
 - `repo/`: The demo repository at the commit that Caliper pins.
-- `venv/`: An isolated virtual environment that `uv` builds with Caliper Python and the demo dependencies.
+- `venv/`: An isolated virtual environment that `uv` builds with Caliper Py and the demo dependencies.
 - `models/`: Model weights and caches, because Caliper points `HF_HOME` and `TORCH_HOME` to this directory.
 
 Because every demo file stays inside `<app_data>/demos/<id>/`, `caliper demo remove <id>` deletes that folder and returns all disk space. See [`caliper demo`](../reference/cli.md#caliper-demo) for the complete command reference.
@@ -175,11 +175,11 @@ curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/inst
 
 ## Source Build
 
-Contributors and Windows users build Caliper App and Caliper Python from a source checkout.
+Contributors and Windows users build Caliper App and Caliper Py from a source checkout.
 
 ### Requirements
 
-Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, Python 3.12 or later, and Rust (`cargo` and `rustc`). Rust compiles the runtime WGSL compiler inside Caliper App and Caliper Python, because GPU programs compile while the app and script run.
+Caliper builds on macOS and Windows with standard native toolchains. Every platform requires Git, CMake 3.25 or later, Ninja, Python 3.12 or later, and Rust (`cargo` and `rustc`). Rust compiles the runtime WGSL compiler inside Caliper App and Caliper Py, because GPU programs compile while the app and script run.
 
 macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line Tools, and the Metal compiler (`xcrun --find metal`). Windows requires Visual Studio 2022 (MSVC v143) in an x64 developer prompt and a Vulkan driver. An optional CUDA Toolkit enables CUDA tensor paths on Windows, while CMake fetches Vulkan headers, `volk`, and `glslang` automatically.
 
@@ -188,8 +188,8 @@ macOS requires macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line T
 | macOS | macOS 14 (Sonoma) or later on Apple Silicon, Xcode Command Line Tools, Metal compiler | Native Metal backend and PyTorch MPS |
 | Windows | Visual Studio 2022 (MSVC v143), Vulkan driver, optional CUDA Toolkit | Native Vulkan backend and optional CUDA interop |
 | Build tools | Git, CMake 3.25 or later, Ninja | Submodules, CMake presets, and native builds |
-| Python | Python 3.12 or later, `pip` or `uv` | Caliper Python and example scripts |
-| Rust | `cargo` and `rustc` | Runtime WGSL compiler in Caliper App and Caliper Python |
+| Python | Python 3.12 or later, `pip` or `uv` | Caliper Py and example scripts |
+| Rust | `cargo` and `rustc` | Runtime WGSL compiler in Caliper App and Caliper Py |
 
 ### Caliper App
 
@@ -214,9 +214,9 @@ Authors who build C++ instruments against Caliper SDK (`caliper-sdk`) install th
 cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 ```
 
-### Caliper Python
+### Caliper Py
 
-Caliper Python builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
+Caliper Py builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
 
 To include prebuilt WebAssembly views for Caliper JS without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
 
@@ -242,7 +242,7 @@ Select optional extras with bracket syntax, such as `pip install "caliper[exampl
 
 ### Optional Extras
 
-The root `pyproject.toml` file splits optional Python dependencies by workflow, and base installs stay small. User extras cover PyTorch, shipped examples, Jupyter notebooks, interpretability tools, and Caliper Agent. The `[test]` and `[docs]` extras serve **Contributors only** and never ship as user runtime dependencies.
+The root `pyproject.toml` file splits optional Python dependencies by workflow, and base installs stay small. User extras cover PyTorch, shipped examples, Jupyter notebooks, interpretability tools, and Caliper AI. The `[test]` and `[docs]` extras serve **Contributors only** and never ship as user runtime dependencies.
 
 | Extra | Audience | What It Adds | When to Install |
 |---|---|---|---|
@@ -250,7 +250,7 @@ The root `pyproject.toml` file splits optional Python dependencies by workflow, 
 | `[examples]` | Users | PyTorch (`torch`) and `torchvision` | Install to run `python -m caliper.examples.mnist` and other shipped examples |
 | `[notebook]` | Users | `anywidget` interactive notebook widgets | Install to display Caliper JS views inside JupyterLab or notebook cells |
 | `[interp]` | Users | PyTorch, Hugging Face libraries, `transformer-lens`, `sae-lens`, `nnsight`, and attribution packages | Install for mechanistic interpretability captures, dictionary queries, and attribution graphs |
-| `[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for `caliper-agent` | Install to run Caliper Agent from the command line |
+| `[agent]` | Users | `pydantic-ai-slim[anthropic]`, `anthropic`, and `openai` for `caliper-agent` | Install to run Caliper AI from the command line |
 | `[test]` | **Contributors only** | `pytest`, schema validators, `pyarrow`, agent test packages, and interpretability packages | Install in a contributor environment to run repository test suites |
 | `[docs]` | **Contributors only** | Pinned MkDocs, Material theme, `mkdocstrings`, `ruff`, and `sternbild-docs` | Install in a separate contributor environment to build and check docs |
 

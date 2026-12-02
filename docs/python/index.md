@@ -1,6 +1,6 @@
-# Caliper Python
+# Caliper Py
 
-Caliper Python adds live tensor views, run control, and model interpretability to PyTorch scripts and notebooks. A script calls `caliper` functions inside a normal training loop and keeps full speed while viewers attach and detach. Package setup is in [Installation](../introduction/installation.md), and a complete end-to-end training script is in [MNIST](../examples/mnist.md).
+Caliper Py adds live tensor views, run control, and model interpretability to PyTorch scripts and notebooks. A script calls `caliper` functions inside a normal training loop and keeps full speed while viewers attach and detach. Package setup is in [Installation](../introduction/installation.md), and a complete end-to-end training script is in [MNIST](../examples/mnist.md).
 
 ## Package Architecture
 
@@ -19,7 +19,7 @@ With no viewer attached, a view call performs one atomic check and returns witho
 
 ## Concepts
 
-The concept pages explain how Caliper Python moves tensors, avoids waits, and hosts controls and interpretability:
+The concept pages explain how Caliper Py moves tensors, avoids waits, and hosts controls and interpretability:
 
 - [Live Sessions](live-streaming.md): Session lifecycle, viewer attachment, display modes, slot rings, and rate limits.
 - [Data Views](data-views.md): View kinds and device-side slicing, reduction, tiling, and budgets.
@@ -42,9 +42,9 @@ Each guide shows one focused task with short code snippets:
 
 ## Reference
 
-The reference pages list every public symbol, option, and environment variable in Caliper Python:
+The reference pages list every public symbol, option, and environment variable in Caliper Py:
 
-- [Caliper Python Reference](caliper-lib-api.md): Package constants, types, environment variables, and threading rules.
+- [Caliper Py Reference](caliper-lib-api.md): Package constants, types, environment variables, and threading rules.
 - [View Calls](view-calls.md): `show`, `points`, `series`, `histogram`, `watch`, and rate limits.
 - [Routes and Inspection](routes-and-inspection.md): Route lifecycle, inspection helpers, and `caliper.live`.
 - [Network Streaming Calls](network-streaming-calls.md): `serve`, `connect`, and `widget`.

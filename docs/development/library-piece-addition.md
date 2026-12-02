@@ -22,7 +22,7 @@ Follow these steps to add a standalone library piece:
 
 Standalone pieces run through `[[program]]` bindings in a blueprint, while built-in scene entities use two deeper paths. Blueprint-entity overrides convert declarative `[[panel.entity]]` arrays inside a `scene` panel into scene batches and pick fields. To add a blueprint-entity override, add one array builder in `src/host/blueprint_runtime/blueprint_entities.cpp`.
 
-Scene-wired pieces carry live batches from Caliper Python over Caliper Protocol (version 3.2) under capability `scene_pieces`. A new scene-wired piece requires coordinated edits across codecs, packers, inbox assembly, and draw writers:
+Scene-wired pieces carry live batches from Caliper Py over the Caliper Net wire protocol (version 3.2) under capability `scene_pieces`. A new scene-wired piece requires coordinated edits across codecs, packers, inbox assembly, and draw writers:
 
 1. Register part constants, section order, and checks in `include/caliper/live_net.h`, `src/host/net/wire_scene.cpp`, `python/caliper/_wire_scenes.py`, and `web/src/protocol/scenes.ts`.
 2. Add the pin, route rule, and host array packer in `python/caliper/_scene_pieces.py` (`PINS`, `route()`, `pack()`).

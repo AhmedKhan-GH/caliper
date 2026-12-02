@@ -132,7 +132,7 @@ Two additional parts in `examples/mnist/instruments/` evaluate custom inputs thr
 
 ## Execution Modes
 
-Install Caliper App and Caliper Python with `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
+Install Caliper App and Caliper Py with `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
 
 ### Caliper App and Caliper Viewer
 

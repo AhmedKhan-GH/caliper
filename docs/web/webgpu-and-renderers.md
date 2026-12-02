@@ -35,7 +35,7 @@ The TypeScript views inside `web/src/views/` draw heatmaps, images, point clouds
 
 `<caliper-view>` uses the TypeScript Canvas 2D views when `renderer="ts"` or when several series share one plate (such as `view="loss,val_loss"`). It also uses Canvas 2D when a caller sets a custom non-replay `source` property or when WebAssembly mount fails.
 
-Only the WebAssembly views draw `scene` views (Caliper Protocol 3.2). When a browser lacks WebGPU or the server lacks the WebAssembly files, a `scene` plate displays a notice instead of a blank canvas.
+Only the WebAssembly views draw `scene` views (Caliper Net wire protocol 3.2). When a browser lacks WebGPU or the server lacks the WebAssembly files, a `scene` plate displays a notice instead of a blank canvas.
 
 ## WebGPU Rendering Paths
 

@@ -5,7 +5,7 @@ proposed: false
 candidates:
   - key: arm64-wheel-job
     title: "Wheel Build Job for arm64"
-    summary: "Continuous integration builds and tests the Caliper Python wheel for arm64."
+    summary: "Continuous integration builds and tests the Caliper Py wheel for arm64."
     serves: "Users on arm64 machines install the package with one command."
     origin: plan-idea
     depends_on: [PLT-03, STR-01]

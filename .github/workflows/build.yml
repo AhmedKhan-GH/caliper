@@ -341,7 +341,7 @@ jobs:
       # Within the remaining 35 suites, individual MPS device cases, the 2 Metal viewer cases of
       # test_live_session.py, test_assets.py::test_the_package_ships_the_wasm_views (enforced in web.yml),
       # and the CALIPER_WATCH_TIMING benchmark in test_watch.py skip with explicit reasons on a GPU-less runner.
-      - name: Python tests of Caliper Python
+      - name: Python tests of Caliper Py
         env:
           PYTHONPATH: python
           CALIPER_AGENT_OFFLINE: '1'

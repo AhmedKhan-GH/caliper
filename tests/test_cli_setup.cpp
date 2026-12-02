@@ -305,8 +305,8 @@ TEST_CASE("cli setup: find_bundled_installer, install command builders, and chan
     CHECK(cli_setup_change_summary(empty) ==
           "Links ~/.local/bin/caliper to this app and adds ~/.local/bin to PATH in ~/.zprofile.");
     CHECK(runtime_setup_change_summary(empty) ==
-          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Python and "
-          "Caliper Agent.");
+          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Py and "
+          "Caliper AI.");
 
     SetupEnvironmentState st;
     st.installer_script = ok_installer.string();
@@ -322,8 +322,8 @@ TEST_CASE("cli setup: find_bundled_installer, install command builders, and chan
     CHECK(cli_setup_change_summary(st) ==
           "Links ~/.local/bin/caliper to this app and adds ~/.local/bin to PATH in ~/.zprofile.");
     CHECK(runtime_setup_change_summary(st) ==
-          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Python and "
-          "Caliper Agent.");
+          "Creates a Python 3.12 environment in ~/Library/Application Support/Caliper/venv with Caliper Py and "
+          "Caliper AI.");
 
     // Trailing slash on home_dir still shortens to ~, while sibling prefixes stay intact.
     st.home_dir = "/sample/home/";
@@ -338,8 +338,8 @@ TEST_CASE("cli setup: find_bundled_installer, install command builders, and chan
     win_st.home_dir = "C:\\Users\\Alice";
     win_st.runtime_dir = "C:\\Users\\Alice\\AppData\\Roaming\\Caliper";
     CHECK(runtime_setup_change_summary(win_st) ==
-          "Creates a Python 3.12 environment in ~\\AppData\\Roaming\\Caliper\\venv with Caliper Python and "
-          "Caliper Agent.");
+          "Creates a Python 3.12 environment in ~\\AppData\\Roaming\\Caliper\\venv with Caliper Py and "
+          "Caliper AI.");
 }
 
 TEST_CASE("cli setup: --remove parsing and build_feature_remove_argv preserve shared packages") {
