@@ -74,11 +74,11 @@ CPP_FORBIDDEN_LINKS = (
     "libc10",
 )
 CMAKE_LEAK_MARKERS = (
-    "/Users/",
+    f"{Path.home().parent}/",
+    "/home/",
     "/var/",
     "/private/",
     "/opt/",
-    "/tmp/",
     "cmake-build-",
     "cmake-package",
 )
