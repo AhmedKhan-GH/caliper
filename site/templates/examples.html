@@ -105,14 +105,18 @@
   .examples-list { display: grid; gap: 40px; }
   .example-card {
     scroll-margin-top: 88px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(320px, 1fr);
+    align-items: start;
     background: var(--caliper-deep);
     border: 1px solid var(--caliper-rule-faint);
     border-radius: 8px;
     overflow: hidden;
   }
   .card-stage {
-    padding: 24px 24px 0;
-    background: linear-gradient(180deg, rgba(18, 17, 15, .55) 0%, var(--caliper-deep) 100%);
+    min-width: 0;
+    padding: 24px 0 24px 24px;
+    background: none;
   }
   .card-media {
     display: block;
@@ -123,14 +127,16 @@
     transition: border-color .18s ease;
   }
   .card-media:hover { border-color: var(--caliper-rule); }
-  .card-media img { width: 100%; height: auto; }
+  .card-media img { width: 100%; height: auto; display: block; }
   .card-body {
+    min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.95fr);
-    gap: 32px 40px;
-    padding: 28px 30px 30px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    padding: 24px 28px 28px;
     align-items: start;
   }
+  .card-main { min-width: 0; }
   .card-meta {
     display: flex;
     flex-wrap: wrap;
@@ -180,8 +186,11 @@
   .card-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 
   .card-aside {
-    border-left: 1px solid var(--caliper-rule-faint);
-    padding-left: 28px;
+    min-width: 0;
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--caliper-rule-faint);
+    padding-top: 18px;
   }
   .card-aside h3 {
     margin: 0 0 14px;
@@ -239,9 +248,10 @@
   footer .links { display: flex; gap: 28px; flex-wrap: wrap; align-items: center; font: 15px/1 var(--caliper-text); }
   footer a:hover { color: var(--caliper-parchment); }
 
-  @media (max-width: 860px) {
-    .card-body { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 22px 22px 24px; }
-    .card-aside { border-left: 0; padding-left: 0; border-top: 1px solid var(--caliper-rule-faint); padding-top: 20px; }
+  @media (max-width: 960px) {
+    .example-card { grid-template-columns: minmax(0, 1fr); }
+    .card-stage { padding: 20px 20px 0; }
+    .card-body { gap: 20px; padding: 22px 22px 24px; }
   }
   @media (max-width: 520px) {
     header.page-head { padding: 48px 0 28px; }
