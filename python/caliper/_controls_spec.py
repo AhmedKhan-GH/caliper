@@ -356,8 +356,8 @@ class Route:
         self.transport = transport
         self.attached = True
 
-    def on_control(self, conn, meta, *, acknowledge=None):
-        return self.ctl._on_control(self, conn, meta, acknowledge=acknowledge)
+    def on_control(self, conn, meta, *, acknowledge=None, sections=()):
+        return self.ctl._on_control(self, conn, meta, acknowledge=acknowledge, sections=sections)
 
     def on_select(self, conn, meta, axes=None) -> None:
         try:

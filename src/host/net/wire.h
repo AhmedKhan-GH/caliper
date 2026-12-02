@@ -324,6 +324,8 @@ struct Control {    // pause, resume, step, set, run, intervene (3.2 draft)
     std::optional<uint32_t> count;         // step: at least 1; absent means 1
     Json interpretation;                   // capability interpretation: {version, method, params}
     Json intervene;                        // intervene: exactly one of set, clear and clear_all, as given; null otherwise
+    std::optional<Section> eval_section;   // optional RAW f32 "input" section for large run.eval inputs
+    std::shared_ptr<const std::vector<uint8_t>> eval_section_owner;
 };
 struct ControlReply {
     static constexpr uint16_t kType = CALIPER_NET_MSG_CONTROL_REPLY;

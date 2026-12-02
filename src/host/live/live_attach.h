@@ -29,6 +29,7 @@
 #include "live/live_source.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,21 @@ public:
         auto out = caliper_net::Json::object(), error = caliper_net::Json::object();
         error.set("code", caliper_codes::kInterpretUnsupported); error.set("message", "This link does not support interpretation.");
         out.set("error", error); return out;
+    }
+    virtual caliper_net::Json interpret_with_section(
+        const std::string& method,
+        const caliper_net::Json& params,
+        uint32_t request,
+        const std::vector<int64_t>& section_shape,
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes) {
+        (void)section_shape;
+        if (!section_bytes || section_bytes->empty())
+            return interpret(method, params, request);
+        auto out = caliper_net::Json::object(), error = caliper_net::Json::object();
+        error.set("code", caliper_codes::kInterpretUnsupported);
+        error.set("message", "This link does not support binary evaluation sections.");
+        out.set("error", error);
+        return out;
     }
     // The last result of the action `name`.
     virtual ActionResult action_result(const std::string& name) const = 0;

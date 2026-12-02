@@ -12031,13 +12031,28 @@
                   "type": "number"
                 },
                 "vector": {
-                  "description": "The add vector. Its length must match the point width.",
+                  "additionalProperties": false,
+                  "description": "The add vector (a finite number array, a source slot reference {\"source\": \"<slot>\"}, or an out-of-band float32 buffer). Its length must match the point width.",
                   "items": {
                     "type": "number"
                   },
                   "maxItems": 16384,
                   "minItems": 1,
-                  "type": "array"
+                  "properties": {
+                    "source": {
+                      "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the vector.",
+                      "maxLength": 255,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ],
+                  "type": [
+                    "array",
+                    "object"
+                  ]
                 }
               },
               "required": [
@@ -12479,9 +12494,9 @@
             "type": "integer"
           },
           "shape": {
-            "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches values; defaults to [len(values)].",
+            "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)].",
             "items": {
-              "maximum": 16384,
+              "maximum": 4194304,
               "minimum": 1,
               "type": "integer"
             },
@@ -12489,14 +12504,35 @@
             "minItems": 1,
             "type": "array"
           },
+          "source": {
+            "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON.",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
           "values": {
-            "description": "Flat row-major finite float32 input elements, from 1 to 16384 numbers.",
+            "additionalProperties": false,
+            "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run.",
             "items": {
               "type": "number"
             },
-            "maxItems": 16384,
+            "maxItems": 4194304,
             "minItems": 1,
-            "type": "array"
+            "properties": {
+              "source": {
+                "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor.",
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": [
+              "array",
+              "object"
+            ]
           }
         },
         "required": [],
@@ -19799,13 +19835,28 @@
             "type": "number"
           },
           "vector": {
-            "description": "The add vector. Its length must match the point width.",
+            "additionalProperties": false,
+            "description": "The add vector (a finite number array, a source slot reference {\"source\": \"<slot>\"}, or an out-of-band float32 buffer). Its length must match the point width.",
             "items": {
               "type": "number"
             },
             "maxItems": 16384,
             "minItems": 1,
-            "type": "array"
+            "properties": {
+              "source": {
+                "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the vector.",
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": [
+              "array",
+              "object"
+            ]
           }
         },
         "required": [
@@ -20046,13 +20097,28 @@
                   "type": "number"
                 },
                 "vector": {
-                  "description": "The add vector. Its length must match the point width.",
+                  "additionalProperties": false,
+                  "description": "The add vector (a finite number array, a source slot reference {\"source\": \"<slot>\"}, or an out-of-band float32 buffer). Its length must match the point width.",
                   "items": {
                     "type": "number"
                   },
                   "maxItems": 16384,
                   "minItems": 1,
-                  "type": "array"
+                  "properties": {
+                    "source": {
+                      "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the vector.",
+                      "maxLength": 255,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ],
+                  "type": [
+                    "array",
+                    "object"
+                  ]
                 }
               },
               "required": [

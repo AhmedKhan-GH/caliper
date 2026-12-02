@@ -179,13 +179,13 @@ bool utf8_ok(const uint8_t* p, size_t n);
 // Controls, interventions, interpretation and linked selection (wire_controls.cpp).
 bool is_set_value(const Json& v);
 bool interpretation_object(const Json& v);
-bool interpretation_request(const Json& v);
+bool interpretation_request(const Json& v, const Section* eval_section = nullptr);
 Controls decode_controls(const Frame& f);
 Control decode_control(const Frame& f);
 ControlReply decode_control_reply(const Frame& f);
 Selection decode_selection(const Frame& f);
 void controls_to_meta(const Controls& c, Json& m, std::vector<Section>& sections);
-void control_to_meta(const Control& c, Json& m);
+void control_to_meta(const Control& c, Json& m, std::vector<Section>& sections);
 void control_reply_to_meta(const ControlReply& r, Json& m);
 void selection_to_meta(const Selection& s, Json& m);
 

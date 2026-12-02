@@ -2256,10 +2256,10 @@ copies = [
 
 [limit.eval_input_elements_max]
 summary = "Maximum float32 element count accepted in one run.eval input tensor."
-source = "Estimate derived from piece_ui_image_pixels_max (16,384 pixels) and wire_interpret_max_bytes (65,536 B raw float32 fits in 22 base64 chunks of at most 4,096 B)."
+source = "Bounded by piece_ui_cmd_buffer_bytes_max (16 MiB = 4,194,304 float32 values) over a Caliper Net v3.2 binary input section; easily carries a 3x512x512 RGB image (786,432 values, 3 MiB) while staying under wire_max_frame_bytes (64 MiB). Inputs up to 16,384 elements keep the inline base64 path."
 status = "active"
 class = "input_safety"
-value = 16384
+value = 4194304
 copies = [
     { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },
     { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalInputElementsMax = (?P<value>\d+);' },

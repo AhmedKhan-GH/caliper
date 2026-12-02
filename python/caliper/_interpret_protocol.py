@@ -15,9 +15,12 @@ MAX_FIELDS = 64
 MAX_DEPTH = 8
 MAX_VALUES = 16384
 EVAL_METHOD = "run.eval"
-EVAL_INPUT_ELEMENTS_MAX = 16384
+EVAL_INPUT_ELEMENTS_MAX = 4194304
+EVAL_B64_ELEMENTS_MAX = 16384
 EVAL_INPUT_RANK_MAX = 8
 EVAL_B64_CHUNKS_MAX = 22
+_DTYPE_F32 = 0
+_ENCODING_RAW = 0
 READ_METHODS = frozenset((
     "feature.dictionary", "feature.show", "feature.examples",
     "trace.status", "trace.read", EVAL_METHOD,
@@ -65,26 +68,59 @@ def bounded(value):
             and len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")) <= MAX_BYTES)
 
 
-def decode_eval_payload(params):
+def _all_finite_f32(raw, numel):
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = np.frombuffer(raw, dtype="<f4", count=numel)
+        return bool(np.isfinite(arr).all())
+    return all(math.isfinite(x) for x in struct.unpack(f"<{numel}f", raw))
+
+
+def decode_eval_payload(params, section=None):
     """Validate and decode a run.eval params object into ``(shape, raw_bytes)``, or ``None``."""
-    if type(params) is not dict or set(params) != {"shape", "data_b64"}:
+    if type(params) is not dict:
+        return None
+    keys = set(params)
+    has_b64 = keys == {"shape", "data_b64"}
+    has_sec = keys == {"shape", "section"}
+    if not (has_b64 or has_sec):
         return None
     shape = params["shape"]
     if type(shape) is not list or not 1 <= len(shape) <= EVAL_INPUT_RANK_MAX:
         return None
+    max_elems = EVAL_INPUT_ELEMENTS_MAX if has_sec else EVAL_B64_ELEMENTS_MAX
     numel = 1
     for dim in shape:
-        if not integer(dim, 1, EVAL_INPUT_ELEMENTS_MAX):
+        if not integer(dim, 1, max_elems):
             return None
         numel *= dim
-        if numel > EVAL_INPUT_ELEMENTS_MAX:
+        if numel > max_elems:
             return None
+    expected = numel * 4
+    if has_sec:
+        if params["section"] != "input" or section is None:
+            return None
+        sec_name = getattr(section, "name", None)
+        if sec_name not in ("", "input"):
+            return None
+        if int(getattr(section, "dtype", -1)) != _DTYPE_F32 or int(getattr(section, "encoding", -1)) != _ENCODING_RAW:
+            return None
+        if list(getattr(section, "shape", ())) != shape:
+            return None
+        raw = bytes(section.data)
+        if len(raw) != expected or not _all_finite_f32(raw, numel):
+            return None
+        return list(shape), raw
+    if section is not None:
+        return None
     chunks = params["data_b64"]
     if type(chunks) is not list or not 1 <= len(chunks) <= EVAL_B64_CHUNKS_MAX:
         return None
     parts = []
     total = 0
-    expected = numel * 4
     for chunk in chunks:
         if not text(chunk, limit=MAX_STRING, empty=False):
             return None
@@ -99,18 +135,20 @@ def decode_eval_payload(params):
     if total != expected:
         return None
     raw = b"".join(parts)
-    if not all(math.isfinite(x) for x in struct.unpack(f"<{numel}f", raw)):
+    if not _all_finite_f32(raw, numel):
         return None
     return list(shape), raw
 
 
-def request(value):
+def request(value, section=None):
     if not bounded(value) or set(value) != {"version", "method", "params"}:
         return False
     if type(value["version"]) is not int or value["version"] != VERSION:
         return False
     method, p = value["method"], value["params"]
     if not isinstance(method, str) or method not in METHODS or type(p) is not dict:
+        return False
+    if method != EVAL_METHOD and section is not None:
         return False
     allowed = {
         "feature.dictionary": set(), "trace.status": set(), "trace.validate": set(),
@@ -121,12 +159,12 @@ def request(value):
                       "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold",
                       "batch_size", "update_interval"},
         "trace.read": {"node_offset", "node_limit", "edge_offset", "edge_limit"},
-        EVAL_METHOD: {"shape", "data_b64"},
+        EVAL_METHOD: {"shape", "data_b64", "section"},
     }[method]
     if set(p) - allowed:
         return False
     if method == EVAL_METHOD:
-        return decode_eval_payload(p) is not None
+        return decode_eval_payload(p, section=section) is not None
     bounds = {"layer": (0, 4095), "feature": (0, 2**31 - 1), "node": (0, 8191),
               "limit": (0, 16), "max_targets": (0, 5000),
               "max_nodes": (1, 8192), "max_edges": (0, 262144),

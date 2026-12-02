@@ -468,11 +468,33 @@ void Session::Impl::reset_instruments() {
 
 // The intervention commands (design/gpu-programs.md).
 CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
-    return interpretation_command(ctx, run_control.load());
+    blueprint::Blueprint open;
+    bool is_open = false;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        if (doc) {
+            open = doc->blueprint;
+            is_open = true;
+        }
+    }
+    const ChainContext chain = chain_context();
+    CommandSourceContext src{is_open ? &open : nullptr, store.get(), &sources, &chain, options.resolve};
+    return interpretation_command(ctx, run_control.load(), &src);
 }
 
 CommandOutput Session::Impl::intervene_cmd(const CommandContext& ctx) {
-    return intervene_command(ctx, run_control.load());
+    blueprint::Blueprint open;
+    bool is_open = false;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        if (doc) {
+            open = doc->blueprint;
+            is_open = true;
+        }
+    }
+    const ChainContext chain = chain_context();
+    CommandSourceContext src{is_open ? &open : nullptr, store.get(), &sources, &chain, options.resolve};
+    return intervene_command(ctx, run_control.load(), &src);
 }
 
 // ---- the approval feed -----------------------------------------------------

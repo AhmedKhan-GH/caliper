@@ -180,6 +180,7 @@ struct UiCursorWrite {
 struct UiCommandCall {
     std::string name;
     nlohmann::json args = nlohmann::json::object();
+    std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
 };
 
 struct UiFrameLimits {
@@ -1306,6 +1307,8 @@ struct UiFrameResult {
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
+    std::size_t cmd_array_values_max_used = 0;
+    std::size_t cmd_buffer_bytes_used = 0;
     std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;

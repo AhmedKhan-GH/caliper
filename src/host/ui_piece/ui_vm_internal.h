@@ -58,6 +58,8 @@ struct UiVm::Impl {
     std::size_t scene_views_drawn = 0;
     std::size_t scene_points_drawn = 0;
     std::size_t commands_count = 0;
+    std::size_t cmd_array_values_max_used = 0;
+    std::size_t cmd_buffer_bytes_used = 0;
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;

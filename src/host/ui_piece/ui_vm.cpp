@@ -91,6 +91,11 @@ struct CmdJsonBudget {
     std::size_t tables = 0;
     std::size_t max_array_values = limits::kCmdArrayValuesMax;
     std::size_t max_total_scalars = limits::kCmdArrayValuesMax + kCmdArgsMaxContainerEntries;
+    std::size_t max_buffer_bytes = limits::kCmdBufferBytesMax;
+    std::size_t peak_array_values = 0;
+    std::size_t buffer_bytes = 0;
+    UiVm::Impl* owner = nullptr;
+    std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>>* buffers = nullptr;
 };
 
 nlohmann::json lua_table_to_cmd_json(
@@ -132,7 +137,10 @@ nlohmann::json lua_value_to_cmd_json(
         return std::string(s, slen);
     }
 
-    luaL_error(state, "cmd.run args values must be booleans, finite numbers, strings, or tables");
+    if (t == LUA_TBUFFER)
+        luaL_error(state, "cmd.run args buffer values must appear as top-level named fields");
+
+    luaL_error(state, "cmd.run args values must be booleans, finite numbers, strings, buffers, or tables");
     return nullptr;
 }
 
@@ -216,6 +224,8 @@ nlohmann::json lua_table_to_cmd_json(
     if (total_keys > 0 && has_int_key) {
         if (max_int_key != total_keys)
             luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
+        if (all_number_values && total_keys > budget.peak_array_values)
+            budget.peak_array_values = total_keys;
         nlohmann::json arr = nlohmann::json::array();
         if (all_number_values)
             arr.get_ref<nlohmann::json::array_t&>().reserve(total_keys);
@@ -237,7 +247,28 @@ nlohmann::json lua_table_to_cmd_json(
             luaL_error(state, "cmd.run args key exceeds maximum byte length");
         }
         std::string key(k, klen);
-        obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors, budget);
+        if (depth == 1 && lua_isbuffer(state, -1) && budget.buffers != nullptr) {
+            std::size_t blen = 0;
+            const void* ptr = lua_tobuffer(state, -1, &blen);
+            if (blen > budget.max_buffer_bytes || budget.buffer_bytes > budget.max_buffer_bytes - blen) {
+                lua_pop(state, 2);
+                if (budget.owner) {
+                    budget.owner->limits_exceeded = true;
+                    budget.owner->limits_error_msg =
+                        "UI piece exceeded maximum command buffer payload (" +
+                        std::to_string(budget.max_buffer_bytes) + " bytes).";
+                    luaL_error(state, "%s", budget.owner->limits_error_msg.c_str());
+                }
+                luaL_error(state, "cmd.run args buffer exceeds maximum byte length (%zu)", budget.max_buffer_bytes);
+            }
+            auto vec = std::make_shared<std::vector<std::uint8_t>>(blen);
+            if (blen > 0 && ptr)
+                std::memcpy(vec->data(), ptr, blen);
+            budget.buffer_bytes += blen;
+            (*budget.buffers)[std::move(key)] = std::move(vec);
+        } else {
+            obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors, budget);
+        }
         lua_pop(state, 1);
     }
     return obj;
@@ -1358,6 +1389,7 @@ int l_cmd_run(lua_State* state) {
         luaL_error(state, "cmd.run command name must match group.verb (<= 64 bytes)");
 
     nlohmann::json args = nlohmann::json::object();
+    std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
     if (!lua_isnoneornil(state, 2)) {
         if (lua_type(state, 2) != LUA_TTABLE)
             luaL_error(state, "cmd.run args must be a table or nil");
@@ -1365,13 +1397,20 @@ int l_cmd_run(lua_State* state) {
         CmdJsonBudget budget;
         budget.max_array_values = self->limits.max_cmd_array_values;
         budget.max_total_scalars = self->limits.max_cmd_array_values + kCmdArgsMaxContainerEntries;
+        budget.max_buffer_bytes = self->limits.max_cmd_buffer_bytes;
+        budget.buffer_bytes = self->cmd_buffer_bytes_used;
+        budget.owner = self;
+        budget.buffers = &buffers;
         args = lua_table_to_cmd_json(state, 2, 1, ancestors, budget);
+        if (budget.peak_array_values > self->cmd_array_values_max_used)
+            self->cmd_array_values_max_used = budget.peak_array_values;
+        self->cmd_buffer_bytes_used = budget.buffer_bytes;
     }
 
     self->consume_command(state);
 
     if (!self->active_input->viewer_only)
-        self->pending_commands.push_back(UiCommandCall{name, std::move(args)});
+        self->pending_commands.push_back(UiCommandCall{name, std::move(args), std::move(buffers)});
     return 0;
 }
 
@@ -2975,6 +3014,8 @@ void UiVm::Impl::close() {
     tab_item_depth = 0;
     disabled_depth = 0;
     commands_count = 0;
+    cmd_array_values_max_used = 0;
+    cmd_buffer_bytes_used = 0;
     heatmap_cells_drawn = 0;
     image_pixels_drawn = 0;
     scene_views_drawn = 0;
@@ -3407,6 +3448,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->scene_views_drawn = 0;
     impl_->scene_points_drawn = 0;
     impl_->commands_count = 0;
+    impl_->cmd_array_values_max_used = 0;
+    impl_->cmd_buffer_bytes_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
     impl_->canvas_reserved = false;
@@ -3636,6 +3679,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
+    out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
+    out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
     out.frame_ms = std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - impl_->frame_start)
                        .count();

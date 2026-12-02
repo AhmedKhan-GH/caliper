@@ -937,6 +937,7 @@ struct BlueprintPage::Impl {
                         cb::CommandInvocation inv;
                         inv.name = std::move(uc.command.name);
                         inv.args = std::move(uc.command.args);
+                        inv.buffers = std::move(uc.command.buffers);
                         inv.origin = cb::CommandOrigin::agent;
                         inv.client = "piece";
                         ses->queue().submit(std::move(inv), cb::SubmitOptions{false});

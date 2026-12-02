@@ -328,7 +328,10 @@ void RunControls::dispatch_pending_eval() {
         interpretations_.erase(evict);
     }
     std::string reason;
-    const uint32_t wire_id = src_->send_control(CALIPER_NET_OP_INTERPRET, "", interpretation, 0, &reason);
+    const uint32_t wire_id = (next.section_bytes && !next.section_bytes->empty())
+        ? src_->send_control_with_section(
+              CALIPER_NET_OP_INTERPRET, "", interpretation, 0, next.section_shape, next.section_bytes, &reason)
+        : src_->send_control(CALIPER_NET_OP_INTERPRET, "", interpretation, 0, &reason);
     if (!wire_id) {
         if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
         const char* end = ImTextFindValidUtf8CodepointEnd(
@@ -599,7 +602,12 @@ bool RunControls::send_set(const std::string& name, Local& l) {
     return true;
 }
 
-caliper_net::Json RunControls::interpret(const std::string& method, const Json& params, uint32_t request) {
+caliper_net::Json RunControls::interpret(
+    const std::string& method,
+    const Json& params,
+    uint32_t request,
+    const std::vector<int64_t>& section_shape,
+    std::shared_ptr<const std::vector<uint8_t>> section_bytes) {
     auto error = [](const std::string& code, const std::string& message) {
         Json out = Json::object(), e = Json::object();
         e.set("code",code); e.set("message",message); out.set("error",e); return out;
@@ -617,6 +625,17 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
         outbound.interpretation.set("version", 1);
         outbound.interpretation.set("method", method);
         outbound.interpretation.set("params", params);
+        if (section_bytes && !section_bytes->empty()) {
+            caliper_net::wire::Section sec;
+            sec.name = "input";
+            sec.dtype = CALIPER_NET_DTYPE_F32;
+            sec.shape = section_shape;
+            sec.encoding = CALIPER_NET_ENCODING_RAW;
+            sec.data = section_bytes->data();
+            sec.size = section_bytes->size();
+            outbound.eval_section = std::move(sec);
+            outbound.eval_section_owner = section_bytes;
+        }
         std::vector<uint8_t> bytes;
         std::string reason;
         if (!caliper_net::wire::encode(outbound, &bytes, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
@@ -625,7 +644,7 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
         if (method == "run.eval" && in_flight_eval_id_ != 0) {
             const uint32_t alias_id = alloc_eval_alias_id();
             if (pending_eval_) record_eval_alias(pending_eval_->alias_id, alias_id);
-            pending_eval_ = PendingEval{params, alias_id};
+            pending_eval_ = PendingEval{params, section_shape, section_bytes, alias_id};
             Json out = Json::object();
             out.set("request_id", alias_id);
             out.set("pending", true);
@@ -638,7 +657,10 @@ caliper_net::Json RunControls::interpret(const std::string& method, const Json& 
                 return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             interpretations_.erase(it);
         }
-        request = src_->send_control(CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, &reason);
+        request = (section_bytes && !section_bytes->empty())
+            ? src_->send_control_with_section(
+                  CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, section_shape, section_bytes, &reason)
+            : src_->send_control(CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, &reason);
         if (!request) {
             if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
             const char* end = ImTextFindValidUtf8CodepointEnd(reason.data(), reason.data() + reason.size(),
@@ -1281,6 +1303,18 @@ std::string AttachmentRunLink::script() const { return att_.status().script; }
 Json AttachmentRunLink::interpret(const std::string& method, const Json& params, uint32_t request) {
     auto* rc = att_.controls();
     return rc ? rc->interpret(method, params, request) : RunLink::interpret(method, params, request);
+}
+
+Json AttachmentRunLink::interpret_with_section(
+    const std::string& method,
+    const Json& params,
+    uint32_t request,
+    const std::vector<int64_t>& section_shape,
+    std::shared_ptr<const std::vector<uint8_t>> section_bytes) {
+    auto* rc = att_.controls();
+    return rc
+        ? rc->interpret(method, params, request, section_shape, std::move(section_bytes))
+        : RunLink::interpret_with_section(method, params, request, section_shape, std::move(section_bytes));
 }
 
 const Controls* AttachmentRunLink::controls() const {

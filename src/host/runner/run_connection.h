@@ -125,8 +125,12 @@ public:
     // `name` and `value`) or run (with `name`). Its id, or 0 with *error
     // when the connection is not open or the message breaks a limit.
     std::uint32_t send_control(const std::string& op, const std::string& name, const nlohmann::json& value,
-                               std::uint32_t count, std::string* error);
-    nlohmann::json interpret(const std::string& method, const nlohmann::json& params, std::uint32_t request = 0);
+                               std::uint32_t count, std::string* error,
+                               const std::vector<std::int64_t>& section_shape = {},
+                               std::shared_ptr<const std::vector<std::uint8_t>> section_bytes = {});
+    nlohmann::json interpret(const std::string& method, const nlohmann::json& params, std::uint32_t request = 0,
+                             const std::vector<std::int64_t>& section_shape = {},
+                             std::shared_ptr<const std::vector<std::uint8_t>> section_bytes = {});
     // The replies that came since the last call, oldest first.
     std::vector<Reply> take_replies();
     // The series views by name.

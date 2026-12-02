@@ -197,17 +197,26 @@ class Control(_Msg):
     count: int | None = None                     # step: default 1
     intervene: dict | None = None                # intervene
     interpretation: dict | None = None
+    eval_section: Any = None                     # optional RAW f32 "input" Section for run.eval
 
     def to_meta(self):
         if self.op == OP_SET and not _set_value(self.value):
             _bad("invalid set value")
-        if self.op == OP_INTERPRET and not _interpret_protocol.request(self.interpretation):
+        if self.op == OP_INTERPRET and not _interpret_protocol.request(self.interpretation, section=self.eval_section):
             _bad("invalid interpretation request")
-        if self.op != OP_INTERPRET and self.interpretation is not None:
+        if self.op != OP_INTERPRET and (self.interpretation is not None or self.eval_section is not None):
             _bad("interpretation requires op interpret")
         return _drop_none({"request_id": self.request_id, "op": self.op, "name": self.name,
                            "value": self.value, "count": self.count,
                            "intervene": self.intervene, "interpretation": self.interpretation})
+
+    def to_sections(self):
+        if self.eval_section is None:
+            return []
+        s = self.eval_section
+        if s.name != "input":
+            s = _f.Section("input", s.dtype, s.shape, s.data, s.encoding)
+        return [s]
 
     @classmethod
     def from_frame(cls, f):
@@ -229,12 +238,21 @@ class Control(_Msg):
                              "exactly one of {set: {point, op, from_step, until_step}}, "
                              "{clear: point} and {clear_all: true}")
         interpretation = None
+        eval_section = None
         if op == OP_INTERPRET:
-            interpretation = _req(m, "interpretation", _interpret_protocol.request,
+            eval_section = f.section("input")
+            if len(f.sections) > (1 if eval_section is not None else 0):
+                _bad("unexpected binary section on control message")
+            interpretation = _req(m, "interpretation",
+                                  lambda v: _interpret_protocol.request(v, section=eval_section),
                                   "a version 1 interpretation request")
-        elif "interpretation" in m:
-            _bad("interpretation requires op interpret")
-        return cls(rid, op, name if op in (OP_SET, OP_RUN) else None, value, count, intervene, interpretation)
+        else:
+            if "interpretation" in m:
+                _bad("interpretation requires op interpret")
+            if f.sections:
+                _bad("binary sections on control require op interpret")
+        return cls(rid, op, name if op in (OP_SET, OP_RUN) else None, value, count, intervene,
+                   interpretation, eval_section)
 
 
 def _reply_error(v) -> bool:

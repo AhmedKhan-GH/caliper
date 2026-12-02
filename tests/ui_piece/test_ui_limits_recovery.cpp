@@ -422,3 +422,66 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
+
+TEST_CASE("ui_piece: cmd.run accepts 3x512x512 Luau buffer and source slot without expanding JSON arrays") {
+    const std::string src = R"luau(
+--!strict
+local buf = buffer.create(3 * 512 * 512 * 4)
+buffer.writef32(buf, 0, 0.25)
+buffer.writef32(buf, (3 * 512 * 512 - 1) * 4, 0.75)
+
+return {
+    draw = function(_ctx: UiContext): ()
+        cmd.run("run.eval", { shape = { 3, 512, 512 }, buffer = buf })
+        cmd.run("run.eval", { source = "rgb_512" })
+    end,
+}
+)luau";
+
+    struct NullBackend final : caliper_ui::UiBackend {
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+    };
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    NullBackend backend;
+    caliper_ui::UiFrameInput input;
+    input.viewer_only = false;
+    const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+    REQUIRE(res.commands.size() == 2);
+
+    // First command: 3x512x512 binary buffer stays out of JSON args.
+    CHECK(res.commands[0].name == "run.eval");
+    CHECK(res.commands[0].args == nlohmann::json{{"shape", {3, 512, 512}}});
+    REQUIRE(res.commands[0].buffers.count("buffer") == 1);
+    const auto& bytes = res.commands[0].buffers.at("buffer");
+    REQUIRE(bytes != nullptr);
+    CHECK(bytes->size() == 3u * 512u * 512u * 4u);
+    float f0 = 0.0f, f_last = 0.0f;
+    std::memcpy(&f0, bytes->data(), sizeof(float));
+    std::memcpy(&f_last, bytes->data() + (3u * 512u * 512u - 1u) * 4u, sizeof(float));
+    CHECK(f0 == doctest::Approx(0.25f));
+    CHECK(f_last == doctest::Approx(0.75f));
+    CHECK(res.cmd_buffer_bytes_used == 3u * 512u * 512u * 4u);
+
+    // Second command: source slot reference passes directly.
+    CHECK(res.commands[1].name == "run.eval");
+    CHECK(res.commands[1].args == nlohmann::json{{"source", "rgb_512"}});
+    CHECK(res.commands[1].buffers.empty());
+
+    // Oversized buffer past max_cmd_buffer_bytes trips program.ui_over_limits.
+    caliper_ui::UiFrameLimits tight;
+    tight.max_cmd_buffer_bytes = 1024;
+    caliper_ui::UiVm vm2;
+    REQUIRE(vm2.load(src, tight));
+    const caliper_ui::UiFrameResult over = vm2.frame(input, backend);
+    CHECK_FALSE(over.ok());
+    CHECK(over.error.code == caliper_codes::kProgramUiOverLimits);
+}

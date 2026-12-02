@@ -161,6 +161,7 @@ class WatchEvalService:
         self._lock = threading.Lock()
         self._closed = False
         self._latest_params = None
+        self._latest_section = None
         self._waiters: list = []
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
@@ -213,6 +214,7 @@ class WatchEvalService:
                 return
             self._closed = True
             self._latest_params = None
+            self._latest_section = None
             waiters, self._waiters = self._waiters, []
             self._republish_views.clear()
             self._last_views.clear()
@@ -226,11 +228,21 @@ class WatchEvalService:
             except Exception:
                 pass
 
-    def submit(self, metadata, reply, *, acknowledge=None):
+    def submit(self, metadata, reply, *, acknowledge=None, section=None):
         """Accept one ``run.eval`` request, coalescing to the newest input payload."""
-        if not protocol.request(metadata) or metadata["method"] != protocol.EVAL_METHOD:
+        if not protocol.request(metadata, section=section) or metadata["method"] != protocol.EVAL_METHOD:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation request.")
         params = deepcopy(metadata["params"])
+        owned_section = None
+        if section is not None:
+            from . import _wire_frame
+            owned_section = _wire_frame.Section(
+                section.name,
+                section.dtype,
+                tuple(section.shape),
+                bytes(section.data),
+                section.encoding,
+            )
         with self._lock:
             if self._closed:
                 raise Refused(INTERPRET_CLOSED, "The model evaluation service is closed.")
@@ -242,6 +254,7 @@ class WatchEvalService:
             if acknowledge is not None:
                 acknowledge()
             self._latest_params = params
+            self._latest_section = owned_section
             self._waiters.append(reply)
             self._has_pending = True
         return "queued", None
@@ -314,12 +327,14 @@ class WatchEvalService:
             if self._closed:
                 return 0
             params = self._latest_params
+            section = self._latest_section
             waiters = self._waiters
             republish = set(self._republish_views) if params is None else set()
             if params is None and not republish:
                 self._has_pending = False
                 return 0
             self._latest_params = None
+            self._latest_section = None
             self._waiters = []
             self._republish_views.clear()
             self._has_pending = False
@@ -331,7 +346,7 @@ class WatchEvalService:
             return 0
 
         try:
-            result = self._evaluate(params, step_num)
+            result = self._evaluate(params, step_num, section=section)
             if not protocol.bounded(result):
                 raise Refused(
                     INTERPRET_RESULT_LIMIT,
@@ -359,12 +374,12 @@ class WatchEvalService:
                 pass
         return 1
 
-    def _evaluate(self, params: dict, step_num) -> dict:
+    def _evaluate(self, params: dict, step_num, section=None) -> dict:
         import torch
         from . import _ablate, _controls, _programs, _publish
         from ._intervention_protocol import internal_forward
 
-        decoded = protocol.decode_eval_payload(params)
+        decoded = protocol.decode_eval_payload(params, section=section)
         if decoded is None:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation input.")
         shape, raw = decoded

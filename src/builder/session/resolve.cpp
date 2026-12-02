@@ -378,6 +378,34 @@ public:
         return out;
     }
 
+    TensorResult run_source(std::string_view source_id) {
+        TensorResult out;
+        Chain chain = chain_of(std::string(source_id));
+        if (chain.error) {
+            out.error = std::move(chain.error);
+            return out;
+        }
+        if (chain.kind != RootKind::tensor && chain.kind != RootKind::served_tensor) {
+            out.error = Error(caliper_codes::kResolveNotATensor,
+                              "The source " + std::string(source_id) + " is not a tensor.", std::string(source_id));
+            return out;
+        }
+        ChainValue v;
+        std::uint64_t gen = 0;
+        if (Error err = value_of(chain, &v, &gen)) {
+            out.error = std::move(err);
+            return out;
+        }
+        if (!v.tensor.valid()) {
+            out.error = Error(caliper_codes::kResolveNotATensor,
+                              "The source " + std::string(source_id) + " did not resolve to a tensor.",
+                              std::string(source_id));
+            return out;
+        }
+        out.tensor = std::move(v.tensor);
+        return out;
+    }
+
 private:
     Chain chain_of(const std::string& id) const { return ::caliper_builder::chain_of(blueprint_, id, sources_); }
 
@@ -1078,6 +1106,106 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
         out.panel = std::string(panel_id);
         out.error = Error(caliper_codes::kResolveFailed,
                           std::string("The panel's data could not be resolved: ") + e.what());
+        return out;
+    }
+}
+
+TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::string_view slot_or_source,
+                                   LoaderStore* store, const ResolveLimits& limits, DataSources* sources,
+                                   const ChainContext* chain) {
+    TensorResult out;
+    if (slot_or_source.empty()) {
+        out.error = Error(caliper_codes::kResolveUnknownSource, "Supply a non-empty source slot name.");
+        return out;
+    }
+    try {
+        // 1. Resolve via open blueprint source ID or panel slot binding when a blueprint and store exist.
+        if (blueprint && store) {
+            std::string source_id;
+            for (const blueprint::Source& s : blueprint->sources) {
+                if (s.id == slot_or_source) {
+                    source_id = s.id;
+                    break;
+                }
+            }
+            if (source_id.empty()) {
+                for (const blueprint::Panel& p : blueprint->panels) {
+                    const std::vector<BoundSlot> bindings = panel_bindings(p, chain, nullptr);
+                    for (const BoundSlot& bs : bindings) {
+                        if (bs.slot == slot_or_source && !bs.binding.empty()) {
+                            const std::size_t dot = bs.binding.find('.');
+                            source_id = (dot == std::string::npos) ? bs.binding : bs.binding.substr(0, dot);
+                            break;
+                        }
+                    }
+                    if (!source_id.empty()) break;
+                }
+            }
+            if (!source_id.empty()) {
+                PanelResolver r(*blueprint, *store, limits, sources, chain);
+                return r.run_source(source_id);
+            }
+        }
+
+        // 2. Direct catalog ID ("live:...", "tensor:...", "run:...") or bare live source name.
+        const std::string id(slot_or_source);
+        const CatalogIdParse parsed = parse_catalog_id(id);
+        if (!parsed.error) {
+            if (parsed.kind == CatalogKind::tensor) {
+                if (!store) {
+                    out.error = Error(caliper_codes::kResolveUnavailable,
+                                      "No loader store is available for " + id + ".", id);
+                    return out;
+                }
+                return store->load_tensor(id);
+            }
+            if (sources) {
+                if (std::shared_ptr<CatalogDataSource> ds = sources->get(parsed.kind)) {
+                    ServedRequest req;
+                    req.max_rows = limits.max_rows;
+                    req.max_cells = limits.max_cells;
+                    req.max_bytes = limits.max_tensor_bytes;
+                    ServedData served = ds->read(id, req);
+                    if (served.error) {
+                        out.error = std::move(served.error);
+                        return out;
+                    }
+                    if (served.tabular || !served.tensor.valid()) {
+                        out.error = Error(caliper_codes::kResolveNotATensor,
+                                          "The source " + id + " is not a tensor.", id);
+                        return out;
+                    }
+                    out.tensor = std::move(served.tensor);
+                    return out;
+                }
+            }
+            out.error = Error(caliper_codes::kResolveUnavailable,
+                              "The source " + id + " is unavailable.", id);
+            return out;
+        }
+
+        if (sources) {
+            if (std::shared_ptr<CatalogDataSource> live = sources->get(CatalogKind::live)) {
+                const std::string live_id = "live:" + id;
+                ServedRequest req;
+                req.max_rows = limits.max_rows;
+                req.max_cells = limits.max_cells;
+                req.max_bytes = limits.max_tensor_bytes;
+                ServedData served = live->read(live_id, req);
+                if (!served.error && !served.tabular && served.tensor.valid()) {
+                    out.tensor = std::move(served.tensor);
+                    return out;
+                }
+            }
+        }
+
+        out.error = Error(caliper_codes::kResolveUnknownSource,
+                          "Unknown source slot " + id + ".", id);
+        return out;
+    } catch (const std::exception& e) {
+        out.error = Error(caliper_codes::kResolveFailed,
+                          std::string("The source could not be resolved: ") + e.what(),
+                          std::string(slot_or_source));
         return out;
     }
 }

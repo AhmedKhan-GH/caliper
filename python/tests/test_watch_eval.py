@@ -113,7 +113,8 @@ def test_protocol_valid_eval_payloads():
     assert protocol.EVAL_METHOD == "run.eval"
     assert protocol.EVAL_METHOD in protocol.READ_METHODS
     assert protocol.EVAL_METHOD in protocol.METHODS
-    assert protocol.EVAL_INPUT_ELEMENTS_MAX == 16384
+    assert protocol.EVAL_INPUT_ELEMENTS_MAX == 4194304
+    assert protocol.EVAL_B64_ELEMENTS_MAX == 16384
     assert protocol.EVAL_INPUT_RANK_MAX == 8
     assert protocol.EVAL_B64_CHUNKS_MAX == 22
 
@@ -1229,4 +1230,56 @@ def test_unmodified_mnist_subprocess_paused_eval():
                 proc.wait(timeout=5)
         if reader.is_alive():
             reader.join(timeout=5)
+
+
+def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
+    """A 3x512x512 RGB float32 input passes over Caliper Net v3.2 binary Section into PyTorch."""
+    class TinyRgbNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 4, kernel_size=3, stride=4, padding=1)
+            self.pool = nn.AdaptiveAvgPool2d((1, 1))
+            self.head = nn.Linear(4, 3)
+
+        def forward(self, x):
+            if x.ndim == 3:
+                x = x.unsqueeze(0)
+            h = F.relu(self.conv(x))
+            return self.head(self.pool(h).flatten(1))
+
+    torch.manual_seed(0)
+    model = TinyRgbNet().eval()
+    rgb = torch.linspace(-0.5, 0.5, 3 * 512 * 512, dtype=torch.float32).reshape(3, 512, 512)
+    sec = w.Section.from_array("input", rgb.numpy())
+    req = {
+        "version": 1,
+        "method": protocol.EVAL_METHOD,
+        "params": {"shape": [3, 512, 512], "section": "input"},
+    }
+    assert protocol.request(req, section=sec)
+    ctl_msg = w.Control(42, "interpret", interpretation=req, eval_section=sec)
+    decoded_msg = w.decode(w.encode(ctl_msg))
+    assert decoded_msg.interpretation == req
+    assert decoded_msg.eval_section is not None
+    assert decoded_msg.eval_section.shape == (3, 512, 512)
+    assert len(decoded_msg.eval_section.data) == 3 * 512 * 512 * 4
+
+    server = caliper.serve(port=0)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        async def go():
+            async with Viewer(server, EVAL_CAPS) as v:
+                await v.send(ctl_msg)
+                ack = await v.expect(w.ControlReply, lambda m: m.request_id == 42)
+                assert ack.status == "queued"
+                eval_env.eval_service.step(1)
+                done = await v.expect(w.ControlReply, lambda m: m.request_id == 42)
+                assert done.status == "ok"
+                assert done.result["output_shape"] == [1, 3]
+
+        run(go(), timeout=15.0)
+    finally:
+        handle.remove()
+        server.close()
+
 

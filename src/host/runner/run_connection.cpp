@@ -406,7 +406,9 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
 }
 
 std::uint32_t RunConnection::send_control(const std::string& op, const std::string& name, const json& value,
-                                          std::uint32_t count, std::string* error) {
+                                          std::uint32_t count, std::string* error,
+                                          const std::vector<std::int64_t>& section_shape,
+                                          std::shared_ptr<const std::vector<std::uint8_t>> section_bytes) {
     if (!client_ || state_ != State::open) {
         if (error) *error = "The runner's connection to the run is not open.";
         return 0;
@@ -444,6 +446,17 @@ std::uint32_t RunConnection::send_control(const std::string& op, const std::stri
             if (error) *error = "The interpretation request must contain valid UTF-8.";
             return 0;
         }
+        if (section_bytes && !section_bytes->empty()) {
+            wire::Section sec;
+            sec.name = "input";
+            sec.dtype = CALIPER_NET_DTYPE_F32;
+            sec.shape = section_shape;
+            sec.encoding = CALIPER_NET_ENCODING_RAW;
+            sec.data = section_bytes->data();
+            sec.size = section_bytes->size();
+            c.eval_section = std::move(sec);
+            c.eval_section_owner = std::move(section_bytes);
+        }
     }
     std::vector<std::uint8_t> out;
     std::string err;
@@ -458,7 +471,9 @@ std::uint32_t RunConnection::send_control(const std::string& op, const std::stri
     return c.request_id;
 }
 
-json RunConnection::interpret(const std::string& method, const json& params, std::uint32_t request) {
+json RunConnection::interpret(const std::string& method, const json& params, std::uint32_t request,
+                              const std::vector<std::int64_t>& section_shape,
+                              std::shared_ptr<const std::vector<std::uint8_t>> section_bytes) {
     auto error = [](const std::string& code, const std::string& message) {
         return json{{"error", {{"code",code},{"message",message}}}};
     };
@@ -479,7 +494,8 @@ json RunConnection::interpret(const std::string& method, const json& params, std
             interpretation_replies_.erase(it);
         }
         std::string reason;
-        request = send_control(CALIPER_NET_OP_INTERPRET, "", {{"version",1},{"method",method},{"params",params}}, 0, &reason);
+        request = send_control(CALIPER_NET_OP_INTERPRET, "", {{"version",1},{"method",method},{"params",params}}, 0,
+                               &reason, section_shape, std::move(section_bytes));
         if (!request) return error(caliper_codes::kInterpretRefused, reason);
         Reply pending;
         pending.request_id = request; pending.status = "queued";
