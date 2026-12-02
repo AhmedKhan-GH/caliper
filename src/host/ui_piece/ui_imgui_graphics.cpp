@@ -833,7 +833,12 @@ UiCanvasInput ImGuiUiBackend::capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax
     const ImPlotPlot* cur_plot = gp ? gp->CurrentPlot : nullptr;
     const ImGuiID plot_id = cur_plot ? cur_plot->ID : 0;
     const ImGuiContext* g = ImGui::GetCurrentContext();
-    const bool hovered = ImPlot::IsPlotHovered();
+    // ImPlot submits its plot rect with ImGuiButtonFlags_AllowOverlap, which defers
+    // plot.Hovered by one frame on pointer entry even after ItemHoverable passes all
+    // window/rect/occlusion checks and sets g->HoveredId = plot_id. Accepting
+    // g->HoveredId == plot_id gives canvas.* inside plot.begin zero-frame hover latency
+    // matching canvas.begin and scene.begin.
+    const bool hovered = ImPlot::IsPlotHovered() || (plot_id != 0 && g && g->HoveredId == plot_id);
     const bool active = (plot_id != 0 && g && g->ActiveId == plot_id) || (cur_plot && cur_plot->Held);
     const bool activated =
         (plot_id != 0 && g && g->ActiveId == plot_id && g->ActiveIdPreviousFrame != plot_id);
