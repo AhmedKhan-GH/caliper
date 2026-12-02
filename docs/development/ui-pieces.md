@@ -106,12 +106,15 @@ The `ui` module provides Dear ImGui layout helpers and controls styled through `
 
 Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a `TensorData` table or a flat number array with dimensions. The function maps scalar values through a built-in colormap into RGBA8 pixels inside the per-frame pixel cap. It returns a read-only `ImageInput` table with hover, click, drag, modifier, and zero-based `tex_x` and `tex_y` texel coordinates.
 
+Labelled `ui.slider`, `ui.slider_int`, and `ui.range` controls align across stacked rows in the C++ binding. When a label does not start with `##`, the binding draws one left label column in `theme.secondary` and an aligned track. It places the formatted monospace readout in `theme.text` at a fixed right column outside the track handle. Long labels truncate cleanly with an ellipsis and show the full label in a hover tooltip. Controls with `##` labels keep bare tracks for custom layouts. The `ui.field_row(label, value_text?, fn)` helper wraps custom controls inside those exact label, control, and value columns.
+
 | Module | Function Signature | Behavior |
 |---|---|---|
 | `ui` (Layout) | `ui.row(fn)` | Places child calls inside a horizontal flow group |
 | `ui` (Layout) | `ui.same_line(offset?, spacing?)` | Places the next item on the current line with optional offset and gap |
 | `ui` (Layout) | `ui.column(fn)` | Groups child calls inside a vertical block |
 | `ui` (Layout) | `ui.group(fn)` | Wraps child calls in an `ImGui::BeginGroup` / `EndGroup` block |
+| `ui` (Layout) | `ui.field_row(label, value_text?, fn)` | Aligns a custom control inside one left label column, control track, and optional right monospace value column |
 | `ui` (Layout) | `ui.separator()` | Draws a 1 px horizontal Sternbild rule across the content width |
 | `ui` (Layout) | `ui.spacing()` | Adds vertical item spacing |
 | `ui` (Layout) | `ui.dummy(w, h)` | Reserves an empty layout box of width `w` and height `h` |
@@ -138,9 +141,9 @@ Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a
 | `ui` (Widgets) | `ui.small_button(label) -> boolean` | Draws a compact inline button and returns `true` on click |
 | `ui` (Widgets) | `ui.checkbox(label, value) -> (boolean, boolean)` | Draws a checkbox and returns `(next_value, changed)` |
 | `ui` (Widgets) | `ui.toggle(label, value) -> (boolean, boolean)` | Draws a two-state toggle switch and returns `(next_value, changed)` |
-| `ui` (Widgets) | `ui.slider(label, value, min, max, opts?) -> (number, boolean)` | Draws a float slider and returns `(next_value, changed)` |
-| `ui` (Widgets) | `ui.slider_int(label, value, min, max) -> (number, boolean)` | Draws an integer slider and returns `(next_value, changed)` |
-| `ui` (Widgets) | `ui.range(label, lo, hi, min, max, opts?) -> (number, number, boolean)` | Draws a dual-handle range control and returns `(lo, hi, changed)` |
+| `ui` (Widgets) | `ui.slider(label, value, min, max, opts?) -> (number, boolean)` | Draws an aligned float slider field row (or bare track for `##` labels) and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.slider_int(label, value, min, max) -> (number, boolean)` | Draws an aligned integer slider field row (or bare track for `##` labels) and returns `(next_value, changed)` |
+| `ui` (Widgets) | `ui.range(label, lo, hi, min, max, opts?) -> (number, number, boolean)` | Draws an aligned dual-handle range field row (or bare track for `##` labels) and returns `(lo, hi, changed)` |
 | `ui` (Widgets) | `ui.input_text(label, value, opts?) -> (string, boolean)` | Draws a bounded text input and returns `(next_text, changed)` |
 | `ui` (Widgets) | `ui.combo(label, current, items) -> (number, boolean)` | Draws a dropdown selector and returns `(1_based_index, changed)` |
 | `ui` (Widgets) | `ui.segmented(label, current, items) -> (number, boolean)` | Draws a segmented button strip and returns `(1_based_index, changed)` |
@@ -151,7 +154,7 @@ Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a
 
 ### ImPlot Charts and 2-D Vector Surface
 
-The `plot` module wraps ImPlot directly and applies the Sternbild chart palette and `ImPlotSpec` defaults automatically. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points. `plot.heatmap` draws a 2-D `TensorData` matrix or flat array with row `0` at the top (`y_max`) and the last row at `y_min`. Over `[0, cols]` by `[0, rows]`, plot coordinate `(px, py)` maps to `col = floor(px)` and `row = rows - 1 - floor(py)`.
+The `plot` module wraps ImPlot directly and applies Sternbild color tokens and the Sternbild UI font automatically. On `plot.begin`, the backend pushes `ground`, `rule_faint`, `rule`, `secondary`, `plate`, `text`, a Sternbild series colormap from `line`, and `ui_font` at `ui_size`. `plot.finish` and `UiCheckpoint` pop those colors, style values, colormap, and font stacks cleanly. A script calls `plot.begin(title, opts?)`, emits series calls only when it returns `true`, and closes the plot with `plot.finish()`. Point arrays pass as Luau number arrays or typed buffers under the per-frame cap on plot points. `plot.heatmap` draws a 2-D `TensorData` matrix or flat array with row `0` at the top (`y_max`) and the last row at `y_min`. Over `[0, cols]` by `[0, rows]`, plot coordinate `(px, py)` maps to `col = floor(px)` and `row = rows - 1 - floor(py)`.
 
 Interactive plot queries and tools let scripts inspect and edit coordinates inside an open plot. `plot.clicked(button?)` and `plot.double_clicked(button?)` return click status with plot coordinates, and `plot.limits()` returns the visible axis bounds. `plot.drag_line_x`, `plot.drag_line_y`, `plot.drag_point`, and `plot.drag_rect` expose ImPlot drag handles that return updated coordinates and a `changed` boolean. Scripts convert between data and screen space with `plot.plot_to_pixels` and `plot.pixels_to_plot`. The `plot.draw_*` functions stay available as aliases that paint clipped marks in screen pixels.
 
@@ -489,6 +492,21 @@ In `blueprint.check`, `"op": "settle"` advances at least one frame at fixed `dt`
 | `anim.vec2` | `anim.vec2(id, tx, ty, opts?) -> (number, number)` | Eases synchronized `id .. ":x"` and `id .. ":y"` channels |
 | `anim.settled` | `anim.settled(id?) -> boolean` | Reports `true` when `id` or all recent active channels reach their targets |
 
+### Host-Loaded Furniture Modules
+
+Six read-only Luau furniture modules (`axis`, `colorbar`, `legend`, `class_bars`, `tensor_view`, and `state_typed`) load into every UI piece VM from `src/host/ui_piece/ui_host_modules.cpp`. The runtime compiles their `--!strict` bytecode once through `std::call_once` and installs them on the main VM state after C host globals register. A recursive `deep_freeze_table` pass marks every reachable module table and metatable read-only before `luaL_sandbox(L)` seals the shared environment. Scripts thus read module functions and defaults directly with zero `require` calls and zero mutable shared state across frames.
+
+Every furniture module uses only Sternbild `theme` tokens and checks all numeric inputs for finiteness before draw calls run. Each visual module renders a defined, overlap-free state for empty, NaN, constant (`min == max`), and oversized or truncated data. In `src/host/ui_piece/ui_defs.h`, `read`-qualified option and item record types let strict scripts pass table literals and arrays without mutable casts. Both native builds and `caliper-views.wasm` compile the same `ui_host_modules.cpp` translation unit.
+
+| Module | Function Signatures | Defined Bad-Data States |
+|---|---|---|
+| `axis` | `axis.ticks(lo, hi, max_ticks?) -> { number }`, `axis.format_tick(v) -> string`, `axis.draw_x(x, y, w, lo, hi, opts?)`, `axis.draw_y(x, y, h, lo, hi, opts?)` | Empty `"No range"`, NaN amber badge, constant midpoint tick, `"Trunc"` badge and compact scientific ticks |
+| `colorbar` | `colorbar.draw(x, y, w, h, cmap, lo, hi, opts?)` | Empty hatched strip with `"No data"`, NaN hatched strip and `"NaN"` badge, constant midpoint fill and tick, `"Truncated"` badge |
+| `legend` | `legend.draw(x, y, w, items?, opts?) -> string?` | Empty `"No series"` pill, NaN color fallback to `theme.series_color(i)`, single-item swatch, oversized `"+N more"` pill |
+| `class_bars` | `class_bars.draw(x, y, w, h, probs_or_logits?, opts?) -> number?` | Empty `"Waiting for scores"`, NaN badge with amber-bordered slots, constant `"Uniform"` badge, oversized `"Top K of N"` badge |
+| `tensor_view` | `tensor_view.draw(id, x, y, w, h, tensor_or_values?, opts?) -> TensorViewState` | Empty hatched `"Empty tensor"` frame, diagonal-slashed NaN cell masks and `"NaN"` badge, constant `"Constant <v>"` caption, downsampled `"Truncated"` badge |
+| `state_typed` | `state_typed.number(id, fallback, min?, max?) -> number`, `state_typed.int(id, fallback, min?, max?) -> number`, `state_typed.bool(id, fallback) -> boolean`, `state_typed.str(id, fallback, max_len?) -> string`, `state_typed.numbers(id, fallback, max_len?) -> { number }` | Rejects absent, wrong-type, or non-finite values, clamps numeric bounds, rounds integers, truncates strings, and filters non-finite array entries |
+
 ### Same-Frame Continuous Channel
 
 Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. In Caliper App, `BlueprintRuntime` executes `state.set` and `cursor.*` writes directly against `ValueStore` and `StepHistory` before GPU scene panels draw. Slider drags, toggles, and cursor scrubs thus update bound WGSL `params` and resource steps on the same frame. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps. A person can scrub freely across hundreds of frames without clutter or confirmation prompts.
@@ -547,6 +565,13 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `CanvasInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_pressed: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `hit: string?` |
 | `ImageInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `tex_x: number?`, `tex_y: number?` |
 | `SceneInput` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `drag_x: number`, `drag_y: number`, `wheel: number`, `wheel_x: number`, `down: boolean`, `clicked: boolean`, `double_clicked: boolean`, `released: boolean`, `buttons_down: MouseButtons`, `buttons_clicked: MouseButtons`, `buttons_double_clicked: MouseButtons`, `buttons_released: MouseButtons`, `mods: ModKeys`, `pick: PickData?`, `hover_pick: PickData?` |
+| `AxisOpts` | `max_ticks: number?`, `label: string?`, `tick_len: number?`, `color: number?`, `text_color: number?`, `show_line: boolean?`, `empty: boolean?`, `truncated: boolean?`, `side: string?`, `max_label_width: number?` |
+| `ColorbarOpts` | `orientation: string?`, `steps: number?`, `max_ticks: number?`, `label: string?`, `empty: boolean?`, `has_nan: boolean?`, `truncated: boolean?`, `show_labels: boolean?` |
+| `LegendItem` | `key: string?`, `label: string`, `color: number?`, `value: string?`, `active: boolean?`, `muted: boolean?` |
+| `LegendOpts` | `orientation: string?`, `max_items: number?`, `max_height: number?`, `active_key: string?`, `empty_text: string?`, `swatch_size: number?`, `on_click_only: boolean?` |
+| `ClassBarsOpts` | `labels: { read [number]: string }?`, `true_class: number?`, `pred_class: number?`, `index_base: number?`, `retained: boolean?`, `max_bars: number?`, `is_logits: boolean?`, `title: string?`, `empty_text: string?`, `truncated: boolean?`, `show_values: boolean?` |
+| `TensorViewOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `colorbar: boolean?`, `show_caption: boolean?`, `title: string?`, `border: boolean?`, `truncated: boolean?`, `max_cells: number?` |
+| `TensorViewState` | `hovered: boolean`, `clicked: boolean`, `row: number?`, `col: number?`, `value: number?`, `is_nan_cell: boolean`, `min: number?`, `max: number?`, `width: number`, `height: number`, `nan_count: number`, `empty: boolean`, `constant: boolean`, `truncated: boolean` |
 
 In `FillOpts`, `rule` accepts `"nonzero"` (default) or `"evenodd"`. `id` sets an optional hit ID, and `hit_padding` adds a non-negative screen-pixel expansion for hit tests (default `0.0`). `screen_space` keeps circle and ellipse radii in surface pixels when `true` in `"plot"` or `"world"` space. `space` overrides the active `CoordSpace`, and `z` sets the default `"world"` depth (default `0.0`).
 
@@ -609,7 +634,7 @@ Every UI piece runs inside an isolated Luau VM with strict capability removal, b
 
 Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
 
-Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, `anim`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, `anim`, and `cmd`). It also loads the six host-loaded furniture modules (`axis`, `colorbar`, `legend`, `class_bars`, `tensor_view`, and `state_typed`). Next, it calls `deep_freeze_table` and `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
 
 ### Stack Recovery and Error Card
 
@@ -717,7 +742,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `AreaOpts`, `CoordSpace`, `MarkKey`, `DragOpts`, `DragState`, `BrushOpts`, `LassoOpts`, `RegionGestureState`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, and `CanvasTextOpts`. It also loads `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `AreaOpts`, `CoordSpace`, `MarkKey`, `DragOpts`, `DragState`, `BrushOpts`, `LassoOpts`, `RegionGestureState`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, and `CanvasTextOpts`. It also loads `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. It also loads strict `read`-qualified declarations for `axis`, `colorbar`, `legend`, `class_bars`, `tensor_view`, and `state_typed`. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
@@ -765,9 +790,11 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`).
 
-The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, and `test_gallery_gestures.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 
-Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, `test_gallery_gestures.cpp`, and `test_gallery_furniture.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+
+Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
 
 Run the optional source-view benchmarks on an idle machine:
 
