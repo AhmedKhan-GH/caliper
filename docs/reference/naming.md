@@ -83,3 +83,4 @@ New documentation and user text must not use a retired name. Use the replacement
 | `Caliper HTTP API` | `Caliper API` | 2026-12-01 | — | Former name for the Caliper API. |
 | `Caliper Embed` | `Caliper C++` | 2026-12-01 | — | Former product title for the shared C library of Caliper C++. |
 | `Caliper Wire Protocol` | `Caliper Protocol` | 2026-12-01 | — | Former product title for the Caliper Protocol. |
+| `Caliper Platform` | `Caliper Hub` | 2026-12-01 | — | Former title for the planned instrument and widget exchange, now Caliper Hub. |

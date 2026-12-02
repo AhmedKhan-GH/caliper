@@ -47,10 +47,10 @@ summary = "The machine learning models in a chip-design and hardware research pi
 menu_summary = "Chip design and hardware pipelines"
 status = "planned"
 
-[entries.platform]
-id = "caliper-platform"
+[entries.hub]
+id = "caliper-hub"
 order = 6
-title = "Caliper Platform"
+title = "Caliper Hub"
 summary = "An exchange where authors publish instruments and widgets."
 menu_summary = "Exchange for instruments and widgets"
 status = "planned"
