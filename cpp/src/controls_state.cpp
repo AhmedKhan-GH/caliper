@@ -22,6 +22,7 @@ namespace {
 constexpr int64_t kInt53Max = int64_t(1) << 53;
 constexpr int kControlsOrderPollMs = 5;
 constexpr int kControlsPausePollMs = 25;
+constexpr int kControlsStepReportMs = 100;
 
 bool in_int53_range(int64_t v) { return v >= -kInt53Max && v <= kInt53Max; }
 
@@ -932,6 +933,7 @@ void ControlsState::step(std::optional<int64_t> step_number, const std::function
     {
         std::lock_guard<std::mutex> lk(mu_);
         step_n_ = step_number.has_value() ? *step_number : (step_n_ + 1);
+        const auto now = std::chrono::steady_clock::now();
         if (state_ == CALIPER_NET_RUN_NONE) {
             state_ = CALIPER_NET_RUN_RUNNING;
             publish = true;
@@ -941,6 +943,12 @@ void ControlsState::step(std::optional<int64_t> step_number, const std::function
                 state_ = CALIPER_NET_RUN_PAUSING;
             }
             publish = true;
+        } else if (state_ == CALIPER_NET_RUN_RUNNING) {
+            if ((!reported_step_.has_value() || *reported_step_ != step_n_) &&
+                (!last_step_broadcast_.has_value() ||
+                 now - *last_step_broadcast_ >= std::chrono::milliseconds(kControlsStepReportMs))) {
+                publish = true;
+            }
         }
     }
     if (publish) broadcast_controls();
@@ -951,6 +959,25 @@ void ControlsState::step(std::optional<int64_t> step_number, const std::function
     }
     if (should_pause) wait_while_paused();
     if (after_step) after_step();
+}
+
+void ControlsState::flush_step_if_due(bool force) {
+    bool publish = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (state_ == CALIPER_NET_RUN_NONE) return;
+        if (reported_step_.has_value() && *reported_step_ == step_n_) return;
+        if (force) {
+            publish = true;
+        } else if (state_ == CALIPER_NET_RUN_RUNNING) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!last_step_broadcast_.has_value() ||
+                now - *last_step_broadcast_ >= std::chrono::milliseconds(kControlsStepReportMs)) {
+                publish = true;
+            }
+        }
+    }
+    if (publish) broadcast_controls();
 }
 
 void ControlsState::on_control(ConnId conn, const wire::Control& msg) {
@@ -1182,6 +1209,10 @@ void ControlsState::broadcast_controls() {
         broadcast_fn = hooks_.broadcast;
         if (!broadcast_fn) return;
         msg = build_controls_msg_locked();
+        last_step_broadcast_ = std::chrono::steady_clock::now();
+        if (state_ != CALIPER_NET_RUN_NONE) {
+            reported_step_ = step_n_;
+        }
     }
     broadcast_fn(msg, CALIPER_NET_CAP_CONTROLS);
 }

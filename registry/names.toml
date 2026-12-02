@@ -107,7 +107,6 @@ site_id = "caliper-cpp"
 site_summary = "Stream from C++ programs and show Caliper's views in them; its C interface also works from other languages."
 menu_summary = "Stream and show views in C++ and C"
 site_doc = "docs/cpp/index.md"
-site_status = "In progress"
 copies = [
     { file = "include/caliper/embed.h", pattern = '^ \* caliper/embed\.h - the embed C ABI of libcaliper$' },
     { file = "cmake/CaliperPackage.cmake", pattern = '^# ---- Sending library \((?P<value>Caliper::Caliper)\) ----$' },
@@ -615,4 +614,15 @@ summary = "Former product title for the Caliper Protocol."
 source = "The founder shortened the title. The format keeps its identifiers, version `3.2`, and the `/v3/stream` path."
 status = "retired"
 replaced_by = "Caliper Protocol"
+copies = []
+
+[retired.caliper_platform]
+term = "Caliper Platform"
+retired_on = "2026-12-01"
+case_sensitive = true
+allowed_paths = []
+summary = "Former title for the planned instrument and widget exchange, now Caliper Hub."
+source = "The founder renamed the offering. Its entry in `registry/offerings.toml` is `caliper-hub`."
+status = "retired"
+replaced_by = "Caliper Hub"
 copies = []

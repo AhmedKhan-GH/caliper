@@ -682,7 +682,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../docs/examples/mnist/", iface_parser.links)
         self.assertIn("../examples/#example-circuit-trace", iface_parser.links)
         self.assertIn("../examples/", iface_parser.links)
-        self.assertIn('<span class="entry-status">In progress</span>', iface_html)
+        self.assertNotIn('<span class="entry-status">', iface_html)
 
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)

@@ -250,7 +250,7 @@ class OfferingsRegistryTest(unittest.TestCase):
                 "caliper-bench",
                 "caliper-lab",
                 "caliper-fab",
-                "caliper-platform",
+                "caliper-hub",
                 "caliper-router",
             ],
         )
@@ -481,10 +481,8 @@ class NamesInterfacesRegistryTest(unittest.TestCase):
         self.assertNotIn("viewer", keys)
 
         by_key = {item["key"]: item for item in entries}
-        self.assertEqual(by_key["cpp"]["status_label"], "In progress")
         for key, item in by_key.items():
-            if key != "cpp":
-                self.assertEqual(item["status_label"], "")
+            self.assertEqual(item["status_label"], "")
             self.assertLessEqual(len(item["menu_summary"]), 60)
             self.assertTrue((REPO_ROOT / item["doc"]).is_file(), f"missing {item['doc']}")
         self.assertEqual(by_key["wire_protocol"]["doc"], "docs/reference/wire-protocol.md")

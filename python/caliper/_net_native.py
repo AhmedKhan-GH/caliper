@@ -198,12 +198,12 @@ class _NativeProducer(_Producer):
             items = ""
             if self.controls is not None and self.controls.route.ctl.view_items:
                 items = json.dumps(self.controls.annotate(entries), sort_keys=True)
-            self.nio.set_views(json.dumps(entries, sort_keys=True), items)
+            for link in list(self.links):
+                link.views_changed(views)
             for name in self._series_seen - live:
                 self.nio.series_drop(name)
             self._series_seen = live
-            for link in list(self.links):
-                link.views_changed(views)
+            self.nio.set_views(json.dumps(entries, sort_keys=True), items)
             sf = self.stream_file
             if sf is not None:
                 sf.views(views)

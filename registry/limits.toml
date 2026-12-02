@@ -6610,14 +6610,15 @@ copies = [
 ]
 
 [limit.cpp_poll_cadence]
-summary = "Polling intervals in milliseconds for Caliper C++ run controls, connection waits, scene backlog draining, and GPU reaping."
-source = "Short sleep cadences matching Python control, scene-drain (`0.004` s in `_net_scene.py`), and reaping polls."
+summary = "Polling and step-report intervals in milliseconds for Caliper C++ run controls, connection waits, scene backlog draining, and GPU reaping."
+source = "Short sleep and step-reporting cadences matching Python control (`STEPS_REPORT_S = 0.1` in `_controls.py`), scene-drain (`0.004` s in `_net_scene.py`), and reaping polls."
 status = "active"
 class = "tuning"
-derive = { rule = "derived", order_poll_ms = 5, pause_poll_ms = 25, wait_connected_poll_ms = 10, scene_drain_poll_ms = 4, reaper_poll_ms = 10 }
+derive = { rule = "derived", order_poll_ms = 5, pause_poll_ms = 25, step_report_ms = 100, wait_connected_poll_ms = 10, scene_drain_poll_ms = 4, reaper_poll_ms = 10 }
 copies = [
     { file = "cpp/src/controls_state.cpp", pattern = '^constexpr int kControlsOrderPollMs = 5;$' },
     { file = "cpp/src/controls_state.cpp", pattern = '^constexpr int kControlsPausePollMs = 25;$' },
+    { file = "cpp/src/controls_state.cpp", pattern = '^constexpr int kControlsStepReportMs = 100;$' },
     { file = "cpp/src/session_impl.cpp", pattern = '^constexpr int kWaitConnectedPollMs = 10;$' },
     { file = "cpp/src/session_impl.cpp", pattern = '^constexpr int kSceneDrainPollMs = 4;$' },
     { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr int kReaperPollMs = 10;$' },
