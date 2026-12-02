@@ -108,7 +108,7 @@ local function sanitize_numbers(src: any, limit: number?): ({ number }, boolean)
     return out, found_valid
 end
 
-local function read_numbers(id: string, fallback: { number }, max_len: number?): { number }
+local function read_numbers(id: string, fallback: { read [number]: number }, max_len: number?): { number }
     local lim: number? = if max_len ~= nil and is_finite(max_len) then math.max(0, math.floor(max_len)) else nil
     local raw: any = state.get(id)
     if type(raw) == "table" then
@@ -706,8 +706,8 @@ local function draw(
 
     -- Empty state
     if is_empty then
-        local bar_h = if horiz then math.min(ih, math.max(16, math.floor(ih * 0.55))) else ih
-        local bar_w = if horiz then iw else math.min(iw, math.max(12, math.floor(iw * 0.30)))
+        local bar_h = if horiz then math.clamp(math.floor(ih * 0.55), 8, math.min(20, ih)) else ih
+        local bar_w = if horiz then iw else math.clamp(math.floor(iw * 0.28), 10, math.min(18, iw))
         canvas.rect_filled(ix, iy, bar_w, bar_h, theme.deep)
         draw_hatch(ix, iy, bar_w, bar_h, theme.rule_faint)
         canvas.rect(ix, iy, bar_w, bar_h, theme.rule, theme.rule_width)
@@ -739,11 +739,15 @@ local function draw(
     local bar_h = ih
     if horiz then
         if show_labels and ih >= line_h + 12 then
-            bar_h = math.clamp(math.floor(ih - line_h - theme.space_1 - 2), 8, math.max(8, ih - line_h - 4))
+            bar_h = math.clamp(math.floor(ih - line_h - theme.space_1 - 2), 8, math.min(20, math.max(8, ih - line_h - 4)))
+        else
+            bar_h = math.min(ih, 20)
         end
     else
         if show_labels and iw >= 36 then
             bar_w = math.clamp(math.floor(iw * 0.28), 10, 18)
+        else
+            bar_w = math.min(iw, 18)
         end
     end
 
@@ -938,7 +942,7 @@ local function draw(
     x: number,
     y: number,
     w: number,
-    items: { LegendItem }?,
+    items: { read [number]: LegendItem }?,
     opts: LegendOpts?
 ): string?
     if not is_finite(x) or not is_finite(y) or not is_finite(w) or w <= 4 then
@@ -1262,7 +1266,7 @@ local function draw(
     y: number,
     w: number,
     h: number,
-    probs_or_logits: (TensorData | { number })?,
+    probs_or_logits: (TensorData | { read [number]: number })?,
     opts: ClassBarsOpts?
 ): number?
     if not is_finite(x) or not is_finite(y) or not is_finite(w) or not is_finite(h) or w <= 4 or h <= 4 then
@@ -1793,7 +1797,7 @@ local function draw(
     y: number,
     w: number,
     h: number,
-    tensor_or_values: (TensorData | { number })?,
+    tensor_or_values: (TensorData | { read [number]: number })?,
     opts: TensorViewOpts?
 ): TensorViewState
     if not is_finite(x) or not is_finite(y) or not is_finite(w) or not is_finite(h) or w <= 4 or h <= 4 then

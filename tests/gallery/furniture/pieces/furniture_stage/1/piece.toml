@@ -1,0 +1,7 @@
+name = "furniture_stage"
+version = 1
+description = "Showcase canvas exercising axis, colorbar, legend, class_bars, tensor_view, and state_typed."
+hash = "sha256:6d2e6e3a7a5c61ec55a71af900da1a554c2f7239192a99469b06141355e254d1"
+
+[ui]
+frame_ms = 4.0

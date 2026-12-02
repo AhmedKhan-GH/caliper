@@ -1,0 +1,7 @@
+name = "furniture_controls"
+version = 1
+description = "Aligned field rows, typed state readers, and token-styled ImPlot chart for furniture fixtures."
+hash = "sha256:8d32cfcd49f4dc5a4ca27059d8eaf96d3cc4edd1875b8eb6f2fb8de41438e45e"
+
+[ui]
+frame_ms = 4.0
