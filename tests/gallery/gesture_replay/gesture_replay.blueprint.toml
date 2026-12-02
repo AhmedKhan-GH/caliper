@@ -1,0 +1,40 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Gesture Replay Probe"
+description = "Two linked UI panels that verify scripted drag replay and same-frame state updates."
+
+[[state]]
+id = "probe_pos"
+title = "Probe Position"
+type = "number"
+default = 0.25
+min = 0.0
+max = 1.0
+
+[[panel]]
+id = "probe_stage"
+primitive = "ui"
+title = "Signal Probe Stage"
+
+[[panel]]
+id = "probe_readout"
+primitive = "ui"
+title = "Linked Response Readout"
+
+[[program]]
+id = "probe_stage_ui"
+title = "Signal Probe Stage UI"
+piece = { from = "workspace", hash = "sha256:63f4289cb2f7b80432b34e27a6b91bb0b5694ae24ce19a9dfd752385241d4e2b", name = "replay_probe_stage", version = 1 }
+panel = "probe_stage"
+
+[[program]]
+id = "probe_readout_ui"
+title = "Linked Response Readout UI"
+piece = { from = "workspace", hash = "sha256:7540bd98b61966bbd48a0d57c9af064a6daad688d1cd10561ad28d2d7e8ef2c3", name = "replay_probe_readout", version = 1 }
+panel = "probe_readout"
+
+[layout]
+split = "horizontal"
+shares = [62.0, 38.0]
+children = [{ panel = "probe_stage", min = [40, 20] }, { panel = "probe_readout", min = [28, 20] }]
