@@ -132,6 +132,24 @@
       "workspace": "tests/gallery/furniture",
       "blueprint": "tests/gallery/furniture/oversized_data.blueprint.toml",
       "reference": "furniture/reference_oversized.png"
+    },
+    {
+      "id": "linked_picks/baseline",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/linked_picks",
+      "blueprint": "tests/gallery/linked_picks/linked_picks.blueprint.toml",
+      "gestures": "tests/gallery/linked_picks/gestures.json",
+      "step": 0,
+      "reference": "linked_picks/baseline.png"
+    },
+    {
+      "id": "linked_picks/hovered",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/linked_picks",
+      "blueprint": "tests/gallery/linked_picks/linked_picks.blueprint.toml",
+      "gestures": "tests/gallery/linked_picks/gestures.json",
+      "step": 1,
+      "reference": "linked_picks/hovered.png"
     }
   ]
 }

@@ -1,0 +1,7 @@
+name = "tile_grid"
+version = 1
+description = "Renders 16 keyed digit tiles on a 2-D vector canvas in the probe source key space."
+hash = "sha256:06bb77ba5a1ff359d799c5c413de0f33a19b76cec74eaa350fb4047ea8e3ce58"
+
+[ui]
+frame_ms = 6.0

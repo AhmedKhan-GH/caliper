@@ -1,0 +1,13 @@
+[
+  {
+    "op": "wait",
+    "frames": 1
+  },
+  {
+    "op": "move",
+    "panel": "tile_grid",
+    "fx": 0.86,
+    "fy": 0.355,
+    "expect_linked_change": true
+  }
+]
