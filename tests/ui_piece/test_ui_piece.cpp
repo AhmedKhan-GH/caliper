@@ -637,6 +637,69 @@ return {
     CHECK(vm.current_memory_bytes() == 0);
 }
 
+TEST_CASE("ui_piece: bounded-heap GC reclaims transient source tensors and scratch arrays across frames") {
+    const std::string src = R"luau(
+--!strict
+local live_state: { number } = table.create(131072, 0.25)
+local scratch: { number } = {}
+
+return {
+    draw = function(ctx: UiContext): ()
+        local chunk = sources.tensor("chunk")
+        if chunk == nil or #chunk.values ~= 50176 then
+            error("expected 50176-element chunk tensor")
+        end
+
+        local next_scratch: { number } = {}
+        for i = 1, 12544 do
+            next_scratch[i] = chunk.values[i] + ctx.frame
+        end
+        scratch = next_scratch
+
+        local idx = (ctx.frame % 131072) + 1
+        live_state[idx] = scratch[1] + chunk.values[50176]
+        ui.text(string.format("frame=%d val=%.2f", ctx.frame, live_state[idx]))
+    end,
+}
+)luau";
+
+    caliper_ui::UiVm vm;
+    caliper_ui::UiFrameLimits lim;
+    lim.max_memory_bytes = caliper_ui::limits::kMemoryBytesMax;
+    lim.max_frame_ms = 5000.0;
+
+    REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    CHECK(vm.current_memory_bytes() >= 2 * 1024 * 1024);
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480.0f;
+    input.height = 360.0f;
+    input.dt = 1.0f / 60.0f;
+    caliper_ui::UiTensorData chunk;
+    chunk.shape = {64, 28, 28};
+    chunk.dtype = "f32";
+    chunk.values.assign(50176, 0.5);
+    input.tensors["chunk"] = std::move(chunk);
+
+    RecordingBackend backend;
+    for (int f = 1; f <= 120; ++f) {
+        backend.calls.clear();
+        input.frame = static_cast<std::uint64_t>(f);
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        REQUIRE_MESSAGE(res.ok(), "frame " << f << ": " << res.error.code << ": " << res.error.message);
+        CHECK(res.memory_bytes <= caliper_ui::limits::kMemoryBytesMax);
+        CHECK(res.peak_memory_bytes <= caliper_ui::limits::kMemoryBytesMax);
+        REQUIRE(backend.calls.size() == 1);
+    }
+
+    CHECK(vm.peak_memory_bytes() <= caliper_ui::limits::kMemoryBytesMax);
+    CHECK(vm.current_memory_bytes() < caliper_ui::limits::kMemoryBytesMax / 2);
+    CHECK(vm.current_memory_bytes() >= 2 * 1024 * 1024);
+
+    CHECK_FALSE(vm.load("--!nocheck\nreturn {}"));
+    CHECK(vm.current_memory_bytes() == 0);
+}
+
 TEST_CASE("ui_piece: UiPanelHost recovers mid-plot fault via UiCheckpoint and draws error card") {
     HeadlessImGui ui;
     ImGuiErrorCounter errors;

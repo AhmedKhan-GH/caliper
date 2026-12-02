@@ -24,6 +24,7 @@ struct MemoryBudget {
     std::size_t current_bytes = 0;
     std::size_t peak_bytes = 0;
     std::size_t max_bytes = limits::kMemoryBytesMax;
+    std::size_t last_collected_live_bytes = 0;
     bool exceeded = false;
 };
 
@@ -101,6 +102,8 @@ struct UiVm::Impl {
     void consume_scene_points(lua_State* state, std::size_t count);
     void notify_scene_pre_render();
     void consume_command(lua_State* state);
+
+    void reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes);
 
     static void step_interrupt(lua_State* state, int gc);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
