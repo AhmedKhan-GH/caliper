@@ -23,7 +23,8 @@ OFFERINGS_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 SITE_ANCHOR_ID_RE = re.compile(r"^caliper-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MAX_MENU_SUMMARY_LEN = 60
 
-INTERFACES_SECTION_KEYS: frozenset[str] = frozenset({"intro"})
+INTERFACES_SECTION_KEYS: frozenset[str] = frozenset({"intro", "groups"})
+INTERFACE_GROUP_KEYS: frozenset[str] = frozenset({"title", "products"})
 INTERFACE_SITE_REQUIRED_KEYS: frozenset[str] = frozenset(
     {"site_order", "site_summary", "menu_summary", "site_doc"}
 )
@@ -212,8 +213,38 @@ def validate_names_interfaces(
             f"got {actual_orders}"
         )
 
+    if "groups" in interfaces_tbl:
+        _validate_interface_groups(interfaces_tbl["groups"], seen_orders)
+
     if root is not None:
         validate_names_interface_paths(root, data)
+
+
+def _validate_interface_groups(groups: Any, seen_orders: dict[int, str]) -> None:
+    """Check that [interfaces].groups lists every site interface once, in site_order order."""
+    ctx = f"{NAMES_TOML_REL}: [interfaces].groups"
+    if not isinstance(groups, list) or not groups:
+        raise ValueError(f"{ctx} must be a non-empty array of tables")
+    listed: list[str] = []
+    for index, group in enumerate(groups):
+        gctx = f"{ctx}[{index}]"
+        if not isinstance(group, dict):
+            raise ValueError(f"{gctx} must be a table")  # noqa: TRY004
+        unknown = sorted(set(group.keys()) - INTERFACE_GROUP_KEYS)
+        missing = sorted(INTERFACE_GROUP_KEYS - set(group.keys()))
+        if unknown or missing:
+            raise ValueError(f"{gctx} needs exactly the keys title and products")
+        _validate_non_empty_stripped(f"{gctx}.title", group["title"])
+        products = group["products"]
+        if not isinstance(products, list) or not products or not all(type(p) is str for p in products):
+            raise ValueError(f"{gctx}.products must be a non-empty array of product keys")
+        listed.extend(products)
+    expected = [seen_orders[order] for order in sorted(seen_orders)]
+    if listed != expected:
+        raise ValueError(
+            f"{ctx} must list every product with a site_order once, in site_order order: "
+            f"expected {expected}, got {listed}"
+        )
 
 
 def validate_offerings_paths(root: pathlib.Path, data: dict[str, Any]) -> None:
@@ -379,7 +410,12 @@ def load_interfaces(root: pathlib.Path) -> dict[str, Any]:
                 "status": status_label,
                 "status_label": status_label,
                 "doc": entry["site_doc"],
+                "code": entry["code_names"][0] if entry.get("code_names") else "",
             }
         )
     records.sort(key=lambda rec: rec["order"])
-    return {"intro": data["interfaces"]["intro"], "entries": records}
+    groups = [
+        {"title": group["title"], "keys": list(group["products"])}
+        for group in data["interfaces"].get("groups", [])
+    ]
+    return {"intro": data["interfaces"]["intro"], "entries": records, "groups": groups}

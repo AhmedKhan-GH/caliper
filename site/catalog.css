@@ -1,0 +1,39 @@
+/* Interfaces and Offerings pages: the catalog cards. site/build_lists.py writes the rows. On the Interfaces page the
+   rows sit in labeled groups, with the label beside the cards. The cards fill as many columns as the column has room
+   for, so a wide screen shows three or four across instead of a long single list. */
+section.catalog { padding: 0 0 96px; }
+.entry-group { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px 32px; padding: 32px 0; border-top: 1px solid var(--caliper-rule-faint); }
+.entry-group:last-child { border-bottom: 1px solid var(--caliper-rule-faint); }
+.group-name { margin: 0; padding-top: 22px; font: 13px/1.4 var(--caliper-text); font-weight: normal; letter-spacing: .18em; text-transform: uppercase; color: var(--caliper-bronze); }
+.entry-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr)); gap: 16px; }
+.catalog > .wrap > .entry-list { padding-top: 32px; border-top: 1px solid var(--caliper-rule-faint); }
+.entry-row { scroll-margin-top: 96px; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 20px 22px 18px; background: var(--caliper-deep); border: 1px solid var(--caliper-rule-faint); transition: border-color .15s; }
+.entry-row:hover { border-color: var(--caliper-rule); }
+.entry-row:target { border-color: var(--caliper-bronze); }
+.entry-name { margin: 0; font: 15px/1.4 var(--caliper-text); font-weight: normal; letter-spacing: .16em; text-transform: uppercase; color: var(--caliper-parchment); overflow-wrap: break-word; }
+.entry-code { margin: -4px 0 0; overflow-wrap: anywhere; }
+.entry-code code { font-size: 13.5px; color: var(--caliper-bronze-hover); }
+.entry-summary { flex: 1; margin: 0; font: 16px/1.55 var(--caliper-text); color: var(--caliper-secondary); overflow-wrap: break-word; }
+.entry-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-top: 6px; }
+.entry-meta:empty { display: none; }
+.entry-status { font: 12px/1 var(--caliper-text); letter-spacing: .18em; text-transform: uppercase; color: var(--caliper-bronze); }
+.entry-link { font: 13px/1 var(--caliper-text); letter-spacing: .16em; text-transform: uppercase; color: var(--caliper-parchment); transition: color .15s; }
+.entry-link:hover, .entry-link:focus-visible { color: var(--caliper-bronze-hover); }
+.empty-note { color: var(--caliper-faint); margin: 0; padding: 22px 0; }
+
+/* Offerings: an offering that is available, with no Planned label, spans the row above the planned ones. The
+   selector reaches only an ungrouped list, so the Interfaces cards keep the card layout. */
+.catalog > .wrap > .entry-list > .entry-row:not(:has(.entry-status)) { grid-column: 1 / -1; display: grid; grid-template-columns: 280px minmax(0, 1fr) auto; align-items: baseline; gap: 12px 40px; padding: 28px 28px 26px; border-color: rgba(179, 139, 89, .55); }
+.catalog > .wrap > .entry-list > .entry-row:not(:has(.entry-status)) .entry-name { font-size: 17px; }
+.catalog > .wrap > .entry-list > .entry-row:not(:has(.entry-status)) .entry-summary { font-size: 17px; color: var(--caliper-parchment); }
+.catalog > .wrap > .entry-list > .entry-row:not(:has(.entry-status)) .entry-meta { margin-top: 0; }
+
+@media (max-width: 900px) {
+  .entry-group { grid-template-columns: minmax(0, 1fr); padding: 28px 0; }
+  .group-name { padding-top: 0; }
+  .catalog > .wrap > .entry-list > .entry-row:not(:has(.entry-status)) { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 22px; }
+}
+@media (max-width: 520px) {
+  section.catalog { padding-bottom: 64px; }
+}
+@media (prefers-reduced-motion: reduce) { .entry-row, .entry-link { transition: none; } }

@@ -323,6 +323,23 @@ class SiteListsGeneratorTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 build_lists_mod.doc_path_to_url(bad)
 
+    def test_interface_groups_must_list_each_interface_once_in_order(self) -> None:
+        import tomllib
+
+        data = tomllib.loads((REPO_ROOT / "registry" / "names.toml").read_text(encoding="utf-8"))
+        registry_offerings.validate_names_interfaces(data)
+        groups = data["interfaces"]["groups"]
+        first, rest = groups[0]["products"], groups[1:]
+        for label, bad in (
+            ("missing", [{"title": "Apps", "products": first[1:]}, *rest]),
+            ("reordered", [{"title": "Apps", "products": first[::-1]}, *rest]),
+            ("repeated", [{"title": "Apps", "products": [*first, first[0]]}, *rest]),
+            ("untitled", [{"products": first}, *rest]),
+        ):
+            data["interfaces"]["groups"] = bad
+            with self.subTest(label), self.assertRaises(ValueError):
+                registry_offerings.validate_names_interfaces(data)
+
     def test_format_inline_code_and_escaping(self) -> None:
         self.assertEqual(
             build_lists_mod.format_inline_code("The `caliper` command-line commands."),
@@ -683,6 +700,12 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../examples/#example-circuit-trace", iface_parser.links)
         self.assertIn("../examples/", iface_parser.links)
         self.assertNotIn('<span class="entry-status">', iface_html)
+        # The interfaces sit in the registry's groups, each row under its group's heading.
+        self.assertEqual(
+            re.findall(r'<h2 class="group-name" id="[^"]+">([^<]+)</h2>', iface_html),
+            ["Apps", "Libraries", "Agents and Tools", "Instrument SDK"],
+        )
+        self.assertIn('<p class="entry-code"><code>import caliper</code></p>', iface_html)
 
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)
