@@ -1,0 +1,52 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Unified Drawing Surface"
+description = "One hit-tested cubic Bezier mark rendered across canvas, plot, and scene with linked same-frame hit readout."
+
+[[state]]
+id = "active_surface"
+title = "Active Surface"
+type = "text"
+default = "none"
+
+[[state]]
+id = "active_hit"
+title = "Active Hit"
+type = "text"
+default = "none"
+
+[[state]]
+id = "hit_count"
+title = "Hit Count"
+type = "integer"
+default = 0
+min = 0
+max = 999
+
+[[panel]]
+id = "surfaces"
+primitive = "ui"
+title = "Unified Bezier Mark"
+
+[[panel]]
+id = "readout"
+primitive = "ui"
+title = "Linked Hit Readout"
+
+[[program]]
+id = "unified_bezier_ui"
+title = "Unified Bezier Surfaces UI"
+piece = { from = "workspace", hash = "sha256:b0b253da40ccbd205100463eb4d4ecbff93ac85c200ca3c7daf2e16de6c7b2e1", name = "unified_bezier", version = 1 }
+panel = "surfaces"
+
+[[program]]
+id = "unified_readout_ui"
+title = "Linked Hit Readout UI"
+piece = { from = "workspace", hash = "sha256:ca90cfb7c1ab22a95bf0153693adbd18fbac0b5810374c74c812299580466370", name = "unified_readout", version = 1 }
+panel = "readout"
+
+[layout]
+split = "vertical"
+shares = [74.0, 26.0]
+children = [{ panel = "surfaces", min = [40, 20] }, { panel = "readout", min = [40, 12] }]

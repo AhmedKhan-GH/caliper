@@ -1,0 +1,7 @@
+name = "unified_readout"
+version = 1
+description = "Linked companion readout highlighting the active unified drawing surface and hit mark ID."
+hash = "sha256:ca90cfb7c1ab22a95bf0153693adbd18fbac0b5810374c74c812299580466370"
+
+[ui]
+frame_ms = 4.0
