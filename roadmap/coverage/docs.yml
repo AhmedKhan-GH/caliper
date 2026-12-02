@@ -1726,11 +1726,21 @@ entries:
   - SPC-15
   - SPC-53
 - page: docs/roadmap/milestones.md#later-milestones
-  item: Reordered M11 through M21 sequence for Live Linked Views, M13 Caliper C++, M15 Component Kit, M16 Demo
-    Manager (started early), M18 Saved Instruments, and deferred packages, Time Axis, and WebAssembly modules.
+  item: Reordered M11 through M24 sequence for Live Linked Views, M13 Caliper C++, M15 Custom Interface Layer, M16 Demo
+    Manager (started early), M17 Saved Instruments, M18 Time Axis, M19 Node Editor, M20 World-Model Playground, M21 Browser
+    Parity, M22 Training Debugger, M23 Image Sequences and Training Data, M24 Library Completion, and deferred WebAssembly
+    modules.
   ids:
   - SPC-21
+  - SPC-41
   - SPC-54
+  - AGT-20
+  - COR-22
+  - REN-29
+  - REN-30
+  - RUN-10
+  - RUN-12
+  - RUN-13
   - STR-58
   - PLT-22
 - page: docs/roadmap/milestones.md#built-in-demos
