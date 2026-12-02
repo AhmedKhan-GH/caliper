@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -24,6 +25,143 @@
 
 namespace caliper_ui {
 namespace {
+
+std::uint64_t fnv1a_init() {
+    return 14695981039346656037ull;
+}
+
+void fnv1a_mix_bytes(std::uint64_t& h, const void* data, std::size_t n) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < n; ++i) {
+        h ^= static_cast<std::uint64_t>(p[i]);
+        h *= 1099511628211ull;
+    }
+}
+
+template <class T>
+void fnv1a_mix(std::uint64_t& h, const T& v) {
+    fnv1a_mix_bytes(h, &v, sizeof(T));
+}
+
+std::uint64_t source_image_request_digest(const UiSourceImageRequest& req) {
+    std::uint64_t h = fnv1a_init();
+    fnv1a_mix_bytes(h, req.source.source_id.data(), req.source.source_id.size());
+    fnv1a_mix(h, req.source.serial);
+    fnv1a_mix(h, req.source.step);
+    const std::uintptr_t ptr_val = reinterpret_cast<std::uintptr_t>(req.source.data);
+    fnv1a_mix(h, ptr_val);
+    fnv1a_mix(h, req.source.byte_len);
+    const std::uint8_t dt = static_cast<std::uint8_t>(req.source.dtype);
+    fnv1a_mix(h, dt);
+    const std::size_t rank = req.source.shape.size();
+    fnv1a_mix(h, rank);
+    for (std::int64_t d : req.source.shape)
+        fnv1a_mix(h, d);
+    fnv1a_mix_bytes(h, req.colormap.data(), req.colormap.size());
+    const bool has_min = req.min_val.has_value();
+    const bool has_max = req.max_val.has_value();
+    const double vmin = req.min_val.value_or(0.0);
+    const double vmax = req.max_val.value_or(0.0);
+    fnv1a_mix(h, has_min);
+    fnv1a_mix(h, vmin);
+    fnv1a_mix(h, has_max);
+    fnv1a_mix(h, vmax);
+    fnv1a_mix(h, req.col_major);
+    return h;
+}
+
+std::uint8_t to_u8_channel(double v, bool is_float_dtype) {
+    if (!std::isfinite(v))
+        return 0u;
+    const double scaled = is_float_dtype ? (v * 255.0) : v;
+    return static_cast<std::uint8_t>(std::clamp(std::lround(scaled), 0l, 255l));
+}
+
+bool render_source_image_cpu_rgba(
+    const UiSourceImageRequest& req,
+    int* out_w,
+    int* out_h,
+    std::vector<std::uint8_t>* out_rgba) {
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    bool chw = false;
+    if (!parse_ui_source_image_dims(req.source, /*scalar_only=*/false, &width, &height, &channels, &chw))
+        return false;
+    const std::size_t npix = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const std::size_t esz = ui_raw_dtype_size(req.source.dtype);
+    if (npix == 0 || esz == 0 || !req.source.data || npix > limits::kSourceTextureTexelsMax)
+        return false;
+    out_rgba->assign(npix * 4u, 255u);
+    std::uint8_t* dst = out_rgba->data();
+
+    if (channels == 1) {
+        double lo = req.min_val.value_or(std::numeric_limits<double>::infinity());
+        double hi = req.max_val.value_or(-std::numeric_limits<double>::infinity());
+        if (!req.min_val.has_value() || !req.max_val.has_value()) {
+            double auto_lo = std::numeric_limits<double>::infinity();
+            double auto_hi = -std::numeric_limits<double>::infinity();
+            for (std::size_t i = 0; i < npix; ++i) {
+                const double v = ui_raw_read_scalar(req.source.data + i * esz, req.source.dtype);
+                if (std::isfinite(v)) {
+                    auto_lo = std::min(auto_lo, v);
+                    auto_hi = std::max(auto_hi, v);
+                }
+            }
+            if (!req.min_val.has_value())
+                lo = auto_lo;
+            if (!req.max_val.has_value())
+                hi = auto_hi;
+        }
+        if (!std::isfinite(lo) || !std::isfinite(hi)) {
+            lo = 0.0;
+            hi = 1.0;
+        } else if (lo == hi) {
+            lo -= 0.5;
+            hi += 0.5;
+        }
+        const double inv_span = 1.0 / (hi - lo);
+        const std::uint32_t* lut = lookup_ui_colormap_lut(req.colormap.empty() ? "viridis" : req.colormap);
+        if (!lut)
+            lut = lookup_ui_colormap_lut("viridis");
+        for (int r = 0; r < height; ++r) {
+            for (int c = 0; c < width; ++c) {
+                const std::size_t src_idx = req.col_major
+                    ? (static_cast<std::size_t>(c) * static_cast<std::size_t>(height) + static_cast<std::size_t>(r))
+                    : (static_cast<std::size_t>(r) * static_cast<std::size_t>(width) + static_cast<std::size_t>(c));
+                const double v = ui_raw_read_scalar(req.source.data + src_idx * esz, req.source.dtype);
+                std::uint32_t px = lut ? lut[0] : 0xff000000u;
+                if (std::isfinite(v) && lut) {
+                    const double t = std::clamp((v - lo) * inv_span, 0.0, 1.0);
+                    const int idx = std::clamp(static_cast<int>(t * 255.0 + 0.5), 0, 255);
+                    px = lut[idx];
+                }
+                const std::size_t dst_off =
+                    (static_cast<std::size_t>(r) * static_cast<std::size_t>(width) + static_cast<std::size_t>(c)) * 4u;
+                std::memcpy(dst + dst_off, &px, 4u);
+            }
+        }
+    } else {
+        const bool is_float = ui_raw_dtype_is_float(req.source.dtype);
+        const std::size_t plane = npix;
+        for (std::size_t p = 0; p < npix; ++p) {
+            std::uint8_t rgba[4] = {0u, 0u, 0u, 255u};
+            for (int ch = 0; ch < channels; ++ch) {
+                const std::size_t elem_idx = chw
+                    ? (static_cast<std::size_t>(ch) * plane + p)
+                    : (p * static_cast<std::size_t>(channels) + static_cast<std::size_t>(ch));
+                rgba[ch] = to_u8_channel(
+                    ui_raw_read_scalar(req.source.data + elem_idx * esz, req.source.dtype),
+                    is_float);
+            }
+            std::memcpy(dst + p * 4u, rgba, 4u);
+        }
+    }
+
+    *out_w = width;
+    *out_h = height;
+    return true;
+}
 
 ImFont* font_or_current(ImFont* font) {
     return font ? font : ImGui::GetFont();
@@ -62,19 +200,99 @@ bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
     return false;
 }
 
+UiCpuTextureCache::~UiCpuTextureCache() {
+    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
+    for (auto& [k, e] : entries_) {
+        (void)k;
+        if (e.tex) {
+            if (has_ctx)
+                ImGui::UnregisterUserTexture(e.tex);
+            IM_DELETE(e.tex);
+            e.tex = nullptr;
+        }
+    }
+    entries_.clear();
+    for (ImTextureData* t : dying_) {
+        if (has_ctx)
+            ImGui::UnregisterUserTexture(t);
+        IM_DELETE(t);
+    }
+    dying_.clear();
+}
+
+void UiCpuTextureCache::collect() {
+    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
+    for (std::size_t i = 0; i < dying_.size();) {
+        ImTextureData* t = dying_[i];
+        const bool gone =
+            t->Status == ImTextureStatus_Destroyed ||
+            (t->TexID == ImTextureID_Invalid && t->Status != ImTextureStatus_OK);
+        if (gone && has_ctx) {
+            ImGui::UnregisterUserTexture(t);
+            IM_DELETE(t);
+            dying_.erase(dying_.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+ImTextureData* UiCpuTextureCache::resolve(
+    std::string_view widget_key,
+    const UiSourceImageRequest& req,
+    int* out_w,
+    int* out_h) {
+    if (!ImGui::GetCurrentContext())
+        return nullptr;
+    const std::uint64_t digest = source_image_request_digest(req);
+    const auto it = entries_.find(widget_key);
+    if (it != entries_.end() && it->second.tex != nullptr && it->second.digest == digest) {
+        if (out_w) *out_w = it->second.width;
+        if (out_h) *out_h = it->second.height;
+        return it->second.tex;
+    }
+
+    int w = 0;
+    int h = 0;
+    std::vector<std::uint8_t> rgba;
+    if (!render_source_image_cpu_rgba(req, &w, &h, &rgba))
+        return nullptr;
+
+    ImTextureData* tex = IM_NEW(ImTextureData)();
+    tex->Create(ImTextureFormat_RGBA32, w, h);
+    std::memcpy(tex->GetPixels(), rgba.data(), rgba.size());
+    tex->UseColors = true;
+    ImGui::RegisterUserTexture(tex);
+
+    if (it != entries_.end()) {
+        if (it->second.tex) {
+            it->second.tex->WantDestroyNextFrame = true;
+            dying_.push_back(it->second.tex);
+        }
+        it->second = Entry{digest, w, h, tex};
+    } else {
+        entries_.emplace(std::string(widget_key), Entry{digest, w, h, tex});
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return tex;
+}
+
 ImGuiUiBackend::ImGuiUiBackend(
     const UiLookColors& look,
     ImVec2 panel_min,
     ImVec2 panel_max,
     std::vector<UiWidgetRect>& widgets,
     std::string panel_id,
-    UiSceneProvider* scene_provider)
+    UiSceneProvider* scene_provider,
+    UiCpuTextureCache* cpu_textures)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
       widgets_(widgets),
       panel_id_(std::move(panel_id)),
-      scene_provider_(scene_provider) {}
+      scene_provider_(scene_provider),
+      cpu_textures_(cpu_textures) {}
 
 ImGuiUiBackend::~ImGuiUiBackend() {
     scene_abort();
@@ -439,6 +657,115 @@ void ImGuiUiBackend::draw_rgba_image(
     dl->PopClipRect();
 }
 
+bool ImGuiUiBackend::resolve_source_texture_ref(
+    std::string_view widget_key,
+    const UiSourceImageRequest& req,
+    ImTextureRef* out_ref,
+    int* out_w,
+    int* out_h) const {
+    if (!out_ref || !out_w || !out_h)
+        return false;
+    if (scene_provider_) {
+        const UiSceneProvider::ResolvedTexture gpu =
+            scene_provider_->resolve_source_texture(panel_id_, widget_key, req);
+        if (gpu.ok()) {
+            *out_ref = ImTextureRef(gpu.tex_id);
+            *out_w = gpu.width;
+            *out_h = gpu.height;
+            return true;
+        }
+    }
+    if (cpu_textures_) {
+        int w = 0;
+        int h = 0;
+        if (ImTextureData* tex = cpu_textures_->resolve(widget_key, req, &w, &h)) {
+            *out_ref = ImTextureRef(tex);
+            *out_w = w;
+            *out_h = h;
+            return true;
+        }
+    }
+    return false;
+}
+
+void ImGuiUiBackend::draw_source_texture_rect(
+    ImDrawList* dl,
+    ImVec2 clip_min,
+    ImVec2 clip_max,
+    ImVec2 rmin,
+    ImVec2 rmax,
+    ImTextureRef tex_ref,
+    int img_w,
+    int img_h,
+    bool border) const {
+    if (!dl || img_w <= 0 || img_h <= 0)
+        return;
+    if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+        return;
+    const float disp_w = rmax.x - rmin.x;
+    const float disp_h = rmax.y - rmin.y;
+    if (disp_w <= 0.0f || disp_h <= 0.0f)
+        return;
+
+    const float fb_scale =
+        ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+    const bool magnify =
+        std::min(disp_w / static_cast<float>(img_w), disp_h / static_cast<float>(img_h)) * fb_scale >= 1.0f;
+    const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (magnify && pio.DrawCallback_SetSamplerNearest)
+        dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+    dl->AddImage(tex_ref, rmin, rmax);
+    if (magnify && pio.DrawCallback_SetSamplerLinear)
+        dl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+    if (border) {
+        const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+        dl->AddRect(rmin, rmax, rule_col, 0.0f, 1.0f, ImDrawFlags_None);
+    }
+    dl->PopClipRect();
+}
+
+void ImGuiUiBackend::draw_source_texture_quad(
+    ImDrawList* dl,
+    ImVec2 clip_min,
+    ImVec2 clip_max,
+    ImVec2 p0,
+    ImVec2 p1,
+    ImVec2 p2,
+    ImVec2 p3,
+    ImTextureRef tex_ref,
+    int img_w,
+    int img_h,
+    bool border) const {
+    if (!dl || img_w <= 0 || img_h <= 0)
+        return;
+    if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+        return;
+    const float edge_w = std::hypot(p1.x - p0.x, p1.y - p0.y);
+    const float edge_h = std::hypot(p3.x - p0.x, p3.y - p0.y);
+    const float fb_scale =
+        ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+    const bool magnify =
+        std::min(edge_w / static_cast<float>(img_w), edge_h / static_cast<float>(img_h)) * fb_scale >= 1.0f;
+    const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (magnify && pio.DrawCallback_SetSamplerNearest)
+        dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+    dl->AddImageQuad(
+        tex_ref,
+        p0, p1, p2, p3,
+        ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f), ImVec2(1.0f, 1.0f), ImVec2(0.0f, 1.0f));
+    if (magnify && pio.DrawCallback_SetSamplerLinear)
+        dl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+    if (border) {
+        const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+        dl->AddQuad(p0, p1, p2, p3, rule_col, 1.0f);
+    }
+    dl->PopClipRect();
+}
+
 UiLookColors sternbild_ui_look() {
     UiLookColors l;
     l.ui_font = sternbild::fonts().ui;
@@ -775,6 +1102,7 @@ struct UiPanelHost::Impl {
     std::string source;
     UiFrameLimits limits;
     UiSceneProvider* scene_provider = nullptr;
+    UiCpuTextureCache cpu_textures;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -877,11 +1205,18 @@ UiPanelDrawOutput UiPanelHost::draw(
         std::max(1.0f, content_max.x - content_min.x),
         std::max(1.0f, content_max.y - content_min.y));
 
-    UiFrameInput frame_input = input;
-    if (frame_input.width <= 0.0f)
-        frame_input.width = size.x;
-    if (frame_input.height <= 0.0f)
-        frame_input.height = size.y;
+    const UiFrameInput* active_input = &input;
+    std::optional<UiFrameInput> adjusted_input;
+    if (input.width <= 0.0f || input.height <= 0.0f) {
+        adjusted_input = input;
+        if (adjusted_input->width <= 0.0f)
+            adjusted_input->width = size.x;
+        if (adjusted_input->height <= 0.0f)
+            adjusted_input->height = size.y;
+        active_input = &*adjusted_input;
+    }
+
+    impl_->cpu_textures.collect();
 
     const auto draw_t0 = std::chrono::steady_clock::now();
     ImGui::SetCursorScreenPos(content_min);
@@ -889,7 +1224,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     const caliper_host::UiCheckpoint cp = caliper_host::UiCheckpoint::store();
 
     ImGui::PushID(impl_->program_id.c_str());
-    if (frame_input.flush_padding) {
+    if (active_input->flush_padding) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
         ImGui::BeginChild(
@@ -913,15 +1248,17 @@ UiPanelDrawOutput UiPanelHost::draw(
         content_min,
         content_max,
         out.widgets,
-        frame_input.panel_id,
-        impl_->scene_provider);
-    UiFrameResult res = impl_->vm.frame(frame_input, backend);
+        active_input->panel_id,
+        impl_->scene_provider,
+        &impl_->cpu_textures);
+    UiFrameResult res = impl_->vm.frame(*active_input, backend);
     const double elapsed_ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - draw_t0)
                                   .count();
 
     out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
+    out.peak_memory_bytes = res.peak_memory_bytes;
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;

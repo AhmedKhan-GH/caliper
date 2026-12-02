@@ -81,6 +81,16 @@ public:
 
     void stage_points(std::string_view part_id, const caliper_ui::UiScenePoints& pts) override;
     void stage_lines(std::string_view part_id, const caliper_ui::UiSceneLines& lines) override;
+    void stage_points_source(
+        std::string_view part_id,
+        const caliper_ui::UiSceneSourcePoints& pts) override;
+    void stage_lines_source(
+        std::string_view part_id,
+        const caliper_ui::UiSceneSourceLines& lines) override;
+    ResolvedTexture resolve_source_texture(
+        std::string_view panel_id,
+        std::string_view widget_id,
+        const caliper_ui::UiSourceImageRequest& req) override;
 
     std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;

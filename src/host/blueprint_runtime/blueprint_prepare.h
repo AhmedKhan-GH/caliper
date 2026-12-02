@@ -152,10 +152,20 @@ struct PreparedText {
     nlohmann::json value_json;
 };
 
+struct PreparedUiRawSource {
+    std::string source_id;
+    std::uint64_t serial = 0;
+    std::optional<std::int64_t> step;
+    caliper_builder::TensorData tensor;        // O(1) shared_ptr-backed storage for zero-copy views
+    std::vector<std::string> column_names;     // for tabular slots
+    nlohmann::json table_rows;                 // array of row arrays for tabular slots
+};
+
 struct PreparedUi {
     std::map<std::string, caliper_ui::UiSeriesData> series;
     std::map<std::string, caliper_ui::UiTensorData> tensors;
     std::map<std::string, caliper_ui::UiTableData> tables;
+    std::map<std::string, PreparedUiRawSource> raw_sources;
 };
 
 // The ids of the first four colormaps of the format, as the live views number theirs, plus

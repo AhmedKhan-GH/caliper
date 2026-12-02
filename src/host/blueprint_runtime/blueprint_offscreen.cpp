@@ -741,6 +741,13 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
                 if (ui_it != fp.piece.files.end() && !ui_it->second.empty()) {
                     const caliper_ui::UiPieceAnalysis an = caliper_ui::analyze_ui_piece(ui_it->second);
                     for (const std::string& st : an.state_keys_read) deps.inputs.insert({K::state, st});
+                    for (const std::string& slot : an.sources_read) {
+                        if (const auto bit = prog.bind.find(slot); bit != prog.bind.end()) {
+                            add_source_deps(deps, bp, binding_root_source(bit->second));
+                        } else if (bp.find_source(slot) != nullptr) {
+                            add_source_deps(deps, bp, slot);
+                        }
+                    }
                     if (an.reads_cursor) {
                         deps.reads_cursor = true;
                         deps.inputs.insert({K::cursor, ""});

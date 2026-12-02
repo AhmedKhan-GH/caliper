@@ -584,12 +584,62 @@ int l_sources_tensor(lua_State* state) {
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
     const auto it = self->active_input->tensors.find(slot_name);
-    if (it == self->active_input->tensors.end()) {
+    UiTensorData fallback_tensor;
+    const UiTensorData* entry_ptr = nullptr;
+    UiRawSource raw;
+    if (it != self->active_input->tensors.end()) {
+        entry_ptr = &it->second;
+    } else if (resolve_ui_raw_source(*self->active_input, slot_name, &raw) &&
+               raw.data != nullptr && !raw.shape.empty()) {
+        fallback_tensor.shape = raw.shape;
+        switch (raw.dtype) {
+            case UiRawDType::u8: fallback_tensor.dtype = "u8"; break;
+            case UiRawDType::i8: fallback_tensor.dtype = "i8"; break;
+            case UiRawDType::u16: fallback_tensor.dtype = "u16"; break;
+            case UiRawDType::i16: fallback_tensor.dtype = "i16"; break;
+            case UiRawDType::u32: fallback_tensor.dtype = "u32"; break;
+            case UiRawDType::i32: fallback_tensor.dtype = "i32"; break;
+            case UiRawDType::u64: fallback_tensor.dtype = "u64"; break;
+            case UiRawDType::i64: fallback_tensor.dtype = "i64"; break;
+            case UiRawDType::f16: fallback_tensor.dtype = "f16"; break;
+            case UiRawDType::f32: fallback_tensor.dtype = "f32"; break;
+            case UiRawDType::f64: fallback_tensor.dtype = "f64"; break;
+            case UiRawDType::boolean: fallback_tensor.dtype = "bool"; break;
+        }
+        std::uint64_t total = 1;
+        bool valid_total = true;
+        for (std::int64_t d : raw.shape) {
+            if (d < 0) {
+                valid_total = false;
+                break;
+            }
+            const std::uint64_t du = static_cast<std::uint64_t>(d);
+            if (du > 0 && total > (std::numeric_limits<std::uint64_t>::max() / du)) {
+                total = std::numeric_limits<std::uint64_t>::max();
+                break;
+            }
+            total *= du;
+        }
+        if (valid_total) {
+            const std::size_t esz = ui_raw_dtype_size(raw.dtype);
+            const std::uint64_t max_by_bytes = esz > 0 ? static_cast<std::uint64_t>(raw.byte_len / esz) : 0;
+            const std::uint64_t avail = std::min(total, max_by_bytes);
+            const std::size_t take = static_cast<std::size_t>(
+                std::min<std::uint64_t>(avail, limits::kTensorValuesMax));
+            fallback_tensor.truncated = total > limits::kTensorValuesMax;
+            fallback_tensor.values.reserve(take);
+            for (std::size_t i = 0; i < take; ++i) {
+                fallback_tensor.values.push_back(ui_raw_read_scalar(raw.data + i * esz, raw.dtype));
+            }
+            entry_ptr = &fallback_tensor;
+        }
+    }
+    if (!entry_ptr) {
         self->record_missing_source("sources.tensor(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
-    const UiTensorData& entry = it->second;
+    const UiTensorData& entry = *entry_ptr;
     const std::size_t nshape = entry.shape.size();
     const std::size_t nvals = entry.values.size();
     if (nvals == 0)

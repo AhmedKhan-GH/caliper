@@ -139,6 +139,12 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
     active_plot_title_ = title_str;
     plot_style_active_ = true;
     plot_tool_active_ = false;
+    plot_explicit_x_span_ = (opts.x_min.has_value() && opts.x_max.has_value())
+        ? std::optional<double>(std::fabs(*opts.x_max - *opts.x_min))
+        : std::nullopt;
+    plot_explicit_y_span_ = (opts.y_min.has_value() && opts.y_max.has_value())
+        ? std::optional<double>(std::fabs(*opts.y_max - *opts.y_min))
+        : std::nullopt;
     plot_region_id_ = next_region_id_++;
     return true;
 }
@@ -317,6 +323,56 @@ void ImGuiUiBackend::plot_heatmap(
 
     if (pushed_cmap)
         ImPlot::PopColormap();
+}
+
+void ImGuiUiBackend::plot_heatmap_source(
+    std::string_view label,
+    const UiSourceImageRequest& req,
+    const UiHeatmapOptions& opts) {
+    if (!plot_style_active_)
+        return;
+
+    const std::string label_str(label);
+    const std::string widget_key = "hm:" + active_plot_title_ + ":" + label_str;
+
+    ImTextureRef tex_ref;
+    int img_w = 0;
+    int img_h = 0;
+    if (!resolve_source_texture_ref(widget_key, req, &tex_ref, &img_w, &img_h))
+        return;
+
+    const double xmin = opts.x_min.value_or(0.0);
+    const double xmax = opts.x_max.value_or(static_cast<double>(img_w));
+    const double ymin = opts.y_min.value_or(0.0);
+    const double ymax = opts.y_max.value_or(static_cast<double>(img_h));
+
+    const ImVec2 plot_sz = ImPlot::GetPlotSize();
+    const double full_x = std::max(1e-9, std::fabs(xmax - xmin));
+    const double full_y = std::max(1e-9, std::fabs(ymax - ymin));
+    const double vis_x = std::max(1e-9, plot_explicit_x_span_.value_or(full_x));
+    const double vis_y = std::max(1e-9, plot_explicit_y_span_.value_or(full_y));
+    const double vis_tex_x = static_cast<double>(img_w) * (vis_x / full_x);
+    const double vis_tex_y = static_cast<double>(img_h) * (vis_y / full_y);
+    const float fb_scale =
+        ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+    const bool magnify =
+        plot_sz.x > 0.0f && plot_sz.y > 0.0f &&
+        std::min(static_cast<double>(plot_sz.x) / std::max(1e-6, vis_tex_x),
+                 static_cast<double>(plot_sz.y) / std::max(1e-6, vis_tex_y)) *
+                static_cast<double>(fb_scale) >=
+            1.0;
+
+    ImDrawList* pdl = ImPlot::GetPlotDrawList();
+    const ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    if (magnify && pdl && pio.DrawCallback_SetSamplerNearest)
+        pdl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+    ImPlot::PlotImage(
+        label_str.c_str(),
+        tex_ref,
+        ImPlotPoint(xmin, ymin),
+        ImPlotPoint(xmax, ymax));
+    if (magnify && pdl && pio.DrawCallback_SetSamplerLinear)
+        pdl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
 }
 
 bool ImGuiUiBackend::plot_hovered() {
@@ -1612,6 +1668,67 @@ void ImGuiUiBackend::canvas_image(
     dl->PopClipRect();
 }
 
+void ImGuiUiBackend::canvas_image_source(
+    float x,
+    float y,
+    float w,
+    float h,
+    const UiSourceImageRequest& req) {
+    ImDrawList* dl = acquire_canvas_draw_list(has_canvas_, canvas_clip_min_, canvas_clip_max_);
+    if (!dl)
+        return;
+
+    const std::string widget_key =
+        "cimg:" + std::to_string(canvas_region_id_) + ":" + std::to_string(canvas_source_image_seq_++) +
+        ":" + req.source.source_id;
+    ImTextureRef tex_ref;
+    int img_w = 0;
+    int img_h = 0;
+    if (!resolve_source_texture_ref(widget_key, req, &tex_ref, &img_w, &img_h))
+        return;
+
+    if (use_legacy_canvas_path(false)) {
+        const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
+        const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
+        if (p_max.x <= p_min.x || p_max.y <= p_min.y)
+            return;
+        if (vector_surface_.active())
+            vector_surface_.flush();
+        draw_source_texture_rect(dl, canvas_clip_min_, canvas_clip_max_, p_min, p_max, tex_ref, img_w, img_h, req.border);
+        return;
+    }
+    if (!vector_surface_.active())
+        return;
+
+    const float x0 = std::min(x, x + w);
+    const float x1 = std::max(x, x + w);
+    const float y0 = std::min(y, y + h);
+    const float y1 = std::max(y, y + h);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+
+    vector_surface_.flush();
+
+    const Affine2D& m = vector_surface_.current_transform();
+    const bool axis_aligned_pos =
+        std::fabs(m.b) < 1e-5f && std::fabs(m.c) < 1e-5f &&
+        m.a > 0.0f && m.d > 0.0f;
+    if (axis_aligned_pos) {
+        const ImVec2 s0 = vector_surface_.to_screen(x0, y0);
+        const ImVec2 s1 = vector_surface_.to_screen(x1, y1);
+        if (s1.x <= s0.x || s1.y <= s0.y)
+            return;
+        draw_source_texture_rect(dl, canvas_clip_min_, canvas_clip_max_, s0, s1, tex_ref, img_w, img_h, req.border);
+        return;
+    }
+
+    const ImVec2 q0 = vector_surface_.to_screen(x0, y0);
+    const ImVec2 q1 = vector_surface_.to_screen(x1, y0);
+    const ImVec2 q2 = vector_surface_.to_screen(x1, y1);
+    const ImVec2 q3 = vector_surface_.to_screen(x0, y1);
+    draw_source_texture_quad(dl, canvas_clip_min_, canvas_clip_max_, q0, q1, q2, q3, tex_ref, img_w, img_h, req.border);
+}
+
 // ---- Embedded GPU scene viewports ------------------------------------------
 
 void ImGuiUiBackend::abort_from_checkpoint(void* user) {
@@ -1692,6 +1809,18 @@ void ImGuiUiBackend::scene_lines(std::string_view id, const UiSceneLines& lines)
     if (!scene_open_ || !scene_provider_)
         return;
     scene_provider_->stage_lines(id, lines);
+}
+
+void ImGuiUiBackend::scene_points_source(std::string_view id, const UiSceneSourcePoints& pts) {
+    if (!scene_open_ || !scene_provider_)
+        return;
+    scene_provider_->stage_points_source(id, pts);
+}
+
+void ImGuiUiBackend::scene_lines_source(std::string_view id, const UiSceneSourceLines& lines) {
+    if (!scene_open_ || !scene_provider_)
+        return;
+    scene_provider_->stage_lines_source(id, lines);
 }
 
 UiCanvasRect ImGuiUiBackend::scene_rect() const {

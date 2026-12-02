@@ -1112,4 +1112,92 @@ UiCanvasInput ImGuiUiBackend::image(
     return inp;
 }
 
+UiCanvasInput ImGuiUiBackend::image_source(
+    std::string_view id,
+    const UiSourceImageRequest& req,
+    float disp_w,
+    float disp_h) {
+    before_item();
+
+    const std::string id_str = id.empty() ? std::string("##image") : std::string(id);
+    const std::string widget_key = "img:" + id_str;
+
+    ImTextureRef tex_ref;
+    int img_w = 0;
+    int img_h = 0;
+    int channels = 0;
+    bool chw = false;
+    const bool dims_ok = parse_ui_source_image_dims(req.source, /*scalar_only=*/false, &img_w, &img_h, &channels, &chw);
+    const bool has_tex = dims_ok && resolve_source_texture_ref(widget_key, req, &tex_ref, &img_w, &img_h);
+
+    const float eff_w = std::max(1.0f, disp_w > 0.0f ? disp_w : static_cast<float>(std::max(1, img_w)));
+    const float eff_h = std::max(1.0f, disp_h > 0.0f ? disp_h : static_cast<float>(std::max(1, img_h)));
+
+    ImGui::InvisibleButton(
+        id_str.c_str(),
+        ImVec2(eff_w, eff_h),
+        ImGuiButtonFlags_MouseButtonLeft |
+            ImGuiButtonFlags_MouseButtonRight |
+            ImGuiButtonFlags_MouseButtonMiddle);
+    const ImVec2 rmin = ImGui::GetItemRectMin();
+    const ImVec2 rmax = ImGui::GetItemRectMax();
+
+    record_rect_item("image", id_str, rmin, rmax);
+
+    UiCanvasInput inp = capture_last_item_canvas_input(rmin, rmax);
+    if (!req.source.source_id.empty())
+        inp.space = req.source.source_id;
+
+    if (img_w > 0 && img_h > 0 && (inp.hovered || inp.clicked.left)) {
+        const float actual_w = std::max(1.0f, rmax.x - rmin.x);
+        const float actual_h = std::max(1.0f, rmax.y - rmin.y);
+        const int tx = std::clamp(
+            static_cast<int>(std::floor((inp.x / actual_w) * static_cast<float>(img_w))),
+            0,
+            img_w - 1);
+        const int ty = std::clamp(
+            static_cast<int>(std::floor((inp.y / actual_h) * static_cast<float>(img_h))),
+            0,
+            img_h - 1);
+        const std::int64_t texel_index =
+            static_cast<std::int64_t>(ty) * static_cast<std::int64_t>(img_w) + static_cast<std::int64_t>(tx);
+        inp.tex_x = tx;
+        inp.tex_y = ty;
+        inp.texel_index = texel_index;
+
+        UiPickData pk;
+        pk.entity = req.source.source_id.empty() ? id_str : req.source.source_id;
+        pk.space = req.source.source_id;
+        pk.index = texel_index;
+        pk.row = static_cast<std::int64_t>(ty);
+        pk.column = static_cast<std::int64_t>(tx);
+        pk.x = static_cast<double>(tx);
+        pk.y = static_cast<double>(ty);
+        pk.step = req.source.step;
+        const std::size_t esz = ui_raw_dtype_size(req.source.dtype);
+        if (channels == 1 && req.source.data && esz > 0) {
+            const std::size_t src_idx = req.col_major
+                ? (static_cast<std::size_t>(tx) * static_cast<std::size_t>(img_h) + static_cast<std::size_t>(ty))
+                : static_cast<std::size_t>(texel_index);
+            if ((src_idx + 1u) * esz <= req.source.byte_len) {
+                const double val = ui_raw_read_scalar(req.source.data + src_idx * esz, req.source.dtype);
+                if (std::isfinite(val))
+                    pk.value = val;
+            }
+        }
+        if (inp.hovered)
+            inp.hover_pick = pk;
+        if (inp.clicked.left)
+            inp.pick = std::move(pk);
+    }
+
+    if (has_tex) {
+        if (ImDrawList* dl = ImGui::GetWindowDrawList()) {
+            draw_source_texture_rect(dl, panel_min_, panel_max_, rmin, rmax, tex_ref, img_w, img_h, req.border);
+        }
+    }
+
+    return inp;
+}
+
 }  // namespace caliper_ui

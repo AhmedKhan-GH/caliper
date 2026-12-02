@@ -13,6 +13,7 @@
 #include <caliper/services/tensor_bridge_v1.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -720,28 +721,43 @@ void prepare_text(PreparedPanel& p, const blueprint::Panel& panel, const PanelDa
 }
 
 void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) {
+    static std::atomic<std::uint64_t> g_raw_source_serial{1};
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
 
+        const std::string resolved_source_id =
+            !s.source.empty() ? s.source : (!s.binding.empty() ? s.binding : s.slot);
+
         if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
-            caliper_ui::UiTensorData td;
-            td.shape = s.tensor.shape();
-            td.dtype = caliper_builder::dtype_name(s.tensor.dtype());
+            PreparedUiRawSource raw;
+            raw.source_id = resolved_source_id;
+            raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
+            raw.tensor = s.tensor;  // O(1) shared_ptr copy; zero byte copy
+            p.ui.raw_sources[s.slot] = std::move(raw);
+
             const std::uint64_t total = s.tensor.numel();
-            const std::size_t take = static_cast<std::size_t>(
-                std::min<std::uint64_t>(total, caliper_ui::limits::kTensorValuesMax));
-            td.truncated = total > caliper_ui::limits::kTensorValuesMax;
-            if (td.truncated) {
-                p.bounds.push_back(
-                    "tensor " + s.slot + " truncated from " + std::to_string(total) +
-                    " to " + std::to_string(take) + " values");
+            if (total <= caliper_ui::limits::kTensorValuesMax) {
+                caliper_ui::UiTensorData td;
+                td.shape = s.tensor.shape();
+                td.dtype = caliper_builder::dtype_name(s.tensor.dtype());
+                const std::size_t take = static_cast<std::size_t>(total);
+                td.truncated = false;
+                td.values.reserve(take);
+                for (std::size_t i = 0; i < take; ++i) {
+                    td.values.push_back(s.tensor.element(static_cast<std::uint64_t>(i)));
+                }
+                p.ui.tensors[s.slot] = std::move(td);
             }
-            td.values.reserve(take);
-            for (std::size_t i = 0; i < take; ++i) {
-                td.values.push_back(s.tensor.element(static_cast<std::uint64_t>(i)));
-            }
-            p.ui.tensors[s.slot] = std::move(td);
         } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
+            PreparedUiRawSource raw;
+            raw.source_id = resolved_source_id;
+            raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
+            for (const auto& col : s.columns) {
+                raw.column_names.push_back(col.name);
+            }
+            raw.table_rows = s.values;
+            p.ui.raw_sources[s.slot] = std::move(raw);
+
             caliper_ui::UiTableData tbl;
             for (const auto& col : s.columns) {
                 tbl.columns.push_back(col.name);
