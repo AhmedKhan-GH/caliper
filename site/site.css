@@ -29,8 +29,13 @@
 }
 
 /* The shared product header comes from the organization site. It is zoomed as a whole, so its logo, menus,
-   controls and buttons keep their proportions. site.js keeps its menu panels under their buttons. */
-sternbild-product-header { zoom: var(--s-text); }
+   controls and buttons keep their proportions. site.js keeps its menu panels under their buttons. The zoom also
+   grows the header's 32 px side insets, so negative side margins take that back: the header keeps the same inset as
+   the Sternbild bar above it, which is not zoomed. body clips the few pixels that the margins put past the edges.
+   html needs its own clip, or body's would pass to the viewport instead; clip, unlike hidden, keeps the sticky
+   header and demos working. */
+sternbild-product-header { zoom: var(--s-text); margin-inline: calc(32px / var(--s-text) - 32px); }
+html, body { overflow-x: clip; }
 
 /* Page column: 1040 px of content and 32 px gutters at 1440 px. The zoom grows the text and the gutters with
    --s-text, and the maximum width grows the content to 1040 px x --s-wide on screen. */
