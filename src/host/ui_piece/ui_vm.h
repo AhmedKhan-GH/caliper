@@ -27,12 +27,45 @@ struct UiDiagnostic {
     bool ok() const { return code.empty(); }
 };
 
+struct UiLintFinding {
+    std::string code;      // caliper_codes::kPieceUiLint* constant
+    std::string message;   // failure reason with source citation
+    std::string source;    // published citation and/or doc anchor
+    int line = 1;          // 1-based line number
+    int column = 1;        // 1-based column number
+};
+
+struct UiPieceAnalysis {
+    std::vector<UiLintFinding> lint;
+
+    // Summary signals for blueprint-level cross-checking.
+    bool has_visual_output = false;
+    bool has_geometric_view = false;       // canvas.begin, canvas.reserve, scene.begin, plot.begin, or ui.image
+    bool has_custom_geometry = false;      // canvas.begin, canvas.reserve, scene.begin, or plot.drag_*
+    bool has_continuous_gesture = false;   // direct continuous gesture or slider feeding local geometry
+    bool has_slider_control = false;       // ui.slider, ui.slider_int, or ui.range
+    bool reads_cursor = false;             // cursor.get
+    std::size_t max_simultaneous_plots = 0;
+
+    // State keys written by a slider/range control in this piece.
+    std::vector<std::string> slider_written_states;
+    // State keys read by this piece when it draws a geometric view.
+    std::vector<std::string> state_keys_read_for_geometry;
+    // All state keys read by this piece.
+    std::vector<std::string> state_keys_read;
+};
+
 struct UiCheckResult {
     UiDiagnostic diagnostic;
     std::string bytecode;
+    std::vector<UiLintFinding> lint;
+    UiPieceAnalysis analysis;
 
     bool ok() const { return diagnostic.ok(); }
 };
+
+// Runs static AST UI lint and interaction analysis on a ui.luau script. Thread-safe.
+UiPieceAnalysis analyze_ui_piece(std::string_view source);
 
 // Runs strict in-memory Luau static type checking against the built-in Caliper
 // UI declarations (rejecting --!nocheck, --!nonstrict, require, and type

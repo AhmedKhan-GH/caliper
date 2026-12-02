@@ -263,6 +263,8 @@ CommandOutput Session::Impl::blueprint_validate(const CommandContext& ctx) {
     auto cameras = [&](const blueprint::Blueprint& s) {
         for (blueprint::Diagnostic& d : check_panel_cameras(PieceLibrary::builtin(), workspace, s))
             diagnostics.push_back(std::move(d));
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, s))
+            diagnostics.push_back(std::move(d));
     };
     if (ctx.invocation.args.contains("text")) {
         BlueprintTextCheck checked = check_blueprint_text(str_arg(ctx.invocation.args, "text"), resolver());

@@ -159,6 +159,8 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.history_not_allowed` | `src/builder/blueprint/validate_history.cpp` | A blueprint source declares `history` even though the root source is not a live tensor. |
 | `blueprint.internal` | `src/builder/blueprint/validate.cpp` | The blueprint parser, patcher, or validator catches an unexpected internal exception. |
 | `blueprint.invalid_id` | `src/builder/session/session_blueprint.cpp` | The target workspace instrument ID fails blueprint identifier validation rules. |
+| `blueprint.lint_no_continuous_link` | `src/builder/session/ui_lint.cpp` | A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame. |
+| `blueprint.lint_panel_wall` | `src/builder/session/ui_lint.cpp` | A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view. |
 | `blueprint.missing_key` | `src/builder/blueprint/validate.cpp` | A blueprint table, transform, annotation, or piece pin omits a required key. |
 | `blueprint.missing_slot` | `src/builder/blueprint/validate.cpp` | A panel or scene entity omits a required data slot. |
 | `blueprint.no_history` | `src/builder/blueprint/validate_history.cpp` | A `window` transform reads a source that keeps no step history. |
@@ -630,6 +632,11 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
 | `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses deletion of a read-only built-in library piece. |
 | `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
+| `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |
+| `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
+| `piece.ui_lint_empty_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry. |
+| `piece.ui_lint_stock_chart_stack` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry. |
+| `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range. |
 | `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 64 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
 | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |
 | `piece.unknown_import` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece imports an unknown library module or calls an item absent from that module. |

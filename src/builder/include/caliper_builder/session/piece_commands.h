@@ -103,6 +103,14 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
 std::vector<blueprint::Diagnostic> check_panel_cameras(const PieceLibrary& library, const std::string& workspace,
                                                   const blueprint::Blueprint& blueprint);
 
+// UI lint over a blueprint and its resolved UI pieces (docs/agents/instrument-design.md):
+// reports blueprint.lint_panel_wall, blueprint.lint_no_continuous_link, and any
+// piece.ui_lint_* warnings from the blueprint's UI panels as Severity::warning
+// diagnostics. blueprint.validate appends these warnings so agents see them
+// before applying a blueprint.
+std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library, const std::string& workspace,
+                                                     const blueprint::Blueprint& blueprint);
+
 // Completes program.create and program.patch of an instance, after the edit
 // made `after`: resolves the pin of the program `id` (piece.missing,
 // piece.hash_mismatch), writes the piece's hash into a pin without one, and

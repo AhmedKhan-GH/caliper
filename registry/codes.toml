@@ -911,6 +911,22 @@ copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kBlueprintInvalidId\b' },
 ]
 
+[entries."blueprint.lint_no_continuous_link"]
+summary = "A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame."
+source = "src/builder/session/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/ui_lint.cpp", pattern = '\bcaliper_codes::kBlueprintLintNoContinuousLink\b' },
+]
+
+[entries."blueprint.lint_panel_wall"]
+summary = "A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view."
+source = "src/builder/session/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/ui_lint.cpp", pattern = '\bcaliper_codes::kBlueprintLintPanelWall\b' },
+]
+
 [entries."blueprint.missing_key"]
 summary = "A blueprint table, transform, annotation, or piece pin omits a required key."
 source = "src/builder/blueprint/validate.cpp"
@@ -3229,6 +3245,51 @@ status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
+]
+
+[entries."piece.ui_lint_button_panel"]
+summary = "A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintButtonPanel\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintButtonPanel\b' },
+]
+
+[entries."piece.ui_lint_discrete_filter_table"]
+summary = "A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintDiscreteFilterTable\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintDiscreteFilterTable\b' },
+]
+
+[entries."piece.ui_lint_empty_panel"]
+summary = "A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintEmptyPanel\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintEmptyPanel\b' },
+]
+
+[entries."piece.ui_lint_stock_chart_stack"]
+summary = "A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintStockChartStack\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintStockChartStack\b' },
+]
+
+[entries."piece.ui_lint_unreadable_text"]
+summary = "A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintUnreadableText\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintUnreadableText\b' },
 ]
 
 [entries."piece.ui_parse_error"]

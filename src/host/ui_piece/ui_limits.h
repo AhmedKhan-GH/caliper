@@ -30,5 +30,12 @@ inline constexpr std::size_t kCmdArrayValuesMax = 16384;
 inline constexpr std::size_t kSceneViewsMax = 8;
 inline constexpr std::size_t kScenePointsMax = 65536;
 
+// Static UI lint thresholds (docs/agents/instrument-design.md).
+inline constexpr double kLintTextSizeMinPx = 9.0;
+inline constexpr double kLintTextSizeMaxPx = 72.0;
+inline constexpr std::size_t kLintUnconditionalPlotsMax = 2;
+inline constexpr std::size_t kLintRunMutationCmdsMax = 2;
+inline constexpr std::size_t kLintFadersWithoutViewMax = 2;
+
 }  // namespace limits
 }  // namespace caliper_ui

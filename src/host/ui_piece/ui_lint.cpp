@@ -1,0 +1,1292 @@
+#include "ui_piece/ui_vm_internal.h"
+
+#include "caliper_codes.gen.h"
+
+#include "Luau/Ast.h"
+#include "Luau/Parser.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace caliper_ui {
+namespace {
+
+constexpr const char* kSrcReadability = "docs/agents/instrument-design.md#layout-and-readability";
+constexpr const char* kSrcTextSize = "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability";
+constexpr const char* kSrcChartStack =
+    "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
+constexpr const char* kSrcDirectManip =
+    "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
+
+Luau::AstExpr* unwrap_group(Luau::AstExpr* expr) {
+    while (expr != nullptr) {
+        if (auto* g = expr->as<Luau::AstExprGroup>()) {
+            expr = g->expr;
+        } else if (auto* ta = expr->as<Luau::AstExprTypeAssertion>()) {
+            expr = ta->expr;
+        } else {
+            break;
+        }
+    }
+    return expr;
+}
+
+std::optional<std::string_view> extract_const_string(Luau::AstExpr* expr) {
+    expr = unwrap_group(expr);
+    if (!expr) return std::nullopt;
+    if (auto* s = expr->as<Luau::AstExprConstantString>()) {
+        return std::string_view(s->value.data, s->value.size);
+    }
+    return std::nullopt;
+}
+
+std::optional<double> extract_const_number(Luau::AstExpr* expr) {
+    expr = unwrap_group(expr);
+    if (!expr) return std::nullopt;
+    if (auto* n = expr->as<Luau::AstExprConstantNumber>()) {
+        if (std::isfinite(n->value)) return n->value;
+        return std::nullopt;
+    }
+    if (auto* u = expr->as<Luau::AstExprUnary>()) {
+        if (u->op == Luau::AstExprUnary::Op::Minus) {
+            if (auto inner = extract_const_number(u->expr)) return -(*inner);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> extract_const_bool(Luau::AstExpr* expr) {
+    expr = unwrap_group(expr);
+    if (!expr) return std::nullopt;
+    if (auto* b = expr->as<Luau::AstExprConstantBool>()) return b->value;
+    return std::nullopt;
+}
+
+struct ApiCall {
+    std::string_view table;
+    std::string_view method;
+};
+
+std::optional<ApiCall> match_api_call(Luau::AstExprCall* call) {
+    if (!call || !call->func) return std::nullopt;
+    Luau::AstExpr* fn = unwrap_group(call->func);
+    if (auto* idx = fn->as<Luau::AstExprIndexName>()) {
+        Luau::AstExpr* base = unwrap_group(idx->expr);
+        if (auto* glob = base ? base->as<Luau::AstExprGlobal>() : nullptr) {
+            if (glob->name.value && idx->index.value) {
+                return ApiCall{glob->name.value, idx->index.value};
+            }
+        }
+    } else if (auto* idx_expr = fn->as<Luau::AstExprIndexExpr>()) {
+        Luau::AstExpr* base = unwrap_group(idx_expr->expr);
+        if (auto* glob = base ? base->as<Luau::AstExprGlobal>() : nullptr) {
+            if (auto key = extract_const_string(idx_expr->index); key && glob->name.value) {
+                return ApiCall{glob->name.value, *key};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+const Luau::AstLocal* root_local_of_expr(Luau::AstExpr* expr) {
+    expr = unwrap_group(expr);
+    while (expr != nullptr) {
+        if (auto* loc = expr->as<Luau::AstExprLocal>()) return loc->local;
+        if (auto* idx = expr->as<Luau::AstExprIndexName>()) {
+            expr = unwrap_group(idx->expr);
+        } else if (auto* idx_e = expr->as<Luau::AstExprIndexExpr>()) {
+            expr = unwrap_group(idx_e->expr);
+        } else {
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+std::string format_number(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return std::string(buf);
+}
+
+bool is_visual_api_call(const ApiCall& api) {
+    if (api.table == "ui") {
+        return api.method != "avail_size";
+    }
+    if (api.table == "plot") {
+        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "bars" ||
+               api.method == "shaded" || api.method == "vline" || api.method == "hline" || api.method == "heatmap" ||
+               api.method == "drag_line_x" || api.method == "drag_line_y" || api.method == "drag_point" ||
+               api.method == "drag_rect" || api.method == "draw_line" || api.method == "draw_rect" ||
+               api.method == "draw_rect_filled" || api.method == "draw_circle" || api.method == "draw_circle_filled" ||
+               api.method == "draw_text";
+    }
+    if (api.table == "canvas") {
+        return api.method != "input" && api.method != "local_pointer" && api.method != "hit" &&
+               api.method != "to_local" && api.method != "to_screen" && api.method != "text_size" &&
+               api.method != "finish" && api.method != "push_transform" && api.method != "pop_transform" &&
+               api.method != "reset_transform" && api.method != "translate" && api.method != "rotate" &&
+               api.method != "scale";
+    }
+    if (api.table == "scene") {
+        return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
+               api.method == "draw_rect" || api.method == "draw_rect_filled" || api.method == "draw_circle" ||
+               api.method == "draw_circle_filled" || api.method == "draw_text";
+    }
+    return false;
+}
+
+bool is_text_api_call(const ApiCall& api) {
+    if (api.table == "ui") {
+        return api.method == "text" || api.method == "text_muted" || api.method == "text_mono";
+    }
+    if (api.table == "canvas") {
+        return api.method == "text" || api.method == "text_size";
+    }
+    if (api.table == "plot") {
+        return api.method == "draw_text";
+    }
+    if (api.table == "scene") {
+        return api.method == "draw_text";
+    }
+    return false;
+}
+
+bool is_plot_drag_call(const ApiCall& api) {
+    return api.table == "plot" && (api.method == "drag_line_x" || api.method == "drag_line_y" ||
+                                   api.method == "drag_point" || api.method == "drag_rect");
+}
+
+bool is_slider_call(const ApiCall& api) {
+    return api.table == "ui" && (api.method == "slider" || api.method == "slider_int" || api.method == "range");
+}
+
+bool is_run_mutation_command(std::string_view cmd_name) {
+    return cmd_name == "run.pause" || cmd_name == "run.set_param" || cmd_name == "run.start" ||
+           cmd_name == "run.stop" || cmd_name == "run.fork";
+}
+
+bool is_layout_callback_call(const ApiCall& api) {
+    return api.table == "ui" && (api.method == "row" || api.method == "column" || api.method == "group" ||
+                                 api.method == "indent" || api.method == "scroll");
+}
+
+bool is_geometric_draw_call(const ApiCall& api) {
+    if (api.table == "ui") return api.method == "image";
+    if (api.table == "canvas") {
+        return api.method == "begin" || api.method == "reserve" || api.method == "line" || api.method == "rect" ||
+               api.method == "rect_filled" || api.method == "rounded_rect" || api.method == "rounded_rect_filled" ||
+               api.method == "circle" || api.method == "circle_filled" || api.method == "ellipse" ||
+               api.method == "ellipse_filled" || api.method == "polygon" || api.method == "polyline" ||
+               api.method == "bezier_cubic" || api.method == "bezier_quad" || api.method == "move_to" ||
+               api.method == "line_to" || api.method == "quad_to" || api.method == "cubic_to" || api.method == "arc" ||
+               api.method == "translate" || api.method == "rotate" || api.method == "scale" || api.method == "image" ||
+               api.method == "text";
+    }
+    if (api.table == "scene") {
+        return api.method == "begin" || api.method == "points" || api.method == "lines" || api.method == "draw_line" ||
+               api.method == "draw_rect" || api.method == "draw_rect_filled" || api.method == "draw_circle" ||
+               api.method == "draw_circle_filled" || api.method == "draw_text";
+    }
+    if (api.table == "plot") {
+        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "bars" ||
+               api.method == "shaded" || api.method == "vline" || api.method == "hline" || api.method == "heatmap" ||
+               api.method == "drag_line_x" || api.method == "drag_line_y" || api.method == "drag_point" ||
+               api.method == "drag_rect" || api.method == "draw_line" || api.method == "draw_rect" ||
+               api.method == "draw_rect_filled" || api.method == "draw_circle" || api.method == "draw_circle_filled" ||
+               api.method == "draw_text";
+    }
+    return false;
+}
+
+bool is_continuous_pointer_field(std::string_view field) {
+    return field == "down" || field == "dragging" || field == "pressed" || field == "wheel" || field == "wheel_x" ||
+           field == "buttons_down" || field == "buttons_pressed";
+}
+
+struct TableSizeLiteral {
+    double size = 0.0;
+    Luau::Location loc;
+};
+
+std::optional<TableSizeLiteral> find_table_size_literal(Luau::AstExprTable* tbl) {
+    if (!tbl) return std::nullopt;
+    for (const Luau::AstExprTable::Item& item : tbl->items) {
+        if ((item.kind == Luau::AstExprTable::Item::Kind::Record ||
+             item.kind == Luau::AstExprTable::Item::Kind::General) &&
+            item.key != nullptr) {
+            if (auto key = extract_const_string(item.key); key && *key == "size") {
+                if (auto val = extract_const_number(item.value)) {
+                    return TableSizeLiteral{*val, item.value->location};
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> find_table_bool_field(Luau::AstExprTable* tbl, std::string_view field) {
+    if (!tbl) return std::nullopt;
+    for (const Luau::AstExprTable::Item& item : tbl->items) {
+        if ((item.kind == Luau::AstExprTable::Item::Kind::Record ||
+             item.kind == Luau::AstExprTable::Item::Kind::General) &&
+            item.key != nullptr) {
+            if (auto key = extract_const_string(item.key); key && *key == field) {
+                return extract_const_bool(item.value);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// Pass 1: collect local/global functions, helper wrappers around state.get/state.set,
+// and constant table literals with `size = <number>`.
+struct FunctionCollector : Luau::AstVisitor {
+    std::unordered_map<const Luau::AstLocal*, Luau::AstExprFunction*> local_funcs;
+    std::unordered_map<std::string, Luau::AstExprFunction*> global_funcs;
+    std::unordered_map<const Luau::AstLocal*, TableSizeLiteral> local_table_sizes;
+    Luau::AstExprFunction* exported_draw = nullptr;
+    Luau::Location draw_location;
+    bool has_draw_location = false;
+
+    bool visit(Luau::AstStatLocalFunction* node) override {
+        if (node->name && node->func) {
+            local_funcs[node->name] = node->func;
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatFunction* node) override {
+        if (node->name && node->func) {
+            if (auto* glob = unwrap_group(node->name)->as<Luau::AstExprGlobal>(); glob && glob->name.value) {
+                global_funcs[glob->name.value] = node->func;
+            } else if (auto* loc = unwrap_group(node->name)->as<Luau::AstExprLocal>(); loc && loc->local) {
+                local_funcs[loc->local] = node->func;
+            }
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatLocal* node) override {
+        const std::size_t n = std::min(node->vars.size, node->values.size);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!node->vars.data[i] || !node->values.data[i]) continue;
+            Luau::AstExpr* v = unwrap_group(node->values.data[i]);
+            if (auto* fn = v->as<Luau::AstExprFunction>()) {
+                local_funcs[node->vars.data[i]] = fn;
+            } else if (auto* tbl = v->as<Luau::AstExprTable>()) {
+                if (auto sz = find_table_size_literal(tbl)) {
+                    local_table_sizes[node->vars.data[i]] = *sz;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+struct StateHelperInfo {
+    std::unordered_map<const Luau::AstLocal*, std::size_t> getters;
+    std::unordered_map<const Luau::AstLocal*, std::pair<std::size_t, int>> setters;
+};
+
+struct StateWrapperScanner : Luau::AstVisitor {
+    const Luau::AstArray<Luau::AstLocal*>& params;
+    std::optional<std::size_t> getter_param;
+    std::optional<std::pair<std::size_t, int>> setter_params;
+
+    explicit StateWrapperScanner(const Luau::AstArray<Luau::AstLocal*>& p) : params(p) {}
+
+    int find_param(Luau::AstExpr* expr) const {
+        expr = unwrap_group(expr);
+        auto* loc = expr ? expr->as<Luau::AstExprLocal>() : nullptr;
+        if (!loc || !loc->local) return -1;
+        for (std::size_t i = 0; i < params.size; ++i) {
+            if (params.data[i] == loc->local) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    bool visit(Luau::AstExprFunction*) override { return false; }
+
+    bool visit(Luau::AstExprCall* call) override {
+        if (auto api = match_api_call(call)) {
+            if (api->table == "state" && api->method == "get" && call->args.size >= 1) {
+                const int p = find_param(call->args.data[0]);
+                if (p >= 0 && !getter_param) getter_param = static_cast<std::size_t>(p);
+            } else if (api->table == "state" && api->method == "set" && call->args.size >= 2) {
+                const int kp = find_param(call->args.data[0]);
+                const int vp = find_param(call->args.data[1]);
+                if (kp >= 0 && !setter_params) setter_params = {static_cast<std::size_t>(kp), vp};
+            }
+        }
+        return true;
+    }
+};
+
+StateHelperInfo find_state_helpers(const FunctionCollector& funcs) {
+    StateHelperInfo info;
+    for (const auto& [loc, fn] : funcs.local_funcs) {
+        if (!fn || !fn->body || fn->args.size == 0) continue;
+        StateWrapperScanner scanner(fn->args);
+        fn->body->visit(&scanner);
+        if (scanner.getter_param) info.getters[loc] = *scanner.getter_param;
+        if (scanner.setter_params) info.setters[loc] = *scanner.setter_params;
+    }
+    return info;
+}
+
+void find_exported_draw(Luau::AstStatBlock* root, FunctionCollector& funcs) {
+    if (!root) return;
+    for (std::size_t i = 0; i < root->body.size; ++i) {
+        auto* ret = root->body.data[i]->as<Luau::AstStatReturn>();
+        if (!ret || ret->list.size < 1) continue;
+        Luau::AstExpr* first = unwrap_group(ret->list.data[0]);
+        auto* tbl = first ? first->as<Luau::AstExprTable>() : nullptr;
+        if (!tbl) continue;
+        for (const Luau::AstExprTable::Item& item : tbl->items) {
+            if (item.kind != Luau::AstExprTable::Item::Kind::Record || !item.key) continue;
+            auto k = extract_const_string(item.key);
+            if (!k || *k != "draw") continue;
+            Luau::AstExpr* val = unwrap_group(item.value);
+            if (auto* fn = val ? val->as<Luau::AstExprFunction>() : nullptr) {
+                funcs.exported_draw = fn;
+                funcs.draw_location = fn->location;
+                funcs.has_draw_location = true;
+                return;
+            }
+            if (auto* loc = val ? val->as<Luau::AstExprLocal>() : nullptr) {
+                auto it = funcs.local_funcs.find(loc->local);
+                if (it != funcs.local_funcs.end()) {
+                    funcs.exported_draw = it->second;
+                    funcs.draw_location = it->second->location;
+                    funcs.has_draw_location = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// Pass 2: primary AST signal & lint collector.
+struct LintVisitor : Luau::AstVisitor {
+    const FunctionCollector& funcs;
+    const StateHelperInfo& state_helpers;
+
+    int loop_depth = 0;
+
+    bool has_visual_output = false;
+    bool has_primary_geometric_view = false;  // canvas.begin, canvas.reserve, scene.begin, plot.begin
+    bool has_geometric_view = false;          // primary + ui.image
+    bool has_custom_geometry = false;         // canvas.begin, canvas.reserve, scene.begin, plot.drag_*
+
+    // Rule 2: unreadable text findings
+    std::vector<UiLintFinding> text_findings;
+
+    // Rule 4: button panel signals
+    std::size_t run_mutation_cmd_count = 0;
+    Luau::Location run_mutation_loc;
+    std::size_t fader_count = 0;
+    Luau::Location fader_loc;
+    bool has_looped_button = false;
+    Luau::Location looped_button_loc;
+
+    // Rule 5: discrete filter table signals
+    bool has_table = false;
+    Luau::Location table_loc;
+    bool has_discrete_selection = false;
+    bool has_continuous_control_rule5 = false;
+
+    // Rule 7 / UiPieceAnalysis signals
+    bool has_canvas_continuous_input = false;
+    bool has_interactive_scene = false;
+    bool saw_noninteractive_scene = false;
+    bool has_scene_coord_transform = false;
+    bool has_scene_input_drag = false;
+    bool has_plot_drag = false;
+    bool has_cursor_control = false;
+    bool has_run_eval = false;
+    bool reads_cursor = false;
+
+    std::unordered_set<const Luau::AstLocal*> canvas_input_locals;
+    std::unordered_set<const Luau::AstLocal*> scene_input_locals;
+    std::unordered_set<const Luau::AstLocal*> slider_tainted_locals;
+    std::unordered_set<const Luau::AstLocal*> slider_changed_locals;
+    std::set<std::string> state_keys_read;
+
+    // Location of first plot.begin for stock chart stack reporting
+    bool has_plot_loc = false;
+    Luau::Location first_plot_loc;
+
+    LintVisitor(const FunctionCollector& f, const StateHelperInfo& sh) : funcs(f), state_helpers(sh) {}
+
+    void record_slider_binding(Luau::AstExprCall* call, const Luau::AstLocal* var0, const Luau::AstLocal* var1,
+                               const Luau::AstLocal* var2, const ApiCall& api) {
+        if (var0) slider_tainted_locals.insert(var0);
+        if (api.method == "range") {
+            if (var1) slider_tainted_locals.insert(var1);
+            if (var2) slider_changed_locals.insert(var2);
+            if (call->args.size >= 2) {
+                if (const Luau::AstLocal* l = root_local_of_expr(call->args.data[1])) slider_tainted_locals.insert(l);
+            }
+            if (call->args.size >= 3) {
+                if (const Luau::AstLocal* l = root_local_of_expr(call->args.data[2])) slider_tainted_locals.insert(l);
+            }
+        } else {
+            if (var1) slider_changed_locals.insert(var1);
+            if (call->args.size >= 2) {
+                if (const Luau::AstLocal* l = root_local_of_expr(call->args.data[1])) slider_tainted_locals.insert(l);
+            }
+        }
+    }
+
+    void check_binding_rhs(Luau::AstExpr* rhs, const Luau::AstLocal* v0, const Luau::AstLocal* v1,
+                           const Luau::AstLocal* v2) {
+        Luau::AstExpr* e = unwrap_group(rhs);
+        auto* call = e ? e->as<Luau::AstExprCall>() : nullptr;
+        if (!call) return;
+        auto api = match_api_call(call);
+        if (!api) return;
+        if (api->table == "canvas" && (api->method == "begin" || api->method == "input")) {
+            if (v0) canvas_input_locals.insert(v0);
+        } else if (api->table == "canvas" && api->method == "reserve") {
+            if (v1) canvas_input_locals.insert(v1);
+        } else if (api->table == "scene" && (api->method == "input" || api->method == "finish")) {
+            if (v0) scene_input_locals.insert(v0);
+        } else if (is_slider_call(*api)) {
+            record_slider_binding(call, v0, v1, v2, *api);
+        }
+    }
+
+    bool visit(Luau::AstStatLocal* node) override {
+        for (std::size_t i = 0; i < node->values.size; ++i) {
+            const Luau::AstLocal* v0 = (i < node->vars.size) ? node->vars.data[i] : nullptr;
+            const Luau::AstLocal* v1 =
+                (i + 1 == node->values.size && i + 1 < node->vars.size) ? node->vars.data[i + 1] : nullptr;
+            const Luau::AstLocal* v2 =
+                (i + 1 == node->values.size && i + 2 < node->vars.size) ? node->vars.data[i + 2] : nullptr;
+            check_binding_rhs(node->values.data[i], v0, v1, v2);
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override {
+        for (std::size_t i = 0; i < node->values.size; ++i) {
+            const Luau::AstLocal* v0 = (i < node->vars.size) ? root_local_of_expr(node->vars.data[i]) : nullptr;
+            const Luau::AstLocal* v1 = (i + 1 == node->values.size && i + 1 < node->vars.size)
+                                           ? root_local_of_expr(node->vars.data[i + 1])
+                                           : nullptr;
+            const Luau::AstLocal* v2 = (i + 1 == node->values.size && i + 2 < node->vars.size)
+                                           ? root_local_of_expr(node->vars.data[i + 2])
+                                           : nullptr;
+            check_binding_rhs(node->values.data[i], v0, v1, v2);
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatFor* node) override {
+        if (node->from) node->from->visit(this);
+        if (node->to) node->to->visit(this);
+        if (node->step) node->step->visit(this);
+        ++loop_depth;
+        if (node->body) node->body->visit(this);
+        --loop_depth;
+        return false;
+    }
+
+    bool visit(Luau::AstStatForIn* node) override {
+        for (std::size_t i = 0; i < node->values.size; ++i) {
+            if (node->values.data[i]) node->values.data[i]->visit(this);
+        }
+        ++loop_depth;
+        if (node->body) node->body->visit(this);
+        --loop_depth;
+        return false;
+    }
+
+    bool visit(Luau::AstStatWhile* node) override {
+        if (node->condition) node->condition->visit(this);
+        ++loop_depth;
+        if (node->body) node->body->visit(this);
+        --loop_depth;
+        return false;
+    }
+
+    bool visit(Luau::AstStatRepeat* node) override {
+        ++loop_depth;
+        if (node->body) node->body->visit(this);
+        --loop_depth;
+        if (node->condition) node->condition->visit(this);
+        return false;
+    }
+
+    bool visit(Luau::AstStatLocalFunction* node) override {
+        const int saved = loop_depth;
+        loop_depth = 0;
+        if (node->func) node->func->visit(this);
+        loop_depth = saved;
+        return false;
+    }
+
+    bool visit(Luau::AstStatFunction* node) override {
+        const int saved = loop_depth;
+        loop_depth = 0;
+        if (node->func) node->func->visit(this);
+        loop_depth = saved;
+        return false;
+    }
+
+    bool visit(Luau::AstExprIndexName* node) override {
+        if (node->index.value && is_continuous_pointer_field(node->index.value)) {
+            Luau::AstExpr* base = unwrap_group(node->expr);
+            if (auto* loc = base ? base->as<Luau::AstExprLocal>() : nullptr) {
+                if (canvas_input_locals.count(loc->local)) has_canvas_continuous_input = true;
+                if (scene_input_locals.count(loc->local)) has_scene_input_drag = true;
+            } else if (auto* call = base ? base->as<Luau::AstExprCall>() : nullptr) {
+                if (auto api = match_api_call(call)) {
+                    if (api->table == "canvas" &&
+                        (api->method == "begin" || api->method == "input" || api->method == "local_pointer")) {
+                        has_canvas_continuous_input = true;
+                    } else if (api->table == "scene" && (api->method == "input" || api->method == "finish")) {
+                        has_scene_input_drag = true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    void check_text_size_arg(Luau::AstExprCall* call) {
+        for (std::size_t i = 0; i < call->args.size; ++i) {
+            Luau::AstExpr* arg = unwrap_group(call->args.data[i]);
+            if (!arg) continue;
+            std::optional<TableSizeLiteral> sz;
+            if (auto* tbl = arg->as<Luau::AstExprTable>()) {
+                sz = find_table_size_literal(tbl);
+            } else if (auto* loc = arg->as<Luau::AstExprLocal>()) {
+                auto it = funcs.local_table_sizes.find(loc->local);
+                if (it != funcs.local_table_sizes.end()) sz = it->second;
+            }
+            if (sz && (sz->size < limits::kLintTextSizeMinPx || sz->size > limits::kLintTextSizeMaxPx)) {
+                UiLintFinding f;
+                f.code = caliper_codes::kPieceUiLintUnreadableText;
+                f.source = kSrcTextSize;
+                f.line = static_cast<int>(sz->loc.begin.line) + 1;
+                f.column = static_cast<int>(sz->loc.begin.column) + 1;
+                f.message = "Text font size " + format_number(sz->size) +
+                            " px is outside the readable [9.0, 72.0] logical-pixel range (source: " + f.source + ").";
+                text_findings.push_back(std::move(f));
+            }
+        }
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        // Check helper calls wrapping state.get("key")
+        if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
+            auto it = state_helpers.getters.find(fn_loc->local);
+            if (it != state_helpers.getters.end() && it->second < call->args.size) {
+                if (auto key = extract_const_string(call->args.data[it->second])) {
+                    state_keys_read.emplace(*key);
+                }
+            }
+        }
+
+        auto api = match_api_call(call);
+        if (!api) return true;
+
+        if (is_visual_api_call(*api)) has_visual_output = true;
+
+        if (is_text_api_call(*api)) {
+            check_text_size_arg(call);
+        }
+
+        if (api->table == "canvas") {
+            if (api->method == "begin" || api->method == "reserve") {
+                has_primary_geometric_view = true;
+                has_geometric_view = true;
+                has_custom_geometry = true;
+            } else if (api->method == "local_pointer" || api->method == "input") {
+                has_canvas_continuous_input = true;
+            }
+        } else if (api->table == "scene") {
+            if (api->method == "begin") {
+                has_primary_geometric_view = true;
+                has_geometric_view = true;
+                has_custom_geometry = true;
+                bool explicit_false = false;
+                if (call->args.size >= 4) {
+                    if (auto* tbl = unwrap_group(call->args.data[3])->as<Luau::AstExprTable>()) {
+                        auto interactive = find_table_bool_field(tbl, "interactive");
+                        if (interactive.has_value() && !(*interactive)) {
+                            explicit_false = true;
+                        }
+                    }
+                }
+                if (explicit_false) {
+                    saw_noninteractive_scene = true;
+                } else {
+                    has_interactive_scene = true;
+                }
+            } else if (api->method == "world_to_pixels" || api->method == "pixels_to_world") {
+                has_scene_coord_transform = true;
+            }
+        } else if (api->table == "plot") {
+            if (api->method == "begin") {
+                has_primary_geometric_view = true;
+                has_geometric_view = true;
+                if (!has_plot_loc) {
+                    has_plot_loc = true;
+                    first_plot_loc = call->location;
+                }
+            } else if (is_plot_drag_call(*api)) {
+                has_custom_geometry = true;
+                has_plot_drag = true;
+            }
+        } else if (api->table == "ui") {
+            if (api->method == "image") {
+                has_geometric_view = true;
+            } else if (api->method == "begin_table") {
+                if (!has_table) {
+                    has_table = true;
+                    table_loc = call->location;
+                }
+            } else if (api->method == "selectable") {
+                has_discrete_selection = true;
+            } else if (is_slider_call(*api)) {
+                ++fader_count;
+                if (fader_count == 1 || fader_count == limits::kLintFadersWithoutViewMax + 1) {
+                    fader_loc = call->location;
+                }
+                has_continuous_control_rule5 = true;
+                // Even if the slider's return value is discarded, seed its value arg.
+                if (call->args.size >= 2) {
+                    if (const Luau::AstLocal* l = root_local_of_expr(call->args.data[1]))
+                        slider_tainted_locals.insert(l);
+                }
+                if (api->method == "range" && call->args.size >= 3) {
+                    if (const Luau::AstLocal* l = root_local_of_expr(call->args.data[2]))
+                        slider_tainted_locals.insert(l);
+                }
+            } else if ((api->method == "button" || api->method == "small_button") && loop_depth > 0) {
+                if (!has_looped_button) {
+                    has_looped_button = true;
+                    looped_button_loc = call->location;
+                }
+            }
+        } else if (api->table == "picks") {
+            if (api->method == "selection") {
+                has_discrete_selection = true;
+            }
+        } else if (api->table == "cursor") {
+            if (api->method == "set" || api->method == "step") {
+                has_continuous_control_rule5 = true;
+                has_cursor_control = true;
+            } else if (api->method == "get") {
+                reads_cursor = true;
+            }
+        } else if (api->table == "state") {
+            if (api->method == "get" && call->args.size >= 1) {
+                if (auto key = extract_const_string(call->args.data[0])) {
+                    state_keys_read.emplace(*key);
+                }
+            }
+        } else if (api->table == "cmd") {
+            if (api->method == "run" && call->args.size >= 1) {
+                if (auto cmd_name = extract_const_string(call->args.data[0])) {
+                    if (is_run_mutation_command(*cmd_name)) {
+                        ++run_mutation_cmd_count;
+                        if (run_mutation_cmd_count == 1 ||
+                            run_mutation_cmd_count == limits::kLintRunMutationCmdsMax + 1) {
+                            run_mutation_loc = call->location;
+                        }
+                    } else if (*cmd_name == "run.eval") {
+                        has_run_eval = true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+};
+
+// Pass 3: slider taint propagation & geometry-feed check.
+struct ExprRefsLocals : Luau::AstVisitor {
+    const std::unordered_set<const Luau::AstLocal*>& target;
+    const std::set<std::string>& slider_states;
+    const StateHelperInfo& state_helpers;
+    bool found = false;
+
+    ExprRefsLocals(const std::unordered_set<const Luau::AstLocal*>& t, const std::set<std::string>& s,
+                   const StateHelperInfo& sh)
+        : target(t), slider_states(s), state_helpers(sh) {}
+
+    bool visit(Luau::AstExprLocal* node) override {
+        if (node->local && target.count(node->local)) found = true;
+        return !found;
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        if (found) return false;
+        if (auto api = match_api_call(call)) {
+            if (api->table == "state" && api->method == "get" && call->args.size >= 1) {
+                if (auto k = extract_const_string(call->args.data[0]); k && slider_states.count(std::string(*k))) {
+                    found = true;
+                    return false;
+                }
+            }
+        } else if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
+            auto it = state_helpers.getters.find(fn_loc->local);
+            if (it != state_helpers.getters.end() && it->second < call->args.size) {
+                if (auto k = extract_const_string(call->args.data[it->second]);
+                    k && slider_states.count(std::string(*k))) {
+                    found = true;
+                    return false;
+                }
+            }
+        }
+        return !found;
+    }
+};
+
+bool expr_is_tainted(Luau::AstExpr* expr, const std::unordered_set<const Luau::AstLocal*>& tainted,
+                     const std::set<std::string>& slider_states, const StateHelperInfo& state_helpers) {
+    if (!expr) return false;
+    ExprRefsLocals checker(tainted, slider_states, state_helpers);
+    expr->visit(&checker);
+    return checker.found;
+}
+
+struct TaintPropagator : Luau::AstVisitor {
+    const FunctionCollector& funcs;
+    const StateHelperInfo& state_helpers;
+    std::unordered_set<const Luau::AstLocal*>& tainted;
+    const std::unordered_set<const Luau::AstLocal*>& slider_changed;
+    std::set<std::string>& slider_states;
+    int in_changed_branch = 0;
+    bool changed = false;
+
+    TaintPropagator(const FunctionCollector& f, const StateHelperInfo& sh,
+                    std::unordered_set<const Luau::AstLocal*>& t,
+                    const std::unordered_set<const Luau::AstLocal*>& sc, std::set<std::string>& ss)
+        : funcs(f), state_helpers(sh), tainted(t), slider_changed(sc), slider_states(ss) {}
+
+    bool visit(Luau::AstStatIf* node) override {
+        if (node->condition) node->condition->visit(this);
+        const bool is_slider_if = expr_is_tainted(node->condition, slider_changed, {}, state_helpers);
+        if (is_slider_if) ++in_changed_branch;
+        if (node->thenbody) node->thenbody->visit(this);
+        if (is_slider_if) --in_changed_branch;
+        if (node->elsebody) node->elsebody->visit(this);
+        return false;
+    }
+
+    bool visit(Luau::AstStatLocal* node) override {
+        const std::size_t n = std::min(node->vars.size, node->values.size);
+        for (std::size_t i = 0; i < n; ++i) {
+            Luau::AstExpr* val = unwrap_group(node->values.data[i]);
+            if (auto* call = val ? val->as<Luau::AstExprCall>() : nullptr) {
+                if (auto api = match_api_call(call); api && is_slider_call(*api)) continue;
+            }
+            if (node->vars.data[i] && expr_is_tainted(node->values.data[i], tainted, slider_states, state_helpers)) {
+                if (tainted.insert(node->vars.data[i]).second) changed = true;
+            }
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override {
+        const std::size_t n = std::min(node->vars.size, node->values.size);
+        for (std::size_t i = 0; i < n; ++i) {
+            Luau::AstExpr* val = unwrap_group(node->values.data[i]);
+            if (auto* call = val ? val->as<Luau::AstExprCall>() : nullptr) {
+                if (auto api = match_api_call(call); api && is_slider_call(*api)) continue;
+            }
+            if (expr_is_tainted(node->values.data[i], tainted, slider_states, state_helpers)) {
+                if (const Luau::AstLocal* dst = root_local_of_expr(node->vars.data[i])) {
+                    if (tainted.insert(dst).second) changed = true;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatCompoundAssign* node) override {
+        if (expr_is_tainted(node->value, tainted, slider_states, state_helpers)) {
+            if (const Luau::AstLocal* dst = root_local_of_expr(node->var)) {
+                if (tainted.insert(dst).second) changed = true;
+            }
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        if (auto api = match_api_call(call)) {
+            if (api->table == "table" && api->method == "insert" && call->args.size >= 2) {
+                Luau::AstExpr* val_arg = call->args.data[call->args.size - 1];
+                if (expr_is_tainted(val_arg, tainted, slider_states, state_helpers)) {
+                    if (const Luau::AstLocal* dst = root_local_of_expr(call->args.data[0])) {
+                        if (tainted.insert(dst).second) changed = true;
+                    }
+                }
+            } else if (api->table == "state" && api->method == "set" && call->args.size >= 2) {
+                if (auto key = extract_const_string(call->args.data[0])) {
+                    if (in_changed_branch > 0 ||
+                        expr_is_tainted(call->args.data[1], tainted, slider_states, state_helpers)) {
+                        if (slider_states.emplace(*key).second) changed = true;
+                    }
+                }
+            }
+        } else if (auto* fn_loc = unwrap_group(call->func)->as<Luau::AstExprLocal>()) {
+            // Propagate slider-tainted arguments into local helper parameters
+            auto fit = funcs.local_funcs.find(fn_loc->local);
+            if (fit != funcs.local_funcs.end() && fit->second) {
+                const std::size_t n = std::min(call->args.size, fit->second->args.size);
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (fit->second->args.data[i] &&
+                        expr_is_tainted(call->args.data[i], tainted, slider_states, state_helpers)) {
+                        if (tainted.insert(fit->second->args.data[i]).second) changed = true;
+                    }
+                }
+            }
+            auto sit = state_helpers.setters.find(fn_loc->local);
+            if (sit != state_helpers.setters.end() && sit->second.first < call->args.size) {
+                if (auto key = extract_const_string(call->args.data[sit->second.first])) {
+                    const bool val_tainted =
+                        (sit->second.second >= 0 && static_cast<std::size_t>(sit->second.second) < call->args.size)
+                            ? expr_is_tainted(call->args.data[sit->second.second], tainted, slider_states,
+                                              state_helpers)
+                            : false;
+                    if (in_changed_branch > 0 || val_tainted) {
+                        if (slider_states.emplace(*key).second) changed = true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+};
+
+struct SliderGeometryCheck : Luau::AstVisitor {
+    const std::unordered_set<const Luau::AstLocal*>& tainted;
+    const std::set<std::string>& slider_states;
+    const StateHelperInfo& state_helpers;
+    int tainted_control_depth = 0;
+    bool drives_geometry = false;
+
+    SliderGeometryCheck(const std::unordered_set<const Luau::AstLocal*>& t, const std::set<std::string>& s,
+                        const StateHelperInfo& sh)
+        : tainted(t), slider_states(s), state_helpers(sh) {}
+
+    bool visit(Luau::AstStatIf* node) override {
+        if (drives_geometry) return false;
+        const bool t = expr_is_tainted(node->condition, tainted, slider_states, state_helpers);
+        if (t) ++tainted_control_depth;
+        if (node->thenbody) node->thenbody->visit(this);
+        if (node->elsebody) node->elsebody->visit(this);
+        if (t) --tainted_control_depth;
+        return false;
+    }
+
+    bool visit(Luau::AstStatFor* node) override {
+        if (drives_geometry) return false;
+        const bool t = expr_is_tainted(node->from, tainted, slider_states, state_helpers) ||
+                       expr_is_tainted(node->to, tainted, slider_states, state_helpers) ||
+                       expr_is_tainted(node->step, tainted, slider_states, state_helpers);
+        if (t) ++tainted_control_depth;
+        if (node->body) node->body->visit(this);
+        if (t) --tainted_control_depth;
+        return false;
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        if (drives_geometry) return false;
+        if (auto api = match_api_call(call); api && is_geometric_draw_call(*api)) {
+            if (tainted_control_depth > 0) {
+                drives_geometry = true;
+                return false;
+            }
+            for (std::size_t i = 0; i < call->args.size; ++i) {
+                if (expr_is_tainted(call->args.data[i], tainted, slider_states, state_helpers)) {
+                    drives_geometry = true;
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+// Pass 4: path-sensitive maximum simultaneous plot.begin calls.
+class PlotPathAnalyzer {
+public:
+    explicit PlotPathAnalyzer(const FunctionCollector& funcs) : funcs_(funcs) {}
+
+    std::size_t count_block(Luau::AstStatBlock* block) {
+        if (!block) return 0;
+        return count_seq(block->body, 0);
+    }
+
+private:
+    const FunctionCollector& funcs_;
+    std::unordered_set<Luau::AstExprFunction*> active_calls_;
+
+    static bool stat_always_returns(Luau::AstStat* stat) {
+        if (!stat) return false;
+        if (stat->is<Luau::AstStatReturn>()) return true;
+        if (auto* blk = stat->as<Luau::AstStatBlock>()) return block_always_returns(blk);
+        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
+            return ifs->elsebody != nullptr && block_always_returns(ifs->thenbody) &&
+                   stat_always_returns(ifs->elsebody);
+        }
+        return false;
+    }
+
+    static bool block_always_returns(Luau::AstStatBlock* block) {
+        if (!block) return false;
+        for (std::size_t i = 0; i < block->body.size; ++i) {
+            if (stat_always_returns(block->body.data[i])) return true;
+        }
+        return false;
+    }
+
+    std::size_t count_func(Luau::AstExprFunction* fn) {
+        if (!fn || !fn->body) return 0;
+        if (!active_calls_.insert(fn).second) return 0;
+        const std::size_t n = count_block(fn->body);
+        active_calls_.erase(fn);
+        return n;
+    }
+
+    std::size_t count_expr(Luau::AstExpr* expr) {
+        if (!expr) return 0;
+        if (auto* g = expr->as<Luau::AstExprGroup>()) return count_expr(g->expr);
+        if (auto* ta = expr->as<Luau::AstExprTypeAssertion>()) return count_expr(ta->expr);
+        if (auto* u = expr->as<Luau::AstExprUnary>()) return count_expr(u->expr);
+        if (auto* b = expr->as<Luau::AstExprBinary>()) return count_expr(b->left) + count_expr(b->right);
+        if (auto* ie = expr->as<Luau::AstExprIfElse>()) {
+            const std::size_t c = count_expr(ie->condition);
+            const std::size_t t = count_expr(ie->trueExpr);
+            const std::size_t f = count_expr(ie->falseExpr);
+            return c + std::max(t, f);
+        }
+        if (auto* idx = expr->as<Luau::AstExprIndexName>()) return count_expr(idx->expr);
+        if (auto* idxe = expr->as<Luau::AstExprIndexExpr>()) return count_expr(idxe->expr) + count_expr(idxe->index);
+        if (auto* tbl = expr->as<Luau::AstExprTable>()) {
+            std::size_t total = 0;
+            for (const auto& item : tbl->items) {
+                total += count_expr(item.key) + count_expr(item.value);
+            }
+            return total;
+        }
+        if (auto* interp = expr->as<Luau::AstExprInterpString>()) {
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < interp->expressions.size; ++i) {
+                total += count_expr(interp->expressions.data[i]);
+            }
+            return total;
+        }
+        if (auto* call = expr->as<Luau::AstExprCall>()) {
+            return count_call(call);
+        }
+        // Defining an AstExprFunction does not execute it.
+        return 0;
+    }
+
+    std::size_t count_call(Luau::AstExprCall* call) {
+        std::size_t total = count_expr(call->func);
+        const auto api = match_api_call(call);
+        const bool layout_cb = api.has_value() && is_layout_callback_call(*api);
+
+        for (std::size_t i = 0; i < call->args.size; ++i) {
+            Luau::AstExpr* arg = unwrap_group(call->args.data[i]);
+            if (layout_cb) {
+                if (auto* fn = arg ? arg->as<Luau::AstExprFunction>() : nullptr) {
+                    total += count_func(fn);
+                    continue;
+                }
+                if (auto* loc = arg ? arg->as<Luau::AstExprLocal>() : nullptr) {
+                    auto it = funcs_.local_funcs.find(loc->local);
+                    if (it != funcs_.local_funcs.end()) {
+                        total += count_func(it->second);
+                        continue;
+                    }
+                }
+            }
+            total += count_expr(arg);
+        }
+
+        if (api) {
+            if (api->table == "plot" && api->method == "begin") {
+                total += 1;
+            }
+            return total;
+        }
+
+        Luau::AstExpr* callee = unwrap_group(call->func);
+        if (auto* loc = callee ? callee->as<Luau::AstExprLocal>() : nullptr) {
+            auto it = funcs_.local_funcs.find(loc->local);
+            if (it != funcs_.local_funcs.end()) {
+                total += count_func(it->second);
+            }
+        } else if (auto* glob = callee ? callee->as<Luau::AstExprGlobal>() : nullptr) {
+            if (glob->name.value) {
+                auto it = funcs_.global_funcs.find(glob->name.value);
+                if (it != funcs_.global_funcs.end()) {
+                    total += count_func(it->second);
+                }
+            }
+        }
+        return total;
+    }
+
+    std::size_t count_single_stat(Luau::AstStat* stat) {
+        if (!stat) return 0;
+        if (auto* blk = stat->as<Luau::AstStatBlock>()) return count_block(blk);
+        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
+            const std::size_t cond = count_expr(ifs->condition);
+            const std::size_t tb = count_block(ifs->thenbody);
+            const std::size_t eb = ifs->elsebody ? count_single_stat(ifs->elsebody) : 0;
+            return cond + std::max(tb, eb);
+        }
+        if (auto* expr_stat = stat->as<Luau::AstStatExpr>()) return count_expr(expr_stat->expr);
+        if (auto* loc = stat->as<Luau::AstStatLocal>()) {
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < loc->values.size; ++i) total += count_expr(loc->values.data[i]);
+            return total;
+        }
+        if (auto* asgn = stat->as<Luau::AstStatAssign>()) {
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < asgn->vars.size; ++i) total += count_expr(asgn->vars.data[i]);
+            for (std::size_t i = 0; i < asgn->values.size; ++i) total += count_expr(asgn->values.data[i]);
+            return total;
+        }
+        if (auto* casgn = stat->as<Luau::AstStatCompoundAssign>()) {
+            return count_expr(casgn->var) + count_expr(casgn->value);
+        }
+        if (auto* ret = stat->as<Luau::AstStatReturn>()) {
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < ret->list.size; ++i) total += count_expr(ret->list.data[i]);
+            return total;
+        }
+        if (auto* fl = stat->as<Luau::AstStatFor>()) {
+            std::size_t header = count_expr(fl->from) + count_expr(fl->to) + count_expr(fl->step);
+            const std::size_t body = count_block(fl->body);
+            if (body == 0) return header;
+            std::size_t iters = 1;
+            const auto from_v = extract_const_number(fl->from);
+            const auto to_v = extract_const_number(fl->to);
+            const double step_v = fl->step ? extract_const_number(fl->step).value_or(0.0) : 1.0;
+            if (from_v && to_v && step_v != 0.0) {
+                const double span = (*to_v - *from_v) / step_v;
+                if (span >= 0.0) {
+                    const double count = std::floor(span + 1e-9) + 1.0;
+                    iters = static_cast<std::size_t>(std::min(count, 64.0));
+                } else {
+                    iters = 0;
+                }
+            }
+            return header + body * iters;
+        }
+        if (auto* fin = stat->as<Luau::AstStatForIn>()) {
+            std::size_t header = 0;
+            for (std::size_t i = 0; i < fin->values.size; ++i) header += count_expr(fin->values.data[i]);
+            return header + count_block(fin->body);
+        }
+        if (auto* wh = stat->as<Luau::AstStatWhile>()) {
+            return count_expr(wh->condition) + count_block(wh->body);
+        }
+        if (auto* rp = stat->as<Luau::AstStatRepeat>()) {
+            return count_block(rp->body) + count_expr(rp->condition);
+        }
+        return 0;
+    }
+
+    std::size_t count_seq(const Luau::AstArray<Luau::AstStat*>& body, std::size_t idx) {
+        if (idx >= body.size) return 0;
+        Luau::AstStat* stat = body.data[idx];
+        if (!stat) return count_seq(body, idx + 1);
+        if (stat->is<Luau::AstStatReturn>()) {
+            return count_single_stat(stat);
+        }
+        if (auto* ifs = stat->as<Luau::AstStatIf>()) {
+            const std::size_t cond = count_expr(ifs->condition);
+            const bool then_ret = block_always_returns(ifs->thenbody);
+            const bool else_ret = ifs->elsebody != nullptr && stat_always_returns(ifs->elsebody);
+            const std::size_t rest = (then_ret && else_ret) ? 0 : count_seq(body, idx + 1);
+            const std::size_t then_total = count_block(ifs->thenbody) + (then_ret ? 0 : rest);
+            const std::size_t else_total =
+                (ifs->elsebody ? count_single_stat(ifs->elsebody) : 0) + (else_ret ? 0 : rest);
+            return cond + std::max(then_total, else_total);
+        }
+        const std::size_t cur = count_single_stat(stat);
+        if (stat_always_returns(stat)) return cur;
+        return cur + count_seq(body, idx + 1);
+    }
+};
+
+}  // namespace
+
+UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
+    UiPieceAnalysis out;
+    if (!root) return out;
+
+    FunctionCollector funcs;
+    root->visit(&funcs);
+    find_exported_draw(root, funcs);
+
+    const StateHelperInfo state_helpers = find_state_helpers(funcs);
+
+    LintVisitor visitor(funcs, state_helpers);
+    root->visit(&visitor);
+
+    // Propagate slider taint to fixed point if any slider/range exists.
+    std::set<std::string> slider_states;
+    bool slider_drives_local_geometry = false;
+    if (visitor.fader_count > 0) {
+        for (int iter = 0; iter < 6; ++iter) {
+            TaintPropagator prop(funcs, state_helpers, visitor.slider_tainted_locals, visitor.slider_changed_locals,
+                                 slider_states);
+            root->visit(&prop);
+            if (!prop.changed) break;
+        }
+        SliderGeometryCheck geom_check(visitor.slider_tainted_locals, slider_states, state_helpers);
+        root->visit(&geom_check);
+        slider_drives_local_geometry = geom_check.drives_geometry;
+    }
+
+    // Path-sensitive plot count starting from exported draw (or root fallback).
+    PlotPathAnalyzer plot_analyzer(funcs);
+    const std::size_t max_plots =
+        (funcs.exported_draw && funcs.exported_draw->body)
+            ? plot_analyzer.count_block(funcs.exported_draw->body)
+            : plot_analyzer.count_block(root);
+
+    // Populate summary fields for blueprint-level cross-checking.
+    out.has_visual_output = visitor.has_visual_output;
+    out.has_geometric_view = visitor.has_geometric_view;
+    out.has_custom_geometry = visitor.has_custom_geometry;
+    out.has_slider_control = visitor.fader_count > 0;
+    out.reads_cursor = visitor.reads_cursor;
+    out.max_simultaneous_plots = max_plots;
+
+    const bool interactive_scene =
+        visitor.has_interactive_scene ||
+        (visitor.saw_noninteractive_scene && visitor.has_scene_coord_transform && visitor.has_scene_input_drag);
+
+    out.has_continuous_gesture = visitor.has_canvas_continuous_input || interactive_scene || visitor.has_plot_drag ||
+                                 visitor.has_cursor_control || visitor.has_run_eval || slider_drives_local_geometry;
+
+    out.slider_written_states.assign(slider_states.begin(), slider_states.end());
+    out.state_keys_read.assign(visitor.state_keys_read.begin(), visitor.state_keys_read.end());
+    if (out.has_geometric_view) {
+        for (const std::string& key : visitor.state_keys_read) {
+            if (!slider_drives_local_geometry && slider_states.count(key) > 0) continue;
+            out.state_keys_read_for_geometry.push_back(key);
+        }
+    }
+
+    // Rule 1: piece.ui_lint_empty_panel
+    if (!visitor.has_visual_output) {
+        UiLintFinding f;
+        f.code = caliper_codes::kPieceUiLintEmptyPanel;
+        f.source = kSrcReadability;
+        f.line = funcs.has_draw_location ? static_cast<int>(funcs.draw_location.begin.line) + 1 : 1;
+        f.column = funcs.has_draw_location ? static_cast<int>(funcs.draw_location.begin.column) + 1 : 1;
+        f.message = "UI piece renders no widgets, plots, canvas primitives, or scene geometry (source: " + f.source +
+                    ").";
+        out.lint.push_back(std::move(f));
+    }
+
+    // Rule 2: piece.ui_lint_unreadable_text
+    for (UiLintFinding& f : visitor.text_findings) {
+        out.lint.push_back(std::move(f));
+    }
+
+    // Rule 3: piece.ui_lint_stock_chart_stack
+    if (max_plots > limits::kLintUnconditionalPlotsMax && !visitor.has_custom_geometry) {
+        UiLintFinding f;
+        f.code = caliper_codes::kPieceUiLintStockChartStack;
+        f.source = kSrcChartStack;
+        if (visitor.has_plot_loc) {
+            f.line = static_cast<int>(visitor.first_plot_loc.begin.line) + 1;
+            f.column = static_cast<int>(visitor.first_plot_loc.begin.column) + 1;
+        }
+        f.message = "UI piece stacks " + std::to_string(max_plots) +
+                    " simultaneous stock ImPlot charts (limit " +
+                    std::to_string(limits::kLintUnconditionalPlotsMax) +
+                    ") without custom canvas, scene, or plot drag geometry (source: " + f.source + ").";
+        out.lint.push_back(std::move(f));
+    }
+
+    // Rule 4: piece.ui_lint_button_panel
+    const bool run_deck = visitor.run_mutation_cmd_count > limits::kLintRunMutationCmdsMax;
+    const bool fader_bank =
+        visitor.fader_count > limits::kLintFadersWithoutViewMax && !visitor.has_primary_geometric_view;
+    const bool button_grid = visitor.has_looped_button && !visitor.has_primary_geometric_view;
+    if (run_deck || fader_bank || button_grid) {
+        UiLintFinding f;
+        f.code = caliper_codes::kPieceUiLintButtonPanel;
+        f.source = kSrcDirectManip;
+        if (run_deck) {
+            f.line = static_cast<int>(visitor.run_mutation_loc.begin.line) + 1;
+            f.column = static_cast<int>(visitor.run_mutation_loc.begin.column) + 1;
+            f.message = "UI piece issues " + std::to_string(visitor.run_mutation_cmd_count) +
+                        " discrete run-mutation commands (limit " + std::to_string(limits::kLintRunMutationCmdsMax) +
+                        "), forming a run-control button deck instead of a direct-manipulation instrument (source: " +
+                        f.source + ").";
+        } else if (fader_bank) {
+            f.line = static_cast<int>(visitor.fader_loc.begin.line) + 1;
+            f.column = static_cast<int>(visitor.fader_loc.begin.column) + 1;
+            f.message = "UI piece places " + std::to_string(visitor.fader_count) +
+                        " slider or range controls without any canvas, scene, or plot geometric view (limit " +
+                        std::to_string(limits::kLintFadersWithoutViewMax) + "; source: " + f.source + ").";
+        } else {
+            f.line = static_cast<int>(visitor.looped_button_loc.begin.line) + 1;
+            f.column = static_cast<int>(visitor.looped_button_loc.begin.column) + 1;
+            f.message = "UI piece renders a looped button grid without any canvas, scene, or plot geometric view "
+                        "(source: " +
+                        f.source + ").";
+        }
+        out.lint.push_back(std::move(f));
+    }
+
+    // Rule 5: piece.ui_lint_discrete_filter_table
+    if (visitor.has_table && visitor.has_discrete_selection && !visitor.has_primary_geometric_view &&
+        !visitor.has_continuous_control_rule5) {
+        UiLintFinding f;
+        f.code = caliper_codes::kPieceUiLintDiscreteFilterTable;
+        f.source = kSrcDirectManip;
+        f.line = static_cast<int>(visitor.table_loc.begin.line) + 1;
+        f.column = static_cast<int>(visitor.table_loc.begin.column) + 1;
+        f.message = "UI piece pairs a table with discrete selection without any canvas, scene, or plot geometric view "
+                    "or continuous control (source: " +
+                    f.source + ").";
+        out.lint.push_back(std::move(f));
+    }
+
+    return out;
+}
+
+UiPieceAnalysis analyze_ui_piece(std::string_view source) {
+    if (source.empty() || source.size() > limits::kSourceBytesMax) return {};
+    try {
+        Luau::Allocator allocator;
+        Luau::AstNameTable names(allocator);
+        Luau::ParseOptions parse_opts;
+        Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator, parse_opts);
+        if (!parsed.root || !parsed.errors.empty()) return {};
+        return analyze_ui_piece_ast(parsed.root);
+    } catch (...) {
+        return {};
+    }
+}
+
+}  // namespace caliper_ui
