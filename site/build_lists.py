@@ -275,6 +275,18 @@ def render_entry_row(
         lines.append("          </div>")
     else:
         lines.append('          <div class="entry-meta"></div>')
+    install_command = str(entry.get("install_command", "") or "")
+    if install_command:
+        lines.append(
+            f'          <div class="entry-cmd"><code>{_esc(install_command)}</code>'
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>'
+        )
+    facts = entry.get("facts") or ()
+    if facts:
+        lines.append('          <ul class="entry-facts">')
+        for fact in facts:
+            lines.append(f"            <li>{format_inline_code(str(fact))}</li>")
+        lines.append("          </ul>")
     lines.append("        </div>")
     return "\n".join(lines)
 

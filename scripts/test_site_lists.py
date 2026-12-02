@@ -511,6 +511,27 @@ class SiteListsGeneratorTest(unittest.TestCase):
         )
         self.assertIn('<div class="entry-meta"></div>', neither)
 
+        # Install command and platform facts render escaped command bar and facts list.
+        with_install = build_lists_mod.render_entry_row(
+            {
+                "id": "caliper-local",
+                "title": "Caliper Local",
+                "summary": "Runs locally.",
+                "status_label": "",
+                "doc": "docs/introduction/installation.md",
+                "install_command": "curl -fsSL https://example.com/install.sh?a=1&b=2 | sh",
+                "facts": ["Apple Silicon", "Uses `caliper` CLI"],
+            }
+        )
+        self.assertIn(
+            '<div class="entry-cmd"><code>curl -fsSL https://example.com/install.sh?a=1&amp;b=2 | sh</code>'
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>',
+            with_install,
+        )
+        self.assertIn('<ul class="entry-facts">', with_install)
+        self.assertIn("<li>Apple Silicon</li>", with_install)
+        self.assertIn("<li>Uses <code>caliper</code> CLI</li>", with_install)
+
     def test_synthetic_build_escaping_retired_skip_and_index_drift_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir) / "repo"
@@ -714,6 +735,15 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../docs/introduction/installation/", off_parser.links)
         self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 7)
         self.assertEqual(off_html.count("Docs →"), 1)
+        self.assertIn(
+            '<div class="entry-cmd"><code>curl -fsSL '
+            "https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code>"
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>',
+            off_html,
+        )
+        self.assertIn('<ul class="entry-facts">', off_html)
+        self.assertIn("<li>Apple Silicon with macOS 14 Sonoma or later</li>", off_html)
+        self.assertIn("<li>Apache 2.0 license</li>", off_html)
 
     def test_build_examples_substitutes_nav_menus_from_synthetic_root_and_allows_absent_placeholder(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

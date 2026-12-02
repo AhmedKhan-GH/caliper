@@ -15,7 +15,9 @@ OFFERINGS_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"schema_version", "intro",
 OFFERINGS_REQUIRED_ENTRY_KEYS: frozenset[str] = frozenset(
     {"id", "title", "summary", "menu_summary", "status"}
 )
-OFFERINGS_OPTIONAL_ENTRY_KEYS: frozenset[str] = frozenset({"order", "doc", "replaced_by"})
+OFFERINGS_OPTIONAL_ENTRY_KEYS: frozenset[str] = frozenset(
+    {"order", "doc", "replaced_by", "install_command", "facts"}
+)
 OFFERINGS_ENTRY_KEYS: frozenset[str] = OFFERINGS_REQUIRED_ENTRY_KEYS | OFFERINGS_OPTIONAL_ENTRY_KEYS
 OFFERINGS_VALID_STATUSES: frozenset[str] = frozenset({"available", "planned", "retired"})
 OFFERINGS_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
@@ -331,6 +333,24 @@ def validate_offerings(data: dict[str, Any], root: pathlib.Path | None = None) -
             if doc != "":
                 _validate_doc_path(f"{ctx}.doc", doc)
 
+        if "install_command" in entry:
+            if status != "available":
+                raise ValueError(
+                    f"{ctx}.install_command must only be set when status is 'available'"
+                )
+            _validate_non_empty_stripped(f"{ctx}.install_command", entry["install_command"])
+
+        if "facts" in entry:
+            if status != "available":
+                raise ValueError(
+                    f"{ctx}.facts must only be set when status is 'available'"
+                )
+            facts = entry["facts"]
+            if not isinstance(facts, list) or not facts:
+                raise ValueError(f"{ctx}.facts must be a non-empty list of strings")
+            for idx, fact in enumerate(facts):
+                _validate_non_empty_stripped(f"{ctx}.facts[{idx}]", fact)
+
     expected_orders = list(range(1, len(seen_orders) + 1))
     actual_orders = sorted(seen_orders)
     if actual_orders != expected_orders:
@@ -361,19 +381,22 @@ def load_offerings(root: pathlib.Path) -> dict[str, Any]:
         status = entry["status"]
         if status == "retired":
             continue
-        records.append(
-            {
-                "key": entry_key,
-                "id": entry["id"],
-                "order": entry["order"],
-                "title": entry["title"],
-                "summary": entry["summary"],
-                "menu_summary": entry["menu_summary"],
-                "status": status,
-                "status_label": "Planned" if status == "planned" else "",
-                "doc": entry.get("doc", ""),
-            }
-        )
+        record: dict[str, Any] = {
+            "key": entry_key,
+            "id": entry["id"],
+            "order": entry["order"],
+            "title": entry["title"],
+            "summary": entry["summary"],
+            "menu_summary": entry["menu_summary"],
+            "status": status,
+            "status_label": "Planned" if status == "planned" else "",
+            "doc": entry.get("doc", ""),
+        }
+        if "install_command" in entry:
+            record["install_command"] = entry["install_command"]
+        if "facts" in entry:
+            record["facts"] = list(entry["facts"])
+        records.append(record)
     records.sort(key=lambda rec: rec["order"])
     return {"intro": data["intro"], "entries": records}
 
