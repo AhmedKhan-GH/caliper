@@ -43,6 +43,15 @@ public:
     void dummy(float w, float h) override;
     void indent_begin(float w) override;
     void indent_end(float w) override;
+    void disabled_begin(bool disabled) override;
+    void disabled_end() override;
+    void set_cursor_pos(float x, float y) override;
+    void set_next_width(float w) override;
+    float text_width(std::string_view text, bool mono) const override;
+    float frame_height() const override;
+    float text_line_height() const override;
+    bool item_hovered(bool allow_disabled) const override;
+    bool item_deactivated_after_edit() const override;
     bool scroll_begin(std::string_view id, float w, float h) override;
     void scroll_end() override;
     bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;
@@ -75,6 +84,12 @@ public:
         double max_v,
         const UiSliderOptions& opts) override;
     std::pair<int, bool> slider_int(std::string_view label, int value, int min_v, int max_v) override;
+    std::pair<int, bool> slider_int_ex(
+        std::string_view label,
+        int value,
+        int min_v,
+        int max_v,
+        const UiSliderOptions& opts) override;
     std::tuple<double, double, bool> range(
         std::string_view label,
         double lo,
@@ -463,6 +478,7 @@ public:
     static void abort_from_checkpoint(void* user);
 
     UiThemeTokens theme_tokens() const override;
+    std::uint32_t theme_series_color(std::size_t index_1based) const override;
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp

@@ -389,6 +389,7 @@ copies = [
 "caliper.texture" = "WebGPU bind group layout label for texture views in src/host/renderer/webgpu_renderer.cpp."
 "caliper.train" = "Python worker thread name for in-process training loops in python/caliper/_inproc.py."
 "chat.completion" = "OpenAI-compatible response object type identifier in python/caliper/agent/ollama_native.py."
+"control.commit" = "Internal Component Kit UI command name emitted on slider edit completion in control_slider/1/ui.luau and blueprint_controls.cpp."
 "data.duckdb" = "Workspace DuckDB database filename in src/host/host_services.cpp."
 "data.pkl" = "PyTorch archive pickle member filename checked by pickle refusal rules in src/builder/loaders/pickle.cpp."
 "http.401" = "Synthetic browser HTTP 401 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."

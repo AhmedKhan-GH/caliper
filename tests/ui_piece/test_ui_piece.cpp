@@ -6722,3 +6722,212 @@ return make_module()
         }
     }
 }
+
+TEST_CASE("ui_piece: M15 props, flush_padding, Sternbild theme tokens, control helpers, and scalar array state.set") {
+    SUBCASE("ctx.props is nil when unset and deeply frozen when set") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.props == nil then
+            ui.text("no_props")
+            return
+        end
+        local p = ctx.props
+        ui.text(tostring(p.title) .. ":" .. tostring(p.nested.count))
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE(vm.load(src));
+        RecordingBackend backend;
+
+        caliper_ui::UiFrameInput in_nil;
+        in_nil.width = 200.0f;
+        in_nil.height = 40.0f;
+        const caliper_ui::UiFrameResult r_nil = vm.frame(in_nil, backend);
+        REQUIRE(r_nil.ok());
+        REQUIRE(backend.calls.size() == 1);
+        CHECK(backend.calls[0].label == "no_props");
+
+        backend.calls.clear();
+        caliper_ui::UiFrameInput in_props;
+        in_props.width = 200.0f;
+        in_props.height = 40.0f;
+        in_props.props = nlohmann::json{{"title", "Gain"}, {"nested", {{"count", 3}}}};
+        const caliper_ui::UiFrameResult r_props = vm.frame(in_props, backend);
+        REQUIRE(r_props.ok());
+        REQUIRE(backend.calls.size() == 1);
+        CHECK(backend.calls[0].label == "Gain:3");
+
+        // Mutating frozen ctx.props fails at runtime.
+        const std::string mutate_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.props ~= nil then
+            (ctx.props :: any).title = "mutated"
+        end
+    end,
+}
+)luau";
+        caliper_ui::UiVm mut_vm;
+        REQUIRE(mut_vm.load(mutate_src));
+        const caliper_ui::UiFrameResult r_mut = mut_vm.frame(in_props, backend);
+        CHECK_FALSE(r_mut.ok());
+        CHECK(r_mut.error.code == caliper_codes::kProgramUiError);
+    }
+
+    SUBCASE("theme focus, space_1..3, rule_width, and series_color tokens") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local f: number = theme.focus
+        local s1: number = theme.space_1
+        local s2: number = theme.space_2
+        local s3: number = theme.space_3
+        local rw: number = theme.rule_width
+        local c1: number = theme.series_color(1)
+        local c5: number = theme.series_color(5)
+        local c6: number = theme.series_color(6)
+        local c22: number = theme.series_color(22)
+        if f <= 0 or s1 <= 0 or s2 <= s1 or s3 <= s2 or rw <= 0 then
+            error("bad theme metrics")
+        end
+        if c1 == c5 or c6 ~= c22 then
+            error("bad series_color wrap")
+        end
+        ui.text(string.format("%.0f:%.0f:%.0f:%.0f", s1, s2, s3, rw))
+    end,
+}
+)luau";
+        HeadlessImGui imgui;
+        imgui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(400, 100));
+        ImGui::Begin("##theme_tokens_test");
+        caliper_ui::UiPanelHost host;
+        host.set_piece("tokens", "sha256:test", src);
+        caliper_ui::UiFrameInput input;
+        input.width = 400.0f;
+        input.height = 100.0f;
+        caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+        look.text_scale = 2.0f;
+        const caliper_ui::UiPanelDrawOutput out = host.draw(ImVec2(0, 0), ImVec2(400, 100), input, look);
+        ImGui::End();
+        imgui.end_frame();
+        CHECK_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.error_card);
+    }
+
+    SUBCASE("ui.disabled unwinds cleanly on runtime error and flush_padding renders edge-to-edge") {
+        const std::string err_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            ui.text("inside")
+            error("boom inside disabled")
+        end)
+    end,
+}
+)luau";
+        HeadlessImGui imgui;
+        ImGuiErrorCounter errors;
+        imgui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(400, 60));
+        ImGui::Begin("##disabled_unwind");
+        caliper_ui::UiPanelHost host;
+        host.set_piece("disabled_err", "sha256:err", err_src);
+        caliper_ui::UiFrameInput in;
+        in.width = 400.0f;
+        in.height = 30.0f;
+        in.flush_padding = true;
+        const caliper_ui::UiPanelDrawOutput out =
+            host.draw(ImVec2(0, 0), ImVec2(400, 30), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        imgui.end_frame();
+        CHECK(out.error_card);
+        CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+
+        // Flush padding + control helpers: set_cursor_pos, set_next_width, text_width,
+        // frame_height, text_line_height, item_hovered, item_deactivated_after_edit, slider_int opts.
+        const std::string ok_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local fh: number = ui.frame_height()
+        local lh: number = ui.text_line_height()
+        local tw: number = ui.text_width("Gain")
+        local tmw: number = ui.text_width("Gain", true)
+        if fh <= 0 or lh <= 0 or tw <= 0 or tmw <= 0 then
+            error("bad layout metrics")
+        end
+        ui.set_cursor_pos(0, math.floor((ctx.height - lh) * 0.5))
+        ui.text_muted("Gain")
+        ui.set_cursor_pos(80, math.floor((ctx.height - fh) * 0.5))
+        ui.set_next_width(ctx.width - 80)
+        ui.disabled(false, function(): ()
+            local _v, _ch = ui.slider_int("##i", 4, 0, 12, { format = "%d" })
+            local _hov: boolean = ui.item_hovered(true)
+            local _done: boolean = ui.item_deactivated_after_edit()
+        end)
+    end,
+}
+)luau";
+        imgui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(400, 60));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::Begin("##flush_ok", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::PopStyleVar();
+        caliper_ui::UiPanelHost ok_host;
+        ok_host.set_piece("flush_ok", "sha256:ok", ok_src);
+        const caliper_ui::UiPanelDrawOutput ok_out =
+            ok_host.draw(ImVec2(0, 0), ImVec2(400, 30), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        imgui.end_frame();
+        CHECK_MESSAGE(ok_out.error.ok(), ok_out.error.message);
+        CHECK_MESSAGE(ok_out.clipped_text.empty(), (ok_out.clipped_text.empty() ? std::string() : ok_out.clipped_text.front()));
+        CHECK_MESSAGE(ok_out.overlapping_text.empty(),
+                      (ok_out.overlapping_text.empty() ? std::string() : ok_out.overlapping_text.front()));
+        REQUIRE(ok_out.widgets.size() == 1);
+        CHECK(ok_out.widgets[0].kind == "slider_int");
+        CHECK(ok_out.widgets[0].rect[0] == doctest::Approx(80.0f));
+        CHECK(ok_out.widgets[0].rect[2] == doctest::Approx(320.0f));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("state.set accepts string, boolean, and mixed scalar arrays") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local nums: { number } = { 1, 2.5 }
+        local strs: { string } = { "a", "b" }
+        local bools: { boolean } = { true, false }
+        local mixed: { number | string | boolean } = { "x", 3, true }
+        state.set("nums", nums)
+        state.set("strs", strs)
+        state.set("bools", bools)
+        state.set("mixed", mixed)
+        ui.text("ok")
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE(vm.load(src));
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput in;
+        const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.message);
+        REQUIRE(res.state_writes.size() == 4);
+        CHECK(res.state_writes[0].value == nlohmann::json::array({1.0, 2.5}));
+        CHECK(res.state_writes[1].value == nlohmann::json::array({"a", "b"}));
+        CHECK(res.state_writes[2].value == nlohmann::json::array({true, false}));
+        CHECK(res.state_writes[3].value == nlohmann::json::array({"x", 3.0, true}));
+    }
+}

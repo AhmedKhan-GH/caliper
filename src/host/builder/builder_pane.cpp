@@ -83,6 +83,12 @@ std::vector<PaneSource> pane_piece_rows(const json& result) {
         if (name.empty()) continue;
         std::string from = text(p, "from");
         if (from.empty()) from = "library";
+        // Built-in Component Kit pieces (`panel_*` and `control_*`) back declarative
+        // blueprint panels and controls rather than standalone Sources rows; agents
+        // and users still inspect or fork them via piece.list / piece.show / piece.copy.
+        if (from == "library" && (name.rfind("panel_", 0) == 0 || name.rfind("control_", 0) == 0)) {
+            continue;
+        }
         const auto v = p.find("version");
         const std::int64_t version = v != p.end() && v->is_number_integer() ? v->get<std::int64_t>() : 1;
         PaneSource r;

@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.component-kit"
+name = "Slider Control Showcase"
+version = "0.1.0"
+kind = "blueprint"
+summary = "Component Kit slider control fixture for C++ and Luau visual parity."
+blueprint = "slider_showcase.blueprint.toml"

@@ -1,5 +1,6 @@
 #include "ui_piece/ui_imgui_internal.h"
 
+#include "scene/scene_palette.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/ui_recovery.h"
@@ -1922,6 +1923,7 @@ UiThemeTokens ImGuiUiBackend::theme_tokens() const {
     tok.secondary = look_.secondary ? look_.secondary : sternbild::col::secondary;
     tok.faint = look_.faint ? look_.faint : sternbild::col::faint;
     tok.accent = look_.accent ? look_.accent : sternbild::col::bronze;
+    tok.focus = sternbild::col::focus;
     tok.line = look_.line ? look_.line : sternbild::col::parchment;
     tok.flat_point = look_.flat_point ? look_.flat_point : sternbild::col::flat_point;
     tok.warning = sternbild::col::warning;
@@ -1937,7 +1939,24 @@ UiThemeTokens ImGuiUiBackend::theme_tokens() const {
     tok.row_height = sternbild::metric::row * scale;
     tok.pad = sternbild::metric::pad * scale;
     tok.gap = sternbild::metric::gap * scale;
+    tok.space_1 = sternbild::tokens::space::s1 * scale;
+    tok.space_2 = sternbild::tokens::space::s2 * scale;
+    tok.space_3 = sternbild::tokens::space::s3 * scale;
+    tok.rule_width = sternbild::tokens::rule::width;
     return tok;
+}
+
+std::uint32_t ImGuiUiBackend::theme_series_color(std::size_t index_1based) const {
+    static constexpr std::uint32_t kHouse[5] = {
+        sternbild::col::vehicle,
+        sternbild::col::dog,
+        sternbild::col::bird,
+        sternbild::col::cat,
+        sternbild::col::other,
+    };
+    static constexpr std::uint32_t kPalette[16] = CALIPER_SCENE_PALETTE_INIT;
+    const std::size_t idx = index_1based > 0 ? (index_1based - 1) : 0;
+    return idx < 5 ? kHouse[idx] : kPalette[(idx - 5) % 16];
 }
 
 bool ImGuiUiBackend::theme_colormap(

@@ -46,7 +46,7 @@ int clamp_to_int(double v) {
     return static_cast<int>(clamped);
 }
 
-void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts) {
+void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts, bool is_int = false) {
     luaL_checktype(state, idx, LUA_TTABLE);
 
     lua_pushstring(state, "logarithmic");
@@ -70,9 +70,14 @@ void parse_slider_opts(lua_State* state, int idx, UiSliderOptions& opts) {
         std::size_t flen = 0;
         const char* fs = lua_tolstring(state, -1, &flen);
         const std::string_view fv(fs, flen);
-        if (!validate_ui_numeric_format(fv)) {
+        const bool ok = is_int ? validate_ui_int_format(fv) : validate_ui_numeric_format(fv);
+        if (!ok) {
             lua_pop(state, 1);
-            luaL_error(state, "slider format must be a simple float format such as '%%.3f'");
+            luaL_error(
+                state,
+                is_int
+                    ? "slider_int format must be a simple integer format such as '%%d'"
+                    : "slider format must be a simple float format such as '%%.3f'");
         }
         opts.format.assign(fv.data(), fv.size());
     }
@@ -200,6 +205,7 @@ struct LayoutScopeGuard {
     int saved_table_depth;
     int saved_tab_bar_depth;
     int saved_tab_item_depth;
+    int saved_disabled_depth;
     EndFn end_fn;
 
     LayoutScopeGuard(UiVm::Impl* impl, EndFn fn)
@@ -210,6 +216,7 @@ struct LayoutScopeGuard {
           saved_table_depth(impl->table_depth),
           saved_tab_bar_depth(impl->tab_bar_depth),
           saved_tab_item_depth(impl->tab_item_depth),
+          saved_disabled_depth(impl->disabled_depth),
           end_fn(std::move(fn)) {
         ++g_layout_depth;
     }
@@ -227,7 +234,8 @@ struct LayoutScopeGuard {
             self->canvas_explicit_scope == saved_canvas_explicit_scope &&
             self->table_depth == saved_table_depth &&
             self->tab_bar_depth == saved_tab_bar_depth &&
-            self->tab_item_depth == saved_tab_item_depth) {
+            self->tab_item_depth == saved_tab_item_depth &&
+            self->disabled_depth == saved_disabled_depth) {
             end_fn();
         }
     }
@@ -340,6 +348,96 @@ int l_ui_indent(lua_State* state) {
     lua_pushvalue(state, 2);
     lua_call(state, 0, 0);
     return 0;
+}
+
+int l_ui_disabled(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->before_ui_or_plot_call(state);
+    luaL_checktype(state, 1, LUA_TBOOLEAN);
+    luaL_checktype(state, 2, LUA_TFUNCTION);
+    if (g_layout_depth >= kMaxLayoutDepth)
+        luaL_error(state, "UI layout nesting depth exceeds maximum (%d)", kMaxLayoutDepth);
+
+    const bool disabled = (lua_toboolean(state, 1) != 0);
+    self->active_backend->disabled_begin(disabled);
+    ++self->disabled_depth;
+    auto guard = make_layout_guard(self, [self]() {
+        if (self->disabled_depth > 0) {
+            --self->disabled_depth;
+            self->active_backend->disabled_end();
+        }
+    });
+    lua_pushvalue(state, 2);
+    lua_call(state, 0, 0);
+    return 0;
+}
+
+int l_ui_set_cursor_pos(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->before_ui_or_plot_call(state);
+    const double x = check_finite_number(state, 1, "set_cursor_pos x");
+    const double y = check_finite_number(state, 2, "set_cursor_pos y");
+    self->active_backend->set_cursor_pos(static_cast<float>(x), static_cast<float>(y));
+    return 0;
+}
+
+int l_ui_set_next_width(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->before_ui_or_plot_call(state);
+    const double w = check_finite_number(state, 1, "set_next_width");
+    self->active_backend->set_next_width(static_cast<float>(w));
+    return 0;
+}
+
+int l_ui_text_width(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    std::size_t len = 0;
+    const char* s = luaL_checklstring(state, 1, &len);
+    bool mono = false;
+    if (!lua_isnoneornil(state, 2)) {
+        luaL_checktype(state, 2, LUA_TBOOLEAN);
+        mono = (lua_toboolean(state, 2) != 0);
+    }
+    const float w = self->active_backend->text_width(std::string_view(s, len), mono);
+    lua_pushnumber(state, static_cast<double>(w));
+    return 1;
+}
+
+int l_ui_frame_height(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    lua_pushnumber(state, static_cast<double>(self->active_backend->frame_height()));
+    return 1;
+}
+
+int l_ui_text_line_height(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    lua_pushnumber(state, static_cast<double>(self->active_backend->text_line_height()));
+    return 1;
+}
+
+int l_ui_item_hovered(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    bool allow_disabled = false;
+    if (!lua_isnoneornil(state, 1)) {
+        luaL_checktype(state, 1, LUA_TBOOLEAN);
+        allow_disabled = (lua_toboolean(state, 1) != 0);
+    }
+    lua_pushboolean(state, self->active_backend->item_hovered(allow_disabled) ? 1 : 0);
+    return 1;
+}
+
+int l_ui_item_deactivated_after_edit(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    lua_pushboolean(state, self->active_backend->item_deactivated_after_edit() ? 1 : 0);
+    return 1;
 }
 
 int l_ui_scroll(lua_State* state) {
@@ -687,10 +785,16 @@ int l_ui_slider_int(lua_State* state) {
     const int min_v = clamp_to_int(check_finite_number(state, 3, "slider_int min"));
     const int max_v = clamp_to_int(check_finite_number(state, 4, "slider_int max"));
 
-    const auto [next_v, changed] =
-        self->active_backend->slider_int(std::string_view(label, len), value, min_v, max_v);
-    lua_pushnumber(state, static_cast<double>(next_v));
-    lua_pushboolean(state, changed ? 1 : 0);
+    std::pair<int, bool> res;
+    if (lua_isnoneornil(state, 5)) {
+        res = self->active_backend->slider_int(std::string_view(label, len), value, min_v, max_v);
+    } else {
+        UiSliderOptions opts;
+        parse_slider_opts(state, 5, opts, /*is_int=*/true);
+        res = self->active_backend->slider_int_ex(std::string_view(label, len), value, min_v, max_v, opts);
+    }
+    lua_pushnumber(state, static_cast<double>(res.first));
+    lua_pushboolean(state, res.second ? 1 : 0);
     return 2;
 }
 
@@ -876,6 +980,14 @@ void register_ui_module(lua_State* L) {
         {"spacing", &l_ui_spacing},
         {"dummy", &l_ui_dummy},
         {"indent", &l_ui_indent},
+        {"disabled", &l_ui_disabled},
+        {"set_cursor_pos", &l_ui_set_cursor_pos},
+        {"set_next_width", &l_ui_set_next_width},
+        {"text_width", &l_ui_text_width},
+        {"frame_height", &l_ui_frame_height},
+        {"text_line_height", &l_ui_text_line_height},
+        {"item_hovered", &l_ui_item_hovered},
+        {"item_deactivated_after_edit", &l_ui_item_deactivated_after_edit},
         {"scroll", &l_ui_scroll},
         {"begin_table", &l_ui_begin_table},
         {"table_setup_column", &l_ui_table_setup_column},

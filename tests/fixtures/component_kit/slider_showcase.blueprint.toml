@@ -1,0 +1,105 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Slider Control Showcase"
+description = "Component Kit fixture exercising float, integer, log-scale, custom-step, and truncated-title slider controls."
+
+[[state]]
+id = "gain"
+title = "Gain"
+type = "number"
+default = 1.5
+min = 0.0
+max = 4.0
+
+[[state]]
+id = "layer"
+title = "Layer Index"
+type = "integer"
+default = 4
+min = 0
+max = 12
+
+[[state]]
+id = "learning_rate"
+title = "Learning Rate"
+type = "number"
+default = 0.001
+min = 0.00001
+max = 0.1
+
+[[state]]
+id = "smoothing"
+title = "Smoothing Window"
+type = "number"
+default = 0.25
+min = 0.0
+max = 1.0
+
+[[control]]
+id = "gain_slider"
+kind = "slider"
+title = "Gain"
+bind = "state:gain"
+options = { min = 0.0, max = 4.0 }
+
+[[control]]
+id = "layer_slider"
+kind = "slider"
+title = "Layer Index"
+bind = "state:layer"
+options = { min = 0, max = 12 }
+
+[[control]]
+id = "lr_slider"
+kind = "slider"
+title = "Learning Rate"
+bind = "state:learning_rate"
+options = { min = 0.00001, max = 0.1, log = true }
+
+[[control]]
+id = "step_slider"
+kind = "slider"
+title = "Smoothing Window"
+bind = "state:smoothing"
+options = { min = 0.0, max = 1.0, step = 0.05 }
+
+[[control]]
+id = "ema_slider"
+kind = "slider"
+title = "Exponential Moving Average Gradient Decay Coefficient Scaling Parameter"
+bind = "value"
+options = { min = 0.0, max = 1.0, value = 0.9 }
+
+[[control]]
+id = "detached_param"
+kind = "slider"
+title = "Weight Decay"
+bind = "param:weight_decay"
+options = { min = 0.0, max = 0.1 }
+
+[[control]]
+id = "state_readout"
+kind = "readout"
+title = "Live State"
+bind = ""
+options = { format = "Gain {gain:.2f}  |  Layer {layer:d}  |  LR {lr:.5f}  |  Smooth {smooth:.2f}", fields = { gain = { state = "gain" }, layer = { state = "layer" }, lr = { state = "learning_rate" }, smooth = { state = "smoothing" } } }
+
+[[panel]]
+id = "summary"
+primitive = "text"
+title = "Slider Control Notes"
+options = { text = "Float state, integer state, log-scale, custom-step, truncated-title, and detached script parameter sliders." }
+
+[layout]
+split = "vertical"
+children = [
+    "gain_slider",
+    "layer_slider",
+    "lr_slider",
+    "step_slider",
+    "ema_slider",
+    "detached_param",
+    "state_readout",
+    "summary",
+]

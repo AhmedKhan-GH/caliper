@@ -3120,6 +3120,27 @@ int l_theme_with_alpha(lua_State* state) {
     return 1;
 }
 
+int l_theme_series_color(lua_State* state) {
+    const double raw = check_finite_number(state, 1, "series_color index");
+    std::size_t idx = 1;
+    if (raw > 1.0) {
+        const double fl = std::floor(raw);
+        if (fl <= 5.0) {
+            idx = static_cast<std::size_t>(fl);
+        } else {
+            double rem = std::fmod(fl - 6.0, 16.0);
+            if (rem < 0.0) rem += 16.0;
+            idx = 6u + static_cast<std::size_t>(rem);
+        }
+    }
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    const std::uint32_t col = (self && self->active_backend)
+        ? self->active_backend->theme_series_color(idx)
+        : evaluate_ui_series_color(idx);
+    lua_pushnumber(state, static_cast<double>(col));
+    return 1;
+}
+
 int l_theme_index(lua_State* state) {
     if (lua_type(state, 2) != LUA_TSTRING) {
         lua_pushnil(state);
@@ -3142,6 +3163,10 @@ int l_theme_index(lua_State* state) {
         lua_pushvalue(state, lua_upvalueindex(3));
         return 1;
     }
+    if (key == "series_color") {
+        lua_pushvalue(state, lua_upvalueindex(4));
+        return 1;
+    }
 
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     const UiThemeTokens tok =
@@ -3157,6 +3182,7 @@ int l_theme_index(lua_State* state) {
     if (key == "secondary") { lua_pushnumber(state, static_cast<double>(tok.secondary)); return 1; }
     if (key == "faint") { lua_pushnumber(state, static_cast<double>(tok.faint)); return 1; }
     if (key == "accent") { lua_pushnumber(state, static_cast<double>(tok.accent)); return 1; }
+    if (key == "focus") { lua_pushnumber(state, static_cast<double>(tok.focus)); return 1; }
     if (key == "line") { lua_pushnumber(state, static_cast<double>(tok.line)); return 1; }
     if (key == "flat_point") { lua_pushnumber(state, static_cast<double>(tok.flat_point)); return 1; }
     if (key == "warning") { lua_pushnumber(state, static_cast<double>(tok.warning)); return 1; }
@@ -3172,6 +3198,10 @@ int l_theme_index(lua_State* state) {
     if (key == "row_height") { lua_pushnumber(state, static_cast<double>(tok.row_height)); return 1; }
     if (key == "pad") { lua_pushnumber(state, static_cast<double>(tok.pad)); return 1; }
     if (key == "gap") { lua_pushnumber(state, static_cast<double>(tok.gap)); return 1; }
+    if (key == "space_1") { lua_pushnumber(state, static_cast<double>(tok.space_1)); return 1; }
+    if (key == "space_2") { lua_pushnumber(state, static_cast<double>(tok.space_2)); return 1; }
+    if (key == "space_3") { lua_pushnumber(state, static_cast<double>(tok.space_3)); return 1; }
+    if (key == "rule_width") { lua_pushnumber(state, static_cast<double>(tok.rule_width)); return 1; }
 
     lua_pushnil(state);
     return 1;
@@ -3279,7 +3309,8 @@ void register_plot_canvas_theme_modules(lua_State* L) {
     lua_pushcfunction(L, &l_theme_colormap, "theme.colormap");
     lua_pushcfunction(L, &l_theme_rgba, "theme.rgba");
     lua_pushcfunction(L, &l_theme_with_alpha, "theme.with_alpha");
-    lua_pushcclosure(L, &l_theme_index, "theme.__index", 3);
+    lua_pushcfunction(L, &l_theme_series_color, "theme.series_color");
+    lua_pushcclosure(L, &l_theme_index, "theme.__index", 4);
     lua_setfield(L, -2, "__index");
     lua_pushstring(L, "locked");
     lua_setfield(L, -2, "__metatable");

@@ -44,6 +44,7 @@
 // itself.
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_transport.h"
+#include "blueprint_runtime/component_kit.h"
 
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/text/bound_text.h>
@@ -345,24 +346,14 @@ void disabled_tooltip(const std::string& why) {
     if (!why.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", why.c_str());
 }
 
-// The largest size of a number a slider takes, as the blueprint validator allows
-// (validate.cpp). A script's own range and value are not validated, so every
-// number is clamped to it here: ImGui asserts on a range beyond DBL_MAX / 2,
-// and an integer parameter's value is converted to an int64.
-constexpr double kSliderLimit = 1e15;
+bool draw_slider_component(const blueprint::Control& c, const blueprint::ControlTarget& t, const std::string& title,
+                           const ImRect& rect, const BlueprintLook& look, BlueprintLiveHost& host) {
+    const LibraryUiComponent* comp = find_library_ui_component(control_component_name(blueprint::ControlKind::slider));
+    if (!comp) return false;
 
-double bounded(double v, double fallback) {
-    return std::isfinite(v) ? std::clamp(v, -kSliderLimit, kSliderLimit) : fallback;
-}
-
-double snap(double v, double lo, const std::optional<double>& step) {
-    if (!step || *step <= 0.0) return v;
-    return lo + std::round((v - lo) / *step) * *step;
-}
-
-bool draw_slider(const blueprint::Control& c, const blueprint::ControlTarget& t, const Row& row, BlueprintLiveHost& host) {
     const std::string key = key_of(c);
-    double lo = c.options.min.value_or(0.0), hi = c.options.max.value_or(1.0);
+    double lo = c.options.min.value_or(0.0);
+    double hi = c.options.max.value_or(1.0);
     bool log = c.options.log.value_or(false);
     double shown = 0.0;
     std::string why;
@@ -378,8 +369,6 @@ bool draw_slider(const blueprint::Control& c, const blueprint::ControlTarget& t,
             param = nullptr;
         }
         if (param) {
-            // The parameter's own range and scale where the options set none;
-            // the script clamps, so the slider shows at most its range.
             if (!c.options.min && param->min) lo = *param->min;
             if (!c.options.max && param->max) hi = *param->max;
             if (!c.options.log) log = param->log;
@@ -398,56 +387,101 @@ bool draw_slider(const blueprint::Control& c, const blueprint::ControlTarget& t,
             }
         }
     } else {
-        // Bound to `value` or to a state: the bounds may read references or
-        // the state, and the session holds the value.
         lo = bound_of(host, c, "min").value_or(0.0);
         hi = bound_of(host, c, "max").value_or(std::max(lo + 1.0, 1.0));
         const json now = current(host, c);
         shown = now.is_number() ? now.get<double>() : lo;
     }
-    lo = bounded(lo, 0.0);
-    hi = bounded(hi, lo + 1.0);
-    shown = bounded(shown, lo);
-    if (log && lo <= 0.0) log = false;   // a log scale needs a positive range
-    if (hi <= lo) hi = lo + 1.0;
 
-    ImGui::SetCursorScreenPos(row.widget.Min);
-    ImGui::SetNextItemWidth(row.widget.GetWidth());
-    const bool disabled = !why.empty();
-    ImGui::BeginDisabled(disabled);
-    double v = shown;
-    ImGuiSliderFlags flags = ImGuiSliderFlags_AlwaysClamp;
-    if (log) flags |= ImGuiSliderFlags_Logarithmic;
     const blueprint::StateVar* state = bound_state(host, c);
     const bool integer = (param && param->type == "integer") || (state && state->type == blueprint::StateType::integer);
-    // ImGui takes the smallest value a log slider reaches from the format's
-    // precision (10^-precision), so the format carries enough digits for the
-    // low end of the range: lr from 1e-5 needs six.
-    std::string format = integer ? "%.0f" : "%.4g";
-    if (log && !integer)
-        format = "%." + std::to_string(std::clamp((int)std::ceil(-std::log10(lo)) + 1, 3, 12)) + "g";
-    bool changed = ImGui::SliderScalar("##value", ImGuiDataType_Double, &v, &lo, &hi, format.c_str(), flags);
-    const bool done = ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::EndDisabled();
-    disabled_tooltip(why);
-    if (disabled) return false;
-    if (changed) {
-        v = std::clamp(bounded(snap(v, lo, c.options.step), lo), lo, hi);   // a tiny step can overflow
-        if (integer) v = std::round(v);
-        changed = !same(v, shown);
+    const std::string bind_kind = t.kind == blueprint::ControlTarget::Kind::param   ? "param"
+                                  : t.kind == blueprint::ControlTarget::Kind::state ? "state"
+                                                                                    : "value";
+    const std::string bind_name =
+        (t.kind == blueprint::ControlTarget::Kind::param || t.kind == blueprint::ControlTarget::Kind::state) ? t.name : c.id;
+
+    auto finite_or_null = [](double v) -> json { return std::isfinite(v) ? json(v) : json(nullptr); };
+    json props = json::object();
+    props["id"] = c.id;
+    props["title"] = title;
+    props["bind_kind"] = bind_kind;
+    props["bind_name"] = bind_name;
+    props["min"] = finite_or_null(lo);
+    props["max"] = finite_or_null(hi);
+    props["value"] = finite_or_null(shown);
+    if (c.options.step && std::isfinite(*c.options.step)) props["step"] = *c.options.step;
+    props["log"] = log;
+    props["integer"] = integer;
+    props["disabled"] = !why.empty();
+    props["disabled_reason"] = why;
+
+    const ImGuiID host_id = ImGui::GetID("##component_kit_host");
+    caliper_ui::UiPanelHost* ui_host = acquire_component_host(host_id, *comp, "control:" + c.id);
+    if (!ui_host) return false;
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = c.id;
+    input.width = rect.GetWidth();
+    input.height = rect.GetHeight();
+    input.flush_padding = true;
+    input.props = std::move(props);
+    if (std::isfinite(shown)) {
+        if (t.kind == blueprint::ControlTarget::Kind::param) input.params[t.name] = shown;
+        else input.states[bind_name] = shown;
     }
-    const json sent = integer ? json(static_cast<std::int64_t>(v)) : json(v);
+
+    const caliper_ui::UiPanelDrawOutput out = ui_host->draw(rect.Min, rect.Max, input, component_ui_look(look));
+    record_component_draw_output(host_id, out);
+    if (!why.empty() || !out.error.ok()) return false;
+
+    auto to_sent = [integer](double v) -> json {
+        return integer ? json(static_cast<std::int64_t>(std::llround(v))) : json(v);
+    };
+
     if (param) {
-        if (changed) {
-            host.run->set_param(t.name, sent);
-            held_values()[key] = Held{v, std::chrono::steady_clock::now()};
+        bool changed = false;
+        for (const caliper_ui::UiCommandCall& cmd : out.commands) {
+            if (cmd.name != "run.set_param" || !cmd.args.is_object()) continue;
+            if (!cmd.args.contains("value") || !cmd.args["value"].is_number()) continue;
+            const double v = cmd.args["value"].get<double>();
+            if (!std::isfinite(v)) continue;
+            const bool cmd_changed = cmd.args.value("changed", true);
+            const bool cmd_committed = cmd.args.value("committed", false);
+            const json sent = to_sent(v);
+            if (cmd_changed) {
+                host.run->set_param(t.name, sent);
+                held_values()[key] = Held{v, std::chrono::steady_clock::now()};
+                changed = true;
+            }
+            if (cmd_committed) push_control_event(host, c, sent);
         }
-        if (done) push_control_event(host, c, sent);
         return changed;
     }
-    if (changed && !done) write(host, c, sent, false);
-    if (done) write(host, c, sent, true);
-    return changed;
+
+    std::optional<double> written_val;
+    for (const caliper_ui::UiStateWrite& sw : out.state_writes) {
+        if (sw.id == bind_name && sw.value.is_number()) {
+            const double v = sw.value.get<double>();
+            if (std::isfinite(v)) written_val = v;
+        }
+    }
+    std::optional<double> committed_val;
+    for (const caliper_ui::UiCommandCall& cmd : out.commands) {
+        if (cmd.name != "control.commit" || !cmd.args.is_object()) continue;
+        if (!cmd.args.contains("value") || !cmd.args["value"].is_number()) continue;
+        const double v = cmd.args["value"].get<double>();
+        if (std::isfinite(v)) committed_val = v;
+    }
+    if (committed_val) {
+        write(host, c, to_sent(*committed_val), true);
+        return written_val.has_value();
+    }
+    if (written_val) {
+        write(host, c, to_sent(*written_val), false);
+        return true;
+    }
+    return false;
 }
 
 bool draw_button(const blueprint::Control& c, const blueprint::ControlTarget& t, const Row& row, BlueprintLiveHost& host) {
@@ -1026,31 +1060,33 @@ bool draw_blueprint_control(const caliper_builder::blueprint::Control& control, 
         const std::string title = control.title.value_or(control.id);
         const blueprint::ControlTarget t = target_of(control.bind);
         const bool button = control.kind == blueprint::ControlKind::button;
-        const Row row = row_of(rect, look, title, !button);
-        if (!button) draw_title(row, title, look);
         if (control.kind == blueprint::ControlKind::slider) {
-            changed = draw_slider(control, t, row, host);
-        } else if (button) {
-            changed = draw_button(control, t, row, host);
-        } else if (control.kind == blueprint::ControlKind::toggle) {
-            changed = holds_value(t) ? draw_value_toggle(control, row, look, host) : draw_toggle(control, t, row, look, host);
-        } else if (control.kind == blueprint::ControlKind::range) {
-            changed = draw_range(control, row, look, host);
-        } else if (control.kind == blueprint::ControlKind::picker) {
-            changed = draw_picker(control, row, host);
-        } else if (control.kind == blueprint::ControlKind::text) {
-            changed = draw_text_field(control, row, host);
-        } else if (control.kind == blueprint::ControlKind::segmented) {
-            changed = draw_segmented(control, row, look, host);
-        } else if (control.kind == blueprint::ControlKind::readout) {
-            draw_readout(control, row, look, host);
-        } else if (control.kind == blueprint::ControlKind::transport) {
-            changed = draw_transport_control(control, row.widget, look, host);   // blueprint_transport.h
+            changed = draw_slider_component(control, t, title, rect, look, host);
         } else {
-            ImGui::GetWindowDrawList()->AddText(row.widget.Min, look.faint,
-                                                (std::string(blueprint::control_kind_name(control.kind)) +
-                                                 " is not built yet")
-                                                    .c_str());
+            const Row row = row_of(rect, look, title, !button);
+            if (!button) draw_title(row, title, look);
+            if (button) {
+                changed = draw_button(control, t, row, host);
+            } else if (control.kind == blueprint::ControlKind::toggle) {
+                changed = holds_value(t) ? draw_value_toggle(control, row, look, host) : draw_toggle(control, t, row, look, host);
+            } else if (control.kind == blueprint::ControlKind::range) {
+                changed = draw_range(control, row, look, host);
+            } else if (control.kind == blueprint::ControlKind::picker) {
+                changed = draw_picker(control, row, host);
+            } else if (control.kind == blueprint::ControlKind::text) {
+                changed = draw_text_field(control, row, host);
+            } else if (control.kind == blueprint::ControlKind::segmented) {
+                changed = draw_segmented(control, row, look, host);
+            } else if (control.kind == blueprint::ControlKind::readout) {
+                draw_readout(control, row, look, host);
+            } else if (control.kind == blueprint::ControlKind::transport) {
+                changed = draw_transport_control(control, row.widget, look, host);   // blueprint_transport.h
+            } else {
+                ImGui::GetWindowDrawList()->AddText(row.widget.Min, look.faint,
+                                                    (std::string(blueprint::control_kind_name(control.kind)) +
+                                                     " is not built yet")
+                                                        .c_str());
+            }
         }
     }
     ImGui::PopID();

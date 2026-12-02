@@ -116,11 +116,26 @@ struct PanelCheckResult {
     std::vector<BlueprintCheckLint> lint;
 };
 
-// Offscreen check result across every panel of a blueprint.
+// Offscreen check telemetry for a single blueprint control.
+struct ControlCheckResult {
+    std::string id;
+    std::string kind;
+    int width = 0;
+    int height = 0;
+    double frame_ms = 0.0;
+    double frame_ms_cap = 4.0;
+    std::string runtime_error;
+    std::vector<std::string> clipped_text;
+    std::vector<std::string> overlapping_text;
+    std::vector<BlueprintCheckLint> lint;
+};
+
+// Offscreen check result across every panel and control of a blueprint.
 struct BlueprintCheckResult {
     std::string error;  // non-empty when the offscreen renderer itself failed to start or draw
     double total_frame_ms = 0.0;
     std::vector<PanelCheckResult> panels;
+    std::vector<ControlCheckResult> controls;
     std::vector<std::string> runtime_errors;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;

@@ -2915,7 +2915,7 @@ class = "input_safety"
 value = 1000000000000000
 copies = [
     { file = "src/builder/blueprint/validate.cpp", pattern = 'constexpr double kSliderLimit = 1e15;' },
-    { file = "src/host/blueprint_runtime/blueprint_controls.cpp", pattern = 'constexpr double kSliderLimit = 1e15;' },
+    { file = "src/builder/programs/library/pieces/control_slider/1/ui.luau", pattern = 'local SLIDER_LIMIT = 1e15' },
 ]
 
 [limit.blueprint_segmented_max_choices]

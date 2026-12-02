@@ -67,6 +67,7 @@ struct UiVm::Impl {
     int table_depth = 0;
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
+    int disabled_depth = 0;
 
     const UiFrameInput* active_input = nullptr;
     UiBackend* active_backend = nullptr;
@@ -114,8 +115,9 @@ struct DecodedUiImage {
 };
 
 void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg* funcs);
-void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0);
+void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0, bool freeze = false);
 bool validate_ui_numeric_format(std::string_view fmt);
+bool validate_ui_int_format(std::string_view fmt);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
 void push_scene_input_table(lua_State* state, const UiSceneInput& inp);
 void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointer& lp);

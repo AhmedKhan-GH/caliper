@@ -1,0 +1,7 @@
+# Library piece control_slider@1: numeric and integer slider control row in the Sternbild look.
+name = "control_slider"
+version = 1
+description = "Slider control row for numeric and integer state values or live script parameters, with optional step snapping and logarithmic scale"
+
+[ui]
+frame_ms = 4
