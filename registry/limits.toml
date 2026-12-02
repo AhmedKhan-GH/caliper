@@ -5109,6 +5109,16 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintFadersWithoutViewMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_lint_baked_numeric_literals_max]
+summary = "Maximum numeric constant literals in a ui.luau table literal before UI lint flags baked static data."
+source = "Estimate of 128 numeric constants per table literal in src/host/ui_piece/ui_limits.h. Color palettes and preset tables in examples/mnist/pieces/ hold at most 50 numbers, whereas a single baked 28x28 tensor (784 floats) or precomputed evaluation grid exceeds 128 (docs/agents/instrument-design.md#real-tensors-and-published-methods)."
+status = "active"
+class = "tuning"
+value = 128
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintBakedNumericLiteralsMax = (?P<value>\d+);' },
+]
+
 [limit.piece_ui_lint_text_clip_tolerance_px]
 summary = "Logical pixel tolerance allowed past an active clip rectangle before rendered UI text is flagged as clipped."
 source = "Estimate of 2.0 logical pixels in src/host/ui_piece/ui_limits.h allowing glyph antialiasing and rounding slack before flagging clipped text; docs/agents/instrument-design.md#layout-and-readability."

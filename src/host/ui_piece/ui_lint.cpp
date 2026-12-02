@@ -29,6 +29,7 @@ constexpr const char* kSrcChartStack =
     "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
 constexpr const char* kSrcDirectManip =
     "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
+constexpr const char* kSrcRealTensors = "docs/agents/instrument-design.md#real-tensors-and-published-methods";
 
 Luau::AstExpr* unwrap_group(Luau::AstExpr* expr) {
     while (expr != nullptr) {
@@ -65,6 +66,19 @@ std::optional<double> extract_const_number(Luau::AstExpr* expr) {
         }
     }
     return std::nullopt;
+}
+
+bool is_numeric_constant_leaf(Luau::AstExpr* expr, int depth = 0) {
+    if (depth >= 16) return false;
+    expr = unwrap_group(expr);
+    if (!expr) return false;
+    if (expr->is<Luau::AstExprConstantNumber>()) return true;
+    if (auto* u = expr->as<Luau::AstExprUnary>()) {
+        if (u->op == Luau::AstExprUnary::Op::Minus) {
+            return is_numeric_constant_leaf(u->expr, depth + 1);
+        }
+    }
+    return false;
 }
 
 std::optional<bool> extract_const_bool(Luau::AstExpr* expr) {
@@ -1375,6 +1389,60 @@ private:
     }
 };
 
+// Pass 5: detect baked static numeric tables exceeding kLintBakedNumericLiteralsMax.
+struct BakedDataVisitor : Luau::AstVisitor {
+    static constexpr int kMaxTableDepth = 64;
+    std::vector<UiLintFinding> findings;
+
+    static std::size_t count_numeric_constants(Luau::AstExpr* expr, int depth = 0) {
+        if (!expr || depth >= kMaxTableDepth) return 0;
+        expr = unwrap_group(expr);
+        if (!expr) return 0;
+        if (is_numeric_constant_leaf(expr)) return 1;
+        if (auto* tbl = expr->as<Luau::AstExprTable>()) {
+            std::size_t total = 0;
+            for (const Luau::AstExprTable::Item& item : tbl->items) {
+                total += count_numeric_constants(item.value, depth + 1);
+            }
+            return total;
+        }
+        return 0;
+    }
+
+    void visit_non_direct_children(Luau::AstExprTable* tbl, int depth = 0) {
+        if (!tbl || depth >= kMaxTableDepth) return;
+        for (const Luau::AstExprTable::Item& item : tbl->items) {
+            if (item.key) item.key->visit(this);
+            Luau::AstExpr* val = unwrap_group(item.value);
+            if (!val || is_numeric_constant_leaf(val)) continue;
+            if (auto* inner_tbl = val->as<Luau::AstExprTable>()) {
+                visit_non_direct_children(inner_tbl, depth + 1);
+            } else {
+                val->visit(this);
+            }
+        }
+    }
+
+    bool visit(Luau::AstExprTable* node) override {
+        const std::size_t count = count_numeric_constants(node);
+        if (count > limits::kLintBakedNumericLiteralsMax) {
+            UiLintFinding f;
+            f.code = caliper_codes::kPieceUiLintBakedData;
+            f.source = kSrcRealTensors;
+            f.line = static_cast<int>(node->location.begin.line) + 1;
+            f.column = static_cast<int>(node->location.begin.column) + 1;
+            f.message = "Piece embeds a table literal with " + std::to_string(count) +
+                        " numeric constants (max " + std::to_string(limits::kLintBakedNumericLiteralsMax) +
+                        "); read live tensors through sources.tensor or a WGSL bridge and compute evaluations "
+                        "dynamically with cmd.run(\"run.eval\", ...) instead of baking static snapshots (source: " +
+                        f.source + ").";
+            findings.push_back(std::move(f));
+        }
+        visit_non_direct_children(node);
+        return false;
+    }
+};
+
 }  // namespace
 
 UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
@@ -1536,6 +1604,13 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         f.message = "UI piece pairs a table with discrete selection without any canvas, scene, or plot geometric view "
                     "or continuous control (source: " +
                     f.source + ").";
+        out.lint.push_back(std::move(f));
+    }
+
+    // Rule 6: piece.ui_lint_baked_data
+    BakedDataVisitor baked_visitor;
+    root->visit(&baked_visitor);
+    for (UiLintFinding& f : baked_visitor.findings) {
         out.lint.push_back(std::move(f));
     }
 

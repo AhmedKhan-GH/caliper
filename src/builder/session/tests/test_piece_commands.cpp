@@ -1041,4 +1041,76 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), "", parsed.blueprint);
         CHECK(warning_codes(direct) == std::set<std::string>{caliper_codes::kBlueprintLintPanelWall});
     }
+
+    // 7. Piece embedding > 128 numeric constants triggers piece.ui_lint_baked_data in piece.check and blueprint.validate.
+    {
+        std::string arr;
+        for (int i = 0; i < 200; ++i) {
+            if (i > 0) arr += ", ";
+            arr += (i % 2 == 0 ? "-" : "") + std::to_string(i) + ".5";
+        }
+        const std::string luau =
+            "--!strict\n"
+            "local BAKED: { number } = { " + arr + " }\n"
+            "return {\n"
+            "    draw = function(_ctx: UiContext): ()\n"
+            "        local inp = canvas.begin(\"c\", 200, 120)\n"
+            "        if inp.dragging then state.set(\"v\", inp.x) end\n"
+            "        canvas.text(4, 4, tostring(#BAKED), theme.text)\n"
+            "        canvas.finish()\n"
+            "    end,\n"
+            "}\n";
+        const json piece_j = {
+            {"name", "baked_snap"},
+            {"version", 1},
+            {"ui", {{"frame_ms", 16.0}}},
+            {"files", {{"ui", luau}}},
+        };
+        const json r = check_piece_json(piece_j, false, nullptr);
+        CHECK(r["ok"] == true);
+#if defined(CALIPER_HAVE_UI_VM)
+        std::set<std::string> codes;
+        for (const json& m : r["messages"]) {
+            CHECK(m["severity"] == "warning");
+            CHECK(m["file"] == "ui.luau");
+            codes.insert(m["code"].get<std::string>());
+        }
+        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintBakedData});
+#endif
+
+        blueprint::Piece piece;
+        piece.name = "baked_snap";
+        piece.version = 1;
+        piece.ui = blueprint::Ui{16.0};
+        piece.files["ui.luau"] = luau;
+        piece.hash = programs::piece_hash(piece);
+
+        blueprint::Blueprint bp;
+        bp.version = blueprint::kFormatVersion;
+        bp.instrument.title = "Baked";
+        blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+        blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = blueprint::Primitive::ui;
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+        blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        const json validated = ok(*good_session, "blueprint.validate", {{"text", blueprint::to_toml(bp)}});
+        CHECK(validated["valid"] == true);
+#if defined(CALIPER_HAVE_UI_VM)
+        CHECK(lint_warning_codes_from_json(validated["warnings"]) ==
+              std::set<std::string>{caliper_codes::kPieceUiLintBakedData});
+#else
+        CHECK(lint_warning_codes_from_json(validated["warnings"]).empty());
+#endif
+    }
 }

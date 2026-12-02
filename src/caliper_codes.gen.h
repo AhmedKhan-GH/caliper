@@ -392,6 +392,7 @@ inline constexpr char kPieceMissing[] = "piece.missing";
 inline constexpr char kPieceNotFound[] = "piece.not_found";
 inline constexpr char kPieceReadOnly[] = "piece.read_only";
 inline constexpr char kPieceUiCheckTimeout[] = "piece.ui_check_timeout";
+inline constexpr char kPieceUiLintBakedData[] = "piece.ui_lint_baked_data";
 inline constexpr char kPieceUiLintButtonPanel[] = "piece.ui_lint_button_panel";
 inline constexpr char kPieceUiLintDiscreteFilterTable[] = "piece.ui_lint_discrete_filter_table";
 inline constexpr char kPieceUiLintEmptyPanel[] = "piece.ui_lint_empty_panel";

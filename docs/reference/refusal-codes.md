@@ -633,6 +633,7 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
 | `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses deletion of a read-only built-in library piece. |
 | `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
+| `piece.ui_lint_baked_data` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval. |
 | `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |
 | `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
 | `piece.ui_lint_empty_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry. |

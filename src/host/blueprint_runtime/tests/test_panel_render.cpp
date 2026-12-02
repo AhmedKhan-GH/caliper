@@ -865,6 +865,32 @@ return {
         CHECK(draft.slots[0].values == json{{77}});
     }
 
+    // 10. Baked static numeric table (> 128 literals) -> blueprint.check fails with piece.ui_lint_baked_data.
+    {
+        std::string arr;
+        for (int i = 0; i < 200; ++i) {
+            if (i > 0) arr += ", ";
+            arr += std::to_string(i) + ".25";
+        }
+        const std::string bp = make_inline_ui_blueprint("fault_baked_data",
+            "--!strict\n"
+            "local BAKED: { number } = { " + arr + " }\n"
+            "return {\n"
+            "    draw = function(_ctx: UiContext): ()\n"
+            "        local inp = canvas.begin(\"c\", 240, 140)\n"
+            "        if inp.dragging then state.set(\"v\", inp.x) end\n"
+            "        canvas.rect_filled(10, 10, 60, 40, theme.accent)\n"
+            "        canvas.text(12, 64, tostring(#BAKED), theme.text, { size = 14 })\n"
+            "        canvas.finish()\n"
+            "    end,\n"
+            "}\n");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("10=", r.dump());
+        CHECK(r["ok"] == false);
+        REQUIRE(r["lint"].size() == 1);
+        CHECK(r["lint"][0].value("code", "") == "piece.ui_lint_baked_data");
+    }
+
     s.set_host(nullptr);
     s.close();
 }

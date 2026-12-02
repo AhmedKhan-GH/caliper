@@ -89,6 +89,7 @@ inline constexpr const char* kPieceUiLintUnreadableText = caliper_codes::kPieceU
 inline constexpr const char* kPieceUiLintStockChartStack = caliper_codes::kPieceUiLintStockChartStack;  // more than 2 simultaneous stock ImPlot charts without custom geometry
 inline constexpr const char* kPieceUiLintButtonPanel = caliper_codes::kPieceUiLintButtonPanel;  // discrete run-control button deck, fader bank without a view, or looped button grid without geometry
 inline constexpr const char* kPieceUiLintDiscreteFilterTable = caliper_codes::kPieceUiLintDiscreteFilterTable;  // table paired with discrete selection without a geometric view or continuous control
+inline constexpr const char* kPieceUiLintBakedData = caliper_codes::kPieceUiLintBakedData;  // table literal embeds more than 128 numeric constants instead of reading live tensors or calling run.eval
 inline constexpr const char* kPieceUiLintTextClipped = caliper_codes::kPieceUiLintTextClipped;  // rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance
 inline constexpr const char* kPieceUiLintTextOverlap = caliper_codes::kPieceUiLintTextOverlap;  // two distinct rendered text items in a UI panel collide with overlapping bounding boxes
 inline constexpr const char* kProgramUiError = caliper_codes::kProgramUiError;                 // runtime Luau error or missing draw export

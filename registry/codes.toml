@@ -3255,6 +3255,15 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
 ]
 
+[entries."piece.ui_lint_baked_data"]
+summary = "A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintBakedData\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintBakedData\b' },
+]
+
 [entries."piece.ui_lint_button_panel"]
 summary = "A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry."
 source = "src/host/ui_piece/ui_lint.cpp"
