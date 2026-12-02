@@ -175,10 +175,11 @@ features:
 
   - id: AGT-20
     title: One Undo Step per Agent Turn
-    status: idea
+    status: planned
     scope: core
-    summary: The edits an outside agent makes through Caliper MCP could group into one undo step, which needs a notion of a turn that Model Context Protocol does not have.
+    summary: M17 (Saved Instruments) groups edits made by an outside agent through Caliper MCP into one undo step per agent turn.
     depends_on: [AGT-02]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: AGT-21

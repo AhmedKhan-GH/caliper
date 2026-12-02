@@ -182,10 +182,11 @@ features:
 
   - id: COR-22
     title: Instruments in Separate Processes
-    status: idea
+    status: planned
     scope: supporting
-    summary: Instruments in separate processes would run each instrument in a process of its own, apart from Caliper App, instead of as a library loaded into it.
+    summary: M17 (Saved Instruments) runs each instrument in a separate process, apart from Caliper App, instead of as a loaded library.
     depends_on: [COR-06]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: COR-23

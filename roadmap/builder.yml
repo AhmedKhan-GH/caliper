@@ -349,10 +349,11 @@ features:
 
   - id: SPC-41
     title: Undo Across Restarts
-    status: idea
+    status: planned
     scope: supporting
-    summary: The undo history, and with it stacked previews, could be saved with the workspace so that it survives a restart.
+    summary: M17 (Saved Instruments) saves the undo history and stacked previews with the workspace to survive a restart.
     depends_on: [SPC-05]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: SPC-42

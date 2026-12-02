@@ -87,10 +87,11 @@ features:
 
   - id: RUN-10
     title: Checkpoint Browser
-    status: idea
+    status: planned
     scope: peripheral
-    summary: A checkpoint browser would list stored checkpoints with previews and might resume training from one.
+    summary: M22 (Training Debugger) adds a checkpoint browser that lists stored checkpoints with previews and resumes training from one.
     depends_on: [RUN-02]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: RUN-11
@@ -104,18 +105,20 @@ features:
 
   - id: RUN-12
     title: Import of Other Trackers' Logs
-    status: idea
+    status: planned
     scope: peripheral
-    summary: Logs from other experiment trackers, such as TensorBoard, could be imported into the run database.
+    summary: M22 (Training Debugger) imports logs from other experiment trackers, such as TensorBoard, into the run database.
     depends_on: [RUN-03]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: RUN-13
     title: Hyperparameter Sweep Views
-    status: idea
+    status: planned
     scope: peripheral
-    summary: Views could show the runs of a hyperparameter sweep together.
+    summary: M22 (Training Debugger) adds views that show the runs of a hyperparameter sweep together.
     depends_on: [RUN-05]
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: RUN-14

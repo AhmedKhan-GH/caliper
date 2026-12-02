@@ -23,19 +23,19 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M14, On-the-Spot Generation | Instrument-design page, non-dashboard examples, question-only agent briefs, offscreen self-check before first display, UI lint, and fresh agents that build non-dashboard instruments from new questions | Done | [#178](https://github.com/AhmedKhan-GH/caliper/pull/178), [#179](https://github.com/AhmedKhan-GH/caliper/pull/179), [#180](https://github.com/AhmedKhan-GH/caliper/pull/180), [#192](https://github.com/AhmedKhan-GH/caliper/pull/192), [#205](https://github.com/AhmedKhan-GH/caliper/pull/205) |
 | M15, Custom Interface Layer | Unified `canvas`/`plot`/`scene` vector drawing, host-owned gestures (`drag`, `brush`, `lasso`), same-frame linked hover and selection, `anim` motion, free `ui.area` layout, host-loaded furniture modules, gesture replay and gallery in `blueprint.check`, exemplar rebuilds, and blueprint format cleanup | In progress | |
 | M16, Stable Diffusion Demo | Demo Manager (started early), and the site hero's demo in Caliper App on a real Stable Diffusion 1.5 run: the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork, as an optional external example in its own repository | In progress | |
-| M17, Browser Parity | Everything above in Caliper Web, with parity per component | Planned | |
-| M18, Saved Instruments | Saved and editable instruments and workspace pieces | Planned | |
-| M19, Training Debugger | Training debugging as parts of the MNIST demo | Planned | |
-| M20, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
-| M21, Library Completion | Other shapes as library pieces | Planned | |
-| Packages and Node Editor | Installable instrument packages and the node editor | Deferred | |
-| Time Axis | Recordings and timelines | Deferred | |
+| M17, Saved Instruments | Saved and editable instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`) | Planned | |
+| M18, Time Axis | Recordings and timelines for any logged data and model tensors: save and reopen a recording, several timelines, and scrubbing across all streams | Planned | |
+| M19, Node Editor | A node editor for building and wiring instruments | Planned | |
+| M20, World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action, MSAA (`REN-29`), and thick lines and ribbons (`REN-30`) in the scene view | Planned | |
+| M21, Browser Parity | Everything above in Caliper Web, with parity per component | Planned | |
+| M22, Training Debugger | Training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
+| M23, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
+| M24, Library Completion | Other shapes as library pieces | Planned | |
 | Compiled WebAssembly Modules | Compiled WebAssembly modules for heavy computation | Deferred | |
-| World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action | Deferred | |
 
 ## Order
 
-The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed, and M11 onward runs in numerical order. That sequence delivers live linked views, free-form drawing, Caliper C++, on-the-spot generation, and the custom interface layer first. Browser parity, saved instruments, and the acceptance demos then follow ([Direction](direction.md)).
+The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed, and M11 onward runs in numerical order. That sequence completes the full local app at M17, then expands Caliper to any logged data and world models through M20. Browser parity, training debugging, image sequences, and library completion then follow ([Direction](direction.md)).
 
 Each milestone ends in a state that works. A milestone is done when the release build is clean, the suites and the browser checks pass, a demo script runs without a person, the docs are written, and a short check shows the result.
 
@@ -105,9 +105,13 @@ M14 (On-the-Spot Generation) delivered the [Instrument Design](../agents/instrum
 
 M16 (Stable Diffusion Demo) is in progress because its first deliverable, Demo Manager, started early. Demo Manager lets users list, install, remove, and update demos from Caliper CLI and Settings. M16 also makes the demo of the site hero run in Caliper App on a real Stable Diffusion 1.5 run. It shows the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork. That demo ships as an optional external example in its own repository, like Circuit Trace.
 
-M17 (Browser Parity) brings M11 through M16 to Caliper Web with parity per component. M18 (Saved Instruments) adds saved and editable instruments and workspace pieces.
+M17 (Saved Instruments) adds saved and editable instruments and workspace pieces, and it lets users open any built-in exemplar as a saved instrument. It also adds undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`), completing the full local app.
 
-M19 (Training Debugger) adds training debugging as parts of the MNIST demo, and M20 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview. M21 (Library Completion) adds the other shapes as library pieces. Four items remain deferred outside the numbered sequence. Packages and Node Editor defers installable instrument packages and the node editor, and Time Axis defers recordings and timelines. Compiled WebAssembly Modules stays deferred for heavy computation because M9 settled agent-written UI with Luau UI pieces. World-Model Playground stays deferred until Caliper has the infrastructure for world models.
+M18 (Time Axis) adds recordings and timelines for any logged data and model tensors, including saving and reopening a recording, several timelines, and scrubbing across all streams. Before Caliper designs its own format, this milestone evaluates whether to adopt or import an existing open recording format and data model. M19 (Node Editor) adds a node editor for building and wiring instruments. M20 (World-Model Playground) shows a world model's predicted frames beside the real frames with a control for the next action as the first demo beyond tensor diagrams, and it adds MSAA (`REN-29`) and thick lines and ribbons (`REN-30`) to the scene view.
+
+M21 (Browser Parity) brings M11 through M20 to Caliper Web with parity per component. M22 (Training Debugger) adds training debugging as parts of the MNIST demo, plus the checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`). M23 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview, and M24 (Library Completion) adds the other shapes as library pieces.
+
+Compiled WebAssembly Modules remains the single deferred item for heavy computation because M9 settled agent-written UI with Luau UI pieces. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 
 ## Built-In Demos
 
@@ -129,5 +133,5 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | The U-Net in 3D | Stable Diffusion | U-Net | M16 | Planned |
 | Cross-attention word attribution | Stable Diffusion | Word Attribution | M16 | Planned |
 | LoRA fine-tune and fork | Stable Diffusion | Fine-Tune | M16 | Planned |
-| Training debugging | MNIST | Training Debugger | M19 | Planned |
+| Training debugging | MNIST | Training Debugger | M22 | Planned |
 | Run control, hosted runs and forks, GPU programs, library scene pieces, and UI pieces | MNIST | Not placed yet | M1 to M10 | Gap |
