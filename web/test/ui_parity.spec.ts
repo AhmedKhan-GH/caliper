@@ -669,7 +669,7 @@ test.describe('standalone browser UI pieces', () => {
       {
         id: 'err_steps',
         // On a contended hosted runner, OS thread preemption during the busy loop can trip
-        // the 16 ms monotonic frame watchdog before reaching 100,000 steps; both codes prove
+        // the 100 ms runaway frame watchdog before reaching 16,000,000 steps; both codes prove
         // the execution-budget sandbox interrupted the infinite loop and recovered cleanly.
         codes: [PROGRAM_UI_OVER_STEPS, PROGRAM_UI_OVER_TIME],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
@@ -677,7 +677,7 @@ test.describe('standalone browser UI pieces', () => {
       {
         id: 'err_memory',
         codes: [PROGRAM_UI_OVER_MEMORY],
-        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _big = buffer.create(9 * 1024 * 1024)\nend\nreturn { draw = draw }\n',
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _big = buffer.create(65 * 1024 * 1024)\nend\nreturn { draw = draw }\n',
       },
     ];
 

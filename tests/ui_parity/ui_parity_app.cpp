@@ -14,7 +14,7 @@
 //      button center via ImGuiIO, flushes UI state writes, settles, and
 //      captures healthy_after.{rgba,png}.
 //   2. error_card: opens plot.begin("Broken") and trips program.ui_over_memory
-//      mid-plot via a 9 MiB buffer allocation, exercising UiCheckpoint::recover()
+//      mid-plot via a 65 MiB buffer allocation, exercising UiCheckpoint::recover()
 //      and draw_ui_error_card(), capturing error_card.{rgba,png}.
 //   3. interaction: exercises interactive canvas.reserve("pad", 220, 96),
 //      ui.image("digit_img", ...) over a 28x28 tensor, and plot.heatmap +
@@ -299,7 +299,7 @@ const char* const kFaultScript = R"luau(--!strict
 
 local function draw(_ctx: UiContext): ()
     if plot.begin("Broken", { height = 200 }) then
-        local _big = buffer.create(9 * 1024 * 1024)
+        local _big = buffer.create(65 * 1024 * 1024)
     end
 end
 
