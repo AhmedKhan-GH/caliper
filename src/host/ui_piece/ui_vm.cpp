@@ -2666,7 +2666,7 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     if ((self->steps & 255u) == 0u && self->limits.max_frame_ms > 0.0) {
         const auto now = std::chrono::steady_clock::now();
         const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(now - self->frame_start).count();
+            std::chrono::duration<double, std::milli>((now - self->frame_start) - self->host_gpu_duration).count();
         if (elapsed_ms > self->limits.max_frame_ms) {
             self->time_exceeded = true;
             luaL_error(state, "UI piece exceeded per-frame time budget (%.2f ms)",
@@ -2873,6 +2873,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->active_backend = &backend;
     impl_->anim.begin_frame(static_cast<double>(input.dt));
     impl_->frame_start = std::chrono::steady_clock::now();
+    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
 
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
@@ -2930,6 +2931,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             backend.disabled_end();
             --impl_->disabled_depth;
         }
+        impl_->plot_open = false;
+        impl_->area_depth = 0;
+        impl_->table_depth = 0;
+        impl_->tab_bar_depth = 0;
+        impl_->tab_item_depth = 0;
         impl_->canvas_explicit_scope = false;
         impl_->active_canvas_id.clear();
         impl_->active_canvas_cached_hit.clear();

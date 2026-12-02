@@ -284,6 +284,7 @@ TEST_CASE("free_layout: multi-size gallery matches references at 960x600 and 144
         const json res = invoke_ok(
             s, "blueprint.check", {{"width", sz.width}, {"height", sz.height}, {"gestures", gestures}});
         INFO("lint=" << res["lint"].dump());
+        INFO("runtime_errors=" << res["runtime_errors"].dump());
         INFO("clipped_text=" << res["clipped_text"].dump());
         INFO("overlapping_text=" << res["overlapping_text"].dump());
         CHECK(res["ok"] == true);
@@ -432,6 +433,7 @@ return {
     const json res = invoke_ok(
         s, "blueprint.check", {{"text", toml}, {"width", 1120}, {"height", 640}, {"gestures", gestures}});
     INFO("lint=" << res["lint"].dump());
+    INFO("runtime_errors=" << res["runtime_errors"].dump());
     INFO("clipped_text=" << res["clipped_text"].dump());
     INFO("overlapping_text=" << res["overlapping_text"].dump());
     CHECK(res["ok"] == true);

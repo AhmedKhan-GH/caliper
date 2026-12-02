@@ -9,11 +9,13 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -729,4 +731,71 @@ return {
         }
         CHECK(saw_chart_stack);
     }
+}
+
+TEST_CASE("ui_area: host GPU time in scene.finish does not starve subsequent inset ui.area script budget") {
+    HeadlessImGui ctx;
+    ImGuiErrorCounter errors;
+
+    struct SlowGpuSceneProvider final : caliper_ui::UiSceneProvider {
+        BeginResult begin_viewport(
+            std::string_view,
+            std::string_view,
+            ImVec2,
+            ImVec2,
+            const caliper_ui::UiSceneOpts&,
+            const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override {
+            BeginResult r;
+            r.ok = true;
+            return r;
+        }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {0.0f, 0.0f}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {0.0, 0.0, 0.0}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override {
+            std::this_thread::sleep_for(std::chrono::milliseconds(28));
+            return {};
+        }
+        void abort_viewport() override {}
+    } slow_gpu;
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.area("inset_scene", 0.56, 0.04, 0.41, 0.44, { order = 10 }, function()
+            if scene.begin("s", 160, 120) then
+                scene.points("pts", { xs = { 0.0 }, ys = { 0.0 } })
+                scene.finish()
+            end
+        end)
+        ui.area("inset_plot", 0.56, 0.52, 0.41, 0.44, { order = 10 }, function()
+            if plot.begin("P", { width = 160, height = 120 }) then
+                local xs: { number } = {}
+                local ys: { number } = {}
+                for i = 1, 200 do
+                    xs[i] = i
+                    ys[i] = math.sin(i * 0.1)
+                end
+                plot.line("s", xs, ys)
+                plot.finish()
+            end
+        end)
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&slow_gpu);
+    caliper_ui::UiFrameLimits lim;
+    lim.max_frame_ms = 16.0;
+    host.set_piece("cold_gpu_inset", "h", src, lim);
+
+    caliper_ui::UiFrameInput inp;
+    auto res = run_panel_frame(host, inp, 800.0f, 500.0f);
+    CHECK_FALSE(res.out.error_card);
+    CHECK(res.out.error.ok());
+    CHECK(errors.count == 0);
 }
