@@ -137,10 +137,12 @@ namespace caliper_builder {
 // Bounds on scripted gesture replay in blueprint.check (registry/limits.toml).
 inline constexpr std::size_t kBlueprintCheckGesturesMax = 64;
 inline constexpr int kBlueprintCheckGestureDragFramesMax = 32;
+inline constexpr int kBlueprintCheckGestureSettleFramesDefault = 60;
+inline constexpr int kBlueprintCheckGestureSettleFramesMax = 240;
 
 // One scripted input step replayed offscreen by blueprint.check.
 struct BlueprintGestureStep {
-    std::string op;  // move | down | up | click | drag | wheel | key | wait
+    std::string op;  // move | down | up | click | drag | wheel | key | wait | settle
     std::optional<double> x;
     std::optional<double> y;
     std::optional<double> x2;
@@ -154,7 +156,7 @@ struct BlueprintGestureStep {
     double wheel_x = 0.0;
     double wheel_y = 0.0;
     std::string key;
-    int frames = 0;  // 0 => default (4 for drag, 1 for wait)
+    int frames = 0;  // 0 => default (4 for drag, 1 for wait, 60 for settle)
     double dt = 1.0 / 60.0;
     bool expect_linked_change = false;
 };

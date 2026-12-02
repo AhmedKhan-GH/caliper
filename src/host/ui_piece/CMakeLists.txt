@@ -28,6 +28,7 @@ caliper_fetch_luau()
 caliper_fetch_nlohmann_json()
 
 add_library(caliper_ui_vm STATIC
+    ui_anim.cpp
     ui_lint.cpp
     ui_vm.cpp
     ui_vm_widgets.cpp

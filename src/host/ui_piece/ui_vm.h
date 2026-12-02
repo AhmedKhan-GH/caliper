@@ -153,6 +153,7 @@ struct UiFrameLimits {
     std::size_t max_image_pixels = limits::kImagePixelsMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
+    std::size_t max_anim_channels = limits::kAnimChannelsMax;
 };
 
 struct UiFrameInput {
@@ -1085,6 +1086,7 @@ struct UiFrameResult {
     std::size_t canvas_primitives_drawn = 0;
     std::size_t scene_views_drawn = 0;
     double frame_ms = 0.0;
+    bool anim_settled = true;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

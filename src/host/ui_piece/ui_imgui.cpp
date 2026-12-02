@@ -40,7 +40,8 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_heatmap_cells == b.max_heatmap_cells &&
            a.max_image_pixels == b.max_image_pixels &&
            a.max_scene_views == b.max_scene_views &&
-           a.max_scene_points == b.max_scene_points;
+           a.max_scene_points == b.max_scene_points &&
+           a.max_anim_channels == b.max_anim_channels;
 }
 
 }  // namespace
@@ -926,6 +927,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
     out.scene_views_drawn = res.scene_views_drawn;
     out.frame_ms = elapsed_ms;
+    out.anim_settled = res.anim_settled;
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);

@@ -293,6 +293,15 @@ export type CursorSetOpts = {
     speed: number?,
 }
 
+export type AnimCurve = "smooth" | "out_cubic" | "linear"
+
+export type AnimOpts = {
+    duration: number?,
+    curve: AnimCurve?,
+    from: number?,
+    epsilon: number?,
+}
+
 export type SceneOpts = {
     camera: string?,
     interactive: boolean?,
@@ -572,6 +581,12 @@ declare cursor: {
     set: (target: number | CursorSetOpts) -> (),
     step: (delta: number) -> (),
     follow: () -> (),
+}
+
+declare anim: {
+    value: (id: string, target: number, opts: AnimOpts?) -> number,
+    vec2: (id: string, tx: number, ty: number, opts: AnimOpts?) -> (number, number),
+    settled: (id: string?) -> boolean,
 }
 
 declare cmd: {

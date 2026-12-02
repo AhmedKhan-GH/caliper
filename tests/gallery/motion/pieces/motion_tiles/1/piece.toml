@@ -1,0 +1,7 @@
+name = "motion_tiles"
+version = 1
+description = "Animated scatter points transitioning into a sorted margin grid through host-owned anim channels."
+hash = "sha256:9a6c7e6b19ea336c0380c0ec3b41517b4dd3b2042566805b686a22b7f9452534"
+
+[ui]
+frame_ms = 4.0

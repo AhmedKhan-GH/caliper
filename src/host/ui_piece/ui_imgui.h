@@ -103,6 +103,7 @@ struct UiPanelDrawOutput {
     std::size_t canvas_primitives_drawn = 0;
     std::size_t scene_views_drawn = 0;
     double frame_ms = 0.0;
+    bool anim_settled = true;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

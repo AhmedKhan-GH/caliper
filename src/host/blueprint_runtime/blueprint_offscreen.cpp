@@ -1316,6 +1316,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         for (int w = 0; w < 3; ++w) {
             auto neutral_in = [w](ImGuiIO& io) {
                 if (w == 0) {
+                    io.ClearInputKeys();
+                    io.ClearInputMouse();
+                    for (int b = 0; b < IM_ARRAYSIZE(io.MouseClickedTime); ++b) {
+                        io.MouseClickedTime[b] = -100.0;
+                    }
                     io.AddFocusEvent(true);
                     io.AddMouseButtonEvent(0, false);
                     io.AddMouseButtonEvent(1, false);
@@ -1509,6 +1514,15 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 return true;
             };
 
+            auto all_ui_panels_settled = [&]() -> bool {
+                for (const blueprint::Panel& p : bp_replay.panels) {
+                    if (p.primitive != blueprint::Primitive::ui) continue;
+                    const auto uo = rt->ui_panel_output(p.id);
+                    if (uo && !uo->anim_settled) return false;
+                }
+                return true;
+            };
+
             bool ok_step = true;
             if (st.op == "move") {
                 float tx = 0.0f, ty = 0.0f;
@@ -1576,6 +1590,14 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 } else {
                     ok_step = run_frame(step_dt, nullptr);
                 }
+            } else if (st.op == "settle") {
+                const int max_frames =
+                    st.frames > 0
+                        ? std::clamp(st.frames, 1, caliper_builder::kBlueprintCheckGestureSettleFramesMax)
+                        : caliper_builder::kBlueprintCheckGestureSettleFramesDefault;
+                for (int f = 0; ok_step && f < max_frames && (f == 0 || !all_ui_panels_settled()); ++f) {
+                    ok_step = run_frame(step_dt, nullptr);
+                }
             } else {
                 // "wait" (or unknown fallback)
                 const int nframes = st.frames > 0
@@ -1596,6 +1618,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             step_res.step = static_cast<int>(si);
             step_res.op = st.op;
             step_res.mutated_links = step_mutated_links;
+            step_res.anim_settled = all_ui_panels_settled();
 
             const auto& final_links = rt->last_draw_links();
             for (const blueprint::Panel& p : bp_replay.panels) {
@@ -1688,6 +1711,7 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
             {"changed_panels", r.changed_panels},
             {"mutated_links", r.mutated_links},
             {"linked_changed", r.linked_changed},
+            {"anim_settled", r.anim_settled},
         });
     }
     nlohmann::json lint = nlohmann::json::array();

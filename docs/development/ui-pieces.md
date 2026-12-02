@@ -355,7 +355,30 @@ Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` up
 | `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
 | `cursor` | `cursor.get()`, `cursor.set(target)`, `cursor.step(delta)`, `cursor.follow()` | Read-only `CursorInfo` snapshot and continuous step scrub in Caliper App and Caliper Web |
 | `picks` | `picks.selection(panel_id?)`, `picks.hovered()`, `picks.select(target)` | Linked selection and hover state across panels |
+| `anim` | `anim.value(id, target, opts?)`, `anim.vec2(id, tx, ty, opts?)`, `anim.settled(id?)` | Deterministic host-owned eased channels per VM |
 | `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
+
+### Motion and Easing
+
+The `anim` module gives UI pieces deterministic, host-owned motion in Caliper App and Caliper Web (`src/host/ui_piece/ui_anim.h`). Each `UiVm` keeps an internal channel table outside the Luau heap. The table holds at most `8,192` live channels (`piece_ui_anim_channels_max` in `registry/limits.toml`) and evicts least-recently-used entries when full.
+
+`anim.value(id, target, opts?)` tracks one numeric channel across frames. On the first call for `id`, it sets the initial value to `opts.from` if present, or to `target` if not. When `target` moves past `opts.epsilon` (default `1e-4`), the channel starts a new curve from its current value. Each frame adds `ctx.dt` once per channel and clamps non-finite `target`, `duration`, and `dt` values safely without `NaN` propagation. A `duration` of `0` snaps directly to `target`, and the default `duration` is `0.22` seconds.
+
+Three curves in `AnimCurve` match `easing@1` (`src/builder/programs/library/lib/easing/1.wgsl`):
+
+- **Out cubic** (`"out_cubic"`, default): Evaluates `1 - (1 - x)^3` for fast initial motion with a smooth arrival.
+- **Smooth** (`"smooth"`): Evaluates `x * x * (3 - 2 * x)` for symmetric ease-in and ease-out motion.
+- **Linear** (`"linear"`): Evaluates `x` for constant-rate motion over `duration`.
+
+`anim.vec2(id, tx, ty, opts?)` drives two synchronized channels, `id .. ":x"` and `id .. ":y"`, and returns `(x, y)`. `anim.settled(id?)` returns `true` when channel `id` reaches its target, or when all channels from the current or previous frame reach their targets. After `draw(ctx)` finishes, `UiFrameResult` and `UiPanelDrawOutput` expose `anim_settled` to C++ hosts and `blueprint.check`.
+
+In `blueprint.check`, `"op": "settle"` advances at least one frame at fixed `dt` (default `1/60` s) until every UI panel reports `anim_settled == true`. The step runs up to `frames` iterations (default `60`, maximum `240`, `blueprint_check_gesture_settle_frames_max` in `registry/limits.toml`). Each channel advances only from fixed `dt`, thus two runs with identical scripts render identical frames. Each `replay` entry also records `anim_settled`.
+
+| Function | Signature | Behavior |
+|---|---|---|
+| `anim.value` | `anim.value(id, target, opts?) -> number` | Eases one channel toward `target` with `AnimOpts` |
+| `anim.vec2` | `anim.vec2(id, tx, ty, opts?) -> (number, number)` | Eases synchronized `id .. ":x"` and `id .. ":y"` channels |
+| `anim.settled` | `anim.settled(id?) -> boolean` | Reports `true` when `id` or all recent active channels reach their targets |
 
 ### Same-Frame Continuous Channel
 
@@ -396,6 +419,8 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
 | `CursorInfo` | `step: number`, `first: number`, `latest: number`, `live: boolean`, `playing: boolean`, `speed: number`, `has_history: boolean`, `steps: { number }` |
 | `CursorSetOpts` | `step: number?`, `live: boolean?`, `playing: boolean?`, `speed: number?` |
+| `AnimCurve` | `"smooth" \| "out_cubic" \| "linear"` |
+| `AnimOpts` | `duration: number?`, `curve: AnimCurve?`, `from: number?`, `epsilon: number?` |
 | `CanvasRect` | `x: number`, `y: number`, `w: number`, `h: number` |
 | `MouseButtons` | `left: boolean`, `right: boolean`, `middle: boolean` |
 | `ModKeys` | `ctrl: boolean`, `shift: boolean`, `alt: boolean`, `super: boolean` |
@@ -460,7 +485,7 @@ Every UI piece runs inside an isolated Luau VM with strict capability removal, b
 
 Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
 
-Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, `anim`, and `cmd`). Next, it calls `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
 
 ### Stack Recovery and Error Card
 
@@ -504,6 +529,7 @@ Every limit below cites a repository constant, a direct Luau `0.748` measurement
 | Canvas primitive cap per frame | `65,536` primitives | Counter checked on every `canvas.*`, `plot.draw_*`, and `scene.draw_*` call | `limits::kCanvasPrimitivesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_canvas_primitives_max` in `registry/limits.toml`, backed by measured `35,840` mixed-primitive 60 fps capacity and `16,384`-triangle `VtxOffset` chunks) |
 | Scene viewport cap per frame | `8` viewports | Counter checked on every `scene.begin` call (`scene.begin` also counts as one widget) | Estimate (`limits::kSceneViewsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_views_max` in `registry/limits.toml`) |
 | Scene vertex cap per frame | `65,536` vertices | Counter checked across all `scene.points` and `scene.lines` calls per frame | Estimate (`limits::kScenePointsMax` in `src/host/ui_piece/ui_limits.h`, `piece_ui_scene_points_max` in `registry/limits.toml`) |
+| Host animation channel cap | `8,192` channels | LRU eviction in `caliper_ui::UiAnimTable` per VM | `limits::kAnimChannelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_anim_channels_max` in `registry/limits.toml`, measured `1.36 MiB` heap and `0.26 ms` active 8,192-channel update on `arm64`) |
 | Vector primitive cap per frame | `65,536` primitives | Counter checked in `caliper_ui::VectorSurface` on every vector draw call | Estimate (`vector_limits::kVectorPrimitivesMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_primitives_max` in `registry/limits.toml`) |
 | Path point cap | `16,384` points | Counter checked in `caliper_ui::VectorSurface` on every flattened path vertex | Estimate (`vector_limits::kVectorPathPointsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_path_points_max` in `registry/limits.toml`) |
 | Vector subpath cap | `256` subpaths | Counter checked in `caliper_ui::VectorSurface` on every new contour start | Estimate (`vector_limits::kVectorSubpathsMax` in `src/host/ui_piece/ui_vector.h`, `piece_ui_vector_subpaths_max` in `registry/limits.toml`) |
@@ -531,7 +557,7 @@ The checker runs `Luau::Frontend` with `Luau::SolverMode::New` and `Luau::Mode::
 
 Two AST pre-checks run before type analysis starts. First, the checker rejects `--!nocheck` and `--!nonstrict` hotcomment overrides so no script weakens strict mode. Second, it walks the parsed AST and rejects user-defined `type function` declarations (`AstStatTypeFunction`). Upstream `DebugLuauTypeFunctionRuntimeHeapLimit` defaults to `0`, and user type functions execute arbitrary code at check time.
 
-Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
+Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`, `debug`, `coroutine`, `require`, `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy`) from `frontend.globals.globalScope`. It then loads the embedded `.d.luau` declarations for `UiContext`, `CursorInfo`, `CursorSetOpts`, `AnimCurve`, `AnimOpts`, `CanvasRect`, `CanvasInput`, `CanvasLocalPointer`, `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageInput`, `SceneOpts`, `ScenePointsOpts`, `SceneLinesOpts`, `SceneInput`, `PlotLimits`, and every v1 module. Every diagnostic maps into a `Verdict` with 1-based line, 1-based column, and plain message for `piece.check` and the panel error card. Only a clean check proceeds to bytecode compilation through `Luau::compileOrThrow`.
 
 ```text
 Registered UI piece refusal and runtime codes (registry/codes.toml):
@@ -551,18 +577,18 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
 
 ### Gesture Step Schema
 
-Each entry in `gestures` names an operation in `op` and optional target, button, wheel, key, frame, and `dt` fields. Caliper accepts at most 64 steps per call (`blueprint_check_gestures_max` in `registry/limits.toml`) and clamps `frames` to `[1, 32]` (`blueprint_check_gesture_drag_frames_max`). Caliper also clamps `dt` to `[0.001, 1.0]` seconds.
+Each entry in `gestures` names an operation in `op` and optional target, button, wheel, key, frame, and `dt` fields. Caliper accepts at most 64 steps per call (`blueprint_check_gestures_max` in `registry/limits.toml`). It clamps `frames` to `[1, 32]` for `drag` and `wait` (`blueprint_check_gesture_drag_frames_max`) and to `[1, 240]` for `settle` (`blueprint_check_gesture_settle_frames_max`). Caliper also clamps `dt` to `[0.001, 1.0]` seconds.
 
 | Field | Type | Purpose |
 |---|---|---|
-| `op` | `string` | Action kind: `move`, `down`, `up`, `click`, `drag`, `wheel`, `key`, or `wait` |
+| `op` | `string` | Action kind: `move`, `down`, `up`, `click`, `drag`, `wheel`, `key`, `wait`, or `settle` |
 | `x`, `y`, `x2`, `y2` | `number` | Window pixel coordinates for start and drag end points |
 | `panel` | `string` | Panel or control identifier for fractional target coordinates |
 | `fx`, `fy`, `fx2`, `fy2` | `number` | Fractional `[0.0, 1.0]` coordinates inside the content rectangle of the target panel |
 | `button` | `integer` | Mouse button index: `0` left (default), `1` right, or `2` middle |
 | `wheel_x`, `wheel_y` | `number` | Horizontal and vertical scroll deltas for `wheel` |
 | `key` | `string` | Key name for `key` (for example `Escape`, `Space`, `LeftArrow`, `RightArrow`, or `Return`) |
-| `frames` | `integer` | Interpolated frames for `drag` (default `4`) or idle frames for `wait` (default `1`) |
+| `frames` | `integer` | Interpolated frames for `drag` (default `4`), idle frames for `wait` (default `1`), or maximum settle frames for `settle` (default `60`) |
 | `dt` | `number` | Frame delta time in seconds (default `1/60`, clamped to `[0.001, 1.0]`) |
 | `expect_linked_change` | `boolean` | When `true`, requires a link write and a pixel change in a sibling panel on the same frame |
 
@@ -570,15 +596,15 @@ Before a `down`, `click`, `drag`, or `wheel` step runs at a new pointer location
 
 ### Same-Frame Link Verification
 
-When `gestures` is present, `blueprint.check` returns a `replay` array with one entry per step. Each entry holds `step`, `op`, `png_base64`, `changed_panels`, `mutated_links`, and `linked_changed`. When callers omit `gestures`, `replay` is empty `[]`. Through Caliper MCP, `src/builder/mcp/tools.cpp` extracts each `png_base64` entry into a separate image block and strips base64 payloads from `structuredContent`.
+When `gestures` is present, `blueprint.check` returns a `replay` array with one entry per step. Each entry holds `step`, `op`, `png_base64`, `changed_panels`, `mutated_links`, `linked_changed`, and `anim_settled`. When callers omit `gestures`, `replay` is empty `[]`. Through Caliper MCP, `src/builder/mcp/tools.cpp` extracts each `png_base64` entry into a separate image block and strips base64 payloads from `structuredContent`.
 
 On every rendered frame inside a step, the checker diffs `ValueStore` versions, `StepHistory` cursor state, and per-panel RGBA pixels. It builds a static dependency map per panel from declarative references, source history chains, and program parameters. For UI panels, `analyze_ui_piece` also collects AST reads of `state.get`, `picks.selection`, `picks.hovered`, and `cursor.get`. If a step mutates a link that a visible sibling panel reads and zero linked siblings change pixels on that frame, `linked_changed` becomes `false`. The checker then appends `blueprint.lint_broken_link` to `lint` and sets `ok` to `false`. When `expect_linked_change` is `true`, the checker also emits `blueprint.lint_broken_link` if no link write occurs.
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures.
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`.
 
-The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
+The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp` and `src/host/blueprint_runtime/tests/test_gallery_motion.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
 
 ## Native and WebAssembly Builds
 

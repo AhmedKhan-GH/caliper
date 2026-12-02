@@ -1,0 +1,25 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Host Motion Tiles"
+description = "Demonstrates deterministic host-owned easing from scatter coordinates into a sorted margin grid."
+
+[[state]]
+id = "arrange_grid"
+title = "Arrange Grid"
+type = "boolean"
+default = false
+
+[[panel]]
+id = "motion_stage"
+primitive = "ui"
+title = "Margin Motion Stage"
+
+[[program]]
+id = "motion_tiles_ui"
+title = "Margin Motion Stage UI"
+piece = { from = "workspace", hash = "sha256:9a6c7e6b19ea336c0380c0ec3b41517b4dd3b2042566805b686a22b7f9452534", name = "motion_tiles", version = 1 }
+panel = "motion_stage"
+
+[layout]
+panel = "motion_stage"
