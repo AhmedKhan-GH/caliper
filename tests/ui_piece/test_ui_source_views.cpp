@@ -68,20 +68,22 @@ public:
         return next_image_input;
     }
 
-    void canvas_image_source(
+    caliper_ui::UiSourceMarkPick canvas_image_source(
         float x,
         float y,
         float w,
         float h,
         const caliper_ui::UiSourceImageRequest& req) override {
         canvas_images.push_back(CanvasImageCall{x, y, w, h, req});
+        return {};
     }
 
-    void plot_heatmap_source(
+    caliper_ui::UiSourceMarkPick plot_heatmap_source(
         std::string_view label,
         const caliper_ui::UiSourceImageRequest& req,
         const caliper_ui::UiHeatmapOptions& opts) override {
         heatmaps.push_back(HeatmapCall{std::string(label), req, opts});
+        return {};
     }
 
     void scene_points_source(
@@ -626,4 +628,397 @@ return {
         CHECK(out.pick_write->fields["column"].get<int>() == 3);
         CHECK(out.pick_write->fields["value"].get<double>() == doctest::Approx(23.0));
     }
+}
+
+TEST_CASE("source views: scene.points and scene.lines accept omitted x and y columns") {
+    std::vector<float> pts = {
+        -0.5f, -0.5f,
+         0.0f,  0.0f,
+         0.5f,  0.5f,
+         0.8f, -0.2f,
+    };
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("sc_default", 200, 160) then
+            scene.points("pts", { source = "s" })
+            scene.lines("lns", { source = "s", strip = true })
+            scene.finish()
+        end
+    end,
+}
+)luau";
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    input.width = 320.0f;
+    input.height = 240.0f;
+    input.frame = 1;
+    input.source_resolver = [&](std::string_view slot, caliper_ui::UiRawSource* out) -> bool {
+        if (slot != "s")
+            return false;
+        out->source_id = "s";
+        out->dtype = caliper_ui::UiRawDType::f32;
+        out->shape = {4, 2};
+        out->data = reinterpret_cast<const std::uint8_t*>(pts.data());
+        out->byte_len = pts.size() * sizeof(float);
+        return true;
+    };
+
+    RecordingSourceBackend backend;
+    const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res.ok(), res.error.message);
+    REQUIRE(backend.points.size() == 1);
+    CHECK_FALSE(backend.points[0].pts.x.present());
+    CHECK_FALSE(backend.points[0].pts.y.present());
+    REQUIRE(backend.lines.size() == 1);
+    CHECK_FALSE(backend.lines[0].lines.x.present());
+    CHECK_FALSE(backend.lines[0].lines.y.present());
+}
+
+TEST_CASE("source views: canvas.image emits texel hover and click pick keys and respects selectable") {
+    HeadlessImguiScope scope;
+
+    constexpr int kW = 8;
+    constexpr int kH = 6;
+    std::vector<float> grid(static_cast<std::size_t>(kW * kH));
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            grid[static_cast<std::size_t>(r * kW + c)] = static_cast<float>(r * 10 + c);
+        }
+    }
+
+    auto run_canvas_case = [&](bool selectable) {
+        const std::string src = std::string(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("cv_pick", 160, 120)
+        canvas.image(0, 0, 160, 120, "canvas_map", {
+            colormap = "magma",
+            min = 0.0,
+            max = 57.0,
+            selectable = )luau") + (selectable ? "true" : "false") + R"luau(,
+        })
+        canvas.finish()
+        local hp = picks.hovered()
+        if hp then
+            state.set("hp_entity", hp.entity or "")
+            state.set("hp_space", hp.space or "")
+            state.set("hp_index", hp.index or -1)
+            state.set("hp_row", hp.row or -1)
+            state.set("hp_col", hp.column or -1)
+            state.set("hp_val", hp.value or -1)
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece(selectable ? "cv_sel" : "cv_nosel", selectable ? "h_sel" : "h_nosel", src);
+
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "main";
+        input.width = 640.0f;
+        input.height = 480.0f;
+        input.flush_padding = true;
+        input.source_resolver = [&](std::string_view slot, caliper_ui::UiRawSource* out) -> bool {
+            if (slot != "canvas_map")
+                return false;
+            out->source_id = "canvas_map";
+            out->step = 9;
+            out->serial = 1;
+            out->dtype = caliper_ui::UiRawDType::f32;
+            out->shape = {kH, kW};
+            out->data = reinterpret_cast<const std::uint8_t*>(grid.data());
+            out->byte_len = grid.size() * sizeof(float);
+            return true;
+        };
+
+        const caliper_ui::UiLookColors look{};
+        const ImVec2 pmin(0.0f, 0.0f);
+        const ImVec2 pmax(640.0f, 480.0f);
+
+        // Frame 1: locate canvas rect.
+        ImVec2 target_pt(0.0f, 0.0f);
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(-1000.0f, -1000.0f);
+            scope.begin_frame();
+            input.frame = 1;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            bool found = false;
+            for (const auto& w : out.widgets) {
+                if (w.kind == "canvas" && w.label == "cv_pick") {
+                    // Aim at center of texel (tx = 4, ty = 3) inside 160x120 (each texel is 20x20).
+                    target_pt = ImVec2(w.rect[0] + 4.5f * 20.0f, w.rect[1] + 3.5f * 20.0f);
+                    found = true;
+                    break;
+                }
+            }
+            REQUIRE(found);
+        }
+
+        // Frame 2: hover and press on texel (4, 3).
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            scope.begin_frame();
+            input.frame = 2;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+
+            REQUIRE(out.hover_pick.has_value());
+            CHECK(out.hover_pick->entity == std::optional<std::string>("canvas_map"));
+            CHECK(out.hover_pick->space == std::optional<std::string>("canvas_map"));
+            CHECK(out.hover_pick->index == std::optional<std::int64_t>(3 * kW + 4));
+            CHECK(out.hover_pick->row == std::optional<std::int64_t>(3));
+            CHECK(out.hover_pick->column == std::optional<std::int64_t>(4));
+            CHECK(out.hover_pick->value.value_or(-1.0) == doctest::Approx(34.0));
+
+            std::string hp_entity, hp_space;
+            int hp_index = -1, hp_row = -1, hp_col = -1;
+            double hp_val = -1.0;
+            for (const auto& sw : out.state_writes) {
+                if (sw.id == "hp_entity") hp_entity = sw.value.get<std::string>();
+                if (sw.id == "hp_space") hp_space = sw.value.get<std::string>();
+                if (sw.id == "hp_index") hp_index = sw.value.get<int>();
+                if (sw.id == "hp_row") hp_row = sw.value.get<int>();
+                if (sw.id == "hp_col") hp_col = sw.value.get<int>();
+                if (sw.id == "hp_val") hp_val = sw.value.get<double>();
+            }
+            CHECK(hp_entity == "canvas_map");
+            CHECK(hp_space == "canvas_map");
+            CHECK(hp_index == 3 * kW + 4);
+            CHECK(hp_row == 3);
+            CHECK(hp_col == 4);
+            CHECK(hp_val == doctest::Approx(34.0));
+            CHECK_FALSE(out.pick_write.has_value());
+        }
+
+        // Frame 3: release left mouse button -> click pick emitted iff selectable == true.
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            scope.begin_frame();
+            input.frame = 3;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            REQUIRE(out.hover_pick.has_value());
+            if (selectable) {
+                REQUIRE(out.pick_write.has_value());
+                CHECK(out.pick_write->clear == false);
+                CHECK(out.pick_write->fields["entity"].get<std::string>() == "canvas_map");
+                CHECK(out.pick_write->fields["space"].get<std::string>() == "canvas_map");
+                CHECK(out.pick_write->fields["index"].get<int>() == 3 * kW + 4);
+                CHECK(out.pick_write->fields["row"].get<int>() == 3);
+                CHECK(out.pick_write->fields["column"].get<int>() == 4);
+                CHECK(out.pick_write->fields["value"].get<double>() == doctest::Approx(34.0));
+            } else {
+                CHECK_FALSE(out.pick_write.has_value());
+            }
+        }
+    };
+
+    run_canvas_case(true);
+    run_canvas_case(false);
+}
+
+TEST_CASE("source views: plot.heatmap emits texel hover and click pick keys and respects selectable") {
+    HeadlessImguiScope scope;
+
+    constexpr int kW = 8;
+    constexpr int kH = 6;
+    std::vector<float> grid(static_cast<std::size_t>(kW * kH));
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            grid[static_cast<std::size_t>(r * kW + c)] = static_cast<float>(r * 10 + c);
+        }
+    }
+
+    auto run_heatmap_case = [&](bool selectable) {
+        // Target texel (tx = 2, ty = 1): in plot coordinates x in [0, 8], y in [0, 6]
+        // where row 0 is at y = 6 and row 5 is at y = 0, center of (tx=2, ty=1) is (2.5, 4.5).
+        const std::string src = std::string(R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if plot.begin("hm_pick", {
+            width = 240,
+            height = 180,
+            legend = false,
+            x_min = 0.0,
+            x_max = 8.0,
+            y_min = 0.0,
+            y_max = 6.0,
+        }) then
+            plot.heatmap("map", "hm_map", {
+                colormap = "viridis",
+                min = 0.0,
+                max = 57.0,
+                selectable = )luau") + (selectable ? "true" : "false") + R"luau(,
+            })
+            if ctx.frame == 1 then
+                local px, py = plot.plot_to_pixels(2.5, 4.5)
+                state.set("target_x", px)
+                state.set("target_y", py)
+            end
+            plot.finish()
+        end
+        local hp = picks.hovered()
+        if hp then
+            state.set("hp_entity", hp.entity or "")
+            state.set("hp_space", hp.space or "")
+            state.set("hp_index", hp.index or -1)
+            state.set("hp_row", hp.row or -1)
+            state.set("hp_col", hp.column or -1)
+            state.set("hp_val", hp.value or -1)
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece(selectable ? "hm_sel" : "hm_nosel", selectable ? "hm_h1" : "hm_h2", src);
+
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "main";
+        input.width = 640.0f;
+        input.height = 480.0f;
+        input.flush_padding = true;
+        input.source_resolver = [&](std::string_view slot, caliper_ui::UiRawSource* out) -> bool {
+            if (slot != "hm_map")
+                return false;
+            out->source_id = "hm_map";
+            out->step = 11;
+            out->serial = 2;
+            out->dtype = caliper_ui::UiRawDType::f32;
+            out->shape = {kH, kW};
+            out->data = reinterpret_cast<const std::uint8_t*>(grid.data());
+            out->byte_len = grid.size() * sizeof(float);
+            return true;
+        };
+
+        const caliper_ui::UiLookColors look{};
+        const ImVec2 pmin(0.0f, 0.0f);
+        const ImVec2 pmax(640.0f, 480.0f);
+
+        // Frame 1: capture screen coordinates of texel (tx = 2, ty = 1).
+        ImVec2 target_pt(0.0f, 0.0f);
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(-1000.0f, -1000.0f);
+            scope.begin_frame();
+            input.frame = 1;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            for (const auto& sw : out.state_writes) {
+                if (sw.id == "target_x") target_pt.x = static_cast<float>(sw.value.get<double>());
+                if (sw.id == "target_y") target_pt.y = static_cast<float>(sw.value.get<double>());
+            }
+            REQUIRE(target_pt.x > 0.0f);
+            REQUIRE(target_pt.y > 0.0f);
+        }
+
+        // Frame 2: prime ImPlot AllowOverlap hover ID at texel (2, 1).
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            scope.begin_frame();
+            input.frame = 2;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        }
+
+        // Frame 3: hover over texel (2, 1) without clicking -> hover_pick and picks.hovered().
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            scope.begin_frame();
+            input.frame = 3;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+
+            REQUIRE(out.hover_pick.has_value());
+            CHECK(out.hover_pick->entity == std::optional<std::string>("hm_map"));
+            CHECK(out.hover_pick->space == std::optional<std::string>("hm_map"));
+            CHECK(out.hover_pick->index == std::optional<std::int64_t>(1 * kW + 2));
+            CHECK(out.hover_pick->row == std::optional<std::int64_t>(1));
+            CHECK(out.hover_pick->column == std::optional<std::int64_t>(2));
+            CHECK(out.hover_pick->value.value_or(-1.0) == doctest::Approx(12.0));
+
+            std::string hp_entity, hp_space;
+            int hp_index = -1, hp_row = -1, hp_col = -1;
+            double hp_val = -1.0;
+            for (const auto& sw : out.state_writes) {
+                if (sw.id == "hp_entity") hp_entity = sw.value.get<std::string>();
+                if (sw.id == "hp_space") hp_space = sw.value.get<std::string>();
+                if (sw.id == "hp_index") hp_index = sw.value.get<int>();
+                if (sw.id == "hp_row") hp_row = sw.value.get<int>();
+                if (sw.id == "hp_col") hp_col = sw.value.get<int>();
+                if (sw.id == "hp_val") hp_val = sw.value.get<double>();
+            }
+            CHECK(hp_entity == "hm_map");
+            CHECK(hp_space == "hm_map");
+            CHECK(hp_index == 1 * kW + 2);
+            CHECK(hp_row == 1);
+            CHECK(hp_col == 2);
+            CHECK(hp_val == doctest::Approx(12.0));
+            CHECK_FALSE(out.pick_write.has_value());
+        }
+
+        // Frame 4: press left button on texel (2, 1).
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            scope.begin_frame();
+            input.frame = 4;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            CHECK_FALSE(out.pick_write.has_value());
+        }
+
+        // Frame 5: release left button -> click pick emitted iff selectable == true.
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMousePosEvent(target_pt.x, target_pt.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            scope.begin_frame();
+            input.frame = 5;
+            const caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, look);
+            scope.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            REQUIRE(out.hover_pick.has_value());
+            if (selectable) {
+                REQUIRE(out.pick_write.has_value());
+                CHECK(out.pick_write->clear == false);
+                CHECK(out.pick_write->fields["entity"].get<std::string>() == "hm_map");
+                CHECK(out.pick_write->fields["space"].get<std::string>() == "hm_map");
+                CHECK(out.pick_write->fields["index"].get<int>() == 1 * kW + 2);
+                CHECK(out.pick_write->fields["row"].get<int>() == 1);
+                CHECK(out.pick_write->fields["column"].get<int>() == 2);
+                CHECK(out.pick_write->fields["value"].get<double>() == doctest::Approx(12.0));
+            } else {
+                CHECK_FALSE(out.pick_write.has_value());
+            }
+        }
+    };
+
+    run_heatmap_case(true);
+    run_heatmap_case(false);
 }

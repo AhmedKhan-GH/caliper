@@ -1149,12 +1149,17 @@ int l_ui_image(lua_State* state) {
         req.min_val = opts.min_val;
         req.max_val = opts.max_val;
         req.border = opts.border;
+        req.selectable = opts.selectable;
 
         const UiCanvasInput inp = self->active_backend->image_source(
             std::string_view(id, len),
             req,
             disp_w,
             disp_h);
+        if (inp.hover_pick.has_value())
+            self->pending_hover_pick = inp.hover_pick;
+        if (inp.pick.has_value() && req.selectable)
+            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*inp.pick)};
         push_canvas_input_table(state, inp, /*include_tex=*/true);
         return 1;
     }

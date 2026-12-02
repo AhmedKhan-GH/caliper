@@ -260,6 +260,7 @@ export type ImageOpts = {
     min: number?,
     max: number?,
     border: boolean?,
+    selectable: boolean?,
 }
 
 export type HeatmapOpts = {
@@ -274,6 +275,7 @@ export type HeatmapOpts = {
     y_min: number?,
     y_max: number?,
     col_major: boolean?,
+    selectable: boolean?,
 }
 
 export type PlotDragOpts = {

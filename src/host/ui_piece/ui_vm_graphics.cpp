@@ -874,6 +874,17 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
     }
     lua_pop(state, 1);
 
+    lua_pushstring(state, "selectable");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'selectable' must be a boolean");
+        }
+        opts.selectable = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
     return opts;
 }
 
@@ -924,8 +935,28 @@ int l_plot_heatmap(lua_State* state) {
         req.max_val = opts.max_val;
         req.col_major = opts.col_major;
         req.border = false;
+        req.selectable = opts.selectable;
 
-        self->active_backend->plot_heatmap_source(std::string_view(label, len), req, opts);
+        const std::string_view label_sv(label, len);
+        UiSourceMarkPick mark_pick;
+        if (!self->plot_open) {
+            self->consume_widget(state);
+            UiPlotOptions default_opts;
+            default_opts.x_min = opts.x_min.value_or(0.0);
+            default_opts.x_max = opts.x_max.value_or(static_cast<double>(img_w));
+            default_opts.y_min = opts.y_min.value_or(0.0);
+            default_opts.y_max = opts.y_max.value_or(static_cast<double>(img_h));
+            if (self->active_backend->plot_begin(label_sv, default_opts)) {
+                mark_pick = self->active_backend->plot_heatmap_source(label_sv, req, opts);
+                self->active_backend->plot_finish();
+            }
+        } else {
+            mark_pick = self->active_backend->plot_heatmap_source(label_sv, req, opts);
+        }
+        if (mark_pick.hover_pick.has_value())
+            self->pending_hover_pick = std::move(mark_pick.hover_pick);
+        if (mark_pick.click_pick.has_value() && req.selectable)
+            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*mark_pick.click_pick)};
         return 0;
     }
 
@@ -2514,8 +2545,13 @@ int l_canvas_image(lua_State* state) {
         req.min_val = opts.min_val;
         req.max_val = opts.max_val;
         req.border = opts.border;
+        req.selectable = opts.selectable;
 
-        self->active_backend->canvas_image_source(x, y, w, h, req);
+        UiSourceMarkPick mark_pick = self->active_backend->canvas_image_source(x, y, w, h, req);
+        if (mark_pick.hover_pick.has_value())
+            self->pending_hover_pick = std::move(mark_pick.hover_pick);
+        if (mark_pick.click_pick.has_value() && req.selectable)
+            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*mark_pick.click_pick)};
         return 0;
     }
 

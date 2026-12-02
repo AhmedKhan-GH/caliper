@@ -1165,26 +1165,7 @@ UiCanvasInput ImGuiUiBackend::image_source(
         inp.tex_y = ty;
         inp.texel_index = texel_index;
 
-        UiPickData pk;
-        pk.entity = req.source.source_id.empty() ? id_str : req.source.source_id;
-        pk.space = req.source.source_id;
-        pk.index = texel_index;
-        pk.row = static_cast<std::int64_t>(ty);
-        pk.column = static_cast<std::int64_t>(tx);
-        pk.x = static_cast<double>(tx);
-        pk.y = static_cast<double>(ty);
-        pk.step = req.source.step;
-        const std::size_t esz = ui_raw_dtype_size(req.source.dtype);
-        if (channels == 1 && req.source.data && esz > 0) {
-            const std::size_t src_idx = req.col_major
-                ? (static_cast<std::size_t>(tx) * static_cast<std::size_t>(img_h) + static_cast<std::size_t>(ty))
-                : static_cast<std::size_t>(texel_index);
-            if ((src_idx + 1u) * esz <= req.source.byte_len) {
-                const double val = ui_raw_read_scalar(req.source.data + src_idx * esz, req.source.dtype);
-                if (std::isfinite(val))
-                    pk.value = val;
-            }
-        }
+        UiPickData pk = build_source_texel_pick(req, id_str, img_w, img_h, channels, tx, ty);
         if (inp.hovered)
             inp.hover_pick = pk;
         if (inp.clicked.left)

@@ -815,5 +815,311 @@ return {
     c->with_context([&] { rt.reset(); });
 }
 
+TEST_CASE("gallery source views: scene.points defaults omitted x/y and scene.lines renders colormapped segments") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    REQUIRE(c->resize(640, 360));
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.row(function()
+            if scene.begin("pts_default_vp", 280, 280, {
+                center_x = 0.0,
+                center_y = 0.0,
+                half_height = 1.0,
+                y_down = false,
+                interactive = false,
+            }) then
+                scene.points("pts", {
+                    source = "pts_default",
+                    color_col = 3,
+                    colormap = "turbo",
+                    size = 28.0,
+                })
+                local r = scene.rect()
+                local px2, py2 = scene.world_to_pixels(0.0, 0.0)
+                if ctx.frame == 1 then
+                    state.set("pt_x", r.x + px2)
+                    state.set("pt_y", r.y + py2)
+                end
+                local inp = scene.finish()
+                if inp.pick then
+                    state.set("pt_index", inp.pick.index or -1)
+                    state.set("pt_space", inp.pick.space or "")
+                end
+            end
+
+            if scene.begin("lines_vp", 280, 280, {
+                center_x = 0.0,
+                center_y = 0.0,
+                half_height = 1.0,
+                y_down = false,
+                interactive = false,
+            }) then
+                scene.lines("segs", {
+                    source = "line_segs",
+                    color_col = 3,
+                    colormap = "turbo",
+                    vmin = 0.0,
+                    vmax = 1.0,
+                    width = 8.0,
+                })
+                scene.lines("strip", {
+                    source = "line_strip",
+                    color_col = 3,
+                    colormap = "plasma",
+                    strip = true,
+                    width = 6.0,
+                })
+                scene.finish()
+            end
+        end)
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("source_lines_and_defaults_probe", src);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    for (const char* slot : {"pts_default", "line_segs", "line_strip"}) {
+        blueprint::SlotValue sv;
+        sv.bindings = {slot};
+        panel.bind[slot] = sv;
+    }
+    bp.panels.push_back(panel);
+    bp.states.push_back(make_number_state("pt_x", 0.0));
+    bp.states.push_back(make_number_state("pt_y", 0.0));
+    bp.states.push_back(make_number_state("pt_index", -1.0));
+    bp.states.push_back(make_string_state("pt_space", ""));
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "main";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    // Row 1 sits at (0.0, 0.0) using default x=1, y=2 columns.
+    const std::vector<float> pts_default = {
+        -0.65f, -0.65f, 0.1f,
+         0.00f,  0.00f, 0.5f,
+         0.65f,  0.65f, 0.9f,
+    };
+
+    // 16 colorful segments spanning [-0.8, 0.8] with values ramping 0..1 across turbo.
+    std::vector<float> line_segs;
+    line_segs.reserve(16u * 2u * 3u);
+    for (int i = 0; i < 16; ++i) {
+        const float t = static_cast<float>(i) / 15.0f;
+        const float y = -0.8f + 1.6f * t;
+        line_segs.push_back(-0.8f);
+        line_segs.push_back(y);
+        line_segs.push_back(t * 0.5f);
+        line_segs.push_back(0.8f);
+        line_segs.push_back(y);
+        line_segs.push_back(0.5f + t * 0.5f);
+    }
+
+    // Sinusoidal colormapped strip with automatic vmin/vmax.
+    std::vector<float> line_strip;
+    line_strip.reserve(32u * 3u);
+    for (int i = 0; i < 32; ++i) {
+        const float t = static_cast<float>(i) / 31.0f;
+        line_strip.push_back(-0.8f + 1.6f * t);
+        line_strip.push_back(0.5f * std::sin(t * 6.2831853f));
+        line_strip.push_back(10.0f + 90.0f * t);
+    }
+
+    FixedPanelSource source;
+    source.panels["main"] = data(
+        {
+            f32("pts_default", "pts_default", {3, 3}, pts_default),
+            f32("line_segs", "line_segs", {32, 3}, line_segs),
+            f32("line_strip", "line_strip", {32, 3}, line_strip),
+        },
+        blueprint::Primitive::ui,
+        "main");
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+    caliper_builder::StepHistory history;
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, &history);
+        rt->set_source(&source);
+        attach_metal(*rt, c);
+        rt->set_blueprint(bp);
+    });
+
+    std::string why;
+    std::vector<uint8_t> rgba;
+    for (int f = 0; f < 3; ++f) {
+        ScopedAutoreleasePool pool;
+        REQUIRE_MESSAGE(
+            c->render_step(
+                1.0f / 60.0f,
+                nullptr,
+                [&](const ImRect& area) { rt->draw(area, c->look()); },
+                (f == 2) ? &rgba : nullptr,
+                &why),
+            why);
+    }
+
+    const auto out = rt->ui_panel_output("main");
+    REQUIRE(out.has_value());
+    REQUIRE_MESSAGE(out->error.ok(), out->error.message);
+    CHECK(out->missing_sources.empty());
+
+    // Split rendered frame horizontally: right half holds the source-bound scene.lines viewport.
+    std::vector<uint8_t> right_half;
+    right_half.reserve(rgba.size() / 2u);
+    for (int y = 0; y < 360; ++y) {
+        const std::size_t row_off = static_cast<std::size_t>(y) * 640u * 4u + 300u * 4u;
+        right_half.insert(right_half.end(), rgba.begin() + row_off, rgba.begin() + row_off + 320u * 4u);
+    }
+    CHECK(count_distinct_colors(right_half) >= 24);
+
+    // Click row 1 in the left scene.points viewport (rendered with omitted x/y -> defaults 1, 2).
+    const float pt_x = static_cast<float>(read_state_num(values, "pt_x"));
+    const float pt_y = static_cast<float>(read_state_num(values, "pt_y"));
+    REQUIRE(pt_x > 10.0f);
+    REQUIRE(pt_y > 10.0f);
+    {
+        ScopedAutoreleasePool pool;
+        REQUIRE_MESSAGE(
+            c->render_step(
+                1.0f / 60.0f,
+                [&](ImGuiIO& io) {
+                    io.AddMousePosEvent(pt_x, pt_y);
+                    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                },
+                [&](const ImRect& area) { rt->draw(area, c->look()); },
+                nullptr,
+                &why),
+            why);
+    }
+    for (int f = 0; f < 6; ++f) {
+        ScopedAutoreleasePool pool;
+        REQUIRE_MESSAGE(
+            c->render_step(
+                1.0f / 60.0f,
+                [&](ImGuiIO& io) {
+                    io.AddMousePosEvent(pt_x, pt_y);
+                    if (f == 0) io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                },
+                [&](const ImRect& area) { rt->draw(area, c->look()); },
+                nullptr,
+                &why),
+            why);
+        if (read_state_num(values, "pt_index", -1.0) >= 0.0) break;
+    }
+    CHECK(read_state_str(values, "pt_space") == "pts_default");
+    CHECK(read_state_num(values, "pt_index", -1.0) == doctest::Approx(1.0));
+
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("gallery source views: >32 source textures in one frame and mid-frame resize avoid GPU UAF") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    REQUIRE(c->resize(640, 480));
+
+    // Draw 36 distinct source images in a single frame (exceeding kMaxCachedSourceTextures = 32)
+    // and reuse one widget key with two different source shapes in the same frame.
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local phase = ctx.frame % 2
+        for i = 1, 36 do
+            if ((i - 1) % 6) ~= 0 then
+                ui.same_line()
+            end
+            local slot = if (i + phase) % 2 == 0 then "tex_a" else "tex_b"
+            ui.image("tile_" .. tostring(i), slot, { width = 40, height = 40, colormap = "viridis" })
+        end
+        -- Reuse the same widget id with two different source dimensions in the same frame.
+        ui.image("reused_id", "tex_a", { width = 40, height = 40, colormap = "magma" })
+        ui.same_line()
+        ui.image("reused_id", "tex_b", { width = 40, height = 40, colormap = "plasma" })
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("source_tex_evict_probe", src);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    for (const char* slot : {"tex_a", "tex_b"}) {
+        blueprint::SlotValue sv;
+        sv.bindings = {slot};
+        panel.bind[slot] = sv;
+    }
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "main";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    std::vector<float> tex_a(16u * 16u);
+    for (std::size_t i = 0; i < tex_a.size(); ++i)
+        tex_a[i] = static_cast<float>(i) / static_cast<float>(tex_a.size() - 1u);
+    std::vector<float> tex_b(24u * 20u);
+    for (std::size_t i = 0; i < tex_b.size(); ++i)
+        tex_b[i] = 1.0f - static_cast<float>(i) / static_cast<float>(tex_b.size() - 1u);
+
+    FixedPanelSource source;
+    source.panels["main"] = data(
+        {
+            f32("tex_a", "tex_a", {16, 16}, tex_a),
+            f32("tex_b", "tex_b", {20, 24}, tex_b),
+        },
+        blueprint::Primitive::ui,
+        "main");
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+    caliper_builder::StepHistory history;
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, &history);
+        rt->set_source(&source);
+        attach_metal(*rt, c);
+        rt->set_blueprint(bp);
+    });
+
+    std::string why;
+    std::vector<uint8_t> rgba;
+    for (int f = 0; f < 4; ++f) {
+        ScopedAutoreleasePool pool;
+        REQUIRE_MESSAGE(
+            c->render_step(
+                1.0f / 60.0f,
+                nullptr,
+                [&](const ImRect& area) { rt->draw(area, c->look()); },
+                (f == 3) ? &rgba : nullptr,
+                &why),
+            why);
+        const auto out = rt->ui_panel_output("main");
+        REQUIRE(out.has_value());
+        REQUIRE_MESSAGE(out->error.ok(), out->error.message);
+    }
+    CHECK(count_distinct_colors(rgba) >= 40);
+
+    c->with_context([&] { rt.reset(); });
+}
+
 }  // TEST_SUITE("gpu")
 #endif

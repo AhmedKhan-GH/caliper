@@ -203,7 +203,7 @@ public:
         int rows,
         int cols,
         const UiHeatmapOptions& opts) override;
-    void plot_heatmap_source(
+    UiSourceMarkPick plot_heatmap_source(
         std::string_view label,
         const UiSourceImageRequest& req,
         const UiHeatmapOptions& opts) override;
@@ -464,7 +464,7 @@ public:
         int img_h,
         const std::uint32_t* rgba_pixels,
         bool border) override;
-    void canvas_image_source(
+    UiSourceMarkPick canvas_image_source(
         float x,
         float y,
         float w,
@@ -576,6 +576,14 @@ public:
         ImTextureRef* out_ref,
         int* out_w,
         int* out_h) const;
+    UiPickData build_source_texel_pick(
+        const UiSourceImageRequest& req,
+        std::string_view fallback_entity,
+        int img_w,
+        int img_h,
+        int channels,
+        int tx,
+        int ty) const;
     void draw_source_texture_rect(
         ImDrawList* dl,
         ImVec2 clip_min,

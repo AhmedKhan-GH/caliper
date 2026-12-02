@@ -872,6 +872,10 @@ int l_picks_selection(lua_State* state) {
 int l_picks_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (self->pending_hover_pick.has_value()) {
+        push_pick_data_table(state, *self->pending_hover_pick);
+        return 1;
+    }
     if (self->active_input->hovered.is_object()) {
         push_json_value(state, self->active_input->hovered);
         return 1;
@@ -2277,6 +2281,17 @@ UiImageOptions parse_ui_image_opts(
             opts.border = (lua_toboolean(state, -1) != 0);
         }
         lua_pop(state, 1);
+
+        lua_pushstring(state, "selectable");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'selectable' must be a boolean", fn_name);
+            }
+            opts.selectable = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
     }
 
     if (!lookup_colormap_lut(opts.colormap))
@@ -2461,6 +2476,17 @@ DecodedUiImage parse_and_rasterize_ui_image(
                 luaL_error(state, "%s option 'border' must be a boolean", fn_name);
             }
             opts.border = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "selectable");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'selectable' must be a boolean", fn_name);
+            }
+            opts.selectable = (lua_toboolean(state, -1) != 0);
         }
         lua_pop(state, 1);
     }
@@ -2833,6 +2859,7 @@ void UiVm::Impl::close() {
     scene_points_drawn = 0;
     state_writes.clear();
     pending_pick_write.reset();
+    pending_hover_pick.reset();
     pending_commands.clear();
     missing_sources.clear();
     empty_sources.clear();
@@ -3259,6 +3286,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->area_depth = 0;
     impl_->state_writes.clear();
     impl_->pending_pick_write.reset();
+    impl_->pending_hover_pick.reset();
     impl_->pending_commands.clear();
     impl_->missing_sources.clear();
     impl_->empty_sources.clear();
@@ -3402,6 +3430,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     out.state_writes = std::move(impl_->state_writes);
     out.pick_write = std::move(impl_->pending_pick_write);
+    out.hover_pick = std::move(impl_->pending_hover_pick);
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
@@ -3415,6 +3444,48 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.empty_sources = std::move(impl_->empty_sources);
     out.nan_sources = std::move(impl_->nan_sources);
     return out;
+}
+
+nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
+    nlohmann::json obj = nlohmann::json::object();
+    if (pick.entity.has_value())
+        obj["entity"] = *pick.entity;
+    if (pick.space.has_value() && !pick.space->empty())
+        obj["space"] = *pick.space;
+    if (pick.index.has_value())
+        obj["index"] = *pick.index;
+    if (pick.row_id.has_value())
+        obj["row_id"] = *pick.row_id;
+    if (pick.row.has_value())
+        obj["row"] = *pick.row;
+    if (pick.column.has_value())
+        obj["column"] = *pick.column;
+    if (pick.x.has_value() && std::isfinite(*pick.x))
+        obj["x"] = *pick.x;
+    if (pick.y.has_value() && std::isfinite(*pick.y))
+        obj["y"] = *pick.y;
+    if (pick.z.has_value() && std::isfinite(*pick.z))
+        obj["z"] = *pick.z;
+    if (pick.value.has_value() && std::isfinite(*pick.value))
+        obj["value"] = *pick.value;
+    if (pick.step.has_value())
+        obj["step"] = *pick.step;
+    if (pick.annotation.has_value())
+        obj["annotation"] = *pick.annotation;
+    if (pick.program.has_value())
+        obj["program"] = *pick.program;
+    if (pick.item.has_value())
+        obj["item"] = *pick.item;
+    if (!pick.fields.empty()) {
+        nlohmann::json f = nlohmann::json::object();
+        for (const auto& kv : pick.fields) {
+            if (std::isfinite(kv.second))
+                f[kv.first] = kv.second;
+        }
+        if (!f.empty())
+            obj["fields"] = std::move(f);
+    }
+    return obj;
 }
 
 const UiDiagnostic& UiVm::diagnostic() const { return impl_->diagnostic; }

@@ -325,12 +325,13 @@ void ImGuiUiBackend::plot_heatmap(
         ImPlot::PopColormap();
 }
 
-void ImGuiUiBackend::plot_heatmap_source(
+UiSourceMarkPick ImGuiUiBackend::plot_heatmap_source(
     std::string_view label,
     const UiSourceImageRequest& req,
     const UiHeatmapOptions& opts) {
+    UiSourceMarkPick pick;
     if (!plot_style_active_)
-        return;
+        return pick;
 
     const std::string label_str(label);
     const std::string widget_key = "hm:" + active_plot_title_ + ":" + label_str;
@@ -339,7 +340,7 @@ void ImGuiUiBackend::plot_heatmap_source(
     int img_w = 0;
     int img_h = 0;
     if (!resolve_source_texture_ref(widget_key, req, &tex_ref, &img_w, &img_h))
-        return;
+        return pick;
 
     const double xmin = opts.x_min.value_or(0.0);
     const double xmax = opts.x_max.value_or(static_cast<double>(img_w));
@@ -347,10 +348,17 @@ void ImGuiUiBackend::plot_heatmap_source(
     const double ymax = opts.y_max.value_or(static_cast<double>(img_h));
 
     const ImVec2 plot_sz = ImPlot::GetPlotSize();
+    const ImPlotRect lim = ImPlot::GetPlotLimits();
     const double full_x = std::max(1e-9, std::fabs(xmax - xmin));
     const double full_y = std::max(1e-9, std::fabs(ymax - ymin));
-    const double vis_x = std::max(1e-9, plot_explicit_x_span_.value_or(full_x));
-    const double vis_y = std::max(1e-9, plot_explicit_y_span_.value_or(full_y));
+    const double lim_x = std::fabs(lim.X.Max - lim.X.Min);
+    const double lim_y = std::fabs(lim.Y.Max - lim.Y.Min);
+    const double vis_x = (std::isfinite(lim_x) && lim_x > 1e-9)
+        ? lim_x
+        : std::max(1e-9, plot_explicit_x_span_.value_or(full_x));
+    const double vis_y = (std::isfinite(lim_y) && lim_y > 1e-9)
+        ? lim_y
+        : std::max(1e-9, plot_explicit_y_span_.value_or(full_y));
     const double vis_tex_x = static_cast<double>(img_w) * (vis_x / full_x);
     const double vis_tex_y = static_cast<double>(img_h) * (vis_y / full_y);
     const float fb_scale =
@@ -373,6 +381,33 @@ void ImGuiUiBackend::plot_heatmap_source(
         ImPlotPoint(xmax, ymax));
     if (magnify && pdl && pio.DrawCallback_SetSamplerLinear)
         pdl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+
+    if (img_w > 0 && img_h > 0 && ImPlot::IsPlotHovered()) {
+        const double dx = xmax - xmin;
+        const double dy = ymax - ymin;
+        if (std::fabs(dx) > 1e-12 && std::fabs(dy) > 1e-12) {
+            const ImPlotPoint mp = ImPlot::GetPlotMousePos();
+            // ImPlot::PlotImage maps (xmin, ymax) -> uv(0, 0) and (xmax, ymin) -> uv(1, 1).
+            const double u = (mp.x - xmin) / dx;
+            const double v = (ymax - mp.y) / dy;
+            if (std::isfinite(u) && std::isfinite(v) &&
+                u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {
+                const int tx = std::clamp(static_cast<int>(std::floor(u * static_cast<double>(img_w))), 0, img_w - 1);
+                const int ty = std::clamp(static_cast<int>(std::floor(v * static_cast<double>(img_h))), 0, img_h - 1);
+                UiPickData pk = build_source_texel_pick(req, label_str, img_w, img_h, /*channels=*/1, tx, ty);
+                pick.hover_pick = pk;
+
+                const ImGuiIO& io = ImGui::GetIO();
+                const bool clicked = req.selectable && !plot_tool_active_ &&
+                    ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                    !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
+                    !imgui_mouse_dragged_before_release(io, ImGuiMouseButton_Left);
+                if (clicked)
+                    pick.click_pick = std::move(pk);
+            }
+        }
+    }
+    return pick;
 }
 
 bool ImGuiUiBackend::plot_hovered() {
@@ -1668,44 +1703,79 @@ void ImGuiUiBackend::canvas_image(
     dl->PopClipRect();
 }
 
-void ImGuiUiBackend::canvas_image_source(
+UiSourceMarkPick ImGuiUiBackend::canvas_image_source(
     float x,
     float y,
     float w,
     float h,
     const UiSourceImageRequest& req) {
+    UiSourceMarkPick pick;
     ImDrawList* dl = acquire_canvas_draw_list(has_canvas_, canvas_clip_min_, canvas_clip_max_);
     if (!dl)
-        return;
+        return pick;
 
     const std::string widget_key =
         "cimg:" + std::to_string(canvas_region_id_) + ":" + std::to_string(canvas_source_image_seq_++) +
         ":" + req.source.source_id;
+    int parsed_w = 0;
+    int parsed_h = 0;
+    int channels = 1;
+    bool chw = false;
+    (void)parse_ui_source_image_dims(req.source, /*scalar_only=*/false, &parsed_w, &parsed_h, &channels, &chw);
+
     ImTextureRef tex_ref;
     int img_w = 0;
     int img_h = 0;
     if (!resolve_source_texture_ref(widget_key, req, &tex_ref, &img_w, &img_h))
-        return;
+        return pick;
+
+    auto emit_pick_uv = [&](float u, float v) {
+        if (img_w <= 0 || img_h <= 0 || !std::isfinite(u) || !std::isfinite(v))
+            return;
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+            return;
+        const int tx = std::clamp(static_cast<int>(std::floor(u * static_cast<float>(img_w))), 0, img_w - 1);
+        const int ty = std::clamp(static_cast<int>(std::floor(v * static_cast<float>(img_h))), 0, img_h - 1);
+        UiPickData pk = build_source_texel_pick(req, widget_key, img_w, img_h, channels, tx, ty);
+        if (last_canvas_input_.hovered)
+            pick.hover_pick = pk;
+        if (last_canvas_input_.clicked.left && req.selectable)
+            pick.click_pick = std::move(pk);
+    };
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool pointer_in_canvas =
+        (last_canvas_input_.hovered || last_canvas_input_.clicked.left) &&
+        ImGui::IsMousePosValid(&io.MousePos) &&
+        io.MousePos.x >= canvas_clip_min_.x && io.MousePos.x <= canvas_clip_max_.x &&
+        io.MousePos.y >= canvas_clip_min_.y && io.MousePos.y <= canvas_clip_max_.y;
 
     if (use_legacy_canvas_path(false)) {
         const ImVec2 p_min(std::min(x, x + w), std::min(y, y + h));
         const ImVec2 p_max(std::max(x, x + w), std::max(y, y + h));
         if (p_max.x <= p_min.x || p_max.y <= p_min.y)
-            return;
+            return pick;
         if (vector_surface_.active())
             vector_surface_.flush();
         draw_source_texture_rect(dl, canvas_clip_min_, canvas_clip_max_, p_min, p_max, tex_ref, img_w, img_h, req.border);
-        return;
+        if (pointer_in_canvas &&
+            io.MousePos.x >= p_min.x && io.MousePos.x < p_max.x &&
+            io.MousePos.y >= p_min.y && io.MousePos.y < p_max.y) {
+            emit_pick_uv(
+                (io.MousePos.x - p_min.x) / (p_max.x - p_min.x),
+                (io.MousePos.y - p_min.y) / (p_max.y - p_min.y));
+        }
+        return pick;
     }
     if (!vector_surface_.active())
-        return;
+        return pick;
 
     const float x0 = std::min(x, x + w);
     const float x1 = std::max(x, x + w);
     const float y0 = std::min(y, y + h);
     const float y1 = std::max(y, y + h);
     if (x1 <= x0 || y1 <= y0)
-        return;
+        return pick;
 
     vector_surface_.flush();
 
@@ -1717,16 +1787,24 @@ void ImGuiUiBackend::canvas_image_source(
         const ImVec2 s0 = vector_surface_.to_screen(x0, y0);
         const ImVec2 s1 = vector_surface_.to_screen(x1, y1);
         if (s1.x <= s0.x || s1.y <= s0.y)
-            return;
+            return pick;
         draw_source_texture_rect(dl, canvas_clip_min_, canvas_clip_max_, s0, s1, tex_ref, img_w, img_h, req.border);
-        return;
+    } else {
+        const ImVec2 q0 = vector_surface_.to_screen(x0, y0);
+        const ImVec2 q1 = vector_surface_.to_screen(x1, y0);
+        const ImVec2 q2 = vector_surface_.to_screen(x1, y1);
+        const ImVec2 q3 = vector_surface_.to_screen(x0, y1);
+        draw_source_texture_quad(dl, canvas_clip_min_, canvas_clip_max_, q0, q1, q2, q3, tex_ref, img_w, img_h, req.border);
     }
 
-    const ImVec2 q0 = vector_surface_.to_screen(x0, y0);
-    const ImVec2 q1 = vector_surface_.to_screen(x1, y0);
-    const ImVec2 q2 = vector_surface_.to_screen(x1, y1);
-    const ImVec2 q3 = vector_surface_.to_screen(x0, y1);
-    draw_source_texture_quad(dl, canvas_clip_min_, canvas_clip_max_, q0, q1, q2, q3, tex_ref, img_w, img_h, req.border);
+    const float det = m.a * m.d - m.b * m.c;
+    if (pointer_in_canvas && std::fabs(det) > 1e-8f) {
+        const ImVec2 lp = vector_surface_.to_local(io.MousePos.x, io.MousePos.y);
+        if (lp.x >= x0 && lp.x < x1 && lp.y >= y0 && lp.y < y1) {
+            emit_pick_uv((lp.x - x0) / (x1 - x0), (lp.y - y0) / (y1 - y0));
+        }
+    }
+    return pick;
 }
 
 // ---- Embedded GPU scene viewports ------------------------------------------

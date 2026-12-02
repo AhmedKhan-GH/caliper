@@ -404,6 +404,7 @@ struct UiImageOptions {
     std::optional<double> min_val;
     std::optional<double> max_val;
     bool border = true;
+    bool selectable = true;
 };
 
 struct UiSourceImageRequest {
@@ -413,6 +414,12 @@ struct UiSourceImageRequest {
     std::optional<double> max_val;
     bool col_major = false;
     bool border = true;
+    bool selectable = true;
+};
+
+struct UiSourceMarkPick {
+    std::optional<UiPickData> hover_pick;
+    std::optional<UiPickData> click_pick;
 };
 
 struct UiHeatmapOptions {
@@ -427,6 +434,7 @@ struct UiHeatmapOptions {
     std::optional<double> y_min;
     std::optional<double> y_max;
     bool col_major = false;
+    bool selectable = true;
 };
 
 struct UiPlotDragOptions {
@@ -749,10 +757,12 @@ public:
         int /*rows*/,
         int /*cols*/,
         const UiHeatmapOptions& /*opts*/) {}
-    virtual void plot_heatmap_source(
+    virtual UiSourceMarkPick plot_heatmap_source(
         std::string_view /*label*/,
         const UiSourceImageRequest& /*req*/,
-        const UiHeatmapOptions& /*opts*/) {}
+        const UiHeatmapOptions& /*opts*/) {
+        return {};
+    }
     virtual bool plot_hovered() { return false; }
     virtual std::pair<double, double> plot_mouse_pos() { return {0.0, 0.0}; }
     virtual std::tuple<bool, double, double> plot_clicked(int /*mouse_button*/) { return {false, 0.0, 0.0}; }
@@ -1110,12 +1120,14 @@ public:
         int /*img_h*/,
         const std::uint32_t* /*rgba_pixels*/,
         bool /*border*/) {}
-    virtual void canvas_image_source(
+    virtual UiSourceMarkPick canvas_image_source(
         float /*x*/,
         float /*y*/,
         float /*w*/,
         float /*h*/,
-        const UiSourceImageRequest& /*req*/) {}
+        const UiSourceImageRequest& /*req*/) {
+        return {};
+    }
 
     // Embedded GPU scene viewports.
     virtual bool scene_begin(
@@ -1217,10 +1229,14 @@ bool parse_ui_source_image_dims(
     bool* out_chw,
     std::string* out_err = nullptr);
 
+// Converts a structured UiPickData record to JSON fields for UiPickWrite / hover payloads.
+nlohmann::json ui_pick_data_to_json(const UiPickData& pick);
+
 struct UiFrameResult {
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;
+    std::optional<UiPickData> hover_pick;
     std::vector<UiCursorWrite> cursor_writes;
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;

@@ -143,6 +143,30 @@ bool resolve_source_column(
     return false;
 }
 
+bool resolve_default_axis_column(
+    const caliper_ui::UiRawSource& src,
+    const caliper_ui::UiColumnRef& ref,
+    std::size_t ncols,
+    std::string_view default_name,
+    std::size_t default_index_0based,
+    std::size_t* out_idx) {
+    if (ref.present())
+        return resolve_source_column(src, ref, ncols, out_idx);
+    if (!out_idx || ncols == 0)
+        return false;
+    for (std::size_t i = 0; i < src.column_names.size() && i < ncols; ++i) {
+        if (src.column_names[i] == default_name) {
+            *out_idx = i;
+            return true;
+        }
+    }
+    if (default_index_0based < ncols) {
+        *out_idx = default_index_0based;
+        return true;
+    }
+    return false;
+}
+
 caliper_ui::UiRawDType source_column_dtype(const caliper_ui::UiRawSource& src, std::size_t col_idx) {
     if (col_idx < src.field_dtypes.size())
         return src.field_dtypes[col_idx];
@@ -531,8 +555,16 @@ struct UiSceneHost::Impl {
         std::uint64_t last_used_seq = 0;
     };
 
+    struct DyingSourceTexture {
+        int retired_frame = 0;
+        caliper_gfx::BindGroup group0;
+        caliper_gfx::Texture rgba_tex;
+        caliper_gfx::Buffer values_buf;
+    };
+
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
     std::map<SourceTextureKey, SourceTextureEntry> source_textures;
+    std::vector<DyingSourceTexture> dying_source_textures;
     caliper_gfx::Program cmap_program;
     caliper_gfx::Pipeline cmap_pipeline;
     caliper_gfx::BindGroup cmap_group1;
@@ -558,7 +590,67 @@ struct UiSceneHost::Impl {
         e.channels = 0;
     }
 
+    void retire_source_texture_resources(
+        int cur_frame,
+        caliper_gfx::BindGroup& group0,
+        caliper_gfx::Texture& rgba_tex,
+        caliper_gfx::Buffer& values_buf) {
+        if (!group0 && !rgba_tex && !values_buf)
+            return;
+        dying_source_textures.push_back(DyingSourceTexture{cur_frame, group0, rgba_tex, values_buf});
+        group0 = {};
+        rgba_tex = {};
+        values_buf = {};
+    }
+
+    void retire_source_texture_entry(int cur_frame, SourceTextureEntry& e) {
+        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf);
+        e.values_buf_bytes = 0;
+        e.data_digest = 0;
+        e.render_digest = 0;
+        e.width = 0;
+        e.height = 0;
+        e.channels = 0;
+    }
+
+    void collect_dying_source_textures(int cur_frame) {
+        if (dying_source_textures.empty())
+            return;
+        std::vector<DyingSourceTexture> to_release;
+        std::size_t write = 0;
+        for (std::size_t i = 0; i < dying_source_textures.size(); ++i) {
+            DyingSourceTexture& d = dying_source_textures[i];
+            if (d.retired_frame == cur_frame) {
+                if (write != i)
+                    dying_source_textures[write] = d;
+                ++write;
+            } else {
+                to_release.push_back(d);
+            }
+        }
+        dying_source_textures.resize(write);
+        if (gfx && !to_release.empty()) {
+            for (DyingSourceTexture& d : to_release) {
+                if (d.group0) gfx->release(d.group0);
+            }
+            for (DyingSourceTexture& d : to_release) {
+                if (d.rgba_tex) gfx->release(d.rgba_tex);
+                if (d.values_buf) gfx->release(d.values_buf);
+            }
+        }
+    }
+
     void release_all_source_textures() {
+        if (gfx) {
+            for (DyingSourceTexture& d : dying_source_textures) {
+                if (d.group0) gfx->release(d.group0);
+            }
+            for (DyingSourceTexture& d : dying_source_textures) {
+                if (d.rgba_tex) gfx->release(d.rgba_tex);
+                if (d.values_buf) gfx->release(d.values_buf);
+            }
+        }
+        dying_source_textures.clear();
         for (auto& [k, e] : source_textures) {
             (void)k;
             release_source_texture_entry(e);
@@ -575,13 +667,14 @@ struct UiSceneHost::Impl {
     }
 
     void evict_stale_source_textures(int cur_frame, const SourceTextureKey& keep_key) {
+        collect_dying_source_textures(cur_frame);
         for (auto it = source_textures.begin(); it != source_textures.end();) {
             const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
                                   it->first.widget_id == keep_key.widget_id);
-            if (!is_keep) {
+            if (!is_keep && it->second.last_used_frame != cur_frame) {
                 const int last = it->second.last_used_frame;
                 if (cur_frame < last || (cur_frame - last) > kSourceTextureIdleEvictFrames) {
-                    release_source_texture_entry(it->second);
+                    retire_source_texture_entry(cur_frame, it->second);
                     it = source_textures.erase(it);
                     continue;
                 }
@@ -593,7 +686,7 @@ struct UiSceneHost::Impl {
             for (auto it = source_textures.begin(); it != source_textures.end(); ++it) {
                 const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
                                       it->first.widget_id == keep_key.widget_id);
-                if (is_keep)
+                if (is_keep || it->second.last_used_frame == cur_frame)
                     continue;
                 if (victim == source_textures.end() ||
                     it->second.last_used_seq < victim->second.last_used_seq) {
@@ -602,7 +695,7 @@ struct UiSceneHost::Impl {
             }
             if (victim == source_textures.end())
                 break;
-            release_source_texture_entry(victim->second);
+            retire_source_texture_entry(cur_frame, victim->second);
             source_textures.erase(victim);
         }
     }
@@ -1250,6 +1343,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
         return res;
 
     const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
+    impl_->collect_dying_source_textures(cur_frame);
     Impl::ViewportKey key{std::string(panel_id), std::string(viewport_id)};
     impl_->evict_stale_viewports(cur_frame, key);
     std::unique_ptr<Impl::ViewportEntry>& slot = impl_->viewports[key];
@@ -1687,8 +1781,8 @@ void UiSceneHost::stage_points_source(
 
     std::size_t x_col = 0;
     std::size_t y_col = 0;
-    if (!resolve_source_column(pts.source, pts.x, ncols, &x_col) ||
-        !resolve_source_column(pts.source, pts.y, ncols, &y_col)) {
+    if (!resolve_default_axis_column(pts.source, pts.x, ncols, "x", 0, &x_col) ||
+        !resolve_default_axis_column(pts.source, pts.y, ncols, "y", 1, &y_col)) {
         return;
     }
 
@@ -1700,9 +1794,18 @@ void UiSceneHost::stage_points_source(
             if (!resolve_source_column(pts.source, pts.z, ncols, &z_col))
                 return;
             has_z = true;
-        } else if (ncols >= 3 && x_col == 0 && y_col == 1 && pts.source.column_names.empty()) {
-            z_col = 2;
-            has_z = true;
+        } else {
+            for (std::size_t i = 0; i < pts.source.column_names.size() && i < ncols; ++i) {
+                if (pts.source.column_names[i] == "z") {
+                    z_col = i;
+                    has_z = true;
+                    break;
+                }
+            }
+            if (!has_z && ncols >= 3 && x_col == 0 && y_col == 1 && pts.source.column_names.empty()) {
+                z_col = 2;
+                has_z = true;
+            }
         }
     }
 
@@ -1991,8 +2094,21 @@ void UiSceneHost::stage_points_source(
     }
 
     if (color_mode == ColorMode::Values) {
-        const double eff_vmin = pts.vmin.value_or(resolved_lo);
-        const double eff_vmax = pts.vmax.value_or(resolved_hi);
+        const double auto_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        const double auto_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        double eff_vmin = pts.vmin.has_value() ? static_cast<double>(*pts.vmin) : auto_lo;
+        double eff_vmax = pts.vmax.has_value() ? static_cast<double>(*pts.vmax) : auto_hi;
+        if (!pts.vmin.has_value() || !pts.vmax.has_value()) {
+            if (!std::isfinite(eff_vmin) || !std::isfinite(eff_vmax)) {
+                eff_vmin = 0.0;
+                eff_vmax = 1.0;
+            } else if (eff_vmin == eff_vmax) {
+                eff_vmin -= 0.5;
+                eff_vmax += 0.5;
+            }
+        }
         u.params.set("colormap", caliper_net::Json(static_cast<std::int64_t>(cmap_id)));
         u.params.set("vmin", caliper_net::Json(eff_vmin));
         u.params.set("vmax", caliper_net::Json(eff_vmax));
@@ -2077,8 +2193,8 @@ void UiSceneHost::stage_lines_source(
 
     std::size_t x_col = 0;
     std::size_t y_col = 0;
-    if (!resolve_source_column(lines.source, lines.x, ncols, &x_col) ||
-        !resolve_source_column(lines.source, lines.y, ncols, &y_col)) {
+    if (!resolve_default_axis_column(lines.source, lines.x, ncols, "x", 0, &x_col) ||
+        !resolve_default_axis_column(lines.source, lines.y, ncols, "y", 1, &y_col)) {
         return;
     }
 
@@ -2090,9 +2206,18 @@ void UiSceneHost::stage_lines_source(
             if (!resolve_source_column(lines.source, lines.z, ncols, &z_col))
                 return;
             has_z = true;
-        } else if (ncols >= 3 && x_col == 0 && y_col == 1 && lines.source.column_names.empty()) {
-            z_col = 2;
-            has_z = true;
+        } else {
+            for (std::size_t i = 0; i < lines.source.column_names.size() && i < ncols; ++i) {
+                if (lines.source.column_names[i] == "z") {
+                    z_col = i;
+                    has_z = true;
+                    break;
+                }
+            }
+            if (!has_z && ncols >= 3 && x_col == 0 && y_col == 1 && lines.source.column_names.empty()) {
+                z_col = 2;
+                has_z = true;
+            }
         }
     }
 
@@ -2334,8 +2459,23 @@ void UiSceneHost::stage_lines_source(
     }
 
     if (color_mode == LineColorMode::Values) {
-        const double eff_vmin = lines.vmin.value_or(resolved_lo);
-        const double eff_vmax = lines.vmax.value_or(resolved_hi);
+        const double auto_lo = std::isfinite(lo_val) ? static_cast<double>(lo_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        const double auto_hi = std::isfinite(hi_val) ? static_cast<double>(hi_val)
+                                                     : std::numeric_limits<double>::quiet_NaN();
+        double eff_vmin = lines.vmin.has_value() ? static_cast<double>(*lines.vmin) : auto_lo;
+        double eff_vmax = lines.vmax.has_value() ? static_cast<double>(*lines.vmax) : auto_hi;
+        if (!lines.vmin.has_value() || !lines.vmax.has_value()) {
+            if (!std::isfinite(eff_vmin) || !std::isfinite(eff_vmax)) {
+                eff_vmin = 0.0;
+                eff_vmax = 1.0;
+            } else if (eff_vmin == eff_vmax) {
+                eff_vmin -= 0.5;
+                eff_vmax += 0.5;
+            }
+        }
+        // SceneView::apply decodes wire params colormap/vmin/vmax into Batch, and
+        // ScenePieces::sync forwards range = 0 with Batch::vmin/vmax to lines@1.
         u.params.set("colormap", caliper_net::Json(static_cast<std::int64_t>(cmap_id)));
         u.params.set("vmin", caliper_net::Json(eff_vmin));
         u.params.set("vmax", caliper_net::Json(eff_vmax));
@@ -2425,14 +2565,8 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
 
     const bool tex_size_changed = (!e.rgba_tex || e.width != width || e.height != height);
     if (tex_size_changed) {
-        if (e.group0) {
-            impl_->gfx->release(e.group0);
-            e.group0 = {};
-        }
-        if (e.rgba_tex) {
-            impl_->gfx->release(e.rgba_tex);
-            e.rgba_tex = {};
-        }
+        caliper_gfx::Buffer keep_buf;
+        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf);
         e.rgba_tex = impl_->gfx->create_texture({
             static_cast<std::uint32_t>(width),
             static_cast<std::uint32_t>(height),
@@ -2454,14 +2588,8 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
         const std::size_t need_bytes = npix * sizeof(float);
         bool buf_recreated = false;
         if (!e.values_buf || e.values_buf_bytes != need_bytes) {
-            if (e.group0) {
-                impl_->gfx->release(e.group0);
-                e.group0 = {};
-            }
-            if (e.values_buf) {
-                impl_->gfx->release(e.values_buf);
-                e.values_buf = {};
-            }
+            caliper_gfx::Texture keep_tex;
+            impl_->retire_source_texture_resources(cur_frame, e.group0, keep_tex, e.values_buf);
             e.values_buf = impl_->gfx->create_buffer({
                 need_bytes,
                 caliper_gfx::kStorage | caliper_gfx::kCopyDst,

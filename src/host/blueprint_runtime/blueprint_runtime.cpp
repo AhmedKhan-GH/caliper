@@ -3473,6 +3473,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         for (const auto& cmd : out.commands)
                             ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, prog->id, cmd});
                     }
+                    if (out.hover_pick.has_value())
+                        ui_states_->last_hovered[panel_id] = caliper_ui::ui_pick_data_to_json(*out.hover_pick);
+                    else
+                        ui_states_->last_hovered.erase(panel_id);
                     ui_states_->outputs[panel_id] = std::move(out);
                     return true;
                 };

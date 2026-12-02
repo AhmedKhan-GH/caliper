@@ -688,6 +688,42 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     return false;
 }
 
+UiPickData ImGuiUiBackend::build_source_texel_pick(
+    const UiSourceImageRequest& req,
+    std::string_view fallback_entity,
+    int img_w,
+    int img_h,
+    int channels,
+    int tx,
+    int ty) const {
+    const int cx = std::clamp(tx, 0, std::max(0, img_w - 1));
+    const int cy = std::clamp(ty, 0, std::max(0, img_h - 1));
+    const std::int64_t texel_index =
+        static_cast<std::int64_t>(cy) * static_cast<std::int64_t>(img_w) + static_cast<std::int64_t>(cx);
+
+    UiPickData pk;
+    pk.entity = req.source.source_id.empty() ? std::string(fallback_entity) : req.source.source_id;
+    pk.space = req.source.source_id;
+    pk.index = texel_index;
+    pk.row = static_cast<std::int64_t>(cy);
+    pk.column = static_cast<std::int64_t>(cx);
+    pk.x = static_cast<double>(cx);
+    pk.y = static_cast<double>(cy);
+    pk.step = req.source.step;
+    const std::size_t esz = ui_raw_dtype_size(req.source.dtype);
+    if (channels == 1 && req.source.data && esz > 0) {
+        const std::size_t src_idx = req.col_major
+            ? (static_cast<std::size_t>(cx) * static_cast<std::size_t>(img_h) + static_cast<std::size_t>(cy))
+            : static_cast<std::size_t>(texel_index);
+        if ((src_idx + 1u) * esz <= req.source.byte_len) {
+            const double val = ui_raw_read_scalar(req.source.data + src_idx * esz, req.source.dtype);
+            if (std::isfinite(val))
+                pk.value = val;
+        }
+    }
+    return pk;
+}
+
 void ImGuiUiBackend::draw_source_texture_rect(
     ImDrawList* dl,
     ImVec2 clip_min,
@@ -1296,6 +1332,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.frames = impl_->frames;
     out.state_writes = std::move(res.state_writes);
     out.pick_write = std::move(res.pick_write);
+    out.hover_pick = std::move(res.hover_pick);
     out.cursor_writes = std::move(res.cursor_writes);
     out.commands = std::move(res.commands);
     out.commands_queued = res.commands_queued;
