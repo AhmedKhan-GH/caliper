@@ -846,6 +846,152 @@ TEST_CASE("app session: the blueprint page shows for every instrument.open and f
     CHECK(opened(3) == 3);
 }
 
+TEST_CASE("app session: staged blueprint stays offscreen until blueprint.check passes cleanly") {
+    TempDir t("staged-gate");
+    FrameLoop loop;
+    loop.run(options(t.str("ws")));
+    cb::Session& s = loop.open();
+    s.set_review(cb::CommandOrigin::agent, false);
+
+    // Tiny valid 2x3 PNG base64 for the fake seam.
+    const std::string tiny_png_b64 = b64(std::string("\x89PNG\r\n\x1a\n", 8) + std::string("\0\0\0\x0d", 4) +
+                                         "IHDR" + std::string("\0\0\0\x02", 4) + std::string("\0\0\0\x03", 4) +
+                                         std::string(17, '\0'));
+
+    class FakeCheckSeam final : public caliper_host::PanelRenderSeam {
+    public:
+        std::atomic<bool> fail_render{true};
+        std::string png_b64;
+        explicit FakeCheckSeam(std::string png) : png_b64(std::move(png)) {}
+        cb::CommandOutput render_panel(const cb::blueprint::Blueprint&, const cb::PanelData&, int width,
+                                       int height) override {
+            return cb::CommandOutput::ok({{"png_base64", png_b64}, {"width", width}, {"height", height}});
+        }
+        cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& bp, const std::vector<cb::PanelData>&,
+                                          int width, int height) override {
+            json panels = json::array();
+            json runtime_errors = json::array();
+            for (const auto& p : bp.panels) {
+                const std::string err = fail_render.load() ? "ui.runtime_error: boom" : "";
+                if (!err.empty()) runtime_errors.push_back(p.id + ": " + err);
+                panels.push_back({
+                    {"id", p.id},
+                    {"primitive", cb::blueprint::to_string(p.primitive)},
+                    {"width", width},
+                    {"height", height},
+                    {"png_base64", png_b64},
+                    {"frame_ms", 1.2},
+                    {"runtime_error", err},
+                    {"missing_sources", json::array()},
+                    {"empty_sources", json::array()},
+                    {"nan_sources", json::array()},
+                    {"clipped_text", json::array()},
+                    {"overlapping_text", json::array()},
+                });
+            }
+            return cb::CommandOutput::ok({
+                {"total_frame_ms", 1.2 * static_cast<double>(bp.panels.size())},
+                {"panels", std::move(panels)},
+                {"runtime_errors", std::move(runtime_errors)},
+                {"missing_sources", json::array()},
+                {"empty_sources", json::array()},
+                {"nan_values", json::array()},
+                {"clipped_text", json::array()},
+                {"overlapping_text", json::array()},
+                {"lint", json::array()},
+            });
+        }
+    };
+
+    auto seam = std::make_shared<FakeCheckSeam>(tiny_png_b64);
+    loop.session.set_panel_renderer(seam);
+
+    // 1. Agent stages a new blueprint: blueprints_opened stays 0 and displayed_open_blueprint is empty.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Staged Draft"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    CHECK(s.open_blueprint_staged());
+    CHECK_FALSE(s.displayed_open_blueprint().has_value());
+    CHECK(loop.session.blueprints_opened() == 0);
+    CHECK(loop.session.agent_blueprints_opened() == 0);
+
+    // 2. Adding a state, a panel, and an interactive UI piece edits the staged draft without revealing it.
+    REQUIRE(call(s, inv("state.create", {{"id", "v"}, {"type", "number"}, {"default", 0.0}}, cb::CommandOrigin::agent))
+                .ok);
+    REQUIRE(call(s, inv("panel.create", {{"id", "stage"}, {"primitive", "ui"}, {"title", "Stage"}},
+                        cb::CommandOrigin::agent))
+                .ok);
+    REQUIRE(call(s, inv("program.create",
+                        {{"id", "stage_ui"},
+                         {"panel", "stage"},
+                         {"piece", {{"name", "staged_demo"}, {"version", 1}, {"from", "inline"}}},
+                         {"inline",
+                          {{"name", "staged_demo"},
+                           {"version", 1},
+                           {"ui", {{"frame_ms", 8.0}}},
+                           {"files",
+                            {{"ui",
+                              "--!strict\nreturn {\n  draw = function(_ctx: UiContext): ()\n"
+                              "    local cur = state.get(\"v\")\n"
+                              "    local _ = canvas.begin(\"c\", 240, 140)\n"
+                              "    local lp = canvas.local_pointer()\n"
+                              "    if lp.active then state.set(\"v\", lp.x) end\n"
+                              "    canvas.rect_filled(8, 8, 40, 40, theme.accent)\n"
+                              "    canvas.text(12, 64, tostring(cur), theme.text, { size = 14 })\n"
+                              "    canvas.finish()\n"
+                              "  end,\n}\n"}}}}}},
+                        cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    CHECK_FALSE(s.displayed_open_blueprint().has_value());
+    CHECK(loop.session.blueprints_opened() == 0);
+
+    // 3. Failing blueprint.check leaves blueprint staged and blueprints_opened == 0.
+    const cb::CommandResult bad_check = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(bad_check.ok);
+    CHECK(bad_check.result["ok"] == false);
+    CHECK(bad_check.result["staged"] == true);
+    CHECK(bad_check.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK_FALSE(s.displayed_open_blueprint().has_value());
+    CHECK(loop.session.blueprints_opened() == 0);
+
+    // 4. Passing blueprint.check promotes the staged blueprint and increments blueprints_opened to 1.
+    seam->fail_render.store(false);
+    const cb::CommandResult good_check = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(good_check.ok);
+    INFO("good_check=", good_check.result.dump());
+    CHECK(good_check.result["ok"] == true);
+    CHECK(good_check.result["staged"] == false);
+    CHECK(good_check.result["revealed"] == true);
+    CHECK_FALSE(s.open_blueprint_staged());
+    REQUIRE(s.displayed_open_blueprint().has_value());
+    CHECK(s.displayed_open_blueprint()->blueprint.instrument.title == "Staged Draft");
+    CHECK(loop.session.blueprints_opened() == 1);
+    CHECK(loop.session.agent_blueprints_opened() == 1);
+
+    // 5. Staged blueprint.set_text holds replacement offscreen while displayed_open_blueprint keeps the verified one.
+    std::string updated_text = s.open_blueprint()->text;
+    const auto pos = updated_text.find("Staged Draft");
+    REQUIRE(pos != std::string::npos);
+    updated_text.replace(pos, std::string("Staged Draft").size(), "Verified V2");
+    seam->fail_render.store(true);
+    REQUIRE(call(s, inv("blueprint.set_text", {{"text", updated_text}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    CHECK(s.open_blueprint_staged());
+    CHECK(s.open_blueprint()->blueprint.instrument.title == "Verified V2");
+    REQUIRE(s.displayed_open_blueprint().has_value());
+    CHECK(s.displayed_open_blueprint()->blueprint.instrument.title == "Staged Draft");
+    CHECK(loop.session.blueprints_opened() == 1);
+
+    seam->fail_render.store(false);
+    const cb::CommandResult reveal_v2 = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(reveal_v2.ok);
+    CHECK(reveal_v2.result["ok"] == true);
+    CHECK(reveal_v2.result["revealed"] == true);
+    CHECK_FALSE(s.open_blueprint_staged());
+    REQUIRE(s.displayed_open_blueprint().has_value());
+    CHECK(s.displayed_open_blueprint()->blueprint.instrument.title == "Verified V2");
+    CHECK(loop.session.blueprints_opened() == 2);
+}
+
 TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {
     using caliper_host::blueprint_key_action;
     using A = caliper_host::BlueprintKeyAction;

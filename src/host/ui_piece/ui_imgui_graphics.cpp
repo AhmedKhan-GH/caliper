@@ -1485,8 +1485,8 @@ bool ImGuiUiBackend::canvas_text_ex(
         return false;
     vector_surface_.clear_error();
     const TextOptions topts = resolve_vector_text_options(opts);
-    const bool ok = vector_surface_.draw_text(x, y, text, color, topts);
-    if (ok && (color >> 24) != 0u) {
+    (void)vector_surface_.draw_text(x, y, text, color, topts);
+    if (!vector_surface_.has_error() && !text.empty() && (color >> 24) != 0u) {
         const ImVec2 sz = vector_surface_.measure_text(text, topts);
         const float ax = std::isfinite(topts.align_x) ? topts.align_x : 0.0f;
         const float ay = std::isfinite(topts.align_y) ? topts.align_y : 0.0f;

@@ -307,8 +307,20 @@ std::string binding_root_source(const std::string& binding) {
     return dot == std::string::npos ? binding : binding.substr(0, dot);
 }
 
+std::string unwrap_ui_source_slot(const std::string& entry) {
+    if (entry.rfind("sources.", 0) == 0) {
+        const std::size_t lp = entry.find('(');
+        const std::size_t rp = entry.rfind(')');
+        if (lp != std::string::npos && rp != std::string::npos && rp > lp + 1) {
+            return entry.substr(lp + 1, rp - lp - 1);
+        }
+    }
+    return entry;
+}
+
 std::string slot_origin(const blueprint::Blueprint& bp, const blueprint::Panel& panel, const std::string& slot_name) {
-    const auto it = panel.bind.find(slot_name);
+    const std::string unwrapped = unwrap_ui_source_slot(slot_name);
+    const auto it = panel.bind.find(unwrapped);
     if (it == panel.bind.end() || it->second.bindings.empty()) return {};
     return blueprint_source_origin(bp, binding_root_source(it->second.bindings.front()));
 }
