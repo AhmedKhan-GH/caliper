@@ -820,13 +820,14 @@ struct LintVisitor : Luau::AstVisitor {
                 has_custom_geometry = true;
             } else if (api->method == "local_pointer" || api->method == "input") {
                 has_canvas_continuous_input = true;
-            } else if (api->method == "image" && call->args.size >= 5) {
-                if (auto src = extract_const_string(call->args.data[4]); src && !src->empty()) {
-                    sources_read.emplace(*src);
-                }
             } else if ((api->method == "set_space" || api->method == "with_space") && call->args.size >= 1) {
                 if (auto sp = extract_const_string(call->args.data[0]); sp && *sp == "world") {
                     has_scene_coord_transform = true;
+                }
+            }
+            if (api->method == "image" && call->args.size >= 5) {
+                if (auto src = extract_const_string(call->args.data[4]); src && !src->empty()) {
+                    sources_read.emplace(*src);
                 }
             }
         } else if (api->table == "scene") {
