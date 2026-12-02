@@ -888,7 +888,7 @@ TEST_CASE("gesture_replay: Grand Tour replayed drag updates linked panels in sam
     s.data_sources().set(caliper_builder::CatalogKind::live, live);
 
     const std::string gt_toml = read_text_file(gt_path);
-    REQUIRE(invoke_ok(s, "blueprint.new", {{"title", "Grand Tour"}}).contains("text"));
+    REQUIRE(invoke_ok(s, "blueprint.new", {{"title", "Projection Replay"}}).contains("text"));
     REQUIRE(invoke_ok(s, "blueprint.set_text", {{"text", gt_toml}}).contains("diff"));
     const auto open_bp = s.open_blueprint();
     REQUIRE(open_bp.has_value());
