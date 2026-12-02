@@ -125,6 +125,58 @@ function mountNotebook(section) {
     }
   }
 
+  // Reversible scroll-threshold transition gate (fast-to-slow ease-out cubic).
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  function makeGate(durSec, onUpdate) {
+    let active = null;
+    let val = 0;
+    let from = 0;
+    let to = 0;
+    let elapsed = 0;
+    let last = 0;
+    let rafId = 0;
+    function tick(now) {
+      rafId = 0;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      elapsed += dt;
+      const t = durSec > 0 ? Math.min(1, elapsed / durSec) : 1;
+      val = from + (to - from) * easeOut(t);
+      onUpdate(val);
+      if (t < 1) rafId = requestAnimationFrame(tick);
+    }
+    return {
+      get value() { return val; },
+      set(next, instant = false) {
+        const b = Boolean(next);
+        const target = b ? 1 : 0;
+        if (instant) {
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          active = b;
+          val = from = to = target;
+          onUpdate(val);
+          return;
+        }
+        if (active === b && to === target) return;
+        active = b;
+        from = val;
+        to = target;
+        elapsed = 0;
+        last = performance.now();
+        if (!rafId) rafId = requestAnimationFrame(tick);
+      },
+    };
+  }
+
+  let gateRedrawRaf = 0;
+  const scheduleGateRender = () => {
+    if (gateRedrawRaf || reduced) return;
+    gateRedrawRaf = requestAnimationFrame(() => {
+      gateRedrawRaf = 0;
+      if (!reduced) renderState(driver.p);
+    });
+  };
+
   const cells = [1, 2, 3, 4].map((index) => {
     const el = q(`[data-nb-cell="${index}"]`);
     const prompt = q(`[data-nb-prompt="${index}"]`);
@@ -152,6 +204,7 @@ function mountNotebook(section) {
         openStart: 0,
         typeStart: 0,
         typeEnd: 0,
+        openGate: makeGate(0.30, scheduleGateRender),
         lastOpen: null,
         lastDiff: null,
         lastChars: -1,
@@ -173,10 +226,15 @@ function mountNotebook(section) {
   });
 
   // Precompute deterministic open/type intervals for each cell's .cl.cl-new rows.
-  buildRowSchedule(cells[0].newRows, 0.01, 0.052, { fixedOpenSpan: 0.01 });
-  buildRowSchedule(cells[1].newRows, 0.07, 0.112, { fixedOpenSpan: 0.01 });
-  buildRowSchedule(cells[2].newRows, 0.135, 0.23, { firstRowPreOpened: true, openWeight: 8 });
-  buildRowSchedule(cells[3].newRows, 0.24, 0.30, { firstRowPreOpened: false, openWeight: 9 });
+  buildRowSchedule(cells[0].newRows, 0.015, 0.068, { fixedOpenSpan: 0.010 });
+  buildRowSchedule(cells[1].newRows, 0.085, 0.132, { fixedOpenSpan: 0.010 });
+  buildRowSchedule(cells[2].newRows, 0.150, 0.275, { firstRowPreOpened: true, openWeight: 6 });
+  buildRowSchedule(cells[3].newRows, 0.285, 0.352, { firstRowPreOpened: false, openWeight: 7 });
+
+  const cell3Gate = makeGate(0.38, scheduleGateRender);
+  const out3Gate = makeGate(0.45, scheduleGateRender);
+  const out4Gate = makeGate(0.32, scheduleGateRender);
+  const pauseGate = makeGate(0.52, scheduleGateRender);
 
   if (cursor) {
     cursor.style.left = '0px';
@@ -356,7 +414,7 @@ function mountNotebook(section) {
     // Cell 3 reveal window: row 0 is already open (--open: 1) with its diff mark fading in,
     // cursor ready at column 0, and subsequent rows closed until typing reaches them.
     if (revealStart >= 0 && p >= revealStart && p < revealEnd) {
-      const revealK = ease((p - revealStart) / Math.max(0.0001, revealEnd - revealStart));
+      const revealK = cell3Gate.value;
       setAnchorCursor(cell, false);
       setRowOpen(first, 1);
       setRowDiff(first, revealK);
@@ -364,8 +422,8 @@ function mountNotebook(section) {
       setRowCursor(first, showCursor);
       for (let i = 1; i < rows.length; i += 1) {
         const r = rows[i];
-        setRowOpen(r, 0);
-        setRowDiff(r, 0);
+        setRowOpen(r, r.openGate.value);
+        setRowDiff(r, clamp01(r.openGate.value * 1.3));
         setRowChars(r, 0);
         setRowCursor(r, false);
       }
@@ -378,8 +436,8 @@ function mountNotebook(section) {
       setAnchorCursor(cell, anchorOn);
       for (let i = 0; i < rows.length; i += 1) {
         const r = rows[i];
-        setRowOpen(r, 0);
-        setRowDiff(r, 0);
+        setRowOpen(r, r.openGate.value);
+        setRowDiff(r, clamp01(r.openGate.value * 1.3));
         setRowChars(r, 0);
         setRowCursor(r, false);
       }
@@ -405,13 +463,13 @@ function mountNotebook(section) {
 
     for (let i = 0; i < rows.length; i += 1) {
       const r = rows[i];
+      const openK = (i === 0 && revealStart >= 0) ? 1 : r.openGate.value;
+      const diffK = clamp01(openK * 1.3);
       if (p < r.openStart) {
-        setRowOpen(r, 0);
-        setRowDiff(r, 0);
+        setRowOpen(r, openK);
+        setRowDiff(r, diffK);
         setRowChars(r, 0);
       } else if (p < r.typeStart) {
-        const openK = ease((p - r.openStart) / Math.max(0.0001, r.typeStart - r.openStart));
-        const diffK = ease((openK - 0.15) / 0.85);
         setRowOpen(r, openK);
         setRowDiff(r, diffK);
         setRowChars(r, r.indent);
@@ -424,7 +482,7 @@ function mountNotebook(section) {
         const u = clamp01((p - r.typeStart) / Math.max(0.0001, r.typeEnd - r.typeStart));
         const typed = r.len - r.indent;
         const chars = Math.min(r.len, Math.max(r.indent, r.indent + Math.round(u * typed)));
-        setRowOpen(r, 1);
+        setRowOpen(r, Math.max(openK, 1));
         setRowDiff(r, 1);
         setRowChars(r, chars);
         cursorRow = i;
@@ -442,10 +500,11 @@ function mountNotebook(section) {
   }
 
   let lastCell3Mode = '';
-  function updateCell3Reveal(cell, p, isReduced) {
+  function updateCell3Reveal(cell, isReduced) {
     if (!cell || !cell.el) return;
     const el = cell.el;
-    if (p < 0.12 && !isReduced) {
+    const revealK = isReduced ? 1 : cell3Gate.value;
+    if (revealK <= 0.001 && !isReduced) {
       if (lastCell3Mode === 'hidden') return;
       lastCell3Mode = 'hidden';
       el.style.display = 'none';
@@ -453,9 +512,8 @@ function mountNotebook(section) {
       el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
-    } else if (p < 0.135 && !isReduced) {
+    } else if (revealK < 0.999 && !isReduced) {
       lastCell3Mode = 'reveal';
-      const revealK = ease((p - 0.12) / 0.015);
       const gap = track ? (parseFloat(getComputedStyle(track).rowGap) || 8) : 8;
       el.style.display = '';
       el.style.opacity = revealK.toFixed(4);
@@ -589,11 +647,11 @@ function mountNotebook(section) {
     if (kdot) kdot.classList.toggle('is-busy', busy);
   }
 
-  // Scripted pointer cursor for Beat 4 (Pause click).
+  // Scripted pointer cursor for Beat 4 (Pause click), driven by the crisp reversible pauseGate.
   let lastCursorKey = '';
-  function updateCursor(p, hide) {
+  function updateCursor(pk, hide) {
     if (!cursor || !btnPause) return;
-    if (hide || p < 0.74) {
+    if (hide || pk <= 0.001) {
       if (lastCursorKey !== 'off') {
         lastCursorKey = 'off';
         cursor.style.opacity = '0';
@@ -617,22 +675,22 @@ function mountNotebook(section) {
     let sc = 1;
     let pressing = false;
 
-    if (p < 0.79) {
-      const u = clamp01((p - 0.74) / 0.05);
-      const k = ease(u);
+    if (pk < 0.55) {
+      const u = clamp01(pk / 0.55);
+      const k = easeOut(u);
       x = lerp(targetX + 54, targetX, k);
       y = lerp(targetY + 34, targetY, k);
-      op = clamp01(u / 0.35);
-    } else if (p < 0.82) {
-      const u = clamp01((p - 0.79) / 0.03);
+      op = clamp01(u / 0.30);
+    } else if (pk < 0.80) {
+      const u = clamp01((pk - 0.55) / 0.25);
       const dip = Math.sin(u * Math.PI);
       x = targetX;
       y = targetY + dip * 1.5;
       sc = 1 - 0.12 * dip;
       pressing = true;
     } else {
-      const u = clamp01((p - 0.82) / 0.06);
-      const k = ease(u);
+      const u = clamp01((pk - 0.80) / 0.20);
+      const k = easeOut(u);
       x = targetX + 6 * k;
       y = targetY + 8 * k;
       op = lerp(1, 0.85, k);
@@ -681,16 +739,16 @@ function mountNotebook(section) {
     const need3 = cellScrollNeed(cells[3] && cells[3].el, vh, maxScroll);
 
     let scrollPx = 0;
-    if (isReduced || p >= 0.36) {
+    if (isReduced || p >= 0.42) {
       scrollPx = maxScroll;
-    } else if (p >= 0.30) {
-      scrollPx = lerp(need3, maxScroll, ease((p - 0.30) / 0.06));
-    } else if (p >= 0.23) {
-      scrollPx = lerp(need2, need3, ease((p - 0.23) / 0.015));
-    } else if (p >= 0.12) {
-      scrollPx = lerp(need1, need2, ease((p - 0.12) / 0.015));
-    } else if (p >= 0.06) {
-      scrollPx = lerp(need0, need1, ease((p - 0.06) / 0.01));
+    } else if (p >= 0.355) {
+      scrollPx = lerp(need3, maxScroll, out3Gate.value);
+    } else if (p >= 0.28) {
+      scrollPx = need3;
+    } else if (p >= 0.14) {
+      scrollPx = lerp(need1, need2, cell3Gate.value);
+    } else if (p >= 0.075) {
+      scrollPx = need1;
     } else {
       scrollPx = need0;
     }
@@ -732,7 +790,7 @@ function mountNotebook(section) {
       lastCell3Mode = '';
     }
 
-    if (p < 0.36 && manualActive) clearManual();
+    if (p < 0.42 && manualActive) clearManual();
 
     // 1. Determine active cell, execution prompts, and kernel state.
     // Ordinary notebook cells (1, 2, 4) are already present at p = 0; Cells 1 and 2 start loaded.
@@ -740,26 +798,26 @@ function mountNotebook(section) {
     let busy = false;
     const prompts = ['[1]:', '[2]:', '[ ]:', '[ ]:'];
 
-    if (p < 0.06) {
+    if (p < 0.078) {
       activeIdx = 0;
-      if (p >= 0.052) {
+      if (p >= 0.068) {
         prompts[0] = '[*]:';
         busy = true;
       }
-    } else if (p < 0.12) {
+    } else if (p < 0.14) {
       activeIdx = 1;
-      if (p >= 0.112) {
+      if (p >= 0.132) {
         prompts[1] = '[*]:';
         busy = true;
       }
-    } else if (p < 0.23) {
+    } else if (p < 0.28) {
       activeIdx = 2;
-    } else if (p < 0.30) {
+    } else if (p < 0.355) {
       activeIdx = 3;
-    } else if (p < 0.36) {
+    } else if (p < 0.42) {
       activeIdx = 2;
-      prompts[2] = p < 0.31 ? '[*]:' : '[3]:';
-      busy = p < 0.31;
+      prompts[2] = p < 0.365 ? '[*]:' : '[3]:';
+      busy = p < 0.365;
     } else {
       activeIdx = 3;
       prompts[2] = '[3]:';
@@ -770,24 +828,24 @@ function mountNotebook(section) {
     // Update only the added Caliper lines (.cl.cl-new) and anchor cursors per cell.
     setCellNewRowsState(cells[0], p, {
       anchorStart: 0.00,
-      showCursor: !reduced && p < 0.052,
+      showCursor: !reduced && p < 0.068,
       forceComplete: reduced,
     });
     setCellNewRowsState(cells[1], p, {
-      anchorStart: 0.06,
-      showCursor: !reduced && p >= 0.06 && p < 0.112,
+      anchorStart: 0.078,
+      showCursor: !reduced && p >= 0.078 && p < 0.132,
       forceComplete: reduced,
     });
     setCellNewRowsState(cells[2], p, {
-      revealStart: 0.12,
-      revealEnd: 0.135,
-      showCursor: !reduced && p >= 0.12 && p < 0.23,
+      revealStart: 0.14,
+      revealEnd: 0.15,
+      showCursor: !reduced && p >= 0.14 && p < 0.275,
       forceComplete: reduced,
     });
-    updateCell3Reveal(cells[2], p, reduced);
+    updateCell3Reveal(cells[2], reduced);
     setCellNewRowsState(cells[3], p, {
-      anchorStart: 0.23,
-      showCursor: !reduced && p >= 0.23 && p < 0.30,
+      anchorStart: 0.28,
+      showCursor: !reduced && p >= 0.28 && p < 0.352,
       forceComplete: reduced,
     });
 
@@ -799,23 +857,23 @@ function mountNotebook(section) {
     }
     updateKernel(busy);
 
-    // 2. Cell 3 Output (Controls + 3 Live Widgets).
+    // 2. Cell 3 Output (Controls + 3 Live Widgets), driven by out3Gate.
+    const out3K = reduced ? 1 : out3Gate.value;
     if (out3) {
-      if (p < 0.31) {
+      if (out3K <= 0.001) {
         out3.style.display = 'none';
         out3.style.opacity = '0';
         out3.style.maxHeight = ''; out3.style.visibility = '';
         out3.style.overflow = '';
-      } else if (p < 0.36 && !reduced) {
-        const openK = ease((p - 0.31) / 0.05);
+      } else if (out3K < 0.999 && !reduced) {
         out3.style.display = '';
-        out3.style.opacity = openK.toFixed(4);
+        out3.style.opacity = out3K.toFixed(4);
         out3.style.maxHeight = ''; out3.style.visibility = '';
         out3.style.overflow = '';
         const fullH = out3.offsetHeight;
         if (fullH > 0) {
           out3.style.overflow = 'hidden';
-          openTo(out3, Math.ceil(fullH * openK));
+          openTo(out3, Math.ceil(fullH * out3K));
         }
       } else {
         out3.style.display = '';
@@ -825,24 +883,24 @@ function mountNotebook(section) {
       }
     }
 
-    // 3. Cell 4 Output (diffusers tqdm progress bar).
+    // 3. Cell 4 Output (diffusers tqdm progress bar), driven by out4Gate.
+    const out4K = reduced ? 1 : out4Gate.value;
     if (out4) {
-      if (p < 0.36) {
+      if (out4K <= 0.001) {
         out4.style.display = 'none';
         out4.style.opacity = '0';
         out4.style.maxHeight = ''; out4.style.visibility = '';
         out4.style.overflow = '';
       } else {
         out4.style.display = '';
-        out4.style.opacity = '1';
-        if (p < 0.375 && !reduced) {
-          const open4 = ease((p - 0.36) / 0.015);
+        out4.style.opacity = out4K >= 0.999 ? '1' : out4K.toFixed(4);
+        if (out4K < 0.999 && !reduced) {
           out4.style.maxHeight = ''; out4.style.visibility = '';
           out4.style.overflow = '';
           const h4 = out4.offsetHeight;
           if (h4 > 0) {
             out4.style.overflow = 'hidden';
-            openTo(out4, Math.ceil(h4 * open4));
+            openTo(out4, Math.ceil(h4 * out4K));
           }
         } else {
           out4.style.maxHeight = ''; out4.style.visibility = '';
@@ -855,13 +913,14 @@ function mountNotebook(section) {
     // 4. Step & Controls state (Beat 2 idle, Beat 3 running 1..24, Beat 4 paused at 24).
     let baseMode = 'idle';
     let baseStep = 0;
-    if (p >= 0.36 && p < 0.74) {
-      const u = clamp01((p - 0.36) / (0.74 - 0.36));
+    const pauseK = reduced ? 1 : pauseGate.value;
+    if (p >= 0.42 && p < 0.82) {
+      const u = clamp01((p - 0.42) / (0.82 - 0.42));
       baseMode = 'running';
       baseStep = Math.max(1, Math.min(PAUSE_STEP, 1 + Math.floor(u * (PAUSE_STEP - 0.001))));
-    } else if (p >= 0.74) {
+    } else if (p >= 0.82) {
       baseStep = PAUSE_STEP;
-      baseMode = p >= 0.80 ? 'paused' : 'running';
+      baseMode = (reduced || pauseK >= 0.68) ? 'paused' : 'running';
     }
 
     currentBaseStep = baseStep;
@@ -872,17 +931,17 @@ function mountNotebook(section) {
     currentStep = infStep;
     currentRunMode = runMode;
 
-    if (p >= 0.31) {
+    if (out3K > 0.001) {
       updateControls(runMode, infStep);
       updateWidgets(infStep);
     }
-    if (p >= 0.36) {
+    if (out4K > 0.001) {
       writeTqdm(infStep);
     }
 
     // 5. Scroll inner track first so cursor coordinates reflect the updated layout.
     updateTrackScroll(p, reduced);
-    updateCursor(p, reduced || manualActive);
+    updateCursor(pauseK, reduced || manualActive);
   }
 
   // Interactive handlers for Pause / Resume / Step buttons.
@@ -984,34 +1043,48 @@ function mountNotebook(section) {
     lastCursorKey = '';
   }
 
-  function applyHandoff(approach, exit) {
-    const key = `${approach.toFixed(4)}|${exit.toFixed(4)}`;
+  function paintHandoff() {
+    if (reduced) return;
+    const key = `${inGate.value.toFixed(4)}|${headGate.value.toFixed(4)}|${exitDimGate.value.toFixed(4)}|${exitHeadGate.value.toFixed(4)}|${exitFadeGate.value.toFixed(4)}`;
     if (key === lastHandoff) return;
     lastHandoff = key;
 
-    if (approach < 0.9995) {
-      const eq = ease(approach);
-      const inOp = clamp01(approach / 0.12);
-      panel.style.opacity = inOp < 0.9995 ? inOp.toFixed(4) : '';
-      panel.style.filter = '';
-      panel.style.transform = eq < 0.9995 ? `scale(${lerp(0.965, 1, eq).toFixed(4)})` : '';
-      panel.style.pointerEvents = inOp < 0.15 ? 'none' : '';
-      if (head) head.style.opacity = '0';
-    } else if (exit > 0.0005) {
-      const ex = ease(exit);
-      const outOp = 1 - clamp01((exit - 0.82) / 0.16);
-      const hOp = 1 - ease(exit / 0.30);
-      panel.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
-      panel.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
-      panel.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
-      panel.style.pointerEvents = exit > 0.5 ? 'none' : '';
-      if (head) head.style.opacity = hOp > 0.0005 ? hOp.toFixed(4) : '0';
-    } else {
-      panel.style.opacity = '';
-      panel.style.filter = '';
-      panel.style.transform = '';
-      panel.style.pointerEvents = '';
-      if (head) head.style.opacity = '1';
+    const op = Math.min(inGate.value, 1 - exitFadeGate.value);
+    const sc = 0.965 + 0.035 * inGate.value - 0.035 * exitDimGate.value;
+    panel.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
+    panel.style.filter = exitDimGate.value > 0.0005 ? `brightness(${(1 - 0.52 * exitDimGate.value).toFixed(3)})` : '';
+    panel.style.transform = Math.abs(sc - 1) > 0.0005 ? `scale(${sc.toFixed(4)})` : '';
+    panel.style.pointerEvents = (inGate.value < 0.15 || exitDimGate.value > 0.5) ? 'none' : '';
+    if (head) {
+      const hOp = Math.min(headGate.value, 1 - exitHeadGate.value);
+      head.style.opacity = hOp <= 0.0005 ? '0' : hOp >= 0.9995 ? '1' : hOp.toFixed(4);
+    }
+  }
+
+  const inGate = makeGate(0.44, paintHandoff);
+  const headGate = makeGate(0.28, paintHandoff);
+  const exitDimGate = makeGate(0.42, paintHandoff);
+  const exitHeadGate = makeGate(0.32, paintHandoff);
+  const exitFadeGate = makeGate(0.28, paintHandoff);
+
+  function syncGates(approach, pinned, exit, instant) {
+    inGate.set(approach >= 0.16 || pinned > 0, instant);
+    headGate.set(approach >= 0.85 || pinned > 0, instant);
+    exitDimGate.set(exit >= 0.18, instant);
+    exitHeadGate.set(exit >= 0.12, instant);
+    exitFadeGate.set(exit >= 0.80, instant);
+
+    cell3Gate.set(pinned >= 0.14, instant);
+    out3Gate.set(pinned >= 0.36, instant);
+    out4Gate.set(pinned >= 0.42, instant);
+    pauseGate.set(pinned >= 0.82, instant);
+
+    for (let c = 0; c < cells.length; c += 1) {
+      const rows = cells[c].newRows;
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        r.openGate.set(pinned >= r.openStart, instant);
+      }
     }
   }
 
@@ -1032,10 +1105,11 @@ function mountNotebook(section) {
     const pinned = clamp01((stickTop - r.top) / range);
     const exit = clamp01((stickTop - r.top - range) / Math.max(1, stageH));
 
-    applyHandoff(approach, exit);
-
     const gsap = window.gsap;
-    if (force || Math.abs(pinned - driver.p) > JUMP || !gsap) {
+    const jumped = force || Math.abs(pinned - driver.p) > JUMP || !gsap;
+    syncGates(approach, pinned, exit, jumped);
+
+    if (jumped) {
       const wasForced = force;
       force = false;
       lastPinned = pinned;
@@ -1046,8 +1120,8 @@ function mountNotebook(section) {
       lastPinned = pinned;
       gsap.to(driver, {
         p: pinned,
-        duration: 0.32,
-        ease: 'power3.out',
+        duration: 0.24,
+        ease: 'power2.out',
         overwrite: true,
         onUpdate: () => renderState(driver.p),
       });
@@ -1070,6 +1144,18 @@ function mountNotebook(section) {
     if (gsap) gsap.killTweensOf(driver);
     stopResumeTimer();
     if (reduced) {
+      inGate.set(true, true);
+      headGate.set(true, true);
+      exitDimGate.set(false, true);
+      exitHeadGate.set(false, true);
+      exitFadeGate.set(false, true);
+      cell3Gate.set(true, true);
+      out3Gate.set(true, true);
+      out4Gate.set(true, true);
+      pauseGate.set(true, true);
+      for (const cell of cells) {
+        for (const row of cell.newRows) row.openGate.set(true, true);
+      }
       lastHandoff = 'R';
       panel.style.opacity = '';
       panel.style.filter = '';
@@ -1109,7 +1195,7 @@ function mountNotebook(section) {
         section.dataset.notebookData = 'ready';
         lastWidgetKey = '';
         if (reduced) renderState(1, true);
-        else settle();
+        else renderState(driver.p, true);
       } catch (err) {
         section.dataset.notebookData = 'error';
         section.classList.add('is-static');

@@ -1,9 +1,9 @@
-// The demo player. Play Demo in the hero, and play, pause and reset in the header, guide the page through the demo
-// with fast-to-slow ease-out transitions between visual stops, holding briefly where a reader watches an animation or
-// reads output. A progress line on the header's bottom edge shows how far the page has come, with a break in the line
-// at each part of the demo. Any scroll by the reader (wheel, touch, keys or the scroll bar) pauses the player and leaves
-// the page where the reader took it. Under prefers-reduced-motion, the player steps directly between sections without
-// animated scrolling.
+// The demo player. Play Demo in the hero, and play, pause and reset in the header, guide the page down the demo at a
+// calm, steady descent speed with a soft start and a soft stop at Download. Each section's own animations supply the
+// snappy transitions while the page moves smoothly. A progress line on the header's bottom edge shows how far the page
+// has come, with a break in the line at each part of the demo. Any scroll by the reader (wheel, touch, keys or the
+// scroll bar) pauses the player and leaves the page where the reader took it. Under prefers-reduced-motion, the player
+// steps directly between sections without animated scrolling.
 
 const $ = (sel) => document.querySelector(sel);
 const root = document.documentElement;
@@ -16,7 +16,7 @@ const resetBtn = $('[data-player-reset]');
 const heroBtn = $('[data-player-start]');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-// Fast-to-slow ease-out cubic: launches quickly and decelerates smoothly into each stop.
+// Fast-to-slow ease-out cubic for progress bar seeking.
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 const maxScroll = () => Math.max(1, root.scrollHeight - innerHeight);
 const headH = () => (head ? head.offsetHeight : 0);
@@ -61,79 +61,20 @@ const PARTS = [
   { label: 'Download', at: () => sectionTop('#download') },
 ].filter((part) => { try { return Number.isFinite(part.at()); } catch { return false; } });
 
-// Choreographed tour stops. Each entry gives the target scroll position, transition duration (ms) into that stop using
-// easeOut, and hold duration (ms) at that stop before launching into the next transition.
-const WORD_STOPS = [0, 1, 2, 3, 4, 5, 6].map((i) => ({
-  at: () => pinnedAt($('#attribution'), '.at-stage', (0.690 + i * 0.043 + (i === 6 ? 0.037 : 0.025)) * 0.505, 1),
-  ms: 340,
-  hold: i === 6 ? 520 : 340,
-}));
-
-const TOUR_STOPS = [
-  // 1. Python Integration: window enters and reveals generate.py, types two Caliper lines, saves, runs 50 steps.
-  { at: () => pinnedAt($('#integrate'), '.editor-stage', 0.18, 0), ms: 1150, hold: 350 },
-  { at: () => pinnedAt($('#integrate'), '.editor-stage', 0.35, 0), ms: 850, hold: 200 },
-  { at: () => pinnedAt($('#integrate'), '.editor-stage', 0.618, 0), ms: 1100, hold: 650 },
-  { at: () => pinnedAt($('#integrate'), '.editor-stage', 0.97, 0), ms: 1650, hold: 500 },
-
-  // 2. Model 3D: rises over editor, explodes 18 slabs, steps through 51 recorded diffusion evaluations.
-  { at: () => pinnedAt($('#model'), '.unet-stage', 0.0, 0), ms: 750, hold: 150 },
-  { at: () => pinnedAt($('#model'), '.unet-stage', 0.38, 0), ms: 1150, hold: 350 },
-  { at: () => pinnedAt($('#model'), '.unet-stage', 0.95, 0), ms: 2100, hold: 700 },
-
-  // 3. Notebook: rises over U-Net, inserts Caliper lines and widget cell, streams steps 1..24, clicks Pause.
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.0, 0), ms: 750, hold: 150 },
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.118, 0), ms: 900, hold: 150 },
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.232, 0), ms: 1000, hold: 200 },
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.365, 0), ms: 1100, hold: 350 },
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.742, 0), ms: 1900, hold: 150 },
-  { at: () => pinnedAt($('#notebook'), '.nb-stage', 0.84, 0), ms: 800, hold: 750 },
-
-  // 4. Native Workspace (Word Attribution): rises over Notebook, asks question, streams agent log, commits and expands
-  //    3D Word Attribution, runs 51 evaluations, and steps crisply through all 7 prompt words.
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.0, 1), ms: 850, hold: 150 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.032, 1), ms: 900, hold: 250 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.195, 1), ms: 2000, hold: 400 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.255, 1), ms: 1250, hold: 200 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.345, 1), ms: 1850, hold: 400 },
-  ...WORD_STOPS,
-
-  // 5. Native Workspace (Fine-Tune and Fork): transitions window to finetune.py, trains to step 800, pauses and forks
-  //    with lr = 1e-3, approves and resumes dual runs to step 2400.
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.544, 1), ms: 650, hold: 200 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.685, 1), ms: 1750, hold: 200 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.752, 1), ms: 1400, hold: 450 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.806, 1), ms: 1200, hold: 250 },
-  { at: () => pinnedAt($('#attribution'), '.at-stage', 0.968, 1), ms: 2000, hold: 900 },
-
-  // 6. Download: sweeps past the finished workspace and settles at the Download section.
-  { at: () => sectionTop('#download'), ms: 950, hold: 0 },
-];
-
+// Peaceful steady descent parameters (~67 s total at 1440x900).
+const CRUISE_VH_PER_SEC = 0.42;
+const START_RAMP_S = 0.9;
+const STOP_RAMP_S = 1.6;
 const REDUCED_HOLD_MS = 2200;
 
 let marks = [];
-let stops = [];
+let reducedStops = [];
 
-function buildStops() {
-  const source = reducedMotion.matches
-    ? PARTS.map((part, i) => ({ at: part.at, ms: 0, hold: i === PARTS.length - 1 ? 0 : REDUCED_HOLD_MS }))
-    : TOUR_STOPS;
-  const raw = [];
-  for (const item of source) {
-    let y;
-    try { y = item.at(); } catch { continue; }
-    if (!Number.isFinite(y)) continue;
-    raw.push({ y: clampY(y), ms: item.ms, hold: item.hold });
-  }
-  // Collapse consecutive stops that land on the same scroll position (for example when sticky pins are disabled).
+function buildReducedStops() {
   const out = [];
-  for (const item of raw) {
-    if (out.length && item.y <= out[out.length - 1].y + 2) {
-      out[out.length - 1].hold = item.hold;
-      continue;
-    }
-    out.push(item);
+  for (const mark of marks) {
+    if (out.length && mark.y <= out[out.length - 1].y + 2) continue;
+    out.push({ y: mark.y });
   }
   return out;
 }
@@ -141,7 +82,7 @@ function buildStops() {
 function measure() {
   const max = maxScroll();
   marks = PARTS.map((part) => ({ ...part, y: clampY(part.at()) }));
-  stops = buildStops();
+  reducedStops = buildReducedStops();
   if (markBox) {
     if (markBox.childElementCount !== marks.length) {
       markBox.replaceChildren(...marks.map((mark, i) => {
@@ -167,12 +108,14 @@ function update() {
   if (fill) fill.style.transform = `scaleX(${Math.min(1, scrollY / maxScroll()).toFixed(5)})`;
 }
 
-// Playing: fast-to-slow ease-out transitions between stops, with targeted holds at reading and animation beats.
-let playing = false, raf = 0, last = 0, written = -1;
-let stopIdx = 0, phase = 'move';
-let segFrom = 0, segDur = 0, segElapsed = 0, holdElapsed = 0;
+// Playing: steady constant cruise speed with a soft sine ramp-in and a C1-smooth ease-out landing at Download.
+let playing = false, raf = 0, last = 0, pos = 0, written = -1;
+let runElapsed = 0, curSpeed = 0;
+let decelActive = false, decelFrom = 0, decelRem = 0, decelDur = 0, decelElapsed = 0;
+let reducedIdx = 0, reducedHold = 0;
 
-const endY = () => (stops.length ? stops[stops.length - 1].y : (marks.length ? marks[marks.length - 1].y : maxScroll()));
+const cruiseSpeed = () => innerHeight * CRUISE_VH_PER_SEC;
+const endY = () => (marks.length ? marks[marks.length - 1].y : maxScroll());
 
 function write(y) {
   const clamped = clampY(y);
@@ -180,28 +123,20 @@ function write(y) {
   window.scrollTo({ top: clamped, behavior: 'instant' });
 }
 
-function beginSegment(idx, fromY) {
-  stopIdx = idx;
-  const target = stops[idx];
-  if (!target) { setPlaying(false); return; }
-  if (reducedMotion.matches || target.ms <= 0) {
-    write(target.y);
-    if (idx >= stops.length - 1 || target.y >= endY() - 0.5) {
-      setPlaying(false);
-      return;
-    }
-    phase = 'hold';
-    holdElapsed = 0;
+function stepReduced(dtMs) {
+  reducedHold += dtMs;
+  if (reducedHold < REDUCED_HOLD_MS) return;
+  reducedHold = 0;
+  reducedIdx += 1;
+  const target = reducedStops[reducedIdx];
+  if (!target) {
+    setPlaying(false);
     return;
   }
-  const prevY = idx > 0 ? stops[idx - 1].y : 0;
-  const fullSpan = Math.max(1, target.y - prevY);
-  const remSpan = Math.max(0, target.y - fromY);
-  const frac = Math.min(1, remSpan / fullSpan);
-  segFrom = fromY;
-  segDur = Math.max(220, target.ms * Math.max(0.35, Math.sqrt(frac)));
-  segElapsed = 0;
-  phase = 'move';
+  write(target.y);
+  if (reducedIdx >= reducedStops.length - 1 || target.y >= endY() - 0.5) {
+    setPlaying(false);
+  }
 }
 
 function step(now) {
@@ -212,34 +147,51 @@ function step(now) {
   const dtMs = Math.min(50, Math.max(0, now - last));
   last = now;
 
-  const target = stops[stopIdx];
-  if (!target) { setPlaying(false); return; }
+  if (reducedMotion.matches) {
+    stepReduced(dtMs);
+    if (playing) raf = requestAnimationFrame(step);
+    return;
+  }
 
-  if (phase === 'move') {
-    segElapsed += dtMs;
-    const t = segDur > 0 ? Math.min(1, segElapsed / segDur) : 1;
-    const y = segFrom + (target.y - segFrom) * easeOut(t);
-    write(y);
-    if (t >= 1) {
-      if (stopIdx >= stops.length - 1 || target.y >= endY() - 0.5) {
-        setPlaying(false);
-        return;
-      }
-      if (target.hold > 0) {
-        phase = 'hold';
-        holdElapsed = 0;
-      } else {
-        beginSegment(stopIdx + 1, target.y);
-        if (!playing) return;
-      }
-    }
-  } else {
-    holdElapsed += dtMs;
-    if (holdElapsed >= target.hold) {
-      beginSegment(stopIdx + 1, scrollY);
-      if (!playing) return;
+  const dt = dtMs / 1000;
+  const targetEnd = endY();
+  const vCruise = cruiseSpeed();
+  const stopDist = 0.5 * vCruise * STOP_RAMP_S;
+
+  if (!decelActive) {
+    runElapsed += dt;
+    const ramp = runElapsed < START_RAMP_S
+      ? 0.5 - 0.5 * Math.cos(Math.PI * (runElapsed / START_RAMP_S))
+      : 1;
+    curSpeed = vCruise * ramp;
+    const rem = targetEnd - pos;
+    if (rem <= stopDist) {
+      decelActive = true;
+      decelFrom = pos;
+      decelRem = Math.max(0, rem);
+      const entrySpeed = Math.max(vCruise * 0.25, curSpeed);
+      decelDur = Math.max(0.45, Math.min(STOP_RAMP_S * 1.25, (2 * decelRem) / entrySpeed));
+      decelElapsed = 0;
+    } else {
+      pos = Math.min(targetEnd, pos + curSpeed * dt);
+      write(pos);
     }
   }
+
+  if (decelActive) {
+    decelElapsed += dt;
+    const u = decelDur > 0 ? Math.min(1, decelElapsed / decelDur) : 1;
+    // Quadratic ease-out matches entrySpeed at u = 0 and reaches 0 velocity smoothly at u = 1.
+    const k = 1 - (1 - u) * (1 - u);
+    pos = decelFrom + decelRem * k;
+    write(pos);
+    if (u >= 1 || pos >= targetEnd - 0.5) {
+      write(targetEnd);
+      setPlaying(false);
+      return;
+    }
+  }
+
   raf = requestAnimationFrame(step);
 }
 
@@ -249,21 +201,36 @@ function setPlaying(on) {
   if (on) {
     cancelSeek();
     measure();
-    if (!stops.length) { playing = false; return; }
     let startY = scrollY;
     if (startY >= endY() - 4) {
       startY = 0;
       if (scrollY !== 0) write(0);
     }
+    pos = startY;
     written = Math.round(startY);
-    const nextIdx = stops.findIndex((s) => s.y > startY + 2);
-    if (nextIdx < 0) {
-      playing = false;
-      written = -1;
+    runElapsed = 0;
+    curSpeed = 0;
+    decelActive = false;
+    last = performance.now();
+
+    if (reducedMotion.matches) {
+      const nextIdx = reducedStops.findIndex((s) => s.y > startY + 2);
+      if (nextIdx < 0) {
+        playing = false;
+        written = -1;
+      } else {
+        reducedIdx = nextIdx;
+        reducedHold = 0;
+        write(reducedStops[nextIdx].y);
+        if (nextIdx >= reducedStops.length - 1 || reducedStops[nextIdx].y >= endY() - 0.5) {
+          playing = false;
+          written = -1;
+        } else {
+          raf = requestAnimationFrame(step);
+        }
+      }
     } else {
-      last = performance.now();
-      beginSegment(nextIdx, startY);
-      if (playing) raf = requestAnimationFrame(step);
+      raf = requestAnimationFrame(step);
     }
   } else if (raf) {
     cancelAnimationFrame(raf);

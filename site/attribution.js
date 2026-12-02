@@ -3,8 +3,8 @@
 // transitions the same window in place into Part 3 (finetune.py: Fine-Tune and Fork).
 // Both heavy data bundles (attribution-view.js and assets/finetune/) load lazily when
 // #attribution nears the viewport.
-import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202611302030';
-import { mountFinetune, FINETUNE_BEATS } from './finetune.js?v=202611302300';
+import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202612022000';
+import { mountFinetune, FINETUNE_BEATS } from './finetune.js?v=202612022000';
 
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');
@@ -17,7 +17,6 @@ if (gsap && section) {
 
   const q = (s, r = section) => r.querySelector(s);
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
-  const ease01 = (v) => { const x = clamp01(v); return x * x * (3 - 2 * x); };
   const headPin = q('[data-attrib-head]');
   const stage = q('.at-stage');
   const stack = q('.at-stack');
@@ -53,32 +52,28 @@ if (gsap && section) {
   // [0.540, 1.000]: Part 3 (Fine-Tune and Fork, u in [0, 1])
   const P1_END = 0.505;
   const FT_SWAP0 = 0.516;
-  const FT_SWAP_MID = 0.528;
   const FT_SWAP1 = 0.540;
 
-  // Timeline spans Parts 1 & 2 in abstract seconds; master progress M.p drives both parts.
-  const D = 12;
-  const P = (x) => x * D;
   const commitFrac = typeof COMMIT_AT === 'number' ? clamp01(COMMIT_AT) : 0.92;
   const log0 = 0.058;
   const log1 = 0.430;
   const commitPf = log0 + commitFrac * (log1 - log0);
   const swap0 = Math.min(log1 - 0.022, commitPf + 0.002);
   const swap1 = Math.min(log1, swap0 + 0.022);
-  // Beat fractions of the pinned range (f in [0, 1]).
+  // Beat fractions of Parts 1 & 2 (pf in [0, 1]).
+  // Discrete UI beats trigger fast-to-slow ease-out gates at these thresholds; continuous beats scrub smoothly.
   const F = {
-    q0: 0.00, q1: 0.045, send: 0.058,
+    q0: 0.00, q1: 0.052, send: 0.058,
     log0, log1,
     swap0, swap1,
-    hand0: swap1 - 0.006, hand1: 0.498,
-    asm0: 0.498, asm1: 0.610,
-    ev0: 0.505, ev1: 0.680,
-    cam0: 0.498, cam1: 0.965,
-    // Word selection: every word in prompt order, each a short crossfade then a hold.
-    w0: 0.690, wStep: 0.043, wFade: 0.016,
+    hand0: swap1 - 0.004,
+    asm0: 0.472,
+    ev0: 0.488, ev1: 0.682,
+    cam0: 0.472, cam1: 0.968,
+    // Word selection: every word in prompt order triggers a crisp 320 ms ease-out focus tween.
+    w0: 0.692, wStep: 0.044,
   };
   const WORDS = 7;
-  const wIn = (i) => F.w0 + i * F.wStep;
   const mobile = window.matchMedia('(max-width: 760px)');
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   let reduced = media.matches;
@@ -89,23 +84,59 @@ if (gsap && section) {
     return Math.min(WORDS - 1, Math.floor((pf - F.w0) / F.wStep));
   }
 
-  // Values that the timeline drives. apply() turns them into DOM, log, and 3D view writes.
+  // Reversible scroll-threshold transition gate (fast-to-slow ease-out cubic).
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  function makeGate(durSec, onUpdate) {
+    let active = null;
+    let val = 0;
+    let from = 0;
+    let to = 0;
+    let elapsed = 0;
+    let last = 0;
+    let rafId = 0;
+    function tick(now) {
+      rafId = 0;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      elapsed += dt;
+      const t = durSec > 0 ? Math.min(1, elapsed / durSec) : 1;
+      val = from + (to - from) * easeOut(t);
+      onUpdate(val);
+      if (t < 1) rafId = requestAnimationFrame(tick);
+    }
+    return {
+      get value() { return val; },
+      set(next, instant = false) {
+        const b = Boolean(next);
+        const target = b ? 1 : 0;
+        if (instant) {
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          active = b;
+          val = from = to = target;
+          onUpdate(val);
+          return;
+        }
+        if (active === b && to === target) return;
+        active = b;
+        from = val;
+        to = target;
+        elapsed = 0;
+        last = performance.now();
+        if (!rafId) rafId = requestAnimationFrame(tick);
+      },
+    };
+  }
+
+  // Continuous values and discrete word-selection tween state.
   const S = {
     qc: 0,
-    send: 0,
     log: 0,
-    agW: 64,
-    agH: 62,
-    sidebar: 0,
-    attrOp: 0,
-    reveal: 0,
     ev: 1,
-    assemble: 0,
     az: -14,
     el: 33,
-    focus: 0,
-    w: [0, 0, 0, 0, 0, 0, 0],
   };
+  const W = { focus: 0, w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0 };
+  let lastWordBucket = -2;
 
   // Click-selection override blended smoothly over scroll selection.
   let userSel = -1;
@@ -115,8 +146,8 @@ if (gsap && section) {
 
   // Master smoothed scroll progress across the full 1240vh pin.
   const M = { p: 0 };
-  let lastP1 = -1;
   let isFtCovering = false;
+  let snapChildren = false;
 
   // ---- Data, Agent log, 3D view, and Part 3 controller ----
   let view = null;
@@ -167,6 +198,32 @@ if (gsap && section) {
     })
     : null;
 
+  function paintEntrance() {
+    if (reduced) return;
+    const v = inGate.value;
+    if (v >= 0.9995) {
+      app.style.opacity = '';
+      app.style.transform = '';
+      app.style.pointerEvents = '';
+    } else {
+      app.style.opacity = v.toFixed(4);
+      app.style.transform = `scale(${(0.965 + 0.035 * v).toFixed(4)})`;
+      app.style.pointerEvents = v < 0.15 ? 'none' : '';
+    }
+    if (headPin) {
+      const hv = headGate.value;
+      headPin.style.opacity = hv > 0.0005 ? (hv < 0.9995 ? hv.toFixed(4) : '1') : '0';
+    }
+  }
+
+  const inGate = makeGate(0.44, paintEntrance);
+  const headGate = makeGate(0.34, paintEntrance);
+  const sendGate = makeGate(0.32, requestView);
+  const swapGate = makeGate(0.38, requestView);
+  const handoverGate = makeGate(0.52, requestView);
+  const assembleGate = makeGate(0.55, requestView);
+  const ftSwapGate = makeGate(0.46, requestView);
+
   function drive(ev, effFocus, weights, agWKey, agHKey) {
     if (dirty || agWKey !== lastViewAgW || agHKey !== lastViewAgH) {
       dirty = false;
@@ -176,8 +233,8 @@ if (gsap && section) {
     }
     view.set({
       evaluation: ev,
-      reveal: reduced ? 1 : S.reveal,
-      assemble: reduced ? 1 : S.assemble,
+      reveal: reduced ? 1 : swapGate.value,
+      assemble: reduced ? 1 : assembleGate.value,
       az: S.az,
       el: S.el,
       focus: effFocus,
@@ -187,10 +244,15 @@ if (gsap && section) {
   }
 
   function apply() {
-    const pf = tl.time() / D;
-    // Question: types into the input, then sends into the transcript.
+    const mp = reduced ? 1 : clamp01(M.p);
+    const pf = reduced ? 1 : clamp01(mp / P1_END);
+    const sendVal = reduced ? 1 : sendGate.value;
+    const swapVal = reduced ? 1 : swapGate.value;
+    const handVal = reduced ? 1 : handoverGate.value;
+
+    // Question: types into the input, then sends into the transcript via sendGate.
     const nq = Math.round(S.qc);
-    const sent = reduced || S.send > 0;
+    const sent = reduced || sendVal > 0.001;
     put('typed', sent ? '' : nq, () => {
       if (typed) typed.textContent = sent ? '' : promptText.slice(0, nq);
     });
@@ -202,19 +264,19 @@ if (gsap && section) {
       if (caret) caret.style.opacity = st === 'active' ? '1' : '0';
     });
 
-    // Agent/dock proportions (desktop width %, mobile height %) must be written before layout reads.
-    const agW = reduced ? 34 : S.agW;
-    const agH = reduced ? 31 : S.agH;
+    // Agent/dock proportions (desktop width %, mobile height %) driven by handoverGate.
+    const agW = reduced ? 34 : (64 + (26 - 64) * handVal);
+    const agH = reduced ? 31 : (62 + (31 - 62) * handVal);
     const agWKey = agW.toFixed(2);
     const agHKey = agH.toFixed(2);
     put('agW', agWKey, (v) => app.style.setProperty('--at-ag-w', v));
     put('agH', agHKey, (v) => app.style.setProperty('--at-ag-h', v));
 
     // Focused panel header accent and in-place replacement of Image by Word Attribution.
-    const panelFocus = (!reduced && pf < F.swap0) ? 'agent' : 'attr';
+    const panelFocus = (!reduced && swapVal < 0.5) ? 'agent' : 'attr';
     put('focus', panelFocus, (v) => { app.dataset.focus = v; });
 
-    const attrOp = reduced ? 1 : clamp01(S.attrOp);
+    const attrOp = reduced ? 1 : clamp01(swapVal);
     put('attrop', attrOp.toFixed(3), () => {
       if (attrPanel) {
         attrPanel.style.opacity = attrOp < 0.9995 ? attrOp.toFixed(3) : '';
@@ -230,10 +292,11 @@ if (gsap && section) {
     if (logCtrl) {
       const needLogLayout = logDirty || agWKey !== lastLogAgW || agHKey !== lastLogAgH;
       logCtrl.update({
-        sent: reduced ? 1 : S.send,
+        sent: sendVal,
         logProgress: reduced ? 1 : S.log,
-        sidebarBlend: reduced ? 1 : S.sidebar,
+        sidebarBlend: handVal,
         reduced,
+        instant: snapChildren,
       });
       if (needLogLayout) {
         logDirty = false;
@@ -244,8 +307,8 @@ if (gsap && section) {
     }
 
     // Word Attribution state: blend scroll selection with click selection override.
-    const baseFocus = reduced ? 1 : S.focus;
-    const baseW = reduced ? [0, 1, 0, 0, 0, 0, 0] : S.w;
+    const baseFocus = reduced ? 1 : W.focus;
+    const baseW = reduced ? [0, 1, 0, 0, 0, 0, 0] : [W.w0, W.w1, W.w2, W.w3, W.w4, W.w5, W.w6];
     const b = clamp01(C.blend);
     const effFocus = baseFocus + (1 - baseFocus) * b;
     const weights = [0, 1, 2, 3, 4, 5, 6].map((i) => baseW[i] + (C[`w${i}`] - baseW[i]) * b);
@@ -269,15 +332,14 @@ if (gsap && section) {
       });
     }
 
-    // In-place handoff into Part 3 (finetune.py): fade generate.py panels out to #181715 ground,
-    // switch window title and tab at FT_SWAP_MID, then fade finetune.py panels in cleanly.
-    const mp = reduced ? 1 : clamp01(M.p);
-    const p12Op = reduced ? 1 : (1 - ease01((mp - FT_SWAP0) / (FT_SWAP_MID - FT_SWAP0)));
-    const ftOp = reduced ? 1 : ease01((mp - FT_SWAP_MID) / (FT_SWAP1 - FT_SWAP_MID));
+    // In-place handoff into Part 3 (finetune.py) driven by ftSwapGate.
+    const ftSwap = reduced ? 1 : ftSwapGate.value;
+    const p12Op = reduced ? 1 : (1 - clamp01(ftSwap / 0.42));
+    const ftOp = reduced ? 1 : clamp01((ftSwap - 0.42) / 0.58);
     const u = reduced ? 1 : clamp01((mp - FT_SWAP1) / (1 - FT_SWAP1));
     const ftVisible = reduced || ftOp > 0.001;
     const p12Hidden = !reduced && p12Op <= 0.001;
-    const ftChrome = !reduced && mp >= FT_SWAP_MID;
+    const ftChrome = !reduced && ftSwap >= 0.42;
     isFtCovering = p12Hidden;
 
     put('winName', ftChrome ? 'Caliper - finetune.py' : 'Caliper - generate.py', (v) => {
@@ -321,17 +383,47 @@ if (gsap && section) {
 
     if (view && !p12Hidden) drive(ev, effFocus, weights, agWKey, agHKey);
     if (ftCtrl) {
-      ftCtrl.setProgress(ftVisible ? u : 0, { reduced, active: ftVisible });
+      ftCtrl.setProgress(ftVisible ? u : 0, { reduced, active: ftVisible, instant: snapChildren });
     }
+    snapChildren = false;
   }
 
-  function sync() {
-    const mp = reduced ? 1 : clamp01(M.p);
-    const p1 = reduced ? 1 : clamp01(mp / P1_END);
-    if (p1 !== lastP1) {
-      lastP1 = p1;
-      tl.progress(p1);
+  function updateWordSelection(bucket, instant) {
+    if (bucket === lastWordBucket && !instant) return;
+    lastWordBucket = bucket;
+    const focusTarget = bucket >= 0 ? 1 : 0;
+    if (instant || reduced) {
+      gsap.killTweensOf(W);
+      W.focus = focusTarget;
+      for (let i = 0; i < WORDS; i += 1) W[`w${i}`] = i === bucket ? 1 : 0;
+      return;
     }
+    const vars = { focus: focusTarget, duration: 0.32, ease: 'power3.out', overwrite: true, onUpdate: apply };
+    for (let i = 0; i < WORDS; i += 1) vars[`w${i}`] = i === bucket ? 1 : 0;
+    gsap.to(W, vars);
+  }
+
+  function sync(instant = false) {
+    const mp = reduced ? 1 : clamp01(M.p);
+    const pf = reduced ? 1 : clamp01(mp / P1_END);
+
+    // Continuous scroll-coupled parts: typing, agent log, 51 evaluations, smooth camera orbit.
+    S.qc = clamp01((pf - F.q0) / (F.q1 - F.q0)) * promptText.length;
+    S.log = clamp01((pf - F.log0) / (F.log1 - F.log0));
+    S.ev = 1 + 50 * clamp01((pf - F.ev0) / (F.ev1 - F.ev0));
+    const camK = clamp01((pf - F.cam0) / (F.cam1 - F.cam0));
+    S.az = -14 + (-30 - (-14)) * camK;
+    S.el = 33 + (27 - 33) * camK;
+
+    // Discrete beats triggered at clean scroll thresholds.
+    sendGate.set(reduced || pf >= F.q1, instant || reduced);
+    swapGate.set(reduced || pf >= F.swap0, instant || reduced);
+    handoverGate.set(reduced || pf >= F.hand0, instant || reduced);
+    assembleGate.set(reduced || pf >= F.asm0, instant || reduced);
+    ftSwapGate.set(reduced || mp >= FT_SWAP0, instant || reduced);
+    updateWordSelection(reduced ? 1 : wordBucketAt(pf), instant || reduced);
+
+    if (instant) snapChildren = true;
     apply();
   }
 
@@ -370,51 +462,13 @@ if (gsap && section) {
     }
   }
 
-  // ---- Timeline ----
-  const tl = gsap.timeline({ paused: true });
-  const dur = (a, b) => (b - a) * D;
-
-  // 1. Question typing and send.
-  tl.fromTo(S, { qc: 0 }, { qc: promptText.length, duration: dur(F.q0, F.q1), ease: 'none' }, P(F.q0));
-  tl.fromTo(S, { send: 0 }, { send: 1, duration: dur(F.q1, F.send), ease: 'power2.out' }, P(F.q1));
-
-  // 2. Full agent tool log streaming through preview.commit, program.status, and final summary.
-  tl.fromTo(S, { log: 0 }, { log: 1, duration: dur(F.log0, F.log1), ease: 'none' }, P(F.log0));
-
-  // 3. After preview.commit: Word Attribution replaces Image in place inside the small side panel.
-  tl.fromTo(S, { attrOp: 0 }, { attrOp: 1, duration: dur(F.swap0, F.swap1), ease: 'power2.inOut' }, P(F.swap0));
-  tl.fromTo(S, { reveal: 0 }, { reveal: 1, duration: dur(F.swap0, F.swap1), ease: 'power1.inOut' }, P(F.swap0));
-
-  // 4. Smooth scroll-driven handover: instrument grows into main area, agent narrows to summary sidebar.
-  tl.fromTo(
-    S,
-    { agW: 64, agH: 62, sidebar: 0 },
-    { agW: 26, agH: 31, sidebar: 1, duration: dur(F.hand0, F.hand1), ease: 'power2.inOut' },
-    P(F.hand0),
-  );
-
-  // 5. Beat 1: stack assembly, evaluations 1 to 51, and slow camera orbit.
-  tl.fromTo(S, { assemble: 0 }, { assemble: 1, duration: dur(F.asm0, F.asm1), ease: 'power2.out' }, P(F.asm0));
-  tl.fromTo(S, { ev: 1 }, { ev: 51, duration: dur(F.ev0, F.ev1), ease: 'none' }, P(F.ev0));
-  tl.fromTo(S, { az: -14, el: 33 }, { az: -30, el: 27, duration: dur(F.cam0, F.cam1), ease: 'none' }, P(F.cam0));
-
-  // 6. Beat 2: every word selected in prompt order, each with a crossfade and a hold.
-  tl.fromTo(S, { focus: 0 }, { focus: 1, duration: dur(wIn(0), wIn(0) + F.wFade), ease: 'power2.inOut' }, P(wIn(0)));
-  for (let i = 0; i < WORDS; i += 1) {
-    tl.fromTo(S.w, { [i]: 0 }, { [i]: 1, duration: dur(wIn(i), wIn(i) + F.wFade), ease: 'power2.inOut', immediateRender: false }, P(wIn(i)));
-    if (i + 1 < WORDS) {
-      tl.fromTo(S.w, { [i]: 1 }, { [i]: 0, duration: dur(wIn(i + 1), wIn(i + 1) + F.wFade), ease: 'power2.inOut', immediateRender: false }, P(wIn(i + 1)));
-    }
-  }
-  tl.set({}, {}, D);
-
   // ---- Scroll driver ----
   let visible = false;
   let force = true;
   let raf = 0;
   let stickTop = 0;
   let lastP = -1;
-  const JUMP = 0.12;
+  const JUMP = 0.18;
 
   // Above the phone layout, the window keeps its 1040px desktop layout and scales down as one unit,
   // as a picture of the app does, so a narrow window never reflows its panels or its text.
@@ -441,23 +495,10 @@ if (gsap && section) {
     const approach = clamp01((window.innerHeight - stageTop) / Math.max(1, window.innerHeight - stickTop));
     const pinned = clamp01((stickTop - stageTop) / range);
 
-    if (headPin) {
-      const hOp = ease01((approach - 0.32) / 0.30);
-      headPin.style.opacity = hOp > 0.0005 ? (hOp < 0.9995 ? hOp.toFixed(4) : '1') : '0';
-    }
-
-    // Direct scroll-coupled entrance over the receding #notebook panel.
-    if (approach < 0.9995) {
-      const eq = approach * approach * (3 - 2 * approach);
-      const op = clamp01(approach / 0.12);
-      app.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
-      app.style.transform = `scale(${(0.965 + 0.035 * eq).toFixed(4)})`;
-      app.style.pointerEvents = op < 0.15 ? 'none' : '';
-    } else {
-      app.style.opacity = '';
-      app.style.transform = '';
-      app.style.pointerEvents = '';
-    }
+    const p = pinned;
+    const jumped = force || Math.abs(p - M.p) > JUMP;
+    inGate.set(approach >= 0.16 || pinned > 0, jumped);
+    headGate.set(approach >= 0.34 || pinned > 0, jumped);
 
     // Release click selection when scroll crosses a word boundary.
     if (userSel >= 0) {
@@ -474,16 +515,15 @@ if (gsap && section) {
       }
     }
 
-    const p = pinned;
-    if (force || Math.abs(p - M.p) > JUMP) {
+    if (jumped) {
       force = false;
       lastP = p;
       gsap.killTweensOf(M);
       M.p = p;
-      sync();
+      sync(true);
     } else if (p !== lastP) {
       lastP = p;
-      gsap.to(M, { p, duration: 0.4, ease: 'power3.out', overwrite: true, onUpdate: sync });
+      gsap.to(M, { p, duration: 0.24, ease: 'power2.out', overwrite: true, onUpdate: () => sync(false) });
     } else if (!isFtCovering && view) {
       view.render();
     }
@@ -497,8 +537,11 @@ if (gsap && section) {
     reduced = media.matches;
     gsap.killTweensOf(M);
     gsap.killTweensOf(C);
+    gsap.killTweensOf(W);
     layout();
     if (reduced) {
+      inGate.set(true, true);
+      headGate.set(true, true);
       app.style.opacity = '';
       app.style.transform = '';
       app.style.pointerEvents = '';
@@ -510,10 +553,9 @@ if (gsap && section) {
         C.blend = 0;
       }
       M.p = 1;
-      lastP1 = -1;
-      sync();
+      sync(true);
     } else {
-      lastP1 = -1;
+      lastWordBucket = -2;
       settle();
     }
   }
@@ -579,7 +621,7 @@ if (gsap && section) {
       section.dataset.attribData = viewOk ? 'ready' : 'error';
       section.dataset.finetuneData = ftOk ? 'ready' : 'error';
       layout();
-      if (reduced) { M.p = 1; lastP1 = -1; sync(); } else settle();
+      if (reduced) { M.p = 1; sync(true); } else requestView();
     }, { timeout: 1500 });
   }
   window.addEventListener('load', load);
@@ -588,6 +630,6 @@ if (gsap && section) {
   }, { rootMargin: '100% 0px' }).observe(section);
 
   layout();
-  sync();
+  sync(true);
   motion();
 }
