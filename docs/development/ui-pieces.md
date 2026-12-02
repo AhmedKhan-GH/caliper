@@ -576,7 +576,7 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores `960x600` offscreen reference PNGs and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures.
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures.
 
 The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
 

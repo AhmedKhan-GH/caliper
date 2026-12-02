@@ -1122,6 +1122,231 @@ return {
     s.close();
 }
 
+TEST_CASE("gesture_replay: click-only Luau error fails blueprint.check and populates runtime_errors") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("click_error_replay");
+    auto sp = open_test_session(ws);
+    auto& s = *sp;
+    auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
+    s.set_host(host);
+
+    const std::string click_throws_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local raw = state.get("target_val")
+        local v = if type(raw) == "number" then math.clamp(raw, 0.0, 1.0) else 0.2
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120, aw)
+        local ch = math.max(120, ah)
+        canvas.begin("clk_err", cw, ch)
+        canvas.rect_filled(0, 0, cw, ch, theme.deep)
+        local lp = canvas.local_pointer()
+        local clicked = lp.pressed
+        if lp.dragging then
+            state.set("target_val", math.clamp(lp.x / cw, 0.0, 1.0))
+        end
+        canvas.rect_filled(16, ch * 0.5 - 12, (cw - 32) * v, 24, theme.accent)
+        canvas.finish()
+        if clicked then
+            error("click_boom")
+        end
+    end,
+}
+)luau";
+
+    const std::string viewer_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local raw = state.get("target_val")
+        local v = if type(raw) == "number" then math.clamp(raw, 0.0, 1.0) else 0.2
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120, aw)
+        local ch = math.max(120, ah)
+        canvas.begin("clk_vw", cw, ch)
+        canvas.rect_filled(0, 0, cw, ch, theme.ground)
+        canvas.rect_filled(16, 48, (cw - 32) * v, 28, theme.accent)
+        canvas.text(16, 14, string.format("Val %.2f", v), theme.text, { mono = true })
+        canvas.finish()
+    end,
+}
+)luau";
+
+    const std::string toml = make_two_panel_inline_blueprint(
+        "Click Runtime Error", "target_val", 0.2, "drv_click_err", click_throws_luau, "vw_click_err", viewer_luau);
+
+    // Without gestures, the piece renders cleanly.
+    const json static_res = invoke_ok(s, "blueprint.check", {{"text", toml}, {"width", 760}, {"height", 420}});
+    INFO("static_lint=" << static_res["lint"].dump());
+    CHECK(static_res["ok"] == true);
+    CHECK(static_res["runtime_errors"].empty());
+
+    // Replaying a click triggers the Luau error and fails blueprint.check via runtime_errors.
+    const json gestures = json::array({
+        {{"op", "click"}, {"panel", "driver"}, {"fx", 0.50}, {"fy", 0.50}},
+    });
+    const json res = invoke_ok(s, "blueprint.check", {{"text", toml}, {"width", 760}, {"height", 420}, {"gestures", gestures}});
+    INFO("click_runtime_errors=" << res["runtime_errors"].dump());
+    CHECK(res["ok"] == false);
+    CHECK(res["lint"].empty());
+    REQUIRE(res["runtime_errors"].is_array());
+    REQUIRE_FALSE(res["runtime_errors"].empty());
+    bool found_boom = false;
+    for (const auto& entry : res["runtime_errors"]) {
+        if (entry.is_string() && entry.get_ref<const std::string&>().find("click_boom") != std::string::npos) {
+            found_boom = true;
+            break;
+        }
+    }
+    CHECK(found_boom);
+
+    bool found_panel_err = false;
+    for (const auto& p : res["panels"]) {
+        if (p.is_object() && p.value("id", std::string()) == "driver") {
+            const std::string pe = p.value("runtime_error", std::string());
+            if (pe.find("click_boom") != std::string::npos) found_panel_err = true;
+        }
+    }
+    CHECK(found_panel_err);
+
+    s.set_host(nullptr);
+    s.close();
+}
+
+TEST_CASE("gesture_replay: drag across control leaf preserves UI release priority for same-frame link updates") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("drag_release_priority");
+    auto sp = open_test_session(ws);
+    auto& s = *sp;
+    auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
+    s.set_host(host);
+
+    const std::string release_driver_luau = R"luau(
+--!strict
+local dragging = false
+return {
+    draw = function(_ctx: UiContext): ()
+        local raw = state.get("target_val")
+        local v = if type(raw) == "number" then math.clamp(raw, 0.0, 1.0) else 0.2
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120, aw)
+        local ch = math.max(120, ah)
+        canvas.begin("rel_drv", cw, ch)
+        canvas.rect_filled(0, 0, cw, ch, theme.deep)
+        local lp = canvas.local_pointer()
+        if lp.pressed then
+            dragging = true
+        end
+        if dragging and lp.released then
+            dragging = false
+            v = 0.85
+            state.set("target_val", v)
+        elseif dragging and not lp.down then
+            dragging = false
+        end
+        canvas.rect_filled(16, ch * 0.5 - 12, (cw - 32) * v, 24, theme.accent)
+        canvas.finish()
+    end,
+}
+)luau";
+
+    const std::string viewer_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local raw = state.get("target_val")
+        local v = if type(raw) == "number" then math.clamp(raw, 0.0, 1.0) else 0.2
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120, aw)
+        local ch = math.max(120, ah)
+        canvas.begin("rel_vw", cw, ch)
+        canvas.rect_filled(0, 0, cw, ch, theme.ground)
+        canvas.rect_filled(16, 48, (cw - 32) * v, 28, theme.accent)
+        canvas.text(16, 14, string.format("Val %.2f", v), theme.text, { mono = true })
+        canvas.finish()
+    end,
+}
+)luau";
+
+    blueprint::Piece p_vw = make_inline_ui_piece("rel_viewer", viewer_luau);
+    blueprint::Piece p_drv = make_inline_ui_piece("rel_driver", release_driver_luau);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "Release Priority";
+    bp.states.push_back(make_num_state("target_val", 0.2));
+    bp.states.push_back(make_num_state("other_val", 0.5));
+
+    blueprint::Panel pv;
+    pv.id = "viewer";
+    pv.primitive = blueprint::Primitive::ui;
+    pv.title = "Viewer";
+    bp.panels.push_back(pv);
+
+    blueprint::Panel pd;
+    pd.id = "driver";
+    pd.primitive = blueprint::Primitive::ui;
+    pd.title = "Driver";
+    bp.panels.push_back(pd);
+
+    blueprint::Control ctrl;
+    ctrl.id = "other_slider";
+    ctrl.kind = blueprint::ControlKind::slider;
+    ctrl.bind = "state:other_val";
+    ctrl.title = "Other";
+    ctrl.options.min = 0.0;
+    ctrl.options.max = 1.0;
+    bp.controls.push_back(ctrl);
+
+    bp.pieces.push_back(p_vw);
+    bp.pieces.push_back(p_drv);
+
+    blueprint::Program prog_vw;
+    prog_vw.id = "viewer_ui";
+    prog_vw.panel = "viewer";
+    prog_vw.piece = blueprint::PieceRef{p_vw.name, p_vw.version, p_vw.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog_vw);
+
+    blueprint::Program prog_drv;
+    prog_drv.id = "driver_ui";
+    prog_drv.panel = "driver";
+    prog_drv.piece = blueprint::PieceRef{p_drv.name, p_drv.version, p_drv.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog_drv);
+
+    // Put viewer first, control in the middle, driver last: dragging driver across the control
+    // and releasing on top of the control must still run driver before viewer on the release frame.
+    blueprint::LayoutNode root;
+    root.kind = blueprint::LayoutNode::Kind::split;
+    root.split = blueprint::SplitDirection::horizontal;
+    root.shares = {35.0, 20.0, 45.0};
+    root.children = {
+        blueprint::LayoutNode::of_panel("viewer"),
+        blueprint::LayoutNode::of_panel("other_slider"),
+        blueprint::LayoutNode::of_panel("driver"),
+    };
+    bp.layout = std::move(root);
+
+    const std::string toml = blueprint::to_toml(bp);
+    const json gestures = json::array({
+        {{"op", "drag"}, {"panel", "driver"}, {"fx", 0.50}, {"fy", 0.50}, {"x2", 340.0}, {"y2", 210.0}, {"frames", 4}, {"expect_linked_change", true}},
+    });
+    const json res = invoke_ok(s, "blueprint.check", {{"text", toml}, {"width", 760}, {"height", 420}, {"gestures", gestures}});
+    INFO("release_priority_lint=" << res["lint"].dump());
+    CHECK(res["ok"] == true);
+    CHECK(res["lint"].empty());
+    REQUIRE(res["replay"].size() == 1);
+    CHECK(res["replay"][0]["mutated_links"] == true);
+    CHECK(res["replay"][0]["linked_changed"] == true);
+    CHECK(contains_str(res["replay"][0]["changed_panels"], "viewer"));
+
+    s.set_host(nullptr);
+    s.close();
+}
+
 TEST_CASE("gallery: reference PNGs match at 960x600 within 0.5% pixel tolerance") {
     BlueprintOffscreen* c = canvas();
     if (!c) return;

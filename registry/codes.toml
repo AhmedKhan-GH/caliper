@@ -913,7 +913,7 @@ copies = [
 ]
 
 [entries."blueprint.lint_broken_link"]
-summary = "A replayed gesture mutated linked state, pick, or cursor data, or expected a linked update, without any linked sibling panel updating its pixels in the same frame."
+summary = "A replayed gesture changed linked state, pick, or cursor data, but no linked sibling panel updated its pixels in that frame."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
 status = "active"
 copies = [

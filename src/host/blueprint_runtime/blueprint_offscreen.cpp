@@ -22,6 +22,7 @@
 
 #include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/values.h>
@@ -662,14 +663,11 @@ void add_source_deps(PanelLinkDeps& deps, const blueprint::Blueprint& bp, const 
 }
 
 void add_bound_text_deps(PanelLinkDeps& deps, const blueprint::BoundText& bt, const blueprint::Blueprint& bp) {
-    using K = caliper_builder::InputKey::Kind;
     for (const auto& [fname, spec] : bt.fields) {
         if (const auto* r = std::get_if<blueprint::Reference>(&spec)) {
             add_ref_dep(deps, *r, bp);
         } else if (const auto* s = std::get_if<std::string>(&spec)) {
-            add_source_deps(deps, bp, *s);
-            deps.reads_cursor = true;
-            deps.inputs.insert({K::cursor, ""});
+            add_source_deps(deps, bp, binding_root_source(*s));
         }
     }
 }
@@ -1274,8 +1272,10 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         }
 
         ReplayPanelSource replay_src(data_by_panel, options, rv, rh);
+        caliper_builder::EventRing replay_events;
         auto rt = std::make_unique<BlueprintRuntime>(canvas_->textures());
         rt->set_isolated(workspace_);
+        rt->set_instruments(&replay_events, nullptr);
         rt->set_instrument_state(rv, rh);
         rt->set_source(&replay_src);
 #if defined(__APPLE__)
@@ -1420,6 +1420,18 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 std::vector<uint8_t> prev_rgba = curr_rgba;
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
+                }
+                for (const blueprint::Panel& p : bp_replay.panels) {
+                    const auto uo = rt->ui_panel_output(p.id);
+                    if (uo && !uo->error.ok()) {
+                        const std::string err_str = uo->error.code + ": " + uo->error.message;
+                        push_unique_str(out.runtime_errors, p.id + ": " + err_str);
+                        for (PanelCheckResult& panel_res : out.panels) {
+                            if (panel_res.id == p.id && panel_res.runtime_error.empty()) {
+                                panel_res.runtime_error = err_str;
+                            }
+                        }
+                    }
                 }
                 const auto after_ver = rv->version_snapshot();
                 const caliper_builder::CursorState after_cur = rh->cursor();

@@ -2302,6 +2302,17 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
 
 void BlueprintRuntime::set_isolated(std::string workspace) {
     if (!ui_states_) return;
+    if (!ui_states_->isolated_host) {
+        if (program_host().state_owner == this) {
+            program_host().host.set_evaluate(nullptr);
+            program_host().host.set_resources(nullptr);
+            program_host().state_owner = nullptr;
+        }
+        if (program_host().events_owner == this) {
+            program_host().host.set_events(nullptr);
+            program_host().events_owner = nullptr;
+        }
+    }
     ui_states_->scene_host.reset();
     ui_states_->isolated_workspace = std::move(workspace);
     ui_states_->isolated_host = std::make_unique<ProgramHost>();
@@ -3399,16 +3410,19 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const ImGuiIO& io = ImGui::GetIO();
     const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
     const bool any_mouse_down = io.MouseDown[0] || io.MouseDown[1] || io.MouseDown[2];
+    const bool any_mouse_released = io.MouseReleased[0] || io.MouseReleased[1] || io.MouseReleased[2];
+    const bool drag_hold = any_mouse_down || any_mouse_released;
     auto rect_contains_mouse = [&](const BlueprintRect& br) -> bool {
         if (!valid_mouse) return false;
         return io.MousePos.x >= br.x && io.MousePos.x <= br.right() &&
                io.MousePos.y >= br.y && io.MousePos.y <= br.bottom();
     };
 
-    // If the pointer is inside a control leaf (or dragging one), run controls in Pass 0 so
+    // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
     // control edits update every UI and non-UI panel on the same frame.
-    bool pointer_in_control = any_mouse_down && ui_states_->last_interacted_control;
-    if (!pointer_in_control) {
+    const bool holding_ui_panel = drag_hold && !ui_states_->last_interacted_ui_panel.empty();
+    bool pointer_in_control = drag_hold && ui_states_->last_interacted_control;
+    if (!pointer_in_control && !holding_ui_panel) {
         for (const auto& lp : layout_.panels) {
             if (lp.control && rect_contains_mouse(lp.rect)) {
                 pointer_in_control = true;
@@ -3417,7 +3431,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 break;
             }
         }
-        if (!pointer_in_control && !any_mouse_down) {
+        if (!pointer_in_control && !drag_hold) {
             ui_states_->last_interacted_control = false;
         }
     }
@@ -3439,12 +3453,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     for (std::size_t i = 0; i < layout_.panels.size(); ++i) {
         if (is_ui_panel(layout_.panels[i])) ui_indices.push_back(i);
     }
-    // Prioritize whichever UI panel currently contains the pointer (or held the active drag)
+    // Prioritize whichever UI panel currently contains the pointer (or held the active drag/release)
     // so bidirectional UI-to-UI state/pick/cursor links always propagate on the same frame.
     std::string priority_ui_panel;
-    if (any_mouse_down && !ui_states_->last_interacted_ui_panel.empty()) {
+    if (holding_ui_panel) {
         priority_ui_panel = ui_states_->last_interacted_ui_panel;
-    } else {
+    } else if (!pointer_in_control) {
         for (std::size_t idx : ui_indices) {
             if (rect_contains_mouse(layout_.panels[idx].rect)) {
                 priority_ui_panel = layout_.panels[idx].id;
@@ -3452,7 +3466,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 break;
             }
         }
-        if (!any_mouse_down && priority_ui_panel.empty()) {
+        if (!drag_hold && priority_ui_panel.empty()) {
             ui_states_->last_interacted_ui_panel.clear();
         }
     }
@@ -3500,6 +3514,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         if (is_ui_panel(lp)) continue;
         if (lp.control && pointer_in_control) continue;
         draw_layout_panel(lp, draw_statuses, nullptr, nullptr);
+    }
+    if (any_mouse_released && !any_mouse_down) {
+        ui_states_->last_interacted_control = false;
+        ui_states_->last_interacted_ui_panel.clear();
     }
 }
 
