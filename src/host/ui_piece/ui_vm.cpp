@@ -194,12 +194,26 @@ nlohmann::json lua_table_to_cmd_json(
             has_string_key = true;
         } else if (kt == LUA_TNUMBER) {
             const double kd = lua_tonumber(state, -2);
-            if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 ||
-                kd > static_cast<double>(budget.max_array_values)) {
+            if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 || kd > kMaxSafeInt) {
                 lua_pop(state, 2);
                 luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
             }
             has_int_key = true;
+            const bool flat_numeric_array = (depth > 1) && !has_string_key && all_number_values;
+            if (flat_numeric_array && total_keys > budget.max_array_values) {
+                const std::size_t reported = std::max<std::size_t>(
+                    total_keys, static_cast<std::size_t>(lua_objlen(state, abs_idx)));
+                if (reported > budget.peak_array_values)
+                    budget.peak_array_values = reported;
+                if (budget.owner && reported > budget.owner->cmd_array_values_max_used)
+                    budget.owner->cmd_array_values_max_used = reported;
+                lua_pop(state, 2);
+                luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", budget.max_array_values);
+            }
+            if (kd > static_cast<double>(budget.max_array_values)) {
+                lua_pop(state, 2);
+                luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
+            }
             const std::size_t ki = static_cast<std::size_t>(kd);
             if (ki > max_int_key)
                 max_int_key = ki;
@@ -210,6 +224,14 @@ nlohmann::json lua_table_to_cmd_json(
         const bool flat_numeric_array = (depth > 1) && has_int_key && !has_string_key && all_number_values;
         const std::size_t max_entries = flat_numeric_array ? budget.max_array_values : kCmdArgsMaxContainerEntries;
         if (total_keys > max_entries) {
+            if (flat_numeric_array) {
+                const std::size_t reported = std::max<std::size_t>(
+                    total_keys, static_cast<std::size_t>(lua_objlen(state, abs_idx)));
+                if (reported > budget.peak_array_values)
+                    budget.peak_array_values = reported;
+                if (budget.owner && reported > budget.owner->cmd_array_values_max_used)
+                    budget.owner->cmd_array_values_max_used = reported;
+            }
             lua_pop(state, 2);
             luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", max_entries);
         }
@@ -224,8 +246,12 @@ nlohmann::json lua_table_to_cmd_json(
     if (total_keys > 0 && has_int_key) {
         if (max_int_key != total_keys)
             luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
-        if (all_number_values && total_keys > budget.peak_array_values)
-            budget.peak_array_values = total_keys;
+        if (all_number_values) {
+            if (total_keys > budget.peak_array_values)
+                budget.peak_array_values = total_keys;
+            if (budget.owner && total_keys > budget.owner->cmd_array_values_max_used)
+                budget.owner->cmd_array_values_max_used = total_keys;
+        }
         nlohmann::json arr = nlohmann::json::array();
         if (all_number_values)
             arr.get_ref<nlohmann::json::array_t&>().reserve(total_keys);
@@ -251,6 +277,12 @@ nlohmann::json lua_table_to_cmd_json(
             std::size_t blen = 0;
             const void* ptr = lua_tobuffer(state, -1, &blen);
             if (blen > budget.max_buffer_bytes || budget.buffer_bytes > budget.max_buffer_bytes - blen) {
+                const std::size_t attempted =
+                    (blen > std::numeric_limits<std::size_t>::max() - budget.buffer_bytes)
+                        ? std::numeric_limits<std::size_t>::max()
+                        : (budget.buffer_bytes + blen);
+                if (budget.owner && attempted > budget.owner->cmd_buffer_bytes_used)
+                    budget.owner->cmd_buffer_bytes_used = attempted;
                 lua_pop(state, 2);
                 if (budget.owner) {
                     budget.owner->limits_exceeded = true;
@@ -265,6 +297,8 @@ nlohmann::json lua_table_to_cmd_json(
             if (blen > 0 && ptr)
                 std::memcpy(vec->data(), ptr, blen);
             budget.buffer_bytes += blen;
+            if (budget.owner && budget.buffer_bytes > budget.owner->cmd_buffer_bytes_used)
+                budget.owner->cmd_buffer_bytes_used = budget.buffer_bytes;
             (*budget.buffers)[std::move(key)] = std::move(vec);
         } else {
             obj[std::move(key)] = lua_value_to_cmd_json(state, -1, depth, ancestors, budget);
@@ -3270,8 +3304,13 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
 
     if ((self->steps & 255u) == 0u && self->limits.max_frame_ms > 0.0) {
         const auto now = std::chrono::steady_clock::now();
+        const auto elapsed = now - self->frame_start;
+        const auto script_elapsed =
+            elapsed > self->host_gpu_duration
+                ? (elapsed - self->host_gpu_duration)
+                : std::chrono::steady_clock::duration::zero();
         const double elapsed_ms =
-            std::chrono::duration<double, std::milli>((now - self->frame_start) - self->host_gpu_duration).count();
+            std::chrono::duration<double, std::milli>(script_elapsed).count();
         if (elapsed_ms > self->limits.max_frame_ms) {
             self->time_exceeded = true;
             luaL_error(state, "UI piece exceeded per-frame time budget (%.2f ms)",
@@ -3385,6 +3424,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->frame_start = std::chrono::steady_clock::now();
+    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
     lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);

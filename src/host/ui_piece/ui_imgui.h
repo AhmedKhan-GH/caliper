@@ -50,7 +50,8 @@ void draw_ui_slow_frame_mark(
     ImVec2 rect_min,
     ImVec2 rect_max,
     double frame_ms,
-    const UiLookColors& look);
+    const UiLookColors& look,
+    ImDrawList* draw_list = nullptr);
 
 struct UiWidgetRect {
     std::string kind;                  // "button", "slider", "checkbox", "toggle", "range", "combo", "segmented", "plot", "canvas", etc.

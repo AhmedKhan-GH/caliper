@@ -1,6 +1,7 @@
 #include "ui_piece/ui_vm_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>

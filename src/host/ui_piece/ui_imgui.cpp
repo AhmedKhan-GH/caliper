@@ -228,6 +228,11 @@ void UiImageTexturePool::clear() {
     dying_.clear();
 }
 
+void UiImageTexturePool::unpin_all() {
+    for (Entry& e : live_)
+        e.pinned_by_cache = false;
+}
+
 void UiImageTexturePool::begin_frame() {
     for (Entry& e : live_)
         e.used_this_frame = false;
@@ -243,25 +248,37 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
 
     const std::size_t byte_count =
         static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::uint32_t);
+    // 1. Prefer an exact pixel match (including textures pinned by last_good_frame)
+    //    because read-only reuse neither mutates cached pixels nor allocates.
     for (Entry& e : live_) {
-        if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr) {
+        if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr &&
+            std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) == 0) {
             e.used_this_frame = true;
+            e.idle_frames = 0;
+            return e.tex;
+        }
+    }
+
+    // 2. Overwrite only an unpinned texture of matching dimensions so tentative
+    //    attempts never mutate textures referenced by last_good_frame.
+    for (Entry& e : live_) {
+        if (!e.used_this_frame && !e.pinned_by_cache && e.w == w && e.h == h && e.tex != nullptr) {
+            e.used_this_frame = true;
+            e.idle_frames = 0;
             e.source_key.clear();
             e.source_digest = 0;
-            if (std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) != 0) {
-                std::memcpy(e.tex->GetPixels(), rgba_pixels, byte_count);
-                if (e.tex->Status != ImTextureStatus_WantCreate) {
-                    const ImTextureRect full{
-                        0,
-                        0,
-                        static_cast<unsigned short>(w),
-                        static_cast<unsigned short>(h),
-                    };
-                    e.tex->UpdateRect = full;
-                    e.tex->Updates.clear();
-                    e.tex->Updates.push_back(full);
-                    e.tex->SetStatus(ImTextureStatus_WantUpdates);
-                }
+            std::memcpy(e.tex->GetPixels(), rgba_pixels, byte_count);
+            if (e.tex->Status != ImTextureStatus_WantCreate) {
+                const ImTextureRect full{
+                    0,
+                    0,
+                    static_cast<unsigned short>(w),
+                    static_cast<unsigned short>(h),
+                };
+                e.tex->UpdateRect = full;
+                e.tex->Updates.clear();
+                e.tex->Updates.push_back(full);
+                e.tex->SetStatus(ImTextureStatus_WantUpdates);
             }
             return e.tex;
         }
@@ -272,14 +289,35 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     std::memcpy(t->GetPixels(), rgba_pixels, byte_count);
     t->UseColors = true;
     ImGui::RegisterUserTexture(t);
-    live_.push_back(Entry{t, w, h, true});
+    live_.push_back(Entry{t, w, h, true, false, 0});
     return t;
 }
 
-void UiImageTexturePool::end_frame() {
+void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
+    const int max_idle = (keep_existing_pins || pin_used) ? 1 : 0;
     for (std::size_t i = 0; i < live_.size();) {
-        if (!live_[i].used_this_frame) {
-            ImTextureData* t = live_[i].tex;
+        Entry& e = live_[i];
+        bool keep = false;
+        if (keep_existing_pins) {
+            if (e.pinned_by_cache) {
+                e.idle_frames = 0;
+                keep = true;
+            } else {
+                ++e.idle_frames;
+                keep = (e.idle_frames <= max_idle);
+            }
+        } else if (e.used_this_frame) {
+            e.pinned_by_cache = pin_used;
+            e.idle_frames = 0;
+            keep = true;
+        } else {
+            e.pinned_by_cache = false;
+            ++e.idle_frames;
+            keep = (e.idle_frames <= max_idle);
+        }
+
+        if (!keep) {
+            ImTextureData* t = e.tex;
             live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(i));
             if (t) {
                 t->WantDestroyNextFrame = true;
@@ -333,6 +371,7 @@ ImTextureData* UiImageTexturePool::resolve(
     const std::uint64_t digest = source_image_request_digest(req);
     for (Entry& e : live_) {
         if (e.tex && e.source_key == widget_key && e.source_digest == digest) {
+            e.idle_frames = 0;
             e.used_this_frame = true;
             if (out_w) *out_w = e.w;
             if (out_h) *out_h = e.h;
@@ -1049,13 +1088,14 @@ void draw_ui_slow_frame_mark(
     ImVec2 rect_min,
     ImVec2 rect_max,
     double frame_ms,
-    const UiLookColors& look) {
+    const UiLookColors& look,
+    ImDrawList* draw_list) {
     const float w = rect_max.x - rect_min.x;
     const float h = rect_max.y - rect_min.y;
     if (w <= 24.0f || h <= 16.0f)
         return;
 
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImDrawList* dl = draw_list ? draw_list : ImGui::GetWindowDrawList();
     if (!dl)
         return;
 
@@ -1392,6 +1432,10 @@ void unwind_sub_children(ImGuiWindow* win, int prev_count) {
         if (ImGuiWindow* sub = win->DC.ChildWindows[i]) {
             unwind_sub_children(sub, 0);
             clear_draw_list_output(sub->DrawList);
+            sub->Active = false;
+            sub->WriteAccessed = false;
+            sub->LastFrameActive = -1;
+            sub->BeginCount = 0;
         }
     }
     if (prev_count >= 0 && prev_count <= win->DC.ChildWindows.Size)
@@ -1620,6 +1664,7 @@ void UiPanelHost::set_piece(
     impl_->foreign_review.reset();
     impl_->frames = 0;
     impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->vm.load(impl_->source, impl_->limits);
 }
@@ -1630,6 +1675,7 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->refused = true;
     impl_->foreign_review.reset();
     impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->refusal = std::move(refusal);
     if (impl_->refusal.code.empty())
@@ -1641,6 +1687,7 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->has_piece = false;
     impl_->refused = true;
     impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->refusal = UiDiagnostic{};
     impl_->refusal.code = caliper_codes::kProgramNeedsReview;
@@ -1739,6 +1786,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         inner_cp.recover();
         restore_draw_list(child_dl_mark);
         restore_window_layout(child_win, saved_layout);
+        impl_->image_pool.begin_frame();
         out.widgets.clear();
     };
 
@@ -1786,10 +1834,17 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     if (!res.ok()) {
         const bool is_guard = is_ui_runaway_guard_code(res.error.code);
+        const bool is_over_time = (res.error.code == caliper_codes::kProgramUiOverTime);
         unwind_attempt(*backend);
         backend.reset();
 
-        if (is_guard && impl_->vm.collect_garbage_and_recover()) {
+        // On program.ui_over_time, never burn a second 100 ms in the same frame when a
+        // last good frame can be held immediately (deferring the single post-GC retry to
+        // the next frame) or when already executing that deferred next-frame retry.
+        const bool allow_same_frame_retry =
+            is_guard && (!is_over_time || (!impl_->last_good_frame.valid && !impl_->holding_last_good_frame));
+
+        if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
             capture_vector_hw(*backend);
@@ -1840,8 +1895,9 @@ UiPanelDrawOutput UiPanelHost::draw(
             !impl_->holding_last_good_frame;
         if (can_hold_last_good && replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max)) {
             finish_child_scope();
-            // Keep pooled textures alive for the replayed frame and allow the
+            // Keep pooled textures pinned for the replayed frame and allow the
             // next frame to retry after a full collection.
+            impl_->image_pool.end_frame(/*keep_existing_pins=*/true, /*pin_used=*/false);
             impl_->holding_last_good_frame = true;
             impl_->vm.collect_garbage_and_recover();
             out.kept_last_good_frame = true;
@@ -1851,7 +1907,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
 
         finish_child_scope();
-        impl_->image_pool.end_frame();
+        impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/false);
         impl_->holding_last_good_frame = false;
         out.error = std::move(res.error);
         out.error_card = true;
@@ -1865,12 +1921,16 @@ UiPanelDrawOutput UiPanelHost::draw(
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
     backend.reset();
 
-    finish_child_scope();
-    impl_->image_pool.end_frame();
-
-    if (out.slow_frame) {
-        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look);
+    if (out.slow_frame && child_dl) {
+        const ImVec2 mark_clip_min = child_win ? child_win->OuterRectClipped.Min : content_min;
+        const ImVec2 mark_clip_max = child_win ? child_win->OuterRectClipped.Max : content_max;
+        child_dl->PushClipRect(mark_clip_min, mark_clip_max, false);
+        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look, child_dl);
+        child_dl->PopClipRect();
     }
+
+    finish_child_scope();
+    impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/impl_->last_good_frame.valid);
 
     ++impl_->frames;
     out.frames = impl_->frames;

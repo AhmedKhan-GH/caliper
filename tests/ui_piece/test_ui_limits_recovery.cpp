@@ -20,7 +20,7 @@ struct HeadlessImGui {
     ImGuiContext* imgui_ctx = nullptr;
     ImPlotContext* implot_ctx = nullptr;
 
-    HeadlessImGui() {
+    explicit HeadlessImGui(bool renderer_has_textures = false) {
         imgui_ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(imgui_ctx);
         ImGuiIO& io = ImGui::GetIO();
@@ -28,7 +28,11 @@ struct HeadlessImGui {
         io.DeltaTime = 1.0f / 60.0f;
         io.IniFilename = nullptr;
         io.Fonts->AddFontDefault();
-        io.Fonts->Build();
+        if (renderer_has_textures) {
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        } else {
+            io.Fonts->Build();
+        }
         implot_ctx = ImPlot::CreateContext();
         ImPlot::SetCurrentContext(implot_ctx);
     }
@@ -421,6 +425,419 @@ return {
         CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::warning));
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
+
+    SUBCASE("slow-frame mark draws inside child_dl after a full-panel opaque canvas.rect_filled") {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.begin("opaque_bg", ctx.width, ctx.height)
+        canvas.rect_filled(0, 0, ctx.width, ctx.height, 0xFF223344)
+        canvas.finish()
+        local acc = 0.0
+        for i = 1, 200000 do
+            acc += (i % 5) * 0.25
+        end
+        if acc < 0 then
+            ui.text("never")
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.quality_frame_ms = 0.001;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_slow_zorder", "sha256:slow_zorder", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Slow Mark ZOrder Host");
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "p_slow_z";
+        in.frame = 1;
+        in.flush_padding = true;
+        const auto out = host.draw(ImVec2(16.0f, 24.0f), ImVec2(416.0f, 324.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK(out.slow_frame);
+        const ImDrawData* dd = ImGui::GetDrawData();
+        REQUIRE(dd != nullptr);
+
+        // Locate the child draw list containing the full-panel opaque canvas rect (0xFF223344)
+        // and verify the warning-colored slow-frame mark appears in that same child draw list
+        // strictly AFTER the opaque canvas vertices (never behind it in the parent draw list).
+        int child_dl_idx = -1;
+        int last_canvas_vtx = -1;
+        int first_warn_vtx = -1;
+        bool warn_in_other_dl = false;
+        for (int i = 0; i < dd->CmdListsCount; ++i) {
+            const ImDrawList* dl = dd->CmdLists[i];
+            if (!dl)
+                continue;
+            int local_canvas_last = -1;
+            int local_warn_first = -1;
+            for (int v = 0; v < dl->VtxBuffer.Size; ++v) {
+                if (dl->VtxBuffer[v].col == 0xFF223344u)
+                    local_canvas_last = v;
+                if (dl->VtxBuffer[v].col == sternbild::col::warning && local_warn_first < 0)
+                    local_warn_first = v;
+            }
+            if (local_canvas_last >= 0) {
+                child_dl_idx = i;
+                last_canvas_vtx = local_canvas_last;
+                first_warn_vtx = local_warn_first;
+            } else if (local_warn_first >= 0) {
+                warn_in_other_dl = true;
+            }
+        }
+        CHECK(child_dl_idx >= 0);
+        CHECK(last_canvas_vtx >= 0);
+        CHECK(first_warn_vtx > last_canvas_vtx);
+        CHECK_FALSE(warn_in_other_dl);
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("scrolled child content survives same-frame GC recovery") {
+        const std::string src = R"luau(
+--!strict
+local dead_junk: { number }? = nil
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            dead_junk = table.create(32768, 1.0)
+            ui.text("Warmup")
+            return
+        end
+        ui.scroll("scroll_box", 280, 120, function(): ()
+            canvas.begin("sc_canvas", 240, 60)
+            canvas.rect_filled(4, 4, 80, 30, 0xFF44CC88)
+            canvas.finish()
+            dead_junk = nil
+            local burst = table.create(32768, 2.0)
+            ui.text("Scrolled recovered " .. tostring(#burst))
+        end)
+        if ui.begin_table("scroll_tbl", 1, { scroll_y = true, height = 60 }) then
+            ui.table_setup_column("Col", 0)
+            ui.table_next_row()
+            ui.table_next_column()
+            canvas.begin("tbl_canvas", 120, 24)
+            canvas.rect_filled(2, 2, 40, 16, 0xFF8844CC)
+            canvas.finish()
+            ui.end_table()
+        end
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.max_memory_bytes = 1024 * 1024;
+        lim.max_frame_ms = 100.0;
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_scroll_gc", "sha256:scroll_gc", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Scroll GC Host");
+        caliper_ui::UiFrameInput in1;
+        in1.frame = 1;
+        const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+
+        // Frame 2: trips memory guard inside ui.scroll on attempt 1, unwinds sub-child window
+        // state, collects garbage, re-enters ui.scroll cleanly on attempt 2, and renders its content.
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Scroll GC Host");
+        caliper_ui::UiFrameInput in2;
+        in2.frame = 2;
+        const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out2.error.ok(), out2.error.code << ": " << out2.error.message);
+        CHECK(out2.retried_after_gc);
+        CHECK(out2.recovered_after_gc);
+        CHECK_FALSE(out2.error_card);
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF44CC88u));
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF8844CCu));
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+    SUBCASE("persistent program.ui_over_time bounds retries to 1 per frame with cache and <=2 without cache") {
+        // Case A: with a cached last good frame, Frame 2 runs 1 attempt and holds the cache,
+        // Frame 3 runs 1 deferred post-GC retry and shows the error card (never 4 attempts).
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame >= 2 then
+            while true do
+            end
+        end
+        canvas.begin("ok", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+    end,
+}
+)luau";
+
+            caliper_ui::UiFrameLimits lim;
+            lim.max_steps = 100'000'000;
+            lim.max_frame_ms = 12.0;
+
+            caliper_ui::UiPanelHost host;
+            host.set_piece("prog_timeout_cached", "sha256:timeout_cached", src, lim);
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+            ImGui::Begin("Timeout Cached Host");
+            caliper_ui::UiFrameInput in1;
+            in1.frame = 1;
+            const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE(out1.error.ok());
+
+            // Frame 2: single timeout attempt -> holds cached last good frame without same-frame retry.
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+            ImGui::Begin("Timeout Cached Host");
+            caliper_ui::UiFrameInput in2;
+            in2.frame = 2;
+            const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+            ImGui::End();
+            ui.end_frame();
+            CHECK(out2.error.code == caliper_codes::kProgramUiOverTime);
+            CHECK_FALSE(out2.retried_after_gc);
+            CHECK(out2.kept_last_good_frame);
+            CHECK_FALSE(out2.error_card);
+            CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+
+            // Frame 3: single deferred post-GC retry -> shows error card without another same-frame retry.
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+            ImGui::Begin("Timeout Cached Host");
+            caliper_ui::UiFrameInput in3;
+            in3.frame = 3;
+            const auto out3 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in3, look);
+            ImGui::End();
+            ui.end_frame();
+            CHECK(out3.error.code == caliper_codes::kProgramUiOverTime);
+            CHECK_FALSE(out3.retried_after_gc);
+            CHECK_FALSE(out3.kept_last_good_frame);
+            CHECK(out3.error_card);
+        }
+
+        // Case B: without a cached last good frame, runs GC + 1 retry (<= 2 attempts) then error card.
+        {
+            const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        while true do
+        end
+    end,
+}
+)luau";
+
+            caliper_ui::UiFrameLimits lim;
+            lim.max_steps = 100'000'000;
+            lim.max_frame_ms = 12.0;
+
+            caliper_ui::UiPanelHost host;
+            host.set_piece("prog_timeout_uncached", "sha256:timeout_uncached", src, lim);
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+            ImGui::Begin("Timeout Uncached Host");
+            caliper_ui::UiFrameInput in1;
+            in1.frame = 1;
+            const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
+            ImGui::End();
+            ui.end_frame();
+            CHECK(out1.error.code == caliper_codes::kProgramUiOverTime);
+            CHECK(out1.retried_after_gc);
+            CHECK_FALSE(out1.kept_last_good_frame);
+            CHECK(out1.error_card);
+        }
+        CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    }
+
+}
+
+TEST_CASE("ui_piece: pooled image textures stay intact while pinned by last_good_frame and do not duplicate on unwind") {
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local t = sources.tensor("img")
+        if t == nil then
+            return
+        end
+        ui.image("img256", t, { width = 256, height = 256, colormap = "greys", min = 0.0, max = 1.0 })
+        if ctx.frame == 2 then
+            local s = 0
+            for i = 1, 50000 do
+                s += i
+            end
+        end
+    end,
+}
+)luau";
+
+    auto find_user_image_tex = [](const ImDrawData* dd) -> ImTextureData* {
+        if (!dd)
+            return nullptr;
+        for (int i = 0; i < dd->CmdListsCount; ++i) {
+            const ImDrawList* dl = dd->CmdLists[i];
+            if (!dl)
+                continue;
+            for (int c = 0; c < dl->CmdBuffer.Size; ++c) {
+                const ImDrawCmd& cmd = dl->CmdBuffer[c];
+                if (cmd.ElemCount > 0 && cmd.TexRef._TexData != nullptr &&
+                    cmd.TexRef._TexData->Width == 256 && cmd.TexRef._TexData->Height == 256) {
+                    return cmd.TexRef._TexData;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    caliper_ui::UiFrameLimits lim;
+    lim.max_steps = 5000;
+    lim.max_frame_ms = 100.0;
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_img_pool_safe", "sha256:img_pool_safe", src, lim);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    // Frame 1: solid black 256x256 image (greys(0.0) == 0xFF000000).
+    caliper_ui::UiTensorData t1;
+    t1.shape = {256, 256};
+    t1.dtype = "f32";
+    t1.values.assign(256u * 256u, 0.0);
+
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 480.0f));
+    ImGui::Begin("Pool Safety Host");
+    caliper_ui::UiFrameInput in1;
+    in1.frame = 1;
+    in1.tensors["img"] = t1;
+    const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(320.0f, 340.0f), in1, look);
+    ImGui::End();
+    ui.end_frame();
+    REQUIRE(out1.error.ok());
+
+    ImTextureData* tex1 = find_user_image_tex(ImGui::GetDrawData());
+    REQUIRE(tex1 != nullptr);
+    std::uint32_t px1 = 0;
+    std::memcpy(&px1, tex1->GetPixels(), sizeof(px1));
+    CHECK(px1 == 0xFF000000u);
+
+    // Frame 2: attempts to draw solid white 256x256 (greys(1.0) == 0xFFFFFFFF) then trips
+    // step guard; retries once after GC, then replays last_good_frame.
+    // Expect: pinned tex1 still holds 0xFF000000, and retry did not allocate a 3rd texture.
+    caliper_ui::UiTensorData t2;
+    t2.shape = {256, 256};
+    t2.dtype = "f32";
+    t2.values.assign(256u * 256u, 1.0);
+
+    const int textures_before_f2 = ImGui::GetPlatformIO().Textures.Size;
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 480.0f));
+    ImGui::Begin("Pool Safety Host");
+    caliper_ui::UiFrameInput in2;
+    in2.frame = 2;
+    in2.tensors["img"] = t2;
+    const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(320.0f, 340.0f), in2, look);
+    ImGui::End();
+    ui.end_frame();
+
+    CHECK(out2.retried_after_gc);
+    CHECK(out2.kept_last_good_frame);
+    CHECK_FALSE(out2.error_card);
+    ImTextureData* tex2 = find_user_image_tex(ImGui::GetDrawData());
+    REQUIRE(tex2 == tex1);
+    std::uint32_t px2 = 0;
+    std::memcpy(&px2, tex2->GetPixels(), sizeof(px2));
+    CHECK(px2 == 0xFF000000u);
+    CHECK(ImGui::GetPlatformIO().Textures.Size <= textures_before_f2 + 1);
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: host GPU render time in scene.finish() is excluded from Luau step_interrupt timer") {
+    struct SlowSceneBackend final : caliper_ui::UiBackend {
+        int finish_calls = 0;
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+        bool scene_begin(std::string_view, float, float, const caliper_ui::UiSceneOpts&) override { return true; }
+        caliper_ui::UiSceneInput scene_finish() override {
+            ++finish_calls;
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            return caliper_ui::UiSceneInput{};
+        }
+    };
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("cold_gpu", 200, 160) then
+            scene.finish()
+        end
+        -- Execute enough loop iterations after scene.finish() to hit step_interrupt (> 256 steps).
+        local s = 0
+        for i = 1, 2000 do
+            s += i
+        end
+        ui.text(tostring(s))
+    end,
+}
+)luau";
+
+    caliper_ui::UiFrameLimits lim;
+    lim.max_frame_ms = 10.0;
+    lim.max_steps = 1'000'000;
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    SlowSceneBackend backend;
+    caliper_ui::UiFrameInput input;
+    const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+    CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+    CHECK(backend.finish_calls == 1);
+    CHECK(res.frame_ms >= 20.0);
 }
 
 TEST_CASE("ui_piece: cmd.run accepts 3x512x512 Luau buffer and source slot without expanding JSON arrays") {
@@ -476,7 +893,7 @@ return {
     CHECK(res.commands[1].args == nlohmann::json{{"source", "rgb_512"}});
     CHECK(res.commands[1].buffers.empty());
 
-    // Oversized buffer past max_cmd_buffer_bytes trips program.ui_over_limits.
+    // Oversized buffer past max_cmd_buffer_bytes trips program.ui_over_limits and reports tripping size (> 1.0).
     caliper_ui::UiFrameLimits tight;
     tight.max_cmd_buffer_bytes = 1024;
     caliper_ui::UiVm vm2;
@@ -484,6 +901,31 @@ return {
     const caliper_ui::UiFrameResult over = vm2.frame(input, backend);
     CHECK_FALSE(over.ok());
     CHECK(over.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(over.cmd_buffer_bytes_used == 3u * 512u * 512u * 4u);
+    REQUIRE(over.guard_usage.count("cmd_buffer_bytes") == 1);
+    CHECK(over.guard_usage.at("cmd_buffer_bytes").used == 3u * 512u * 512u * 4u);
+    CHECK(over.guard_usage.at("cmd_buffer_bytes").ratio > 1.0);
+
+    // Oversized flat numeric array past max_cmd_array_values reports tripping size (> 1.0) in guard_usage.
+    const std::string over_arr_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local vals: { number } = table.create(24, 1.0)
+        cmd.run("run.eval", { values = vals })
+    end,
+}
+)luau";
+    caliper_ui::UiFrameLimits tight_arr;
+    tight_arr.max_cmd_array_values = 16;
+    caliper_ui::UiVm vm3;
+    REQUIRE(vm3.load(over_arr_src, tight_arr));
+    const caliper_ui::UiFrameResult over_arr = vm3.frame(input, backend);
+    CHECK_FALSE(over_arr.ok());
+    CHECK(over_arr.cmd_array_values_max_used == 24u);
+    REQUIRE(over_arr.guard_usage.count("cmd_array_values") == 1);
+    CHECK(over_arr.guard_usage.at("cmd_array_values").used == 24u);
+    CHECK(over_arr.guard_usage.at("cmd_array_values").ratio == doctest::Approx(24.0 / 16.0));
 }
 
 TEST_CASE("ui_piece: 256x256 map and 100,000-point script scene draw with zero refusal") {

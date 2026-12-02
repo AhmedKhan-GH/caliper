@@ -35,7 +35,8 @@ public:
     void begin_frame();
     ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
-    void end_frame();
+    void end_frame(bool keep_existing_pins = false, bool pin_used = false);
+    void unpin_all();
     void clear();
 
 private:
@@ -44,6 +45,8 @@ private:
         int w = 0;
         int h = 0;
         bool used_this_frame = false;
+        bool pinned_by_cache = false;
+        int idle_frames = 0;
         std::string source_key;
         std::uint64_t source_digest = 0;
     };
@@ -60,7 +63,7 @@ public:
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
-    UiImageTexturePool* image_pool = nullptr,
+        UiImageTexturePool* image_pool = nullptr,
         const VectorLimits& vector_limits = {});
     ~ImGuiUiBackend() override;
 
