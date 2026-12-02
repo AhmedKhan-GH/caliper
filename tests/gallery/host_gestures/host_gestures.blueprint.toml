@@ -1,0 +1,74 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Host Gestures Showcase"
+description = "Host-owned canvas.drag, canvas.brush, and canvas.lasso across canvas, plot, and scene surfaces with same-frame linked readout."
+
+[[state]]
+id = "path_t"
+title = "Path Progress"
+type = "number"
+default = 0.125
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "plot_count"
+title = "Plot Brush Count"
+type = "integer"
+default = 0
+min = 0
+max = 100
+
+[[state]]
+id = "plot_keys"
+title = "Plot Brush Keys"
+type = "text"
+default = "none"
+
+[[state]]
+id = "scene_count"
+title = "Scene Lasso Count"
+type = "integer"
+default = 0
+min = 0
+max = 100
+
+[[state]]
+id = "scene_keys"
+title = "Scene Lasso Keys"
+type = "text"
+default = "none"
+
+[[state]]
+id = "last_gesture"
+title = "Last Gesture"
+type = "text"
+default = "idle"
+
+[[panel]]
+id = "stage"
+primitive = "ui"
+title = "Host Gestures"
+
+[[panel]]
+id = "readout"
+primitive = "ui"
+title = "Linked Gesture Readout"
+
+[[program]]
+id = "host_gestures_stage_ui"
+title = "Host Gestures Stage UI"
+piece = { from = "workspace", hash = "sha256:d5c7eba2808e99c8f9f7c776381b077cb0e37a5f0de5e1d5b5dfffae0e026a68", name = "host_gestures_stage", version = 1 }
+panel = "stage"
+
+[[program]]
+id = "host_gestures_readout_ui"
+title = "Linked Gesture Readout UI"
+piece = { from = "workspace", hash = "sha256:0882381b90642e5908ab3bc26cb798e63f65971b273a8518b50cd7e7b5f4771c", name = "host_gestures_readout", version = 1 }
+panel = "readout"
+
+[layout]
+split = "vertical"
+shares = [74.0, 26.0]
+children = [{ panel = "stage", min = [40, 20] }, { panel = "readout", min = [40, 12] }]

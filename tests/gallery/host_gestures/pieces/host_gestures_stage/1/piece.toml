@@ -1,0 +1,7 @@
+name = "host_gestures_stage"
+version = 1
+description = "Demonstrates host-owned canvas.drag, canvas.brush, and canvas.lasso across canvas, plot, and scene surfaces."
+hash = "sha256:d5c7eba2808e99c8f9f7c776381b077cb0e37a5f0de5e1d5b5dfffae0e026a68"
+
+[ui]
+frame_ms = 6.0
