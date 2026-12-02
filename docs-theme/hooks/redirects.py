@@ -18,6 +18,7 @@ REDIRECTS: tuple[tuple[str, str, str], ...] = (
     ("embed/windowless-mode", "cpp/windowless-mode", "Windowless Mode"),
     ("embed/host-services", "cpp/host-services", "Host Services"),
     ("embed/embedding-api", "cpp/embedding-api", "Caliper C++ View Part Reference"),
+    ("introduction/index", "index", "Overview"),
 )
 
 

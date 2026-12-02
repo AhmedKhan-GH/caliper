@@ -1,7 +1,6 @@
 nav:
+  - Overview: index.md
   - Introduction:
-      - introduction/index.md
-      - Overview: index.md
       - Installation: introduction/installation.md
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md
