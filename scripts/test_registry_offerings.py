@@ -237,7 +237,7 @@ class OfferingsRegistryTest(unittest.TestCase):
 
     def test_live_repository_offerings_registry_loads_and_matches_spec(self):
         data = registry.load_registry(REPO_ROOT, "offerings")
-        self.assertEqual(len(data["entries"]), 8)
+        self.assertEqual(len(data["entries"]), 9)
 
         loaded = registry_offerings.load_offerings(REPO_ROOT)
         self.assertTrue(loaded["intro"].startswith("Caliper Local is free and open source"))
@@ -252,10 +252,11 @@ class OfferingsRegistryTest(unittest.TestCase):
                 "caliper-lab",
                 "caliper-fab",
                 "caliper-hub",
+                "caliper-node",
                 "caliper-router",
             ],
         )
-        self.assertEqual([item["order"] for item in entries], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([item["order"] for item in entries], [1, 2, 3, 4, 5, 6, 7, 8, 9])
         self.assertEqual(entries[0]["status"], "available")
         self.assertEqual(entries[0]["status_label"], "")
         self.assertEqual(entries[0]["doc"], "docs/introduction/installation.md")

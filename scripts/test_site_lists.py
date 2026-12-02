@@ -732,9 +732,9 @@ class SiteListsGeneratorTest(unittest.TestCase):
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)
         self.assertEqual(off_parser.rows, [item["id"] for item in offerings])
-        self.assertEqual(len(off_parser.rows), 8)
+        self.assertEqual(len(off_parser.rows), 9)
         self.assertIn("../docs/introduction/installation/", off_parser.links)
-        self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 7)
+        self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 8)
         self.assertEqual(off_html.count("Docs →"), 1)
         self.assertIn(
             '<div class="entry-cmd"><code>curl -fsSL '

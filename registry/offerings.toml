@@ -70,10 +70,18 @@ summary = "An exchange where authors publish instruments and widgets."
 menu_summary = "Exchange for instruments and widgets"
 status = "planned"
 
+[entries.node]
+id = "caliper-node"
+order = 8
+title = "Caliper Node"
+summary = "Runs your own compute node: enroll a GPU machine or cluster over Caliper Net, use it for your own sessions, and get paid when others use it."
+menu_summary = "Run your own compute node"
+status = "planned"
+
 [entries.router]
 id = "caliper-router"
-order = 8
+order = 9
 title = "Caliper Router"
-summary = "Enroll a GPU cluster over Caliper Net and get paid for the compute that Caliper sessions use."
-menu_summary = "Enroll a GPU cluster"
+summary = "Runs your Caliper sessions on compute nodes that other people operate."
+menu_summary = "Use other people's compute nodes"
 status = "planned"
