@@ -18,3 +18,37 @@ customElements.whenDefined('sternbild-product-header').then(() => {
     if (Number.isFinite(maxHeight)) panel.style.maxHeight = `${Math.floor(maxHeight / zoom)}px`;
   };
 });
+
+// Copy buttons beside install commands on the home and offerings pages.
+function bindCopyButtons() {
+  document.querySelectorAll('[data-copy]').forEach((button) => {
+    if (button.dataset.copyBound) return;
+    button.dataset.copyBound = '1';
+    let timer = 0;
+    button.addEventListener('click', async () => {
+      const code = button.parentElement && button.parentElement.querySelector('code');
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code.textContent.trim());
+        button.textContent = 'Copied';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const sel = getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        button.textContent = 'Selected';
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => { button.textContent = 'Copy'; }, 1600);
+    });
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bindCopyButtons, { once: true });
+} else {
+  bindCopyButtons();
+}

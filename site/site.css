@@ -19,13 +19,23 @@
 @property --s-wide { syntax: "<number>"; inherits: true; initial-value: 1; }
 @property --s-demo { syntax: "<number>"; inherits: true; initial-value: 1; }
 :root {
-  --rw: clamp(0, tan(atan2(100vw - 1440px, 1120px)), 1.5);
-  --rh: clamp(0, tan(atan2(100svh - 900px, 540px)), 1.5);
-  --s-text: calc(1 + .25 * var(--rw));
-  --s-wide: calc(1 + .45 * var(--rw));
-  --s-demo: calc(1 + .45 * min(var(--rw), var(--rh)));
+  --rw: 0;
+  --rh: 0;
+  --s-text: 1;
+  --s-wide: 1;
+  --s-demo: 1;
   /* The Caliper header: 60 px and its 1 px rule, zoomed with the text. */
-  --head-h: calc(61px * var(--s-text));
+  --head-h: 61px;
+}
+@supports (width: calc(1px * tan(atan2(1px, 1px)))) {
+  :root {
+    --rw: clamp(0, tan(atan2(100vw - 1440px, 1120px)), 1.5);
+    --rh: clamp(0, tan(atan2(100svh - 900px, 540px)), 1.5);
+    --s-text: calc(1 + .25 * var(--rw));
+    --s-wide: calc(1 + .45 * var(--rw));
+    --s-demo: calc(1 + .45 * min(var(--rw), var(--rh)));
+    --head-h: calc(61px * var(--s-text));
+  }
 }
 
 /* The shared product header comes from the organization site. It is zoomed as a whole, so its logo, menus,

@@ -312,24 +312,6 @@ document.querySelectorAll('a[href="#download"]').forEach((a) => a.addEventListen
   history.replaceState(null, '', '#download');
 }));
 
-// Copy buttons beside the install commands.
-document.querySelectorAll('[data-copy]').forEach((button) => button.addEventListener('click', async () => {
-  const code = button.parentElement.querySelector('code');
-  if (!code) return;
-  try {
-    await navigator.clipboard.writeText(code.textContent.trim());
-    button.textContent = 'Copied';
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    const sel = getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-    button.textContent = 'Selected';
-  }
-  setTimeout(() => { button.textContent = 'Copy'; }, 1600);
-}));
-
 const onReducedChange = () => {
   const wasPlaying = playing;
   if (wasPlaying) setPlaying(false);
