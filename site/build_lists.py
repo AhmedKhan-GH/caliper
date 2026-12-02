@@ -243,8 +243,9 @@ def render_entry_row(
     entry: Mapping[str, Any],
     *,
     docs_prefix: str = "../docs/",
+    heading: str = "h2",
 ) -> str:
-    """Render one Interfaces or Offerings catalog row as HTML."""
+    """Render one Interfaces or Offerings catalog row as HTML, with its code name when it has one."""
     anchor_id = _esc(str(entry["id"]))
     title_html = _esc(str(entry["title"]))
     summary_html = format_inline_code(str(entry["summary"]))
@@ -262,16 +263,48 @@ def render_entry_row(
 
     lines = [
         f'        <div class="entry-row" id="{anchor_id}">',
-        f'          <h2 class="entry-name">{title_html}</h2>',
-        f'          <p class="entry-summary">{summary_html}</p>',
+        f'          <{heading} class="entry-name">{title_html}</{heading}>',
     ]
+    code = str(entry.get("code", "") or "")
+    if code:
+        lines.append(f'          <p class="entry-code"><code>{_esc(code)}</code></p>')
+    lines.append(f'          <p class="entry-summary">{summary_html}</p>')
     if meta_lines:
         lines.append('          <div class="entry-meta">')
         lines.extend(meta_lines)
         lines.append("          </div>")
     else:
         lines.append('          <div class="entry-meta"></div>')
+    install_command = str(entry.get("install_command", "") or "")
+    if install_command:
+        lines.append(
+            f'          <div class="entry-cmd"><code>{_esc(install_command)}</code>'
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>'
+        )
+    facts = entry.get("facts") or ()
+    if facts:
+        lines.append('          <ul class="entry-facts">')
+        for fact in facts:
+            lines.append(f"            <li>{format_inline_code(str(fact))}</li>")
+        lines.append("          </ul>")
     lines.append("        </div>")
+    return "\n".join(lines)
+
+
+def render_interface_group(group: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+    """Render one labeled group of the Interfaces page, with its rows in registry order."""
+    by_key = {str(entry["key"]): entry for entry in entries if "key" in entry}
+    members = [by_key[key] for key in group["keys"] if key in by_key]
+    title = str(group["title"])
+    group_id = "group-" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    lines = [
+        f'      <section class="entry-group" aria-labelledby="{group_id}">',
+        f'        <h2 class="group-name" id="{group_id}">{_esc(title)}</h2>',
+        '        <div class="entry-list">',
+        *(render_entry_row(entry, heading="h3") for entry in members),
+        "        </div>",
+        "      </section>",
+    ]
     return "\n".join(lines)
 
 
@@ -294,10 +327,15 @@ def render_interfaces_page(
     entries = interfaces_data["entries"]
     nav_html = render_nav_menus(entries, offerings_entries, example_menu, page="interfaces")
     intro_html = format_inline_code(str(interfaces_data["intro"]))
-    if entries:
-        rows_html = "\n".join(render_entry_row(entry) for entry in entries)
+    groups = interfaces_data.get("groups") or []
+    if entries and groups:
+        rows_html = "\n".join(render_interface_group(group, entries) for group in groups)
+    elif entries:
+        rows_html = "\n".join(
+            ['      <div class="entry-list">', *(render_entry_row(entry) for entry in entries), "      </div>"]
+        )
     else:
-        rows_html = '        <p class="empty-note">No interfaces appear in the registry.</p>'
+        rows_html = '      <p class="empty-note">No interfaces appear in the registry.</p>'
 
     rendered = template_html.replace(NAV_MENUS_PLACEHOLDER, nav_html, 1)
     rendered = rendered.replace(INTERFACES_INTRO_PLACEHOLDER, intro_html, 1)

@@ -34,7 +34,8 @@ DEMOS_COMMON_ENTRY_KEYS: frozenset[str] = frozenset(
         "downloads",
     }
 )
-DEMOS_BUILTIN_ONLY_KEYS: frozenset[str] = frozenset({"bundled_path"})
+# site_poster is the screenshot that the site's Examples page shows for a built-in demo.
+DEMOS_BUILTIN_ONLY_KEYS: frozenset[str] = frozenset({"bundled_path", "site_poster"})
 DEMOS_EXTERNAL_ONLY_KEYS: frozenset[str] = frozenset(
     {
         "example_id",
@@ -198,6 +199,11 @@ def validate_demos_paths(root: pathlib.Path, data: dict[str, Any]) -> None:
                     f"{DEMOS_TOML_REL}: [entries.{entry_key}].bundled_path directory "
                     f"does not exist: {bundled_path}"
                 )
+            poster = entry.get("site_poster")
+            if poster and not (root_path / poster).is_file():
+                raise ValueError(
+                    f"{DEMOS_TOML_REL}: [entries.{entry_key}].site_poster file does not exist: {poster}"
+                )
 
     examples_path = root_path / EXAMPLES_TOML_REL
     if not examples_path.is_file():
@@ -340,9 +346,13 @@ def validate_demos(data: dict[str, Any], root: pathlib.Path | None = None) -> No
                     f"{ctx}: 'built in' demo must not specify {', '.join(forbidden)}"
                 )
             _validate_rel_posix_path(f"{ctx}.bundled_path", entry.get("bundled_path"))
+            if "site_poster" in entry:
+                poster = _validate_rel_posix_path(f"{ctx}.site_poster", entry["site_poster"])
+                if not poster.startswith("site/assets/"):
+                    raise ValueError(f"{ctx}.site_poster must be a file under site/assets/, got {poster!r}")
         else:
-            if "bundled_path" in entry:
-                raise ValueError(f"{ctx}: 'external' demo must not specify bundled_path")
+            for key in sorted(DEMOS_BUILTIN_ONLY_KEYS & set(entry.keys())):
+                raise ValueError(f"{ctx}: 'external' demo must not specify {key}")
             _validate_https_url(f"{ctx}.repository", entry.get("repository"))
 
             commit = entry.get("commit")

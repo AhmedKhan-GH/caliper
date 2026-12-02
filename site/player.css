@@ -34,9 +34,9 @@ button.btn-outline { border: 1px solid var(--bronze); background: transparent; }
 html { overflow-x: clip; }
 
 /* Download: the published release, its files and the install command. */
-/* The download section docks like the demo stages: it fills the window below the 61 px sticky header (93 px at
-   760 px and narrower), with its content centred, so reaching it by scroll or by #download frames it as one page. */
-.download { --dock-top: 61px; box-sizing: border-box; min-height: calc(100svh - var(--dock-top)); display: flex; flex-direction: column;
+/* The download section docks like the demo stages: it fills the window below the sticky header (--head-h on desktop,
+   93 px at 760 px and narrower), with its content centered, so reaching it by scroll or by #download frames it as one page. */
+.download { --dock-top: var(--head-h, 61px); box-sizing: border-box; min-height: calc(100svh - var(--dock-top)); display: flex; flex-direction: column;
   justify-content: center; padding: 64px 0 72px; scroll-margin-top: var(--dock-top); }
 .dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
 .dl-rows { display: flex; flex-direction: column; gap: 20px; }

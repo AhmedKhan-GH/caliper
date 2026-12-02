@@ -14,6 +14,13 @@ summary = "Caliper on your own machine and GPU, free and open source."
 menu_summary = "On your own machine and GPU"
 status = "available"
 doc = "docs/introduction/installation.md"
+install_command = "curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh"
+facts = [
+  "Apple Silicon with macOS 14 Sonoma or later",
+  "Windows with NVIDIA CUDA in preparation",
+  "Linux on arm64 planned",
+  "Apache 2.0 license",
+]
 
 [entries.compute]
 id = "caliper-compute"

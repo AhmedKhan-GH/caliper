@@ -323,6 +323,23 @@ class SiteListsGeneratorTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 build_lists_mod.doc_path_to_url(bad)
 
+    def test_interface_groups_must_list_each_interface_once_in_order(self) -> None:
+        import tomllib
+
+        data = tomllib.loads((REPO_ROOT / "registry" / "names.toml").read_text(encoding="utf-8"))
+        registry_offerings.validate_names_interfaces(data)
+        groups = data["interfaces"]["groups"]
+        first, rest = groups[0]["products"], groups[1:]
+        for label, bad in (
+            ("missing", [{"title": "Apps", "products": first[1:]}, *rest]),
+            ("reordered", [{"title": "Apps", "products": first[::-1]}, *rest]),
+            ("repeated", [{"title": "Apps", "products": [*first, first[0]]}, *rest]),
+            ("untitled", [{"products": first}, *rest]),
+        ):
+            data["interfaces"]["groups"] = bad
+            with self.subTest(label), self.assertRaises(ValueError):
+                registry_offerings.validate_names_interfaces(data)
+
     def test_format_inline_code_and_escaping(self) -> None:
         self.assertEqual(
             build_lists_mod.format_inline_code("The `caliper` command-line commands."),
@@ -494,6 +511,27 @@ class SiteListsGeneratorTest(unittest.TestCase):
         )
         self.assertIn('<div class="entry-meta"></div>', neither)
 
+        # Install command and platform facts render escaped command bar and facts list.
+        with_install = build_lists_mod.render_entry_row(
+            {
+                "id": "caliper-local",
+                "title": "Caliper Local",
+                "summary": "Runs locally.",
+                "status_label": "",
+                "doc": "docs/introduction/installation.md",
+                "install_command": "curl -fsSL https://example.com/install.sh?a=1&b=2 | sh",
+                "facts": ["Apple Silicon", "Uses `caliper` CLI"],
+            }
+        )
+        self.assertIn(
+            '<div class="entry-cmd"><code>curl -fsSL https://example.com/install.sh?a=1&amp;b=2 | sh</code>'
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>',
+            with_install,
+        )
+        self.assertIn('<ul class="entry-facts">', with_install)
+        self.assertIn("<li>Apple Silicon</li>", with_install)
+        self.assertIn("<li>Uses <code>caliper</code> CLI</li>", with_install)
+
     def test_synthetic_build_escaping_retired_skip_and_index_drift_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir) / "repo"
@@ -629,6 +667,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             "site/templates/interfaces.html",
             "site/templates/offerings.html",
             "site/templates/examples.html",
+            "site/templates/contact.html",
         ):
             tpl_text = (REPO_ROOT / tpl_rel).read_text(encoding="utf-8")
             self._assert_clean_public_text(tpl_text, tpl_rel)
@@ -683,6 +722,12 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../examples/#example-circuit-trace", iface_parser.links)
         self.assertIn("../examples/", iface_parser.links)
         self.assertNotIn('<span class="entry-status">', iface_html)
+        # The interfaces sit in the registry's groups, each row under its group's heading.
+        self.assertEqual(
+            re.findall(r'<h2 class="group-name" id="[^"]+">([^<]+)</h2>', iface_html),
+            ["Apps", "Libraries", "Agents and Tools", "Instrument SDK"],
+        )
+        self.assertIn('<p class="entry-code"><code>import caliper</code></p>', iface_html)
 
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)
@@ -691,6 +736,23 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../docs/introduction/installation/", off_parser.links)
         self.assertEqual(off_html.count('<span class="entry-status">Planned</span>'), 7)
         self.assertEqual(off_html.count("Docs →"), 1)
+        self.assertIn(
+            '<div class="entry-cmd"><code>curl -fsSL '
+            "https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code>"
+            '<button type="button" class="entry-copy" data-copy>Copy</button></div>',
+            off_html,
+        )
+        self.assertIn('<ul class="entry-facts">', off_html)
+        self.assertIn("<li>Apple Silicon with macOS 14 Sonoma or later</li>", off_html)
+        self.assertIn("<li>Apache 2.0 license</li>", off_html)
+
+        contact_html = (REPO_ROOT / build_lists_mod.DEFAULT_CONTACT_OUTPUT_REL).read_text(encoding="utf-8")
+        self._assert_clean_public_text(contact_html, "generated site/contact/index.html")
+        self.assertNotIn(build_lists_mod.NAV_MENUS_PLACEHOLDER, contact_html)
+        self.assertIn('href="../site.css?', contact_html)
+        self.assertIn('src="../site.js?', contact_html)
+        self.assertIn('property="og:title" content="Caliper Contact Sales"', contact_html)
+        self.assertIn('href="./" data-style="outline" aria-current="page">Contact Sales</a>', contact_html)
 
     def test_build_examples_substitutes_nav_menus_from_synthetic_root_and_allows_absent_placeholder(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

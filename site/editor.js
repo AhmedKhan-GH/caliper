@@ -283,7 +283,10 @@
     const t = edView.querySelector('.cl-t');
     if (!t) return;
     const base = parseFloat(getComputedStyle(edView).fontSize) || 12;
-    const offset = t.getBoundingClientRect().left - edView.getBoundingClientRect().left;
+    // The offset is measured on screen, where a zoomed or scaled window draws larger than its CSS pixels.
+    const box = edView.getBoundingClientRect();
+    const scale = edView.offsetWidth > 0 ? box.width / edView.offsetWidth : 1;
+    const offset = (t.getBoundingClientRect().left - box.left) / scale;
     const avail = edView.clientWidth - offset - 4;
     if (avail > 0 && codeChars * 0.6 * base > avail) {
       const fs = Math.max(7.5, Math.floor((avail / (codeChars * 0.6)) * 10) / 10);

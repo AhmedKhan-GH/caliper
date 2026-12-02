@@ -1,0 +1,53 @@
+/* Styles that every Caliper page shares: the sizing system and the page column.
+
+   Sizing system. Every size on the site is designed at 1440 px wide. Above that width three factors grow from 1
+   with the window, so a large screen shows the same composition at a larger size, not a small island in the middle.
+   Below 1440 px every factor is 1, so laptops and phones keep the design as it is. A browser without CSS
+   trigonometric functions or @property keeps the 1440 px design at every width.
+
+   --rw  0 at 1440 px wide, 1 at 2560 px, at most 1.5 (3120 px). tan(atan2(a, b)) divides two lengths.
+   --rh  0 at 900 px tall, 1 at 1440 px, at most 1.5 (1710 px).
+
+   The factors are applied with zoom, so each part keeps its 1440 px proportions and its text stays sharp:
+   --s-text  The header and the page columns. Text grows by a quarter at 2560 px.
+   --s-wide  The width of the page column, which grows by 45 percent at 2560 px. The column gains room for more
+             columns and larger images, and its text grows less than its width.
+   --s-demo  The pinned demo panels, which grow like the column but only as far as the window height allows. */
+@property --rw { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --rh { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --s-text { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --s-wide { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --s-demo { syntax: "<number>"; inherits: true; initial-value: 1; }
+:root {
+  --rw: 0;
+  --rh: 0;
+  --s-text: 1;
+  --s-wide: 1;
+  --s-demo: 1;
+  /* The Caliper header: 60 px and its 1 px rule, zoomed with the text. */
+  --head-h: 61px;
+}
+@supports (width: calc(1px * tan(atan2(1px, 1px)))) {
+  :root {
+    --rw: clamp(0, tan(atan2(100vw - 1440px, 1120px)), 1.5);
+    --rh: clamp(0, tan(atan2(100svh - 900px, 540px)), 1.5);
+    --s-text: calc(1 + .25 * var(--rw));
+    --s-wide: calc(1 + .45 * var(--rw));
+    --s-demo: calc(1 + .45 * min(var(--rw), var(--rh)));
+    --head-h: calc(61px * var(--s-text));
+  }
+}
+
+/* The shared product header comes from the organization site. It is zoomed as a whole, so its logo, menus,
+   controls and buttons keep their proportions. site.js keeps its menu panels under their buttons. The zoom also
+   grows the header's 32 px side insets, so negative side margins take that back: the zoomed product header stays at
+   equal 32 px left and right insets across desktop widths, while the unzoomed Sternbild bar sits 16 px inside it at
+   48 px on both sides. body clips the few pixels that the margins put past the edges. html needs its own clip, or
+   body's would pass to the viewport instead; clip, unlike hidden, keeps the sticky header and demos working. */
+sternbild-product-header { zoom: var(--s-text); margin-inline: calc(32px / var(--s-text) - 32px); }
+html, body { overflow-x: clip; }
+
+/* Page column: 1040 px of content and 32 px gutters at 1440 px. The zoom grows the text and the gutters with
+   --s-text, and the maximum width grows the content to 1040 px x --s-wide on screen. */
+.inner, .wrap { zoom: var(--s-text); width: 100%; max-width: calc(1040px * var(--s-wide) / var(--s-text) + 64px); margin: 0 auto; padding: 0 32px; }
+@media (max-width: 760px) { .inner, .wrap { padding: 0 16px; } }

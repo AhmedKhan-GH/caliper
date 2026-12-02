@@ -15,6 +15,7 @@ source = "Shipped in examples/mnist/ and python/caliper/examples/mnist.py (2026-
 status = "active"
 copies = []
 bundled_path = "examples/mnist"
+site_poster = "site/assets/mnist-instrument.jpg"
 license = "Apache-2.0"
 python_features = ["examples"]
 downloads = [

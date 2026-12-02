@@ -16,6 +16,7 @@ REPO_ROOT = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import registry_demos
 import registry_examples
 
 ALLOWED_ORG_TOKEN = "AhmedKhan-GH"
@@ -93,7 +94,12 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
 
         self.assertNotIn(build_examples_mod.CARDS_PLACEHOLDER, rendered)
         self.assertIn("<h1>Examples</h1>", rendered)
+        self.assertIn('id="example-mnist"', rendered)
+        self.assertIn('src="../assets/mnist-instrument.jpg"', rendered)
+        self.assertIn('<span class="card-badge">Built in</span>', rendered)
+        self.assertIn("Bundled with Caliper App in examples/mnist", rendered)
         self.assertIn("Circuit Trace", rendered)
+        self.assertLess(rendered.index('id="example-mnist"'), rendered.index('id="example-circuit-trace"'))
         self.assertIn(circuit_trace["question"], rendered)
         self.assertIn(circuit_trace["summary"], rendered)
         for req in circuit_trace["requirements"]:
@@ -254,6 +260,172 @@ media = {{ poster = "site/assets/examples/old.jpg" }}
                 root=REPO_ROOT,
                 output_dir=Path(tmpdir),
             )
+
+    def test_load_builtin_demos_and_render_builtin_card(self) -> None:
+        live_demos = build_examples_mod.load_builtin_demos(REPO_ROOT)
+        self.assertEqual([demo["id"] for demo in live_demos], ["mnist"])
+        self.assertEqual(live_demos[0]["site_poster"], "site/assets/mnist-instrument.jpg")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            self.assertEqual(build_examples_mod.load_builtin_demos(root), [])
+
+            (root / "registry").mkdir(parents=True)
+            (root / "registry" / "demos.toml").write_text(
+                f"""\
+schema_version = 1
+
+[entries.digits]
+id = "digits"
+title = 'Digits & "Live"'
+kind = "built in"
+summary = "Summary with <tags> & 'quotes'."
+menu_summary = "Digit training"
+source = "Synthetic test."
+status = "active"
+bundled_path = "examples/digits"
+site_poster = "site/assets/digits.jpg"
+license = "Apache-2.0"
+python_features = ["examples", "torch"]
+downloads = [
+  {{ id = "data", title = "Digits Dataset", kind = "file", source_repo = "example/digits", approximate_bytes = 66568192, estimate = false, size_source = "Measured.", license = "MIT", gated = false }},
+  {{ id = "weights", title = "Weights Pack", kind = "file", source_repo = "example/weights", approximate_bytes = 1500000000, estimate = true, size_source = "Measured.", license = "Apache-2.0", gated = false }},
+]
+
+[entries.no_poster]
+id = "no-poster"
+title = "No Poster"
+kind = "built in"
+summary = "Built-in demo without site_poster."
+source = "Synthetic test."
+status = "active"
+bundled_path = "examples/no-poster"
+license = "Apache-2.0"
+python_features = []
+downloads = []
+
+[entries.retired_builtin]
+id = "old-digits"
+title = "Old Digits"
+kind = "built in"
+summary = "Retired built-in demo."
+source = "Synthetic test."
+status = "retired"
+replaced_by = "digits"
+bundled_path = "examples/old-digits"
+site_poster = "site/assets/old.jpg"
+license = "Apache-2.0"
+python_features = []
+downloads = []
+
+[entries.ext_demo]
+id = "ext-demo"
+title = "External Demo"
+kind = "external"
+summary = "External demo."
+source = "Synthetic test."
+status = "active"
+repository = "https://github.com/example/ext-demo"
+commit = "{COMMIT_A}"
+caliper_min = "0.6.0"
+python_version = "3.12"
+install_args = ["-e", "."]
+license = "Apache-2.0"
+python_features = []
+downloads = []
+""",
+                encoding="utf-8",
+                newline="\n",
+            )
+            loaded = build_examples_mod.load_builtin_demos(root)
+            self.assertEqual([demo["id"] for demo in loaded], ["digits"])
+
+            card_first = build_examples_mod.render_builtin_card(loaded[0], index=1)
+            self.assertIn('<article class="example-card" id="example-digits">', card_first)
+            self.assertIn('<span class="card-index">01</span>', card_first)
+            self.assertIn('<span class="card-badge">Built in</span>', card_first)
+            self.assertIn('src="../assets/digits.jpg"', card_first)
+            self.assertIn('loading="eager"', card_first)
+            self.assertIn("Digits &amp; &quot;Live&quot;", card_first)
+            self.assertIn("Summary with &lt;tags&gt; &amp; &#x27;quotes&#x27;.", card_first)
+            self.assertIn("Bundled with Caliper App in examples/digits", card_first)
+            self.assertIn("Caliper Py feature: examples", card_first)
+            self.assertIn("Caliper Py feature: torch", card_first)
+            self.assertIn("Download: Digits Dataset, about 67 MB (MIT)", card_first)
+            self.assertIn("Download: Weights Pack, about 1.5 GB (Apache-2.0)", card_first)
+
+            card_second = build_examples_mod.render_builtin_card(loaded[0], index=2)
+            self.assertIn('<span class="card-index">02</span>', card_second)
+            self.assertIn('loading="lazy"', card_second)
+
+    def test_demos_site_poster_validation(self) -> None:
+        base_builtin = {
+            "id": "digits",
+            "title": "Digits",
+            "kind": "built in",
+            "summary": "Built-in demo.",
+            "source": "Synthetic test.",
+            "status": "active",
+            "bundled_path": "examples/digits",
+            "site_poster": "site/assets/digits.jpg",
+            "license": "Apache-2.0",
+            "python_features": [],
+            "downloads": [],
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "repo"
+            (root / "examples" / "digits").mkdir(parents=True)
+            (root / "site" / "assets").mkdir(parents=True)
+            (root / "site" / "assets" / "digits.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+            registry_demos.validate_demos(
+                {"schema_version": 1, "entries": {"digits": dict(base_builtin)}},
+                root=root,
+            )
+
+            # Missing poster file on disk fails path check.
+            (root / "site" / "assets" / "digits.jpg").unlink()
+            with self.assertRaisesRegex(ValueError, "site_poster file does not exist"):
+                registry_demos.validate_demos(
+                    {"schema_version": 1, "entries": {"digits": dict(base_builtin)}},
+                    root=root,
+                )
+
+        # Paths outside site/assets/ or invalid POSIX paths fail schema validation.
+        for bad_poster in (
+            "docs/assets/digits.jpg",
+            "site/assets/../digits.jpg",
+            "/site/assets/digits.jpg",
+            "site\\assets\\digits.jpg",
+            "",
+        ):
+            with self.subTest(site_poster=bad_poster):
+                entry = dict(base_builtin)
+                entry["site_poster"] = bad_poster
+                with self.assertRaisesRegex(ValueError, "site_poster"):
+                    registry_demos.validate_demos({"schema_version": 1, "entries": {"digits": entry}})
+
+        # External demos must not set site_poster.
+        ext_entry = {
+            "id": "ext-demo",
+            "title": "External Demo",
+            "kind": "external",
+            "summary": "External demo.",
+            "source": "Synthetic test.",
+            "status": "active",
+            "repository": "https://github.com/example/ext-demo",
+            "commit": COMMIT_A,
+            "caliper_min": "0.6.0",
+            "python_version": "3.12",
+            "install_args": ["-e", "."],
+            "license": "Apache-2.0",
+            "python_features": [],
+            "downloads": [],
+            "site_poster": "site/assets/ext.jpg",
+        }
+        with self.assertRaisesRegex(ValueError, "must not specify site_poster"):
+            registry_demos.validate_demos({"schema_version": 1, "entries": {"ext_demo": ext_entry}})
 
     def test_cli_entrypoint_runs_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

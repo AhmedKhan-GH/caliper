@@ -12,6 +12,14 @@ schema_version = 1
 
 [interfaces]
 intro = "These are the ways to use Caliper: the desktop app and the browser, the libraries for Python, C++ and JavaScript, the interfaces for agents and tools, and the SDK for writing instruments. Each one links to its documentation."
+# The Interfaces page shows the interfaces in these groups. Together the groups list every product with a
+# site_order once, in site_order order.
+groups = [
+    { title = "Apps", products = ["app", "web"] },
+    { title = "Libraries", products = ["python", "cpp", "js"] },
+    { title = "Agents and Tools", products = ["agent", "mcp", "http_api", "wire_protocol", "cli"] },
+    { title = "Instrument SDK", products = ["sdk"] },
+]
 
 # ---------------------------------------------------------------------------
 # Products

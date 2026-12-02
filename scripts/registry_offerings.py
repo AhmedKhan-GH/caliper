@@ -15,7 +15,9 @@ OFFERINGS_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"schema_version", "intro",
 OFFERINGS_REQUIRED_ENTRY_KEYS: frozenset[str] = frozenset(
     {"id", "title", "summary", "menu_summary", "status"}
 )
-OFFERINGS_OPTIONAL_ENTRY_KEYS: frozenset[str] = frozenset({"order", "doc", "replaced_by"})
+OFFERINGS_OPTIONAL_ENTRY_KEYS: frozenset[str] = frozenset(
+    {"order", "doc", "replaced_by", "install_command", "facts"}
+)
 OFFERINGS_ENTRY_KEYS: frozenset[str] = OFFERINGS_REQUIRED_ENTRY_KEYS | OFFERINGS_OPTIONAL_ENTRY_KEYS
 OFFERINGS_VALID_STATUSES: frozenset[str] = frozenset({"available", "planned", "retired"})
 OFFERINGS_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
@@ -23,7 +25,8 @@ OFFERINGS_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 SITE_ANCHOR_ID_RE = re.compile(r"^caliper-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MAX_MENU_SUMMARY_LEN = 60
 
-INTERFACES_SECTION_KEYS: frozenset[str] = frozenset({"intro"})
+INTERFACES_SECTION_KEYS: frozenset[str] = frozenset({"intro", "groups"})
+INTERFACE_GROUP_KEYS: frozenset[str] = frozenset({"title", "products"})
 INTERFACE_SITE_REQUIRED_KEYS: frozenset[str] = frozenset(
     {"site_order", "site_summary", "menu_summary", "site_doc"}
 )
@@ -212,8 +215,38 @@ def validate_names_interfaces(
             f"got {actual_orders}"
         )
 
+    if "groups" in interfaces_tbl:
+        _validate_interface_groups(interfaces_tbl["groups"], seen_orders)
+
     if root is not None:
         validate_names_interface_paths(root, data)
+
+
+def _validate_interface_groups(groups: Any, seen_orders: dict[int, str]) -> None:
+    """Check that [interfaces].groups lists every site interface once, in site_order order."""
+    ctx = f"{NAMES_TOML_REL}: [interfaces].groups"
+    if not isinstance(groups, list) or not groups:
+        raise ValueError(f"{ctx} must be a non-empty array of tables")
+    listed: list[str] = []
+    for index, group in enumerate(groups):
+        gctx = f"{ctx}[{index}]"
+        if not isinstance(group, dict):
+            raise ValueError(f"{gctx} must be a table")  # noqa: TRY004
+        unknown = sorted(set(group.keys()) - INTERFACE_GROUP_KEYS)
+        missing = sorted(INTERFACE_GROUP_KEYS - set(group.keys()))
+        if unknown or missing:
+            raise ValueError(f"{gctx} needs exactly the keys title and products")
+        _validate_non_empty_stripped(f"{gctx}.title", group["title"])
+        products = group["products"]
+        if not isinstance(products, list) or not products or not all(type(p) is str for p in products):
+            raise ValueError(f"{gctx}.products must be a non-empty array of product keys")
+        listed.extend(products)
+    expected = [seen_orders[order] for order in sorted(seen_orders)]
+    if listed != expected:
+        raise ValueError(
+            f"{ctx} must list every product with a site_order once, in site_order order: "
+            f"expected {expected}, got {listed}"
+        )
 
 
 def validate_offerings_paths(root: pathlib.Path, data: dict[str, Any]) -> None:
@@ -300,6 +333,24 @@ def validate_offerings(data: dict[str, Any], root: pathlib.Path | None = None) -
             if doc != "":
                 _validate_doc_path(f"{ctx}.doc", doc)
 
+        if "install_command" in entry:
+            if status != "available":
+                raise ValueError(
+                    f"{ctx}.install_command must only be set when status is 'available'"
+                )
+            _validate_non_empty_stripped(f"{ctx}.install_command", entry["install_command"])
+
+        if "facts" in entry:
+            if status != "available":
+                raise ValueError(
+                    f"{ctx}.facts must only be set when status is 'available'"
+                )
+            facts = entry["facts"]
+            if not isinstance(facts, list) or not facts:
+                raise ValueError(f"{ctx}.facts must be a non-empty list of strings")
+            for idx, fact in enumerate(facts):
+                _validate_non_empty_stripped(f"{ctx}.facts[{idx}]", fact)
+
     expected_orders = list(range(1, len(seen_orders) + 1))
     actual_orders = sorted(seen_orders)
     if actual_orders != expected_orders:
@@ -330,19 +381,22 @@ def load_offerings(root: pathlib.Path) -> dict[str, Any]:
         status = entry["status"]
         if status == "retired":
             continue
-        records.append(
-            {
-                "key": entry_key,
-                "id": entry["id"],
-                "order": entry["order"],
-                "title": entry["title"],
-                "summary": entry["summary"],
-                "menu_summary": entry["menu_summary"],
-                "status": status,
-                "status_label": "Planned" if status == "planned" else "",
-                "doc": entry.get("doc", ""),
-            }
-        )
+        record: dict[str, Any] = {
+            "key": entry_key,
+            "id": entry["id"],
+            "order": entry["order"],
+            "title": entry["title"],
+            "summary": entry["summary"],
+            "menu_summary": entry["menu_summary"],
+            "status": status,
+            "status_label": "Planned" if status == "planned" else "",
+            "doc": entry.get("doc", ""),
+        }
+        if "install_command" in entry:
+            record["install_command"] = entry["install_command"]
+        if "facts" in entry:
+            record["facts"] = list(entry["facts"])
+        records.append(record)
     records.sort(key=lambda rec: rec["order"])
     return {"intro": data["intro"], "entries": records}
 
@@ -379,7 +433,12 @@ def load_interfaces(root: pathlib.Path) -> dict[str, Any]:
                 "status": status_label,
                 "status_label": status_label,
                 "doc": entry["site_doc"],
+                "code": entry["code_names"][0] if entry.get("code_names") else "",
             }
         )
     records.sort(key=lambda rec: rec["order"])
-    return {"intro": data["interfaces"]["intro"], "entries": records}
+    groups = [
+        {"title": group["title"], "keys": list(group["products"])}
+        for group in data["interfaces"].get("groups", [])
+    ]
+    return {"intro": data["interfaces"]["intro"], "entries": records, "groups": groups}

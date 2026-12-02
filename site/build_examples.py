@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate site/examples/index.html from registry/examples.toml."""
+"""Generate site/examples/index.html from registry/examples.toml and the built-in demos in registry/demos.toml."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import html
 import pathlib
 import shutil
 import sys
+import tomllib
 from typing import Any
 
 SITE_DIR = pathlib.Path(__file__).resolve().parent
@@ -19,6 +20,7 @@ if str(SITE_DIR) not in sys.path:
     sys.path.insert(0, str(SITE_DIR))
 
 from build_lists import NAV_MENUS_PLACEHOLDER, load_example_menu, render_nav_menus
+from registry_demos import DEMOS_TOML_REL, validate_demos
 from registry_examples import load_examples
 from registry_offerings import load_interfaces, load_offerings
 
@@ -130,6 +132,77 @@ def render_card(
     )
 
 
+def load_builtin_demos(root: pathlib.Path) -> list[dict[str, Any]]:
+    """Return the active built-in demos in registry/demos.toml that name a site_poster, in registry order."""
+    path = pathlib.Path(root) / DEMOS_TOML_REL
+    if not path.is_file():
+        return []
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    validate_demos(data)
+    return [
+        entry
+        for entry in data["entries"].values()
+        if entry["status"] == "active" and entry["kind"] == "built in" and entry.get("site_poster")
+    ]
+
+
+def _approximate_size(num_bytes: int) -> str:
+    if num_bytes >= 1_000_000_000:
+        return f"{num_bytes / 1_000_000_000:.1f} GB"
+    return f"{round(num_bytes / 1_000_000)} MB"
+
+
+def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
+    """Render one card for a demo that ships with Caliper App, after the layout of render_card."""
+    demo_id = str(demo["id"])
+    title = str(demo["title"])
+    docs_href = f"../docs/examples/{demo_id}/"
+    poster_src = "../" + str(demo["site_poster"]).removeprefix("site/")
+    loading = "eager" if index == 1 else "lazy"
+    reqs = [f"Bundled with Caliper App in {demo['bundled_path']}"]
+    reqs += [f"Caliper Py feature: {feature}" for feature in demo.get("python_features", [])]
+    reqs += [
+        f"Download: {dl['title']}, about {_approximate_size(int(dl['approximate_bytes']))} ({dl['license']})"
+        for dl in demo.get("downloads", [])
+    ]
+    req_items = "\n".join(f"                <li>{_esc(req)}</li>" for req in reqs)
+    return "\n".join(
+        [
+            f'        <article class="example-card" id="example-{_esc(demo_id)}">',
+            '          <div class="card-stage">',
+            f'            <a class="card-media" href="{_esc(docs_href)}">',
+            (
+                f'              <img src="{_esc(poster_src)}" alt="{_esc(title)} window screenshot" '
+                f'loading="{loading}" decoding="async">'
+            ),
+            "            </a>",
+            "          </div>",
+            '          <div class="card-body">',
+            '            <div class="card-main">',
+            '              <div class="card-meta">',
+            f'                <span class="card-index">{index:02d}</span>',
+            '                <span class="card-sep" aria-hidden="true">·</span>',
+            f'                <code class="card-id">{_esc(demo_id)}</code>',
+            '                <span class="card-badge">Built in</span>',
+            "              </div>",
+            f'              <h2><a href="{_esc(docs_href)}">{_esc(title)}</a></h2>',
+            f'              <p class="card-summary">{_esc(str(demo["summary"]))}</p>',
+            '              <div class="card-actions">',
+            f'                <a class="btn btn-ghost" href="{_esc(docs_href)}">Documentation</a>',
+            "              </div>",
+            "            </div>",
+            '            <div class="card-aside">',
+            "              <h3>Requirements</h3>",
+            '              <ul class="card-reqs">',
+            req_items,
+            "              </ul>",
+            "            </div>",
+            "          </div>",
+            "        </article>",
+        ]
+    )
+
+
 def _resolve_nav_root(root: pathlib.Path) -> pathlib.Path:
     if (root / "registry" / "names.toml").is_file() and (
         root / "registry" / "offerings.toml"
@@ -145,13 +218,16 @@ def render_examples_page(
     root: pathlib.Path,
     output_dir: pathlib.Path,
     nav_menus_html: str | None = None,
+    builtin_demos: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Render the complete examples gallery HTML document."""
+    """Render the complete examples gallery HTML document: built-in demos first, then external examples."""
     if CARDS_PLACEHOLDER not in template_html:
         raise ValueError(f"template is missing placeholder {CARDS_PLACEHOLDER!r}")
 
-    if entries:
-        rendered_cards = "\n".join(
+    builtin_demos = builtin_demos or []
+    builtin_cards = [render_builtin_card(demo, index=idx) for idx, demo in enumerate(builtin_demos, start=1)]
+    if entries or builtin_cards:
+        rendered_cards = "\n".join(builtin_cards + [
             render_card(
                 entry,
                 index=idx,
@@ -162,8 +238,8 @@ def render_examples_page(
                     entry["media"]["poster"],
                 ),
             )
-            for idx, entry in enumerate(entries, start=1)
-        )
+            for idx, entry in enumerate(entries, start=len(builtin_cards) + 1)
+        ])
     else:
         rendered_cards = (
             '        <p class="empty-note">No active examples appear in the registry.</p>'
@@ -212,6 +288,7 @@ def build_examples(
         entries,
         root=root_path,
         output_dir=output_path.parent,
+        builtin_demos=load_builtin_demos(root_path),
     )
     output_path.write_text(rendered, encoding="utf-8", newline="\n")
     return output_path

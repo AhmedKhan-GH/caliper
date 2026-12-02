@@ -260,10 +260,14 @@ class OfferingsRegistryTest(unittest.TestCase):
         self.assertEqual(entries[0]["status_label"], "")
         self.assertEqual(entries[0]["doc"], "docs/introduction/installation.md")
         self.assertTrue((REPO_ROOT / entries[0]["doc"]).is_file())
+        self.assertTrue(entries[0]["install_command"].startswith("curl -fsSL "))
+        self.assertEqual(len(entries[0]["facts"]), 4)
         for planned in entries[1:]:
             self.assertEqual(planned["status"], "planned")
             self.assertEqual(planned["status_label"], "Planned")
             self.assertEqual(planned["doc"], "")
+            self.assertNotIn("install_command", planned)
+            self.assertNotIn("facts", planned)
             self.assertLessEqual(len(planned["menu_summary"]), 60)
 
     def test_missing_required_and_top_level_errors(self):
@@ -419,6 +423,41 @@ class OfferingsRegistryTest(unittest.TestCase):
         (self.root / "registry/offerings.toml").unlink()
         with self.assertRaises(FileNotFoundError):
             registry_offerings.load_offerings(self.root)
+
+    def test_install_command_and_facts_validation(self):
+        entry = _sample_offering()
+        entry["install_command"] = "curl -fsSL https://example.com/install.sh | sh"
+        entry["facts"] = ["Apple Silicon", "Apache 2.0 license"]
+        registry_offerings.validate_offerings(
+            {"schema_version": 1, "intro": "Hi.", "entries": {"local": entry}}
+        )
+
+        for bad_cmd in ("", "   ", " curl ", 123):
+            with self.subTest(install_command=bad_cmd):
+                bad = _sample_offering()
+                bad["install_command"] = bad_cmd
+                with self.assertRaisesRegex(ValueError, "install_command"):
+                    registry_offerings.validate_offerings(
+                        {"schema_version": 1, "intro": "Hi.", "entries": {"local": bad}}
+                    )
+
+        for bad_facts in ([], "not a list", [""], [" padded "], [123]):
+            with self.subTest(facts=bad_facts):
+                bad = _sample_offering()
+                bad["facts"] = bad_facts
+                with self.assertRaisesRegex(ValueError, "facts"):
+                    registry_offerings.validate_offerings(
+                        {"schema_version": 1, "intro": "Hi.", "entries": {"local": bad}}
+                    )
+
+        for field, value in (("install_command", "echo hi"), ("facts", ["Fact"])):
+            with self.subTest(planned_field=field):
+                bad = _sample_offering(entry_id="caliper-cloud", status="planned", doc=None)
+                bad[field] = value
+                with self.assertRaisesRegex(ValueError, "available"):
+                    registry_offerings.validate_offerings(
+                        {"schema_version": 1, "intro": "Hi.", "entries": {"cloud": bad}}
+                    )
 
 
 class NamesInterfacesRegistryTest(unittest.TestCase):
