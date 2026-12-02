@@ -784,8 +784,47 @@ function mountScroll(section) {
   if (!viewEl || !stage || !panel) { settleUnet(); return; }
   let view;
   let raf = 0, visible = true, lastView = '', lastHandoff = '';
-  const request = () => { if (!raf && visible) raf = requestAnimationFrame(unetFrame); };
+  let snapNext = true, smoothP = 0, lastNow = 0;
+  const easeOut = (u) => 1 - Math.pow(1 - u, 3);
+  function makeGate(durSec) {
+    return { active: null, val: 0, from: 0, to: 0, elapsed: 0, dur: durSec, moving: false };
+  }
+  function setGate(g, next, instant) {
+    const b = Boolean(next);
+    const target = b ? 1 : 0;
+    if (instant) {
+      g.active = b;
+      g.val = g.from = g.to = target;
+      g.elapsed = g.dur;
+      g.moving = false;
+      return;
+    }
+    if (g.active === b && g.to === target) return;
+    g.active = b;
+    g.from = g.val;
+    g.to = target;
+    g.elapsed = 0;
+    g.moving = true;
+  }
+  function advanceGate(g, dt) {
+    if (!g.moving) return false;
+    g.elapsed += dt;
+    const u = g.dur > 0 ? Math.min(1, g.elapsed / g.dur) : 1;
+    g.val = g.from + (g.to - g.from) * easeOut(u);
+    if (u >= 1) { g.val = g.to; g.moving = false; }
+    return g.moving;
+  }
+  const inGate = makeGate(0.44);
+  const headGate = makeGate(0.28);
+  const explodeGate = makeGate(0.58);
+  const exitDimGate = makeGate(0.42);
+  const exitFadeGate = makeGate(0.28);
+  const allGates = [inGate, headGate, explodeGate, exitDimGate, exitFadeGate];
+  const JUMP = 0.22;
+
+  const request = () => { if (!raf && visible) { lastNow = 0; raf = requestAnimationFrame(unetFrame); } };
   const force = () => { lastView = ''; lastHandoff = ''; request(); };
+  const snap = () => { lastView = ''; lastHandoff = ''; snapNext = true; request(); };
   try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); settleUnet(); return; }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frames = 1;
@@ -800,11 +839,19 @@ function mountScroll(section) {
     const exit = clamp01((top - r.top - range) / Math.max(1, stageH));
     return { approach, pinned, exit };
   }
-  function unetFrame() {
+  function unetFrame(now) {
     raf = 0;
+    const ts = typeof now === 'number' ? now : performance.now();
+    const dt = lastNow ? Math.min(0.05, Math.max(0, (ts - lastNow) / 1000)) : 1 / 60;
+    lastNow = ts;
+
     let t, az, el, lift, step;
     let labelAlpha = 1;
+    let keepGoing = false;
     if (reduced.matches) {
+      snapNext = false;
+      for (const g of allGates) setGate(g, g === inGate || g === headGate || g === explodeGate, true);
+      smoothP = 1;
       t = 1; az = -30; el = 26; lift = 0; labelAlpha = 1; step = frames - 1;
       if (lastHandoff !== 'R') {
         lastHandoff = 'R';
@@ -816,47 +863,62 @@ function mountScroll(section) {
       }
     } else {
       const { approach: q, pinned: p, exit: x } = progress();
-      // Scroll sets everything: the explode amount, the evaluation, the orbit angle and the handoffs.
-      t = ease(p / 0.38);
-      step = Math.min(frames - 1, Math.floor(clamp01((p - 0.28) / 0.64) * frames));
-      const k = ease(p);
-      az = lerp(-8, -12, ease(q)) + lerp(0, -18, k);
-      el = lerp(36, 32, ease(q)) + lerp(0, -6, k);
+      const jumped = snapNext || Math.abs(p - smoothP) > JUMP;
+      if (jumped) {
+        snapNext = false;
+        smoothP = p;
+      } else {
+        const alpha = 1 - Math.exp(-dt / 0.09);
+        smoothP += (p - smoothP) * alpha;
+        if (Math.abs(p - smoothP) < 0.0004) smoothP = p;
+        else keepGoing = true;
+      }
+
+      setGate(inGate, q >= 0.16 || p > 0, jumped);
+      setGate(headGate, q >= 0.85 || p > 0, jumped);
+      setGate(explodeGate, p >= 0.06, jumped);
+      setGate(exitDimGate, x >= 0.18, jumped);
+      setGate(exitFadeGate, x >= 0.80, jumped);
+
+      for (const g of allGates) {
+        if (advanceGate(g, dt)) keepGoing = true;
+      }
+
+      // Discrete explode pops the 18 slabs open crisply; continuous scroll scrubs the 51 evaluations and orbit.
+      t = explodeGate.val;
+      step = Math.min(frames - 1, Math.floor(clamp01((smoothP - 0.14) / 0.78) * frames));
+      const k = ease(smoothP);
+      az = lerp(-8, -12, inGate.val) + lerp(0, -18, k);
+      el = lerp(36, 32, inGate.val) + lerp(0, -6, k);
       lift = 0;
-      labelAlpha = ease((q - 0.35) / 0.65);
-      const handoffKey = `${q.toFixed(4)}|${x.toFixed(4)}`;
+      labelAlpha = inGate.val;
+
+      const handoffKey = `${inGate.val.toFixed(4)}|${headGate.val.toFixed(4)}|${exitDimGate.val.toFixed(4)}|${exitFadeGate.val.toFixed(4)}`;
       if (handoffKey !== lastHandoff) {
         lastHandoff = handoffKey;
-        if (q < 0.9995) {
-          const eq = ease(q);
-          const inOp = clamp01(q / 0.12);
-          panel.style.opacity = inOp < 0.9995 ? inOp.toFixed(4) : '';
-          panel.style.filter = '';
-          panel.style.transform = eq < 0.9995 ? `scale(${lerp(0.965, 1, eq).toFixed(4)})` : '';
-          panel.style.pointerEvents = inOp < 0.15 ? 'none' : '';
-          if (head) head.style.opacity = '0';
-        } else if (x > 0.0005) {
-          const ex = ease(x);
-          const outOp = 1 - clamp01((x - 0.82) / 0.16);
-          panel.style.opacity = outOp < 0.9995 ? outOp.toFixed(4) : '';
-          panel.style.filter = `brightness(${(1 - 0.52 * ex).toFixed(3)})`;
-          panel.style.transform = `scale(${(1 - 0.035 * ex).toFixed(4)})`;
-          panel.style.pointerEvents = x > 0.5 ? 'none' : '';
-          if (head) head.style.opacity = x >= 0.9995 ? '0' : '1';
-        } else {
-          panel.style.opacity = '';
-          panel.style.filter = '';
-          panel.style.transform = '';
-          panel.style.pointerEvents = '';
-          if (head) head.style.opacity = '1';
+        const inOp = inGate.val;
+        const outOp = 1 - exitFadeGate.val;
+        const op = Math.min(inOp, outOp);
+        const sc = 0.965 + 0.035 * inGate.val - 0.035 * exitDimGate.val;
+        panel.style.opacity = op < 0.9995 ? op.toFixed(4) : '';
+        panel.style.filter = exitDimGate.val > 0.0005 ? `brightness(${(1 - 0.52 * exitDimGate.val).toFixed(3)})` : '';
+        panel.style.transform = Math.abs(sc - 1) > 0.0005 ? `scale(${sc.toFixed(4)})` : '';
+        panel.style.pointerEvents = (inOp < 0.15 || exitDimGate.val > 0.5) ? 'none' : '';
+        if (head) {
+          const hOp = Math.min(headGate.val, 1 - exitFadeGate.val);
+          head.style.opacity = hOp <= 0.0005 ? '0' : hOp >= 0.9995 ? '1' : hOp.toFixed(4);
         }
       }
     }
     const viewKey = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
-    if (viewKey === lastView) return;
-    lastView = viewKey;
-    view.set({ t, az, el, lift, labelAlpha, step });
-    view.render();
+    if (viewKey !== lastView) {
+      lastView = viewKey;
+      view.set({ t, az, el, lift, labelAlpha, step });
+      view.render();
+    }
+    if (keepGoing && visible && !reduced.matches) {
+      raf = requestAnimationFrame(unetFrame);
+    }
   }
   window.addEventListener('scroll', request, { passive: true });
   let loading = false, tries = 0, loadingTimer = 0;
@@ -925,8 +987,8 @@ function mountScroll(section) {
   }, { rootMargin: '50% 0px' }).observe(section);
   new ResizeObserver(() => { view.resize(); force(); }).observe(viewEl);
   window.addEventListener('resize', force, { passive: true });
-  reduced.addEventListener('change', force);
+  reduced.addEventListener('change', snap);
   document.fonts.ready.then(() => { view.resize(); force(); });
-  request();
+  snap();
 }
 document.querySelectorAll('[data-unet-scroll]').forEach(mountScroll);

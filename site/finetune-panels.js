@@ -62,12 +62,15 @@ const DEFAULT_STATE = {
   step: 0,
   run1State: 'running',
   run2Visible: false,
+  run2Blend: 0,
   run2State: 'starting',
   pausePress: 0,
   forkFormOpen: false,
+  forkFormBlend: 0,
   forkBtnPress: 0,
   forkLrLog: -4,
   reviewCardOpen: false,
+  reviewCardBlend: 0,
   approvePress: 0,
   dualBlend: 0,
   resultBlend: 0,
@@ -715,6 +718,17 @@ export function createFinetunePanels(containerEl, options = {}) {
     memo('forkPress', forkPressing, (on) => { forkBtn.classList.toggle('is-pressing', on); });
 
     memo('r2Vis', state.run2Visible, (vis) => { run2Row.hidden = !vis; });
+    const r2Anim = state.reduced ? '1' : state.run2Blend.toFixed(3);
+    memo('r2Anim', state.run2Visible ? r2Anim : 'off', (v) => {
+      if (v === 'off' || Number(v) >= 0.999) {
+        run2Row.style.opacity = '';
+        run2Row.style.transform = '';
+      } else {
+        const b = Number(v);
+        run2Row.style.opacity = v;
+        run2Row.style.transform = `translate3d(0, ${((1 - b) * -6).toFixed(2)}px, 0)`;
+      }
+    });
     if (state.run2Visible) {
       const r2Step = Math.max(forkAt, step);
       const r2Text = state.run2State === 'starting' ? 'starting' : `${state.run2State} · step ${r2Step}`;
@@ -734,6 +748,17 @@ export function createFinetunePanels(containerEl, options = {}) {
 
     // Fork parameter bar
     memo('ffOpen', state.forkFormOpen, (open) => { forkFormEl.hidden = !open; });
+    const ffAnim = state.reduced ? '1' : state.forkFormBlend.toFixed(3);
+    memo('ffAnim', state.forkFormOpen ? ffAnim : 'off', (v) => {
+      if (v === 'off' || Number(v) >= 0.999) {
+        forkFormEl.style.opacity = '';
+        forkFormEl.style.transform = '';
+      } else {
+        const b = Number(v);
+        forkFormEl.style.opacity = v;
+        forkFormEl.style.transform = `translate3d(0, ${((1 - b) * -6).toFixed(2)}px, 0)`;
+      }
+    });
     if (state.forkFormOpen) {
       const frac = clamp01((state.forkLrLog - LR_LOG_MIN) / (LR_LOG_MAX - LR_LOG_MIN));
       const pct = (frac * 100).toFixed(2);
@@ -746,6 +771,17 @@ export function createFinetunePanels(containerEl, options = {}) {
 
     // Review card
     memo('rvOpen', state.reviewCardOpen, (open) => { reviewCardEl.hidden = !open; });
+    const rvAnim = state.reduced ? '1' : state.reviewCardBlend.toFixed(3);
+    memo('rvAnim', state.reviewCardOpen ? rvAnim : 'off', (v) => {
+      if (v === 'off' || Number(v) >= 0.999) {
+        reviewCardEl.style.opacity = '';
+        reviewCardEl.style.transform = '';
+      } else {
+        const b = Number(v);
+        reviewCardEl.style.opacity = v;
+        reviewCardEl.style.transform = `translate3d(0, ${((1 - b) * -6).toFixed(2)}px, 0)`;
+      }
+    });
     if (state.reviewCardOpen) {
       const decLr = formatDecimalLr(state.forkLrLog);
       // The exact sentence that the app's review card shows for run.fork (run_card_text in
@@ -763,8 +799,13 @@ export function createFinetunePanels(containerEl, options = {}) {
       sCard2.hidden = d !== '1';
     });
     if (dualActive) {
-      const op = (0.15 + 0.85 * clamp01((state.dualBlend - 0.05) / 0.2)).toFixed(3);
-      memo('sCard2Op', op, (o) => { sCard2.style.opacity = o; });
+      const k = clamp01((state.dualBlend - 0.05) / 0.95);
+      const op = (0.12 + 0.88 * k).toFixed(3);
+      const sc = (0.97 + 0.03 * k).toFixed(4);
+      memo('sCard2Op', `${op}|${sc}`, () => {
+        sCard2.style.opacity = k >= 0.999 ? '' : op;
+        sCard2.style.transform = k >= 0.999 ? '' : `scale(${sc})`;
+      });
     }
 
     const pSampleStep = data
@@ -784,10 +825,14 @@ export function createFinetunePanels(containerEl, options = {}) {
       res2El.hidden = !vis;
     });
     if (showResult) {
-      const rop = clamp01(state.resultBlend).toFixed(3);
+      const rb = clamp01(state.resultBlend);
+      const rop = rb.toFixed(3);
       memo('resOp', rop, (o) => {
-        res1El.style.opacity = o;
-        res2El.style.opacity = o;
+        const y = rb >= 0.999 ? '' : `translate3d(0, ${((1 - rb) * 5).toFixed(2)}px, 0)`;
+        res1El.style.opacity = rb >= 0.999 ? '' : o;
+        res2El.style.opacity = rb >= 0.999 ? '' : o;
+        res1El.style.transform = y;
+        res2El.style.transform = y;
       });
     }
 
@@ -1516,9 +1561,11 @@ export function createFinetunePanels(containerEl, options = {}) {
       step: clamp(Math.round(Number(src.step) || 0), 0, 2400),
       run1State: src.run1State || DEFAULT_STATE.run1State,
       run2Visible: Boolean(src.run2Visible),
+      run2Blend: clamp01(Number.isFinite(Number(src.run2Blend)) ? Number(src.run2Blend) : (src.run2Visible ? 1 : 0)),
       run2State: src.run2State || DEFAULT_STATE.run2State,
       pausePress: clamp01(Number(src.pausePress) || 0),
       forkFormOpen: Boolean(src.forkFormOpen),
+      forkFormBlend: clamp01(Number.isFinite(Number(src.forkFormBlend)) ? Number(src.forkFormBlend) : (src.forkFormOpen ? 1 : 0)),
       forkBtnPress: clamp01(Number(src.forkBtnPress) || 0),
       forkLrLog: clamp(
         Number.isFinite(Number(src.forkLrLog)) ? Number(src.forkLrLog) : DEFAULT_STATE.forkLrLog,
@@ -1526,6 +1573,7 @@ export function createFinetunePanels(containerEl, options = {}) {
         LR_LOG_MAX,
       ),
       reviewCardOpen: Boolean(src.reviewCardOpen),
+      reviewCardBlend: clamp01(Number.isFinite(Number(src.reviewCardBlend)) ? Number(src.reviewCardBlend) : (src.reviewCardOpen ? 1 : 0)),
       approvePress: clamp01(Number(src.approvePress) || 0),
       dualBlend: clamp01(Number(src.dualBlend) || 0),
       resultBlend: clamp01(Number(src.resultBlend) || 0),

@@ -2,7 +2,7 @@
 // Maps normalized scroll progress u in [0, 1] into four deterministic beats and
 // drives the panel renderer from ./finetune-panels.js. Asset loading stays lazy
 // until attribution.js triggers load() when #attribution nears the viewport.
-import { loadFinetuneBundle, createFinetunePanels } from './finetune-panels.js?v=202611302300';
+import { loadFinetuneBundle, createFinetunePanels } from './finetune-panels.js?v=202612022000';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const ease01 = (v) => {
@@ -41,10 +41,13 @@ const REDUCED_STATE = Object.freeze({
   run2State: 'exited',
   pausePress: 0,
   forkFormOpen: false,
+  forkFormBlend: 0,
   forkBtnPress: 0,
   forkLrLog: -3,
   reviewCardOpen: false,
+  reviewCardBlend: 0,
   approvePress: 0,
+  run2Blend: 1,
   dualBlend: 1,
   resultBlend: 1,
   cursorPhase: 'none',
@@ -291,10 +294,13 @@ function stateKeyOf(s) {
     s.run2State,
     s.pausePress,
     s.forkFormOpen ? 1 : 0,
+    (s.forkFormBlend || 0).toFixed(4),
     s.forkBtnPress,
     s.forkLrLog.toFixed(4),
     s.reviewCardOpen ? 1 : 0,
+    (s.reviewCardBlend || 0).toFixed(4),
     s.approvePress,
+    (s.run2Blend || 0).toFixed(4),
     s.dualBlend.toFixed(4),
     s.resultBlend.toFixed(4),
     s.cursorPhase,
@@ -319,9 +325,48 @@ function structKeyOf(s) {
 export function mountFinetune(containerEl) {
   const panels = createFinetunePanels(containerEl);
 
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  function makeGate(durSec) {
+    return { active: null, val: 0, from: 0, to: 0, elapsed: 0, dur: durSec, moving: false };
+  }
+  function setGate(g, next, instant) {
+    const b = Boolean(next);
+    const target = b ? 1 : 0;
+    if (instant) {
+      g.active = b;
+      g.val = g.from = g.to = target;
+      g.elapsed = g.dur;
+      g.moving = false;
+      return false;
+    }
+    if (g.active === b && g.to === target) return g.moving;
+    g.active = b;
+    g.from = g.val;
+    g.to = target;
+    g.elapsed = 0;
+    g.moving = true;
+    return true;
+  }
+  function advanceGate(g, dt) {
+    if (!g.moving) return false;
+    g.elapsed += dt;
+    const t = g.dur > 0 ? Math.min(1, g.elapsed / g.dur) : 1;
+    g.val = g.from + (g.to - g.from) * easeOut(t);
+    if (t >= 1) { g.val = g.to; g.moving = false; }
+    return g.moving;
+  }
+
+  const forkFormGate = makeGate(0.36);
+  const reviewCardGate = makeGate(0.38);
+  const run2Gate = makeGate(0.38);
+  const dualGate = makeGate(0.48);
+  const resultGate = makeGate(0.42);
+  const allGates = [forkFormGate, reviewCardGate, run2Gate, dualGate, resultGate];
+
   let data = null;
   let loadPromise = null;
-  let currentState = stateAt(0, false);
+  let baseState = stateAt(0, false);
+  let currentState = { ...baseState, forkFormBlend: 0, reviewCardBlend: 0, run2Blend: 0 };
   let lastStateKey = '';
   let lastStructKey = '';
   let lastW = 0;
@@ -329,6 +374,45 @@ export function mountFinetune(containerEl) {
   let needsResize = true;
   let needsRender = true;
   let isActive = false;
+  let gateRaf = 0;
+  let gateLast = 0;
+
+  function composeState(src) {
+    if (src.reduced) return { ...src };
+    const ffB = forkFormGate.val;
+    const rvB = reviewCardGate.val;
+    const r2B = run2Gate.val;
+    const dualB = dualGate.val;
+    const resB = resultGate.val;
+    return {
+      ...src,
+      forkFormOpen: ffB > 0.001,
+      forkFormBlend: ffB,
+      reviewCardOpen: rvB > 0.001,
+      reviewCardBlend: rvB,
+      run2Visible: r2B > 0.001,
+      run2Blend: r2B,
+      dualBlend: dualB,
+      resultBlend: resB,
+    };
+  }
+
+  function stepGates(now) {
+    gateRaf = 0;
+    const dt = gateLast ? Math.min(0.05, Math.max(0, (now - gateLast) / 1000)) : 1 / 60;
+    gateLast = now;
+    let anyMoving = false;
+    for (let i = 0; i < allGates.length; i += 1) {
+      if (advanceGate(allGates[i], dt)) anyMoving = true;
+    }
+    currentState = composeState(baseState);
+    if (isActive) flush(currentState);
+    if (anyMoving && isActive) {
+      gateRaf = requestAnimationFrame(stepGates);
+    } else {
+      gateLast = 0;
+    }
+  }
 
   function flush(state) {
     const w = containerEl.clientWidth;
@@ -376,11 +460,33 @@ export function mountFinetune(containerEl) {
     return loadPromise;
   }
 
-  function setProgress(u, { reduced = false, active = true } = {}) {
+  function setProgress(u, { reduced = false, active = true, instant = false } = {}) {
     isActive = Boolean(active || reduced);
-    currentState = stateAt(u, reduced);
+    baseState = stateAt(u, reduced);
+    const snap = Boolean(reduced || instant || !isActive);
+    const B = FINETUNE_BEATS;
+    const cu = clamp01(u);
+
+    let needLoop = false;
+    if (setGate(forkFormGate, !reduced && baseState.forkFormOpen, snap)) needLoop = true;
+    if (setGate(reviewCardGate, !reduced && baseState.reviewCardOpen, snap)) needLoop = true;
+    if (setGate(run2Gate, reduced || baseState.run2Visible, snap)) needLoop = true;
+    if (setGate(dualGate, reduced || cu >= B.startingEnd, snap)) needLoop = true;
+    if (setGate(resultGate, reduced || cu >= B.resultStart, snap)) needLoop = true;
+
+    currentState = composeState(baseState);
     if (isActive) {
       flush(currentState);
+    }
+    if (needLoop && isActive && !reduced) {
+      if (!gateRaf) {
+        gateLast = 0;
+        gateRaf = requestAnimationFrame(stepGates);
+      }
+    } else if (gateRaf && (snap || !isActive)) {
+      cancelAnimationFrame(gateRaf);
+      gateRaf = 0;
+      gateLast = 0;
     }
     return currentState;
   }

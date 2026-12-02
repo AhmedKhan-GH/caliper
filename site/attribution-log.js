@@ -756,13 +756,62 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
   let lastTrackKey = '';
   let lastAgStateKey = '';
 
-  const nodes = LOG_ENTRIES.map((entry) => buildEntryNode(entry, (rowEl, isOpen) => {
-    manualFocusEl = isOpen ? rowEl : null;
-    lastProgressAtFocus = lastState.logProgress;
-    lastTrackKey = '';
-    applyScroll(lastState);
-    if (typeof onLayout === 'function') onLayout();
+  const nodes = LOG_ENTRIES.map((entry) => ({
+    ...buildEntryNode(entry, (rowEl, isOpen) => {
+      manualFocusEl = isOpen ? rowEl : null;
+      lastProgressAtFocus = lastState.logProgress;
+      lastTrackKey = '';
+      applyScroll(lastState);
+      if (typeof onLayout === 'function') onLayout();
+    }),
+    shown: null,
+    anim: 1,
+    from: 1,
+    to: 1,
+    elapsed: 1,
+    dur: entry.kind === 'preview' || entry.kind === 'summary' ? 0.36 : 0.30,
+    moving: false,
   }));
+
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  let animRaf = 0;
+  let animLast = 0;
+
+  function paintNodeAnim(n) {
+    const v = n.anim;
+    if (v <= 0.001) {
+      if (n.root.style.display !== 'none') n.root.style.display = 'none';
+      n.root.style.opacity = '0';
+      n.root.style.transform = '';
+      return;
+    }
+    if (n.root.style.display === 'none') n.root.style.display = '';
+    n.root.style.opacity = v >= 0.999 ? '' : v.toFixed(3);
+    n.root.style.transform = v >= 0.999 ? '' : `translate3d(0, ${((1 - v) * 8).toFixed(2)}px, 0)`;
+  }
+
+  function stepNodeAnims(now) {
+    animRaf = 0;
+    const dt = animLast ? Math.min(0.05, Math.max(0, (now - animLast) / 1000)) : 1 / 60;
+    animLast = now;
+    let anyMoving = false;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const n = nodes[i];
+      if (!n.moving) continue;
+      n.elapsed += dt;
+      const u = n.dur > 0 ? Math.min(1, n.elapsed / n.dur) : 1;
+      n.anim = n.from + (n.to - n.from) * easeOut(u);
+      if (u >= 1) { n.anim = n.to; n.moving = false; }
+      else anyMoving = true;
+      paintNodeAnim(n);
+    }
+    applyScroll(lastState);
+    if (anyMoving) {
+      animRaf = requestAnimationFrame(stepNodeAnims);
+    } else {
+      animLast = 0;
+    }
+  }
 
   for (const n of nodes) {
     track.appendChild(n.root);
@@ -881,7 +930,7 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
     }
   }
 
-  function update({ sent = 1, logProgress = 1, sidebarBlend = 0, reduced = false } = {}) {
+  function update({ sent = 1, logProgress = 1, sidebarBlend = 0, reduced = false, instant = false } = {}) {
     const effSent = reduced ? 1 : clamp01(sent);
     const effLog = reduced ? 1 : clamp01(logProgress);
     const effBlend = reduced ? 1 : clamp01(sidebarBlend);
@@ -895,23 +944,38 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
     } else {
       userEl.style.display = '';
       userEl.style.opacity = effSent >= 0.999 ? '' : effSent.toFixed(3);
-      userEl.style.transform = effSent >= 0.999 ? '' : `translateY(${((1 - effSent) * 5).toFixed(2)}px)`;
+      userEl.style.transform = effSent >= 0.999 ? '' : `translate3d(0, ${((1 - effSent) * 7).toFixed(2)}px, 0)`;
     }
 
-    // Stream each log entry deterministically from effLog.
+    // Stream each log entry with crisp reversible ease-out card reveals.
+    const snap = Boolean(reduced || instant);
+    let needAnim = false;
     for (let i = 0; i < nodes.length; i += 1) {
       const n = nodes[i];
       const e = n.entry;
       const visible = reduced || effLog >= e.tStart;
+      const target = visible ? 1 : 0;
 
-      if (!visible) {
-        if (n.root.style.display !== 'none') n.root.style.display = 'none';
-        continue;
+      if (snap) {
+        n.shown = visible;
+        n.anim = n.from = n.to = target;
+        n.elapsed = n.dur;
+        n.moving = false;
+        paintNodeAnim(n);
+      } else if (n.shown !== visible || n.to !== target) {
+        n.shown = visible;
+        n.from = n.anim;
+        n.to = target;
+        n.elapsed = 0;
+        n.moving = true;
+        if (visible && n.root.style.display === 'none') {
+          n.root.style.display = '';
+          n.root.style.opacity = '0';
+        }
+        needAnim = true;
       }
-      if (n.root.style.display === 'none') n.root.style.display = '';
 
-      const enterK = reduced ? 1 : ease01((effLog - e.tStart) / 0.010);
-      n.root.style.opacity = enterK >= 0.999 ? '' : enterK.toFixed(3);
+      if (!visible && n.anim <= 0.001) continue;
 
       const isDone = reduced || effLog >= e.tDone;
 
@@ -946,6 +1010,11 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
       }
     }
 
+    if (needAnim && !animRaf) {
+      animLast = 0;
+      animRaf = requestAnimationFrame(stepNodeAnims);
+    }
+
     updateAgState(lastState);
     applyScroll(lastState);
   }
@@ -956,7 +1025,7 @@ export function mountAgentLog(chatEl, { agStateEl = null, onLayout = null } = {}
   }
 
   // Initialize cleanly to the completed state until attribution.js scrubs it.
-  update({ sent: 1, logProgress: 1, sidebarBlend: 0, reduced: false });
+  update({ sent: 1, logProgress: 1, sidebarBlend: 0, reduced: false, instant: true });
 
   return {
     update,
