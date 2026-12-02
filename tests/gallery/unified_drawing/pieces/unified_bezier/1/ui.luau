@@ -118,7 +118,9 @@ return {
 					table.insert(ys, 0.22 * math.sin(t * 2.4))
 				end
 				plot.line("ref", xs, ys, { color = theme.rule, line_weight = 1.2 })
-				plot.draw_line(-1.5, 0.0, 1.5, 0.0, theme.rule_faint, 1.0)
+				local lx1, ly1 = plot.plot_to_pixels(-1.5, 0.0)
+				local lx2, ly2 = plot.plot_to_pixels(1.5, 0.0)
+				plot.draw_line(lx1, ly1, lx2, ly2, theme.rule_faint, 1.0)
 
 				local inp = canvas.input()
 				local _lp = canvas.local_pointer()

@@ -3416,7 +3416,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             backend.scene_abort();
             impl_->scene_open = false;
         }
-        if (impl_->canvas_reserved || impl_->plot_open) {
+        if (impl_->plot_open) {
+            backend.canvas_unwind();
+            backend.plot_finish();
+            impl_->plot_open = false;
+        }
+        if (impl_->canvas_reserved) {
             backend.canvas_unwind();
             impl_->canvas_reserved = false;
         }

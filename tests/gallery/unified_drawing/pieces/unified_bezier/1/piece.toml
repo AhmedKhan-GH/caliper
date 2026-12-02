@@ -1,7 +1,7 @@
 name = "unified_bezier"
 version = 1
 description = "Renders one hit-tested cubic Bezier mark across canvas, plot, and scene surfaces."
-hash = "sha256:b0b253da40ccbd205100463eb4d4ecbff93ac85c200ca3c7daf2e16de6c7b2e1"
+hash = "sha256:85f6369bb4b2e4ee931fe699328be7bdf5c43dee2277ada01c81d1423504ca1f"
 
 [ui]
 frame_ms = 6.0

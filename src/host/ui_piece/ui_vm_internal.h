@@ -79,6 +79,7 @@ struct UiVm::Impl {
             ClosePath,
         };
         Kind kind = Kind::MoveTo;
+        UiCoordSpace space = UiCoordSpace::Pixels;
         double x0 = 0.0;
         double y0 = 0.0;
         double z0 = 0.0;
@@ -96,9 +97,11 @@ struct UiVm::Impl {
     std::vector<RecordedPathCmd> recorded_path;
     std::size_t recorded_path_subpaths = 0;
     bool recorded_path_has_open_subpath = false;
-    UiCoordSpace path_materialized_space = UiCoordSpace::Pixels;
+    bool path_has_geometry = false;
+    std::optional<UiCoordSpace> path_materialized_space;
     double path_materialized_z = 0.0;
-    bool path_space_explicit = false;
+    std::optional<UiCoordSpace> path_explicit_space;
+    double path_explicit_z = 0.0;
 
     std::unordered_map<std::string, std::string> last_canvas_hits;
     std::unordered_map<std::string, std::string> staged_canvas_hits;
@@ -139,9 +142,11 @@ struct UiVm::Impl {
         recorded_path.clear();
         recorded_path_subpaths = 0;
         recorded_path_has_open_subpath = false;
-        path_materialized_space = active_coord_space;
+        path_has_geometry = false;
+        path_materialized_space.reset();
         path_materialized_z = 0.0;
-        path_space_explicit = false;
+        path_explicit_space.reset();
+        path_explicit_z = 0.0;
     }
 
     void require_frame(lua_State* state);

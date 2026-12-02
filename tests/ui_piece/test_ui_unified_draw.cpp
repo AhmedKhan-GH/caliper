@@ -8,6 +8,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <implot_internal.h>
 
 #include <cmath>
 #include <cstdint>
@@ -155,6 +156,12 @@ public:
 
     bool canvas_line_to(float x, float y, std::string* /*error_out*/) override {
         ops.push_back(RecordedOp{"line_to", {{x, y}}, 0.0f, 0.0f, ""});
+        return true;
+    }
+
+    bool canvas_quad_to(
+        float cx, float cy, float x, float y, std::string* /*error_out*/) override {
+        ops.push_back(RecordedOp{"quad_to", {{cx, cy}, {x, y}}, 0.0f, 0.0f, ""});
         return true;
     }
 
@@ -625,7 +632,9 @@ return {
         if plot.begin("UnifiedPlot", { x_min = 0, x_max = 10, y_min = 0, y_max = 10, width = 360, height = 220, legend = false }) then
             -- Interleave plot series, plot.draw_* alias, and canvas.* in plot space.
             plot.line("ref", { 0, 10 }, { 0, 10 })
-            plot.draw_line(0, 5, 10, 5, theme.rule, 1.0)
+            local lx1, ly1 = plot.plot_to_pixels(0.0, 5.0)
+            local lx2, ly2 = plot.plot_to_pixels(10.0, 5.0)
+            plot.draw_line(lx1, ly1, lx2, ly2, theme.rule, 1.0)
             draw_bezier_mark(5.0, 5.0, 2.0, 2.0, "plot", "bezier_mark")
             canvas.text(5.0, 8.5, "plot mark", theme.text, { space = "plot", align_x = 0.5 })
 
@@ -820,5 +829,262 @@ return {
         CHECK(a.has_visual_output);
         CHECK(a.has_custom_geometry);
         CHECK(a.lint.empty());
+    }
+}
+
+TEST_CASE("unified_draw: mixed-space path builders re-materialize cleanly without stale coordinates") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("P") then
+            -- Case 1: begin_path in "pixels", vertices in with_space("plot"), stroke in "pixels".
+            canvas.begin_path()
+            canvas.with_space("plot", function(): ()
+                canvas.move_to(1, 2)
+                canvas.line_to(3, 4)
+                canvas.quad_to(2, 5, 4, 2)
+                canvas.cubic_to(2, 4, 3, 4, 5, 1)
+            end)
+            canvas.stroke(theme.line, 2.0, { id = "px_after_plot" })
+
+            -- Case 2: begin_path in "pixels", vertices in with_space("plot"), stroke with space="plot".
+            canvas.begin_path()
+            canvas.with_space("plot", function(): ()
+                canvas.move_to(1, 2)
+                canvas.line_to(4, 2)
+            end)
+            canvas.stroke(theme.accent, 2.0, { id = "plot_explicit", space = "plot" })
+
+            -- Case 3: mixed vertices ("pixels" move_to + "plot" line_to), stroke in "pixels" then "plot".
+            canvas.begin_path()
+            canvas.move_to(1, 2)
+            canvas.with_space("plot", function(): ()
+                canvas.line_to(4, 2)
+            end)
+            canvas.stroke(theme.line, 2.0, { id = "mixed_to_pixels" })
+            canvas.stroke(theme.accent, 2.0, { id = "mixed_to_plot", space = "plot" })
+
+            -- Case 4: set_space("plot") -> begin_path -> vertices in "pixels" -> stroke with space="plot".
+            canvas.set_space("plot")
+            canvas.begin_path()
+            canvas.with_space("pixels", function(): ()
+                canvas.move_to(1, 2)
+                canvas.line_to(4, 2)
+            end)
+            canvas.stroke(theme.accent, 2.0, { id = "plot_after_pixels", space = "plot" })
+            plot.finish()
+        end
+    end,
+}
+)luau";
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    UnifiedRecordingBackend backend;
+    caliper_ui::UiFrameInput in;
+    const auto res = vm.frame(in, backend);
+    REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+
+    auto find_stroke = [&](std::string_view id) -> int {
+        for (int i = 0; i < static_cast<int>(backend.ops.size()); ++i) {
+            const auto& op = backend.ops[static_cast<std::size_t>(i)];
+            if (op.kind == "stroke" && op.id == id)
+                return i;
+        }
+        return -1;
+    };
+
+    // Case 1: re-materialized right before stroke("px_after_plot") in pixels.
+    const int s1 = find_stroke("px_after_plot");
+    REQUIRE(s1 >= 5);
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 5)].kind == "begin_path");
+    REQUIRE(backend.ops[static_cast<std::size_t>(s1 - 4)].kind == "move_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 4)].pts[0].x == doctest::Approx(1.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 4)].pts[0].y == doctest::Approx(2.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s1 - 3)].kind == "line_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 3)].pts[0].x == doctest::Approx(3.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 3)].pts[0].y == doctest::Approx(4.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s1 - 2)].kind == "quad_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 2)].pts[0].x == doctest::Approx(2.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 2)].pts[0].y == doctest::Approx(5.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 2)].pts[1].x == doctest::Approx(4.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 2)].pts[1].y == doctest::Approx(2.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s1 - 1)].kind == "cubic_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 1)].pts[2].x == doctest::Approx(5.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s1 - 1)].pts[2].y == doctest::Approx(1.0f));
+
+    // Case 2: already materialized in plot space ((1,2)->(20,130), (4,2)->(80,130)).
+    const int s2 = find_stroke("plot_explicit");
+    REQUIRE(s2 >= 3);
+    CHECK(backend.ops[static_cast<std::size_t>(s2 - 3)].kind == "begin_path");
+    REQUIRE(backend.ops[static_cast<std::size_t>(s2 - 2)].kind == "move_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s2 - 2)].pts[0].x == doctest::Approx(20.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s2 - 2)].pts[0].y == doctest::Approx(130.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s2 - 1)].kind == "line_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s2 - 1)].pts[0].x == doctest::Approx(80.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s2 - 1)].pts[0].y == doctest::Approx(130.0f));
+
+    // Case 3a: mixed vertices re-materialized cleanly in pixels.
+    const int s3a = find_stroke("mixed_to_pixels");
+    REQUIRE(s3a >= 3);
+    CHECK(backend.ops[static_cast<std::size_t>(s3a - 3)].kind == "begin_path");
+    REQUIRE(backend.ops[static_cast<std::size_t>(s3a - 2)].kind == "move_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s3a - 2)].pts[0].x == doctest::Approx(1.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s3a - 2)].pts[0].y == doctest::Approx(2.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s3a - 1)].kind == "line_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s3a - 1)].pts[0].x == doctest::Approx(4.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s3a - 1)].pts[0].y == doctest::Approx(2.0f));
+
+    // Case 3b: same path re-materialized cleanly in plot space.
+    const int s3b = find_stroke("mixed_to_plot");
+    REQUIRE(s3b >= 3);
+    CHECK(backend.ops[static_cast<std::size_t>(s3b - 3)].kind == "begin_path");
+    REQUIRE(backend.ops[static_cast<std::size_t>(s3b - 2)].kind == "move_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s3b - 2)].pts[0].x == doctest::Approx(20.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s3b - 2)].pts[0].y == doctest::Approx(130.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s3b - 1)].kind == "line_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s3b - 1)].pts[0].x == doctest::Approx(80.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s3b - 1)].pts[0].y == doctest::Approx(130.0f));
+
+    // Case 4: set_space("plot") -> begin_path -> pixels vertices -> explicit plot stroke.
+    const int s4 = find_stroke("plot_after_pixels");
+    REQUIRE(s4 >= 3);
+    CHECK(backend.ops[static_cast<std::size_t>(s4 - 3)].kind == "begin_path");
+    REQUIRE(backend.ops[static_cast<std::size_t>(s4 - 2)].kind == "move_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s4 - 2)].pts[0].x == doctest::Approx(20.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s4 - 2)].pts[0].y == doctest::Approx(130.0f));
+    REQUIRE(backend.ops[static_cast<std::size_t>(s4 - 1)].kind == "line_to");
+    CHECK(backend.ops[static_cast<std::size_t>(s4 - 1)].pts[0].x == doctest::Approx(80.0f));
+    CHECK(backend.ops[static_cast<std::size_t>(s4 - 1)].pts[0].y == doctest::Approx(130.0f));
+}
+
+TEST_CASE("unified_draw: Lua throw mid-plot unwinds ImPlot, font, and clip stacks cleanly") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    look.mono_font = ImGui::GetFont();
+    look.mono_size = 13.0f;
+
+    const std::string throw_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("ThrowPlot", { x_min = 0, x_max = 10, y_min = 0, y_max = 10, width = 320, height = 180 }) then
+            plot.line("ref", { 0, 10 }, { 0, 10 })
+            canvas.begin_path()
+            canvas.move_to(1.0, 2.0)
+            canvas.cubic_to(2.0, 6.0, 4.0, 6.0, 5.0, 2.0)
+            canvas.with_space("plot", function(): ()
+                canvas.cubic_to(6.0, 8.0, 8.0, 8.0, 9.0, 2.0)
+                error("boom")
+            end)
+            plot.finish()
+        end
+    end,
+}
+)luau";
+
+    const std::string clean_src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("CleanPlot", { x_min = 0, x_max = 10, y_min = 0, y_max = 10, width = 320, height = 180 }) then
+            plot.line("ref", { 0, 10 }, { 0, 10 })
+            canvas.with_space("plot", function(): ()
+                canvas.begin_path()
+                canvas.move_to(1.0, 2.0)
+                canvas.cubic_to(3.0, 8.0, 7.0, 8.0, 9.0, 2.0)
+                canvas.stroke(theme.accent, 2.0, { id = "clean_curve" })
+            end)
+            plot.finish()
+        end
+    end,
+}
+)luau";
+
+    SUBCASE("direct UiVm + ImGuiUiBackend unwinds plot, font, and clip rect without UiCheckpoint") {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(throw_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("DirectPlotThrow");
+        ImGuiWindow* win = ImGui::GetCurrentWindow();
+        const int font_depth_before = ImGui::GetCurrentContext()->FontStack.Size;
+        const int clip_depth_before = win->DrawList->_ClipRectStack.Size;
+        const ImRect clip_before = win->ClipRect;
+
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(640.0f, 480.0f), widgets);
+        caliper_ui::UiFrameInput in;
+        in.frame = 1;
+        const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiError);
+        CHECK(res.error.message.find("boom") != std::string::npos);
+        CHECK(ui.implot->CurrentPlot == nullptr);
+        CHECK(ui.implot->ColorModifiers.Size == 0);
+        CHECK(ui.implot->StyleModifiers.Size == 0);
+        CHECK(ImGui::GetCurrentContext()->FontStack.Size == font_depth_before);
+        CHECK(win->DrawList->_ClipRectStack.Size == clip_depth_before);
+        CHECK(win->ClipRect.Min.x == doctest::Approx(clip_before.Min.x));
+        CHECK(win->ClipRect.Min.y == doctest::Approx(clip_before.Min.y));
+        CHECK(win->ClipRect.Max.x == doctest::Approx(clip_before.Max.x));
+        CHECK(win->ClipRect.Max.y == doctest::Approx(clip_before.Max.y));
+
+        ImGui::End();
+        ui.end_frame();
+        CHECK_MESSAGE(errors.count == 0, "ImGui error: " << errors.first_message);
+    }
+
+    SUBCASE("UiPanelHost recovers mid-plot throw and draws a clean second frame on the same host") {
+        caliper_ui::UiPanelHost host;
+        host.set_piece("prog_throw", "sha256:throw", throw_src);
+        REQUIRE(host.diagnostic().ok());
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("PanelThrowHost");
+        caliper_ui::UiFrameInput in1;
+        in1.frame = 1;
+        const caliper_ui::UiPanelDrawOutput out1 =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(620.0f, 460.0f), in1, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out1.error_card);
+        CHECK(out1.error.code == caliper_codes::kProgramUiError);
+        CHECK(out1.error.message.find("boom") != std::string::npos);
+        CHECK(ui.implot->CurrentPlot == nullptr);
+        CHECK(ui.implot->ColorModifiers.Size == 0);
+        CHECK(ui.implot->StyleModifiers.Size == 0);
+        CHECK_MESSAGE(errors.count == 0, "ImGui error on frame 1: " << errors.first_message);
+
+        // Second clean frame on the same UiPanelHost runs with zero assertions.
+        host.set_piece("prog_clean", "sha256:clean", clean_src);
+        REQUIRE(host.diagnostic().ok());
+
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("PanelThrowHost");
+        caliper_ui::UiFrameInput in2;
+        in2.frame = 2;
+        const caliper_ui::UiPanelDrawOutput out2 =
+            host.draw(ImVec2(10.0f, 30.0f), ImVec2(620.0f, 460.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_FALSE(out2.error_card);
+        CHECK(out2.error.ok());
+        CHECK(out2.frames == 1);
+        CHECK(ui.implot->CurrentPlot == nullptr);
+        CHECK(ui.implot->ColorModifiers.Size == 0);
+        CHECK(ui.implot->StyleModifiers.Size == 0);
+        CHECK_MESSAGE(errors.count == 0, "ImGui error on frame 2: " << errors.first_message);
     }
 }

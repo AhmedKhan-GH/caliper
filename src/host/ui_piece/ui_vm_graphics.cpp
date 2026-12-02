@@ -2191,8 +2191,8 @@ void ensure_path_materialized(
     if (opt_space.has_value()) {
         target_space = *opt_space;
         validate_coord_space_for_scope(state, self, target_space);
-    } else if (self->path_space_explicit) {
-        target_space = self->path_materialized_space;
+    } else if (self->path_explicit_space.has_value()) {
+        target_space = *self->path_explicit_space;
         validate_coord_space_for_scope(state, self, target_space);
     } else {
         target_space = self->active_coord_space;
@@ -2202,10 +2202,12 @@ void ensure_path_materialized(
     if (!self->plot_open && !self->scene_open)
         return;
 
-    const double target_z = opt_z.value_or(self->path_space_explicit ? self->path_materialized_z : 0.0);
+    const double target_z = opt_z.value_or(
+        self->path_explicit_space.has_value() ? self->path_explicit_z : 0.0);
     const bool need_remat =
-        !self->recorded_path.empty() &&
-        (target_space != self->path_materialized_space ||
+        self->path_has_geometry &&
+        (!self->path_materialized_space.has_value() ||
+         target_space != *self->path_materialized_space ||
          (target_space == UiCoordSpace::World && target_z != self->path_materialized_z));
     if (need_remat) {
         self->active_backend->canvas_begin_path();
@@ -2219,16 +2221,15 @@ void ensure_path_materialized(
         self->path_materialized_z = target_z;
     }
     if (opt_space.has_value() || opt_z.has_value()) {
-        self->path_space_explicit = true;
-        self->path_materialized_space = target_space;
-        self->path_materialized_z = target_z;
+        self->path_explicit_space = target_space;
+        self->path_explicit_z = target_z;
     }
 }
 
 void append_recorded_path_cmd(
     lua_State* state,
     UiVm::Impl* self,
-    const UiVm::Impl::RecordedPathCmd& cmd,
+    UiVm::Impl::RecordedPathCmd cmd,
     const char* fn_name) {
     if (!self->plot_open && !self->scene_open)
         return;
@@ -2238,6 +2239,18 @@ void append_recorded_path_cmd(
             "%s exceeded vector path point limit (max %zu)",
             fn_name,
             limits::kCanvasPathPointsMax);
+    }
+    cmd.space = self->active_coord_space;
+    if (cmd.kind != UiVm::Impl::RecordedPathCmd::Kind::ClosePath) {
+        if (!self->path_has_geometry) {
+            self->path_has_geometry = true;
+            self->path_materialized_space = cmd.space;
+            self->path_materialized_z = 0.0;
+        } else if (!self->path_materialized_space.has_value() ||
+                   *self->path_materialized_space != cmd.space ||
+                   (cmd.space == UiCoordSpace::World && self->path_materialized_z != 0.0)) {
+            self->path_materialized_space.reset();
+        }
     }
     self->recorded_path.push_back(cmd);
 }

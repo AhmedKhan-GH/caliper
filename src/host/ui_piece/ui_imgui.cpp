@@ -296,7 +296,9 @@ ImGuiUiBackend::ImGuiUiBackend(
 
 ImGuiUiBackend::~ImGuiUiBackend() {
     scene_abort();
-    vector_surface_.unwind();
+    canvas_unwind();
+    if (plot_style_active_ && ImGui::GetCurrentContext() && ImGui::GetCurrentContext()->WithinFrameScope)
+        plot_finish();
 }
 
 void ImGuiUiBackend::before_item() {
@@ -1320,6 +1322,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     if (!res.ok()) {
         backend.scene_abort();
         backend.canvas_unwind();
+        backend.plot_finish();
         cp.recover();
         out.widgets.clear();
         out.error = std::move(res.error);

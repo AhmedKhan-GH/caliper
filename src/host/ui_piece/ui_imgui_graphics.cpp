@@ -74,6 +74,15 @@ ImDrawList* acquire_canvas_draw_list(
     return ImGui::GetWindowDrawList();
 }
 
+void restore_window_clip_rect() {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (!g || !g->CurrentWindow)
+        return;
+    ImGuiWindow* win = g->CurrentWindow;
+    if (win->DrawList && !win->DrawList->_ClipRectStack.empty())
+        win->ClipRect = win->DrawList->_ClipRectStack.back();
+}
+
 }  // namespace
 
 // ---- ImPlot series & queries -----------------------------------------------
@@ -766,25 +775,24 @@ void ImGuiUiBackend::plot_finish() {
     if (active_surface_kind_ == ActiveSurfaceKind::Plot && vector_surface_.active()) {
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
-        if (ImGuiWindow* win = ImGui::GetCurrentWindow();
-            win && win->DrawList && !win->DrawList->_ClipRectStack.empty()) {
-            win->ClipRect = win->DrawList->_ClipRectStack.back();
-        }
+        restore_window_clip_rect();
     }
-    const ImVec2 plot_pos = ImPlot::GetPlotPos();
-    const ImVec2 plot_size = ImPlot::GetPlotSize();
-    ImPlot::EndPlot();
+    if (ImPlotContext* gp = ImPlot::GetCurrentContext(); gp && gp->CurrentPlot) {
+        const ImVec2 plot_pos = ImPlot::GetPlotPos();
+        const ImVec2 plot_size = ImPlot::GetPlotSize();
+        ImPlot::EndPlot();
 
-    const ImVec2 rmin = ImGui::GetItemRectMin();
-    const ImVec2 rmax = ImGui::GetItemRectMax();
-    if (rmax.x > rmin.x && rmax.y > rmin.y) {
-        record_rect_item("plot", active_plot_title_, rmin, rmax);
-    } else {
-        record_rect_item(
-            "plot",
-            active_plot_title_,
-            plot_pos,
-            ImVec2(plot_pos.x + plot_size.x, plot_pos.y + plot_size.y));
+        const ImVec2 rmin = ImGui::GetItemRectMin();
+        const ImVec2 rmax = ImGui::GetItemRectMax();
+        if (rmax.x > rmin.x && rmax.y > rmin.y) {
+            record_rect_item("plot", active_plot_title_, rmin, rmax);
+        } else {
+            record_rect_item(
+                "plot",
+                active_plot_title_,
+                plot_pos,
+                ImVec2(plot_pos.x + plot_size.x, plot_pos.y + plot_size.y));
+        }
     }
 
     pop_plot_style(plot_pushed_font_);
@@ -907,6 +915,7 @@ int ImGuiUiBackend::active_surface_region_id() const {
 void ImGuiUiBackend::finish_open_canvas_for_imgui() {
     if (active_surface_kind_ == ActiveSurfaceKind::Canvas && vector_surface_.active()) {
         canvas_saved_hit_ = vector_surface_.finish();
+        restore_window_clip_rect();
         canvas_vector_finished_ = true;
         active_surface_kind_ = ActiveSurfaceKind::None;
     }
@@ -1036,6 +1045,7 @@ std::string ImGuiUiBackend::canvas_finish() {
     std::string hit;
     if (vector_surface_.active()) {
         hit = vector_surface_.finish();
+        restore_window_clip_rect();
     } else if (canvas_vector_finished_) {
         hit = canvas_saved_hit_;
     }
@@ -1048,7 +1058,10 @@ std::string ImGuiUiBackend::canvas_finish() {
 }
 
 void ImGuiUiBackend::canvas_unwind() {
+    const bool had_surface = vector_surface_.active();
     vector_surface_.unwind();
+    if (had_surface)
+        restore_window_clip_rect();
     active_surface_kind_ = ActiveSurfaceKind::None;
     canvas_saved_hit_.clear();
     canvas_vector_finished_ = false;
@@ -2270,6 +2283,7 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     if (active_surface_kind_ == ActiveSurfaceKind::Scene && vector_surface_.active()) {
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
+        restore_window_clip_rect();
     }
     scene_open_ = false;
     caliper_host::UiCheckpoint::set_active_scene(false);
@@ -2292,6 +2306,7 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
         scene_splitter_.Merge(dl);
         scene_splitter_active_ = false;
         dl->PopClipRect();
+        restore_window_clip_rect();
     } else if (scene_provider_) {
         last_scene_input_ = scene_provider_->finish_viewport(nullptr);
     }
@@ -2304,6 +2319,7 @@ void ImGuiUiBackend::scene_abort() {
     if (active_surface_kind_ == ActiveSurfaceKind::Scene && vector_surface_.active()) {
         vector_surface_.unwind();
         active_surface_kind_ = ActiveSurfaceKind::None;
+        restore_window_clip_rect();
     }
     canvas_saved_hit_.clear();
     canvas_vector_finished_ = false;
@@ -2316,6 +2332,7 @@ void ImGuiUiBackend::scene_abort() {
         scene_splitter_.Merge(dl);
         scene_splitter_active_ = false;
         dl->PopClipRect();
+        restore_window_clip_rect();
     }
     if (scene_provider_)
         scene_provider_->abort_viewport();
