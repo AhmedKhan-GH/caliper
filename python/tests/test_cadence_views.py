@@ -578,3 +578,31 @@ def test_a_view_called_at_each_step_keeps_to_the_passes(loop, monkeypatch):
     took2, holds = _train_views(s2, r2, calls2, 6 * gap, gap, every=True)
     assert holds and all(h == math.inf for h in holds)
     assert r2.counters["held"] == 0 and all(gate for k, _, gate in took2 if k > 0)
+
+
+def test_a_new_view_registers_while_the_pass_gate_is_closed(monkeypatch):
+    """When a watched float series puts the ring under step_tick and keeps the pass gate closed,
+    a brand-new view name still passes _route_attached so it registers in ring.views, while an
+    already-registered view stays gated."""
+    import time
+    import types
+
+    import caliper
+    monkeypatch.setattr(P, "views", lambda ring: None)
+    r = _net_ring.NetRing()
+    r.tap("loss", 1.0)
+    r.series["loss"].watched = True
+    now = time.perf_counter()
+    r.step_tick(1, now)
+    assert r.next_due > now
+
+    tr = types.SimpleNamespace(
+        n_attached=1,
+        attached=lambda: time.perf_counter() >= r.next_due,
+    )
+    route = types.SimpleNamespace(transport=tr, ring=r)
+    assert not tr.attached()
+    assert caliper._route_attached(route, "sample") is True
+    assert caliper._route_attached(route, "loss") is False
+    tr.n_attached = 0
+    assert caliper._route_attached(route, "sample") is False

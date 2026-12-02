@@ -228,6 +228,20 @@ def _after(w) -> None:
         w.pump()
 
 
+def _route_attached(r, name: str | None = None) -> bool:
+    """Whether route ``r`` can accept a call for view ``name``.
+
+    A serving route whose cadence gate is closed returns False from ``transport.attached()`` to
+    skip already-registered views between passes. A view name not yet in ``ring.views`` still
+    passes through while a viewer is connected so its offer reaches ``VIEWS``."""
+    if r.transport.attached():
+        return True
+    if name is None:
+        return False
+    ring = r.ring
+    return getattr(r.transport, "n_attached", 0) > 0 and hasattr(ring, "views") and name not in ring.views
+
+
 def _dispatch(kind, name, rate, make, a, b, c, d, e):
     """Offer one snapshot to every attached route (the module lock held)."""
     now = time.perf_counter()
@@ -236,7 +250,7 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
     with LOCK:
         plan = None
         for r in _routes:
-            if not r.transport.attached():
+            if not _route_attached(r, name):
                 continue
             ring = r.ring
             iv = ring.default_interval if rate is None else rate_interval(rate)
@@ -332,7 +346,7 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
     for r in _routes or _auto_routes():
-        if r.transport.attached():
+        if _route_attached(r, name):
             break
     else:
         return False
@@ -393,7 +407,7 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
     for r in _routes or _auto_routes():
-        if r.transport.attached():
+        if _route_attached(r, name):
             break
     else:
         return False
@@ -437,7 +451,7 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
     """
     _name_ok(name)
     for r in _routes or _auto_routes():
-        if r.transport.attached():
+        if _route_attached(r, name):
             break
     else:
         return False
@@ -739,7 +753,11 @@ def update(name: str | None = None):
             raise ValueError(f"no view {name!r} was offered")
         entries = [e]
     for r in _routes or _auto_routes():
-        if r.transport.attached():
+        if _route_attached(r, name) or (
+            name is None and getattr(r.transport, "n_attached", 0) > 0
+            and hasattr(r.ring, "views")
+            and any(e.name not in r.ring.views for e in _dataview.REGISTRY.fetchable())
+        ):
             break
     else:
         return False
@@ -846,7 +864,7 @@ def _dv_dispatch(entry, source, tensor=None):
     with LOCK:
         call = plan = net = None
         for r in _routes:
-            if not r.transport.attached():
+            if not _route_attached(r, name):
                 continue
             ring = r.ring
             take_call = getattr(ring, "take_call", None)
@@ -886,7 +904,7 @@ def _dv_hook(entry, source, t):
     view ``entry``. A source no route needs records its shape (metadata) and
     returns; nothing happens while nothing is attached."""
     for r in _routes:
-        if r.transport.attached():
+        if _route_attached(r, entry.name):
             break
     else:
         return False
