@@ -732,6 +732,139 @@ return {
         CHECK(found_code);
     }
 
+    // 7. Two plot.draw_text labels completely outside plot viewport must not report overlap or clip faults.
+    {
+        const std::string bp = make_inline_ui_blueprint("off_viewport_plot_text", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if plot.begin("p", { width = 320, height = 220 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.line("curve", { 0, 1, 2 }, { 0.2, 0.8, 0.5 })
+            plot.draw_text(-500, -500, "OffAlpha", theme.text)
+            plot.draw_text(-500, -500, "OffBeta", theme.accent)
+            plot.finish()
+        end
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("7=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["clipped_text"].empty());
+        CHECK(r["overlapping_text"].empty());
+        CHECK(r["lint"].empty());
+    }
+
+    // 8. Unprimed live:eval.* on a non-UI panel normalizes to live:eval.* in empty_sources rather than failing.
+    {
+        caliper_builder::blueprint::Piece ctrl_piece;
+        ctrl_piece.name = "eval_ctrl_view";
+        ctrl_piece.version = 1;
+        ctrl_piece.ui = caliper_builder::blueprint::Ui{16.0};
+        ctrl_piece.files["ui.luau"] = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local cur = state.get("v")
+        local _ = canvas.begin("c", 240, 140)
+        local lp = canvas.local_pointer()
+        if lp.active then state.set("v", lp.x) end
+        canvas.rect_filled(8, 8, 40, 40, theme.accent)
+        canvas.text(12, 64, tostring(cur), theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau";
+        ctrl_piece.hash = caliper_builder::programs::piece_hash(ctrl_piece);
+
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Unprimed Eval Heatmap";
+        caliper_builder::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = caliper_builder::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+
+        caliper_builder::blueprint::Source src;
+        src.id = "eval_grid";
+        src.catalog = "live:eval.grid";
+        bp.sources.push_back(src);
+
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "eval_heat";
+        panel.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        panel.title = "Eval Grid";
+        panel.bind["values"] = caliper_builder::blueprint::SlotValue{{"eval_grid"}};
+        bp.panels.push_back(panel);
+
+        caliper_builder::blueprint::Panel ctrl_panel;
+        ctrl_panel.id = "ctrl";
+        ctrl_panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        ctrl_panel.title = "Control";
+        bp.panels.push_back(ctrl_panel);
+        bp.pieces.push_back(ctrl_piece);
+
+        caliper_builder::blueprint::Program prog;
+        prog.id = "ctrl_ui";
+        prog.panel = "ctrl";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            ctrl_piece.name, ctrl_piece.version, ctrl_piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        const std::string text = caliper_builder::blueprint::to_toml(bp);
+
+        const json r = ok(s, "blueprint.check", {{"text", text}, {"width", 960}, {"height", 540}});
+        INFO("8=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["missing_sources"].empty());
+        REQUIRE(r["empty_sources"].size() == 1);
+        CHECK(r["empty_sources"][0].get<std::string>().find("live:eval.grid") != std::string::npos);
+
+        // Also verify slot-name pd.error.where without "live:eval." normalizes to "live:eval.grid".
+        caliper_builder::PanelData pd;
+        pd.panel = "eval_heat";
+        pd.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        pd.error = caliper_builder::Error("resolve.unavailable", "Live source live:eval.grid is not populated.", "values");
+        caliper_builder::PanelData ctrl_pd;
+        ctrl_pd.panel = "ctrl";
+        ctrl_pd.primitive = caliper_builder::blueprint::Primitive::ui;
+        OffscreenPanelRenderer direct(canvas());
+        const BlueprintCheckResult direct_res = direct.check_blueprint(bp, {pd, ctrl_pd}, 960, 540);
+        REQUIRE_MESSAGE(direct_res.ok(), direct_res.error);
+        CHECK(direct_res.missing_sources.empty());
+        REQUIRE(direct_res.empty_sources.size() == 1);
+        CHECK(direct_res.empty_sources[0] == "eval_heat: live:eval.grid");
+    }
+
+    // 9. SessionPanelSource resolves displayed_blueprint while a staged set_text is pending.
+    {
+        REQUIRE(ok(s, "blueprint.new", {{"title", "Source V1"}}).contains("text"));
+        REQUIRE(ok(s, "source.add", {{"id", "q1"}, {"sql", "SELECT 11 AS x"}}).contains("diff"));
+        REQUIRE(ok(s, "panel.create", {{"id", "tbl"}, {"primitive", "table"}, {"bind", {{"rows", "q1"}}}})
+                    .contains("diff"));
+        std::string v2 = s.open_blueprint()->text;
+        const auto pos = v2.find("SELECT 11 AS x");
+        REQUIRE(pos != std::string::npos);
+        v2.replace(pos, std::string("SELECT 11 AS x").size(), "SELECT 77 AS x");
+        REQUIRE(ok(s, "blueprint.set_text", {{"text", v2}, {"staged", true}}).contains("diff"));
+        REQUIRE(s.open_blueprint_staged());
+        REQUIRE(s.displayed_open_blueprint().has_value());
+
+        SessionPanelSource source(s);
+        const caliper_builder::PanelData shown = source.resolve(s.displayed_open_blueprint()->blueprint, "tbl");
+        REQUIRE_MESSAGE(shown.error.ok(), shown.error.message);
+        REQUIRE(shown.slots.size() == 1);
+        CHECK(shown.slots[0].values == json{{11}});
+
+        const caliper_builder::PanelData draft = s.resolve("tbl");
+        REQUIRE_MESSAGE(draft.error.ok(), draft.error.message);
+        REQUIRE(draft.slots.size() == 1);
+        CHECK(draft.slots[0].values == json{{77}});
+    }
+
     s.set_host(nullptr);
     s.close();
 }

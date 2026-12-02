@@ -160,6 +160,18 @@ CommandOutput Session::Impl::blueprint_new(const CommandContext& ctx) {
     next.staged_origin = ctx.invocation.origin;
     if (!staged) {
         next.displayed_blueprint = next.blueprint;
+    } else if (doc) {
+        if (!doc->staged) {
+            next.displayed_blueprint = doc->blueprint;
+            next.displayed_instrument_id = doc->instrument_id;
+            next.displayed_path = doc->path;
+            next.displayed_saved_text = doc->saved_text;
+        } else if (doc->displayed_blueprint) {
+            next.displayed_blueprint = doc->displayed_blueprint;
+            next.displayed_instrument_id = doc->displayed_instrument_id;
+            next.displayed_path = doc->displayed_path;
+            next.displayed_saved_text = doc->displayed_saved_text;
+        }
     }
     const std::string text = blueprint::to_toml(next.blueprint);
     return CommandOutput::ok({{"text", text}}, replace_document(std::move(next)));
@@ -312,6 +324,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     blueprint::Blueprint s;
     bool checking_open = false;
     std::uint64_t checked_doc_id = 0;
+    std::string checked_toml;
     bool schema_valid = true;
     std::vector<blueprint::Diagnostic> static_diags;
     std::vector<blueprint::Diagnostic> ui_lint_diags;
@@ -332,6 +345,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             s = doc->blueprint;
             checking_open = true;
             checked_doc_id = doc->id;
+            checked_toml = blueprint::to_toml(s);
         }
         static_diags = blueprint::validate(s, resolver()).diagnostics;
         for (const auto& d : static_diags) {
@@ -462,7 +476,8 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     CommandOrigin reveal_origin = ctx.invocation.origin;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
-        if (checking_open && ok && reveal && doc && doc->id == checked_doc_id && doc->staged) {
+        if (checking_open && ok && reveal && doc && doc->id == checked_doc_id && doc->staged &&
+            blueprint::to_toml(doc->blueprint) == checked_toml) {
             doc->staged = false;
             doc->displayed_blueprint = doc->blueprint;
             doc->displayed_instrument_id = doc->instrument_id;

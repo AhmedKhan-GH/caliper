@@ -236,6 +236,13 @@ UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merg
                              d.displayed_path, d.displayed_saved_text};
     };
     auto apply_stage = [](Document& d, const StageSnapshot& s) {
+        if (!d.staged) {
+            d.displayed_blueprint = d.blueprint;
+            d.displayed_instrument_id = d.instrument_id;
+            d.displayed_path = d.path;
+            d.displayed_saved_text = d.saved_text;
+            return;
+        }
         d.staged = s.staged;
         d.staged_origin = s.staged_origin;
         d.displayed_blueprint = s.displayed_blueprint;
@@ -824,6 +831,31 @@ PanelData Session::resolve(std::string_view panel_id, std::string_view preview) 
                 return out;
             }
             s = p->shadow;
+        }
+    }
+    const ChainContext chain = impl_->chain_context();
+    return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
+}
+
+PanelData Session::resolve_displayed(std::string_view panel_id) const {
+    blueprint::Blueprint s;
+    {
+        std::lock_guard<std::mutex> lock(impl_->doc_mutex);
+        PanelData out;
+        out.panel = std::string(panel_id);
+        if (!impl_->doc) {
+            out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+            return out;
+        }
+        const Document& d = *impl_->doc;
+        if (d.staged) {
+            if (!d.displayed_blueprint) {
+                out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+                return out;
+            }
+            s = *d.displayed_blueprint;
+        } else {
+            s = d.blueprint;
         }
     }
     const ChainContext chain = impl_->chain_context();

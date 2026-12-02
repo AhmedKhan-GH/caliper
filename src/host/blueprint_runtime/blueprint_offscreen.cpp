@@ -325,6 +325,37 @@ std::string slot_origin(const blueprint::Blueprint& bp, const blueprint::Panel& 
     return blueprint_source_origin(bp, binding_root_source(it->second.bindings.front()));
 }
 
+std::string extract_eval_identifier(const std::string& text) {
+    constexpr std::string_view kPrefix = "live:eval.";
+    const std::size_t pos = text.find(kPrefix);
+    if (pos == std::string::npos) return {};
+    std::size_t end = pos + kPrefix.size();
+    while (end < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[end]);
+        if (std::isalnum(c) || c == '_' || c == '-' || c == '.' || c == ':') {
+            ++end;
+        } else {
+            break;
+        }
+    }
+    while (end > pos + kPrefix.size() && text[end - 1] == '.') --end;
+    return text.substr(pos, end - pos);
+}
+
+std::string eval_error_source(const blueprint::Blueprint& bp,
+                              const blueprint::Panel& panel,
+                              const caliper_builder::Error& err) {
+    if (const std::string id = extract_eval_identifier(err.where); !id.empty()) return id;
+    if (!err.where.empty()) {
+        const std::string src_origin = blueprint_source_origin(bp, err.where);
+        if (is_eval_origin(src_origin)) return src_origin;
+        const std::string bind_origin = slot_origin(bp, panel, err.where);
+        if (is_eval_origin(bind_origin)) return bind_origin;
+    }
+    if (const std::string id = extract_eval_identifier(err.message); !id.empty()) return id;
+    return {};
+}
+
 bool is_string_column_type(const std::string& type) {
     std::string up;
     up.reserve(type.size());
@@ -543,9 +574,10 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                                          ec == caliper_codes::kResolveUnknownColumn ||
                                          ec == caliper_codes::kResolveUnavailable);
             if (is_missing_err) {
-                if (pd.error.message.find("live:eval.") != std::string::npos ||
-                    pd.error.where.find("live:eval.") != std::string::npos) {
-                    push_unique_str(pr.empty_sources, pd.error.where.empty() ? pd.error.message : pd.error.where);
+                const std::string eval_src =
+                    ec == caliper_codes::kResolveUnavailable ? eval_error_source(s, panel, pd.error) : std::string();
+                if (!eval_src.empty()) {
+                    push_unique_str(pr.empty_sources, eval_src);
                 } else {
                     push_unique_str(pr.missing_sources, ec + ": " + pd.error.message);
                 }
@@ -563,7 +595,14 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 const std::string& ec = ent.error.code;
                 if (ec == caliper_codes::kResolveUnknownSource || ec == caliper_codes::kResolveUnknownColumn ||
                     ec == caliper_codes::kResolveUnavailable) {
-                    push_unique_str(pr.missing_sources, ent.path + ": " + ec + ": " + ent.error.message);
+                    const std::string eval_src =
+                        ec == caliper_codes::kResolveUnavailable ? eval_error_source(s, panel, ent.error)
+                                                                 : std::string();
+                    if (!eval_src.empty()) {
+                        push_unique_str(pr.empty_sources, eval_src);
+                    } else {
+                        push_unique_str(pr.missing_sources, ent.path + ": " + ec + ": " + ent.error.message);
+                    }
                 } else if (pr.runtime_error.empty()) {
                     pr.runtime_error = ent.path + ": " + ec + ": " + ent.error.message;
                 }

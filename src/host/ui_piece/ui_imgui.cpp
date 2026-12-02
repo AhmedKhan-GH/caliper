@@ -200,18 +200,23 @@ void ImGuiUiBackend::analyze_text_layout(
     const float overlap_min = static_cast<float>(limits::kLintTextOverlapRatioMin);
     constexpr float kOverlapInsetPx = 1.5f;
 
+    auto is_outside_viewport = [](const UiTextItem& item) -> bool {
+        if (!item.allow_outside_viewport)
+            return false;
+        if (item.clip_x1 <= item.clip_x0 || item.clip_y1 <= item.clip_y0)
+            return true;
+        return item.x1 <= item.clip_x0 || item.x0 >= item.clip_x1 ||
+               item.y1 <= item.clip_y0 || item.y0 >= item.clip_y1;
+    };
+
     // 1. Clipped text check.
     for (const UiTextItem& item : text_items_) {
         if ((item.x1 - item.x0) <= 1.0f || (item.y1 - item.y0) <= 1.0f)
             continue;
         if (item.clip_x1 <= item.clip_x0 || item.clip_y1 <= item.clip_y0)
             continue;
-        if (item.allow_outside_viewport) {
-            if (item.x1 <= item.clip_x0 || item.x0 >= item.clip_x1 ||
-                item.y1 <= item.clip_y0 || item.y0 >= item.clip_y1) {
-                continue;
-            }
-        }
+        if (is_outside_viewport(item))
+            continue;
         const float left_over = item.clip_x0 - item.x0;
         const float right_over = item.x1 - item.clip_x1;
         const float top_over = item.check_vertical_clip ? (item.clip_y0 - item.y0) : 0.0f;
@@ -242,6 +247,8 @@ void ImGuiUiBackend::analyze_text_layout(
     const std::size_t n = text_items_.size();
     for (std::size_t i = 0; i < n; ++i) {
         const UiTextItem& a = text_items_[i];
+        if (is_outside_viewport(a))
+            continue;
         const float ax0 = a.x0 + kOverlapInsetPx;
         const float ay0 = a.y0 + kOverlapInsetPx;
         const float ax1 = a.x1 - kOverlapInsetPx;
@@ -254,6 +261,8 @@ void ImGuiUiBackend::analyze_text_layout(
 
         for (std::size_t j = i + 1; j < n; ++j) {
             const UiTextItem& b = text_items_[j];
+            if (is_outside_viewport(b))
+                continue;
             if (a.region_id != b.region_id)
                 continue;
             // Skip drop-shadow / faux-outline duplicate draws of identical text within 2 px.

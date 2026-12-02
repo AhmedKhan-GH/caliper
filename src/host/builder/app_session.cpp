@@ -800,11 +800,17 @@ struct AppSession::Impl {
     void note(const cb::JournalEvent& e) {
         const bool agent = e.origin == cb::CommandOrigin::agent || e.origin == cb::CommandOrigin::mcp;
         bool staged_new = false;
-        if (e.name == "blueprint.new") {
-            if (e.args.is_object() && e.args.value("staged", false)) {
-                staged_new = true;
-            } else if (cb::Session* s = ready_session()) {
-                staged_new = s->open_blueprint_staged();
+        if (e.ok && e.name == "blueprint.new") {
+            if (e.args.is_object()) {
+                const auto it = e.args.find("staged");
+                if (it != e.args.end() && it->is_boolean() && it->get<bool>()) {
+                    staged_new = true;
+                }
+            }
+            if (!staged_new) {
+                if (cb::Session* s = ready_session()) {
+                    staged_new = s->open_blueprint_staged();
+                }
             }
         }
         if (e.ok && (e.name == "instrument.open" ||

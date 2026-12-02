@@ -79,6 +79,8 @@ public:
                                 "worker");
             return d;
         }
+        const auto displayed = session_.displayed_open_blueprint();
+        if (displayed && displayed->blueprint == blueprint) return session_.resolve_displayed(panel_id);
         return inner_.resolve(blueprint, panel_id);
     }
 

@@ -399,6 +399,12 @@ public:
     // history.conflict); reading a preview counts as using it.
     PanelData resolve(std::string_view panel_id, std::string_view preview = {}) const;
 
+    // The data of one panel of the currently displayed blueprint (resolve.h):
+    // resolves displayed_open_blueprint() while a staged update is pending, or
+    // open_blueprint() when not staged; blueprint.no_open_blueprint when none
+    // is displayed.
+    PanelData resolve_displayed(std::string_view panel_id) const;
+
     // A preview's blueprint, for the app to draw; reading it counts as using it.
     PreviewState preview(std::string_view id) const;
 
