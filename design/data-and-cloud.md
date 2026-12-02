@@ -11,7 +11,7 @@ What moves work to Caliper Cloud and Caliper Web is online collaboration: histor
 - **Caliper Cloud** offers the app's history and recordings online and runs hosted compute sessions for models larger than local hardware holds.
 - **Caliper Web** is the browser workspace.
 
-Caliper Platform, the registry and exchange of instruments and widgets, is a third product. Phase 4 of the roadmap plans it as [Instrument Registry](registry.md). The app can install from it but never needs it, because sideloading keeps working.
+Caliper Hub, the registry and exchange of instruments and widgets, is a third product. Phase 4 of the roadmap plans it as [Instrument Registry](registry.md). The app can install from it but never needs it, because sideloading keeps working.
 
 ## Local History and Recording
 

@@ -250,7 +250,7 @@ class OfferingsRegistryTest(unittest.TestCase):
                 "caliper-bench",
                 "caliper-lab",
                 "caliper-fab",
-                "caliper-platform",
+                "caliper-hub",
                 "caliper-router",
             ],
         )
