@@ -11,7 +11,8 @@ const NEAR = 4, FAR = 18;
 // lives between TRAIL_MIN and TRAIL_LIFE seconds by the speed of the stroke, fading to nothing in width and
 // brightness over that time. SPEED_REF is the stroke speed, in screen heights per second, that counts as fast.
 const TRAIL_SIZE = 64;
-const TRAIL_LIFE = 1.8;
+const TRAIL_LIFE = 2.0;
+const TRAIL_MIN = 0.6;
 const SAMPLE_GAP = 30; // ms between samples while moving
 const SPEED_REF = 1.6;
 // Sea surface seen from below: the camera starts SURF_H0 units under it, looking up PITCH0 radians.
@@ -52,7 +53,7 @@ function start() {
     uTanHalf: { value: Math.tan(THREE.MathUtils.degToRad(FOV / 2)) },
     uTrail: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, 0)) },
     uTrail2: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, -100)) },
-    uTrailCount: { value: 0 },
+    uTrailCount: { value: 0 }, uCssH: { value: 900 },
     uPitch: { value: 0 }, uSurfH: { value: SURF_H0 }, uSurface: { value: 1 }, uGlow: { value: 0 },
   };
 
@@ -118,6 +119,7 @@ function start() {
     renderer.setSize(w, h, false);
     const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
     U.uRes.value.copy(buf);
+    U.uCssH.value = h;
     U.uAspect.value = w / h;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -495,6 +497,7 @@ uniform vec2 uRes, uDrift;
 uniform vec4 uTrail[${TRAIL_SIZE}];
 uniform vec4 uTrail2[${TRAIL_SIZE}];
 uniform int uTrailCount;
+uniform float uCssH;
 out vec2 vUv;
 out vec3 vCol;
 out float vSharp;
@@ -552,7 +555,7 @@ void main() {
     vec4 s2 = uTrail2[i];
     float age = t - s.z;
     float spd = s2.z;
-    float life = mix(0.9, ${TRAIL_LIFE.toFixed(1)}, spd);
+    float life = mix(${TRAIL_MIN.toFixed(1)}, ${TRAIL_LIFE.toFixed(1)}, spd);
     if (age < 0.0 || age >= life) continue;
     // Distance to the stroke segment from the previous sample to this one; the age along it is interpolated.
     vec2 pc = vec2(x / halfW, (y - (uSink - s.w)) / halfH);
@@ -563,9 +566,10 @@ void main() {
     vec2 dd = ap - ab * hh;
     float u = mix(t - s2.w, age, hh) / life;
     if (u >= 1.0) continue;
-    // Slow strokes are thin and dim, fast ones wider and brighter; both taper to nothing as they age.
-    float r = mix(0.045, 0.1, spd) * (1.0 - 0.75 * u) + 0.01;
-    float amp = mix(0.5, 1.3, spd);
+    // The trail is a thin line at every speed: its radius is 5 to 6.5 CSS pixels at the head. Speed shows in
+    // the length (life) and the brightness; both taper to nothing as the stroke ages.
+    float r = mix(5.0, 6.5, spd) * 2.0 / uCssH * (1.0 - 0.75 * u) + 0.002;
+    float amp = mix(0.45, 1.4, spd);
     float st = exp(-dot(dd, dd) / (r * r)) * (1.0 - u) * (1.0 - u) * amp * smoothstep(0.0, 0.08, age);
     flare = max(flare, st);
   }
