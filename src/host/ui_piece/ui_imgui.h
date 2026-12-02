@@ -46,6 +46,12 @@ void draw_ui_error_card(
     const UiLookColors& look,
     std::string_view heading = "UI piece error");
 
+void draw_ui_slow_frame_mark(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    double frame_ms,
+    const UiLookColors& look);
+
 struct UiWidgetRect {
     std::string kind;                  // "button", "slider", "checkbox", "toggle", "range", "combo", "segmented", "plot", "canvas", etc.
     std::string label;
@@ -106,6 +112,7 @@ struct UiPanelDrawOutput {
     std::size_t scene_views_drawn = 0;
     double frame_ms = 0.0;
     bool anim_settled = true;
+    bool slow_frame = false;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

@@ -1124,6 +1124,36 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             return out;
         }
 
+        // Check frame budgets: > 100 ms trips runaway guard (program.ui_over_time),
+        // while > quality cap (16 ms or declared [ui].frame_ms) emits piece.ui_lint_slow_frame.
+        if (pr.runtime_error.empty()) {
+            if (pr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: panel frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    pr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                pr.runtime_error = fbuf;
+            } else if (pr.frame_ms > pr.frame_ms_cap) {
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Panel '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    panel.id.c_str(),
+                    pr.frame_ms,
+                    pr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
+                pr.lint.push_back(BlueprintCheckLint{
+                    caliper_codes::kPieceUiLintSlowFrame,
+                    lbuf,
+                    "panel." + panel.id, 0, 0});
+            }
+        }
+
         // Check for blank render when no runtime error already explains the panel state.
         if (pr.runtime_error.empty() &&
             (pr.blank_render || content_area_is_blank(rgba, pr.width, pr.height, last_frame.content))) {
@@ -1216,10 +1246,32 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             cr.frame_ms = last_draw_ms;
         }
 
-        if (cr.frame_ms > cr.frame_ms_cap && cr.runtime_error.empty()) {
-            cr.runtime_error = std::string(caliper_codes::kProgramUiOverTime) +
-                               ": control frame time " + std::to_string(cr.frame_ms) +
-                               " ms exceeded cap " + std::to_string(cr.frame_ms_cap) + " ms";
+        if (cr.runtime_error.empty()) {
+            if (cr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: control frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    cr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                cr.runtime_error = fbuf;
+            } else if (cr.frame_ms > cr.frame_ms_cap) {
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Control '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    control.id.c_str(),
+                    cr.frame_ms,
+                    cr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
+                cr.lint.push_back(BlueprintCheckLint{
+                    caliper_codes::kPieceUiLintSlowFrame,
+                    lbuf,
+                    "control." + control.id, 0, 0});
+            }
         }
         for (const std::string& ct : cr.clipped_text) {
             cr.lint.push_back(BlueprintCheckLint{

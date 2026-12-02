@@ -81,7 +81,7 @@ inline constexpr const char* kProgramDrawTimeout = caliper_codes::kProgramDrawTi
 inline constexpr const char* kProgramDrawOverMemory = caliper_codes::kProgramDrawOverMemory;  // over draw.memory_mb
 inline constexpr const char* kProgramBrowserRefused = caliper_codes::kProgramBrowserRefused;   // WebGPU refused a module or a pipeline
 // UI pieces (ui.luau): static check and runtime limits.
-inline constexpr const char* kPieceUiParseError = caliper_codes::kPieceUiParseError;           // Luau syntax or compile error, source over 64 KiB, or forbidden directive
+inline constexpr const char* kPieceUiParseError = caliper_codes::kPieceUiParseError;           // Luau syntax or compile error, source over 256 KiB, or forbidden directive
 inline constexpr const char* kPieceUiTypeError = caliper_codes::kPieceUiTypeError;             // Luau strict static type-check error
 inline constexpr const char* kPieceUiCheckTimeout = caliper_codes::kPieceUiCheckTimeout;       // Luau static type check exceeded its time limit
 inline constexpr const char* kPieceUiLintEmptyPanel = caliper_codes::kPieceUiLintEmptyPanel;   // UI script renders no widgets, plots, canvas primitives, or scene geometry
@@ -92,6 +92,7 @@ inline constexpr const char* kPieceUiLintDiscreteFilterTable = caliper_codes::kP
 inline constexpr const char* kPieceUiLintBakedData = caliper_codes::kPieceUiLintBakedData;  // table literal embeds more than 128 numeric constants instead of reading live tensors or calling run.eval
 inline constexpr const char* kPieceUiLintTextClipped = caliper_codes::kPieceUiLintTextClipped;  // rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance
 inline constexpr const char* kPieceUiLintTextOverlap = caliper_codes::kPieceUiLintTextOverlap;  // two distinct rendered text items in a UI panel collide with overlapping bounding boxes
+inline constexpr const char* kPieceUiLintSlowFrame = caliper_codes::kPieceUiLintSlowFrame;      // rendered UI panel or control frame exceeded its 16 ms quality budget below the 100 ms runaway guard
 inline constexpr const char* kProgramUiError = caliper_codes::kProgramUiError;                 // runtime Luau error or missing draw export
 inline constexpr const char* kProgramUiOverMemory = caliper_codes::kProgramUiOverMemory;       // Luau VM heap allocation exceeded its memory limit
 inline constexpr const char* kProgramUiOverSteps = caliper_codes::kProgramUiOverSteps;         // UI piece frame exceeded its step limit

@@ -20,6 +20,11 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+// Images up to 16,384 px (e.g. 128x128 feature maps and 28x28 digits) draw via
+// crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
+// through ImTextureData so draw lists stay compact.
+inline constexpr std::size_t kTextureUploadMinPixels = 16384;
+
 class UiImageTexturePool {
 public:
     UiImageTexturePool() = default;

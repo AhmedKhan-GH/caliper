@@ -186,7 +186,8 @@ struct UiFrameLimits {
     std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
     std::uint64_t max_steps = limits::kStepsMax;
-    double max_frame_ms = limits::kFrameMsDefault;
+    double max_frame_ms = limits::kRunawayFrameMs;
+    double quality_frame_ms = limits::kQualityFrameMs;
     std::size_t max_widgets = limits::kWidgetsMax;
     std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
@@ -1314,6 +1315,7 @@ struct UiFrameResult {
     std::size_t scene_views_drawn = 0;
     double frame_ms = 0.0;
     bool anim_settled = true;
+    bool slow_frame = false;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

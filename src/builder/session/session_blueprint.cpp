@@ -540,7 +540,28 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         const double fms = p.value("frame_ms", 0.0);
         const auto cap_it = panel_frame_caps.find(pid);
         const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : 16.0;
-        if (fms > cap) frame_budget_ok = false;
+        if (fms > cap) {
+            frame_budget_ok = false;
+            const std::string where = "panel." + pid;
+            bool already_linted = false;
+            for (const auto& item : lint) {
+                if (item.is_object() &&
+                    item.value("code", std::string()) == caliper_codes::kPieceUiLintSlowFrame &&
+                    item.value("where", std::string()) == where) {
+                    already_linted = true;
+                    break;
+                }
+            }
+            if (!already_linted) {
+                lint.push_back({
+                    {"code", caliper_codes::kPieceUiLintSlowFrame},
+                    {"message", "Panel '" + pid + "' frame time exceeded its quality frame budget."},
+                    {"where", where},
+                    {"line", 0},
+                    {"column", 0},
+                });
+            }
+        }
     }
 
     bool replay_links_ok = true;

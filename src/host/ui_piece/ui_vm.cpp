@@ -3640,6 +3640,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
                        std::chrono::steady_clock::now() - impl_->frame_start)
                        .count();
     out.anim_settled = impl_->anim.all_settled_current_frame();
+    out.slow_frame = (impl_->limits.quality_frame_ms > 0.0 && out.frame_ms > impl_->limits.quality_frame_ms);
     out.missing_sources = std::move(impl_->missing_sources);
     out.empty_sources = std::move(impl_->empty_sources);
     out.nan_sources = std::move(impl_->nan_sources);

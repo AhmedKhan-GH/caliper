@@ -2034,7 +2034,7 @@ void ImGuiUiBackend::canvas_image(
     const std::size_t total_pixels =
         static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h);
     dl->PushClipRect(clip_min, clip_max, true);
-    if (total_pixels > 4096u && image_pool_ != nullptr) {
+    if (total_pixels > kTextureUploadMinPixels && image_pool_ != nullptr) {
         if (ImTextureData* tex = image_pool_->acquire(img_w, img_h, rgba_pixels)) {
             const ImVec2 c0 = vector_surface_.to_screen(x0, y0);
             const ImVec2 c1 = vector_surface_.to_screen(x1, y0);

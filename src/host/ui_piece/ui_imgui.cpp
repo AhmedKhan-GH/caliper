@@ -172,6 +172,7 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_memory_bytes == b.max_memory_bytes &&
            a.max_steps == b.max_steps &&
            a.max_frame_ms == b.max_frame_ms &&
+           a.quality_frame_ms == b.quality_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
@@ -200,8 +201,6 @@ VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
     vl.max_transform_depth = lim.max_vector_transform_depth;
     return vl;
 }
-
-constexpr std::size_t kTextureUploadMinPixels = 4096;
 
 }  // namespace
 
@@ -1046,6 +1045,50 @@ void draw_ui_error_card(
     dl->PopClipRect();
 }
 
+void draw_ui_slow_frame_mark(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    double frame_ms,
+    const UiLookColors& look) {
+    const float w = rect_max.x - rect_min.x;
+    const float h = rect_max.y - rect_min.y;
+    if (w <= 24.0f || h <= 16.0f)
+        return;
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (!dl)
+        return;
+
+    char label[48];
+    const long long rounded_ms = std::max<long long>(1, static_cast<long long>(std::llround(frame_ms)));
+    std::snprintf(label, sizeof label, "Slow %lld ms", rounded_ms);
+
+    ImFont* mono_font = font_or_current(look.mono_font);
+    const float mono_size = look.mono_size > 0.0f ? look.mono_size : 13.0f;
+    const ImVec2 text_sz = mono_font->CalcTextSizeA(mono_size, FLT_MAX, 0.0f, label);
+
+    const float pad_x = 7.0f;
+    const float pad_y = 3.0f;
+    const float inset = 6.0f;
+    const float pill_w = std::ceil(text_sz.x + 2.0f * pad_x);
+    const float pill_h = std::ceil(text_sz.y + 2.0f * pad_y);
+    const float x1 = std::floor(rect_max.x - inset);
+    const float y0 = std::floor(rect_min.y + inset);
+    const float x0 = std::max(rect_min.x + 2.0f, x1 - pill_w);
+    const float y1 = std::min(rect_max.y - 2.0f, y0 + pill_h);
+    if (x1 <= x0 + 4.0f || y1 <= y0 + 4.0f)
+        return;
+
+    const ImU32 plate = look.plate ? look.plate : sternbild::col::plate;
+    const ImU32 warn = sternbild::col::warning;
+
+    dl->PushClipRect(rect_min, rect_max, true);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), plate);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), warn, 0.0f, 1.0f);
+    dl->AddText(mono_font, mono_size, ImVec2(x0 + pad_x, y0 + pad_y), warn, label);
+    dl->PopClipRect();
+}
+
 bool draw_ui_foreign_review_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -1428,6 +1471,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.scene_views_drawn = res.scene_views_drawn;
     out.frame_ms = elapsed_ms;
     out.anim_settled = res.anim_settled;
+    out.slow_frame =
+        res.slow_frame ||
+        (impl_->limits.quality_frame_ms > 0.0 && elapsed_ms > impl_->limits.quality_frame_ms);
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);
@@ -1456,6 +1502,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGui::PopStyleVar(2);
     ImGui::PopID();
     impl_->image_pool.end_frame();
+
+    if (out.slow_frame) {
+        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look);
+    }
 
     ++impl_->frames;
     out.frames = impl_->frames;
