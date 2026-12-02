@@ -152,15 +152,30 @@ An instrument differs sharply from a generic metric dashboard. Tufte argues for 
 
 Legible typography, measured labels, non-empty panels, and strict frame budgets keep instruments readable across displays. Keep every explicit `canvas.text` size inside `9.0` to `72.0` logical pixels. The `9.0` pixel floor follows `ISO 9241-303:2011` legibility bounds, and `72.0` pixels is an estimate for display text. Prefer Sternbild theme tokens (`theme.ui_size = 15`, `theme.small_size = 13`, and `theme.mono_size = 13`) over hard-coded numbers. Thus text scales cleanly with `theme.text_scale`.
 
-Measure dynamic text with `canvas.text_size(text, opts)` before you place labels or hover badges. Both `conv_layer_maps@1` and `pool_and_channel_detail@1` measure each badge and clamp its coordinates inside the canvas rectangle to prevent clipping and overlap. Read `ui.avail_size()` to compute proportional panel dimensions rather than fixed pixel sizes. Check every layout at two window sizes, such as `1440x900` and `2560x1440` ([UI Principles](../development/ui-principles.md#layout-checks)).
+Measure dynamic text with `canvas.text_size(text, opts)` before you place labels or hover badges. Both `conv_layer_maps@1` and `pool_and_channel_detail@1` measure each badge and clamp its coordinates inside the canvas rectangle to prevent clipping and overlap. The offscreen layout check flags rendered text that extends past its clip rectangle by more than `2.0` logical pixels (`kLintTextClipTolerancePx`). It also flags distinct text items in the same region whose inset bounding boxes overlap by `0.25` or more (`kLintTextOverlapRatioMin`). Read `ui.avail_size()` to compute proportional panel dimensions rather than fixed pixel sizes. Check every layout at two window sizes, such as `1440x900` and `2560x1440` ([UI Principles](../development/ui-principles.md#layout-checks)).
 
 Emit visible output on every frame, even before the first tensor arrives. A `draw(ctx)` call that returns early with no `ui`, `plot`, `canvas`, or `scene` output creates a blank panel. Show a short status label such as `Waiting for probe batch` until real tensors arrive.
 
 Keep `[ui]` `frame_ms` at or below `16.0 ms` (`ui.frame_ms <= 16.0 ms`, `piece_limits::kFrameMsMax`). The default watchdog is `4.0 ms` per panel, thus four UI panels fit inside one `16.67 ms` 60 Hz frame. Cache static tensors such as probe labels and digit atlases once in module-local Luau tables. Recompute projections only when data, basis, or selection versions change.
 
+## Offscreen Self-Check
+
+Verify every new or replaced instrument offscreen before the person sees it. Stage drafts offscreen, check every piece statically, and render every panel offscreen with `blueprint.check`.
+
+Follow this verification loop for every instrument:
+
+1. Open or replace the draft with `staged: true` in `blueprint.new` or `blueprint.set_text`. While the draft stays staged, edits leave the live display untouched.
+2. Validate each UI or WGSL piece with `piece.check` before you pin it. Fix every syntax error and UI lint finding immediately.
+3. When a panel reads `live:eval.*` outputs, call `run.eval` once with a valid input tensor. This call primes live evaluation sources before the offscreen check.
+4. Call `blueprint.check` (MCP tool `blueprint_check`) at the target viewport size, such as `1440x900`. The command renders every panel at its exact layout rectangle over three settle frames.
+5. Inspect the returned PNG images and telemetry fields (`runtime_errors`, `missing_sources`, `empty_sources`, `nan_values`, `clipped_text`, `overlapping_text`, `total_frame_ms`, and `lint`).
+6. Fix every fault and run `blueprint.check` again until `ok` is `true`. When `ok` is `true` and `reveal` is `true`, the app displays the verified instrument.
+
+`blueprint.check` returns `ok: true` only when all checks pass. Schema validation must succeed, and at least one panel must exist. Runtime errors, non-finite values, clipped text, overlapping text, and non-eval missing or empty sources must stay empty. Every panel must finish within `16.0 ms` (or its `ui.frame_ms` cap), and `lint` must hold zero items.
+
 ## UI Lint Rules
 
-Both `piece.check` and `blueprint.validate` run UI lint checks before an instrument renders. Five piece lint codes check `ui.luau` readability and anti-patterns, and two blueprint lint codes check panel count and continuous links. Resolve every lint diagnostic before you save an instrument.
+`piece.check`, `blueprint.validate`, and `blueprint.check` run static and rendered UI lint checks before first display. Five piece codes check `ui.luau` syntax and dashboard anti-patterns, two blueprint codes check panel count and continuous links, and three rendered codes check offscreen layout. Resolve every lint diagnostic before you reveal or save an instrument.
 
 | Code | Checker | Condition | Resolution |
 |---|---|---|---|
@@ -171,3 +186,6 @@ Both `piece.check` and `blueprint.validate` run UI lint checks before an instrum
 | `piece.ui_lint_discrete_filter_table` | `piece.check` | Piece pairs `picks.selection` with `ui.begin_table` and no geometric surface | Drive the table from a primary geometric panel or use a spatial view |
 | `blueprint.lint_panel_wall` | `blueprint.validate` | Blueprint declares more than `4` panels, or stacks more than `2` stock non-UI panels without a `scene` or `ui` geometric view | Focus on one question with one primary panel and at most `3` companion panels |
 | `blueprint.lint_no_continuous_link` | `blueprint.validate` | Blueprint lacks a continuous gesture or same-frame state, pick, cursor, or `run.eval` link | Add a continuous drag, scrub, or drawing gesture wired to a linked view |
+| `piece.ui_lint_text_clipped` | `blueprint.check` | Rendered text extends past its active clip rectangle beyond `2.0` logical pixels | Measure labels with `canvas.text_size`, wrap or truncate text, or clamp badge coordinates |
+| `piece.ui_lint_text_overlap` | `blueprint.check` | Two distinct rendered text items collide in the same region with overlap ratio at least `0.25` | Offset adjacent labels, hide dense ticks, or place detail inside hover tooltips |
+| `blueprint.lint_empty_render` | `blueprint.check` | Offscreen panel rendering produces a blank content area with no visible primitives or pixel contrast | Draw the primary visual or a waiting-state label on every frame |

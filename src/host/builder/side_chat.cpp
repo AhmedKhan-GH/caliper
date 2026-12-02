@@ -211,7 +211,11 @@ json chat_opening_block() {
         "server named caliper gives you Caliper's commands as tools: change the open blueprint, its sources, panels and "
         "layout, and the workspace's loaders through them, since they are validated, journaled and undoable, rather "
         "than by editing blueprint files with your own tools. Caliper shows the person each blueprint edit and each "
-        "destructive command for approval itself, so do not ask for permission before you call a caliper tool."));
+        "destructive command for approval itself, so do not ask for permission before you call a caliper tool. "
+        "For question-only instrument requests, read docs/agents/instrument-design.md first, choose one primary "
+        "geometric visual (at most 4 panels) and a same-frame continuous control yourself without asking the person "
+        "for a widget list, stage the blueprint with staged: true, check every piece with piece_check, and pass "
+        "blueprint_check offscreen before showing the instrument."));
 }
 
 // ---- names --------------------------------------------------------------------------------
