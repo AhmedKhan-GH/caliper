@@ -186,10 +186,11 @@ features:
 
   - id: SPC-21
     title: WebAssembly and Third-Party Instruments
-    status: decision
+    status: planned
     scope: core
-    summary: M9 (UI Piece Runtime) settles agent-written UI as Luau UI pieces (SPC-15) for Caliper App and Caliper JS. Compiled WebAssembly Modules stays deferred for heavy computation, while browser splits of C++ instruments (EMB-11) and third-party instruments remain open.
+    summary: M20 (Compiled WebAssembly Modules) settles SPC-21 for first-party sandboxed WebAssembly modules in Caliper App and Caliper Web, while third-party modules wait for the ecosystem phase.
     depends_on: []
+    docs: docs/roadmap/milestones.md#later-milestones
     issue: null
 
   - id: SPC-22
