@@ -78,6 +78,9 @@ function tileRect(atlas, index) {
 
 const recordingCache = new Map();
 
+// fetchRecording settles once the scene and the slab atlases are ready. The 1.5 MB x0 atlas then loads on its own:
+// recording.x0 is null until recording.x0Ready settles. loadRecording waits for x0 as before; loadRecording(base,
+// { early: true }) does not, so the tensors show as soon as the slabs have arrived.
 async function fetchRecording(base) {
   const start = performance.now();
   const tally = { bytes: 0 };
@@ -85,48 +88,32 @@ async function fetchRecording(base) {
   const sceneBlob = await fetchBlob(new URL('scene.json', base), 'scene.json', tally);
   const scene = JSON.parse(await sceneBlob.text());
 
-  // x0.png is the largest file, so it loads beside the slab atlases.
   const x0Atlas = scene.x0.atlas;
-  const x0Load = fetchBlob(new URL(x0Atlas.file, base), x0Atlas.file, tally).then(decodeBitmap);
-  x0Load.catch(() => {});
-  let slabList;
-  try {
-    slabList = await Promise.all(scene.slabs.map(async (slab) => {
-      const atlas = slab.atlas;
-      const bitmap = await decodeBitmap(await fetchBlob(new URL(atlas.file, base), atlas.file, tally));
-      try {
-        checkSize(bitmap, atlas);
-        return {
-          id: slab.id,
-          name: slab.name,
-          res: slab.resolution,
-          channels: slab.channels,
-          range: slab.value_range,
-          dataRange: slab.data_range || slab.value_range,
-          percentiles: slab.value_range_percentiles || null,
-          columns: atlas.columns,
-          tileW: atlas.tile_width,
-          tileH: atlas.tile_height,
-          width: atlas.width,
-          height: atlas.height,
-          codes: readCodes(bitmap),
-          atlas,
-        };
-      } finally {
-        release(bitmap);
-      }
-    }));
-  } catch (err) {
-    x0Load.then(release, () => {});
-    throw err;
-  }
-  const x0 = await x0Load;
-  try {
-    checkSize(x0, x0Atlas);
-  } catch (err) {
-    release(x0);
-    throw err;
-  }
+  const slabList = await Promise.all(scene.slabs.map(async (slab) => {
+    const atlas = slab.atlas;
+    const bitmap = await decodeBitmap(await fetchBlob(new URL(atlas.file, base), atlas.file, tally));
+    try {
+      checkSize(bitmap, atlas);
+      return {
+        id: slab.id,
+        name: slab.name,
+        res: slab.resolution,
+        channels: slab.channels,
+        range: slab.value_range,
+        dataRange: slab.data_range || slab.value_range,
+        percentiles: slab.value_range_percentiles || null,
+        columns: atlas.columns,
+        tileW: atlas.tile_width,
+        tileH: atlas.tile_height,
+        width: atlas.width,
+        height: atlas.height,
+        codes: readCodes(bitmap),
+        atlas,
+      };
+    } finally {
+      release(bitmap);
+    }
+  }));
 
   const slabs = new Map();
   const ranges = new Map();
@@ -167,7 +154,7 @@ async function fetchRecording(base) {
 
   const x0Tile = (index) => tileRect(x0Atlas, index);
 
-  return {
+  const recording = {
     scene,
     frameCount: scene.frame_count,
     requestedSteps: scene.metadata.requested_steps,
@@ -176,14 +163,29 @@ async function fetchRecording(base) {
     slabs,
     tileOrigin,
     stepRange,
-    x0,
+    x0: null,
+    x0Ready: null,
     x0Tile,
     bytes: tally.bytes,
     ms: performance.now() - start,
   };
+  recording.x0Ready = fetchBlob(new URL(x0Atlas.file, base), x0Atlas.file, tally).then(decodeBitmap).then((x0) => {
+    try {
+      checkSize(x0, x0Atlas);
+    } catch (err) {
+      release(x0);
+      throw err;
+    }
+    recording.x0 = x0;
+    recording.bytes = tally.bytes;
+    recording.ms = performance.now() - start;
+    return recording;
+  });
+  recording.x0Ready.catch(() => {});
+  return recording;
 }
 
-export function loadRecording(baseUrl) {
+export function loadRecording(baseUrl, { early = false } = {}) {
   let base;
   try {
     base = new URL(baseUrl, typeof document === 'undefined' ? undefined : document.baseURI);
@@ -191,11 +193,14 @@ export function loadRecording(baseUrl) {
     return Promise.reject(err);
   }
   const key = base.href;
-  if (recordingCache.has(key)) return recordingCache.get(key);
-  const promise = fetchRecording(base).catch((err) => {
-    if (recordingCache.get(key) === promise) recordingCache.delete(key);
-    throw err;
-  });
-  recordingCache.set(key, promise);
-  return promise;
+  let entry = recordingCache.get(key);
+  if (!entry) {
+    const slabs = fetchRecording(base);
+    const full = slabs.then((r) => r.x0Ready);
+    entry = { slabs, full };
+    recordingCache.set(key, entry);
+    const forget = () => { if (recordingCache.get(key) === entry) recordingCache.delete(key); };
+    full.catch(forget);
+  }
+  return early ? entry.slabs : entry.full;
 }

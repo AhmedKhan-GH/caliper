@@ -559,7 +559,10 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       x0Canvas.style.width = x0Canvas.style.height = `${x0Size}px`;
       return;
     }
-    if (step !== shownStep || shownSize !== x0Size) {
+    if (!rec.x0) {
+      // The slabs arrive before the predicted-image atlas; the readout waits for it.
+      x0Canvas.style.width = x0Canvas.style.height = `${x0Size}px`;
+    } else if (step !== shownStep || shownSize !== x0Size) {
       const l = stepLabel(step);
       x0Title.textContent = l.title;
       x0Meta.textContent = l.meta;
@@ -618,6 +621,11 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   // ---- Interaction: drag orbits, hover marks a slab, click or tap pins it ----
   let hover = '', pinned = '', dragAz = 0, dragEl = 0, mouse = null, dragging = false;
   const request = () => { if (onRequest) onRequest(); else requestAnimationFrame(render); };
+  // The browser may drop the GPU context, for example in a background tab or after a Back navigation in Safari.
+  // The renderer re-uploads its textures and geometry when the context returns, and this draws the view again.
+  canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+  canvas.addEventListener('webglcontextrestored', () => { shownStep = -1; shownSlab = ''; request(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) { shownStep = -1; shownSlab = ''; resize(); request(); } });
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   function slabAt(clientX, clientY) {
@@ -753,7 +761,8 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     drawGizmo();
   }
   resize();
-  return { set, render, resize, setRecording, canvas };
+  function refresh() { shownStep = -1; shownSlab = ''; request(); }
+  return { set, render, resize, setRecording, refresh, canvas };
 }
 
 // ---- Scroll-driven section ----
@@ -763,17 +772,21 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 // image through 100%), and then hands off to #notebook. Nothing moves while the page is still.
 // The recording starts loading right after the document has parsed; until it arrives the slabs stay plain.
 const DATA_URL = 'assets/diffusion/';
+// Settles when the recording has loaded or failed, so the page's other demos can hold their larger files back
+// until this one has what it needs.
+let settleUnet;
+window.caliperUnetSettled = new Promise((resolve) => { settleUnet = resolve; });
 function mountScroll(section) {
   const viewEl = section.querySelector('[data-unet]');
   const stage = section.querySelector('.unet-stage');
   const panel = section.querySelector('.unet-panel');
   const head = section.querySelector('[data-unet-head]');
-  if (!viewEl || !stage || !panel) return;
+  if (!viewEl || !stage || !panel) { settleUnet(); return; }
   let view;
   let raf = 0, visible = true, lastView = '', lastHandoff = '';
   const request = () => { if (!raf && visible) raf = requestAnimationFrame(unetFrame); };
   const force = () => { lastView = ''; lastHandoff = ''; request(); };
-  try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); return; }
+  try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); settleUnet(); return; }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frames = 1;
 
@@ -861,11 +874,12 @@ function mountScroll(section) {
     const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612021200');
-        const rec = await loadRecording(new URL(DATA_URL, document.baseURI));
+        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612021500');
+        const rec = await loadRecording(new URL(DATA_URL, document.baseURI), { early: true });
         frames = rec.frameCount;
         view.setRecording(rec, VIRIDIS_RGBA);
         section.dataset.unetData = 'ready';
+        rec.x0Ready.then(() => { view.refresh(); force(); }, () => {}).then(settleUnet);
         clearTimeout(loadingTimer);
         showNote('');
         force();
@@ -878,6 +892,7 @@ function mountScroll(section) {
           setTimeout(load, 2000);
         } else {
           showNote(`The recorded tensors did not load (${section.dataset.unetError}). Reload the page to try again.`);
+          settleUnet();
         }
       }
     }, { timeout: 1000 });
