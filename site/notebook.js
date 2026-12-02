@@ -64,6 +64,9 @@ function mountNotebook(section) {
 
   const out3 = q('[data-nb-out="3"]');
   const out4 = q('[data-nb-out="4"]');
+  const out5 = q('[data-nb-out="5"]');
+  const canvas3d = q('[data-nb-3d]');
+  const wrap3d = q('[data-nb-3d-wrap]');
   const controls = q('[data-nb-controls]');
   const badge = q('[data-nb-badge]');
   const btnPause = q('[data-nb-btn="pause"]');
@@ -74,7 +77,7 @@ function mountNotebook(section) {
   const tqdmEl = q('[data-nb-tqdm]');
   const probe = q('[data-nb-probe]');
 
-  const dots = ['conv_in', 'us2', 'x0'].map((id) => q(`[data-nb-dot="${id}"]`)).filter(Boolean);
+  const dots = ['conv_in', 'us2', 'x0', 'latent_path'].map((id) => q(`[data-nb-dot="${id}"]`)).filter(Boolean);
 
   function createCanvasSlot(id, defaultSize) {
     const canvas = q(`canvas[data-nb-canvas="${id}"]`);
@@ -177,7 +180,7 @@ function mountNotebook(section) {
     });
   };
 
-  const cells = [1, 2, 3, 4].map((index) => {
+  const cells = [1, 2, 3, 4, 5].map((index) => {
     const el = q(`[data-nb-cell="${index}"]`);
     const prompt = q(`[data-nb-prompt="${index}"]`);
     const code = q(`[data-nb-code="${index}"]`);
@@ -211,7 +214,7 @@ function mountNotebook(section) {
         lastCur: null,
       };
     }) : [];
-    const isNewCell = Boolean(el && el.hasAttribute('data-nb-new-cell')) || index === 3;
+    const isNewCell = Boolean(el && el.hasAttribute('data-nb-new-cell')) || index === 3 || index === 5;
     return {
       index,
       el,
@@ -222,19 +225,23 @@ function mountNotebook(section) {
       lastPrompt: null,
       lastActive: null,
       lastAnchorCur: null,
+      lastRevealMode: '',
     };
   });
 
   // Precompute deterministic open/type intervals for each cell's .cl.cl-new rows.
-  buildRowSchedule(cells[0].newRows, 0.015, 0.068, { fixedOpenSpan: 0.010 });
-  buildRowSchedule(cells[1].newRows, 0.085, 0.132, { fixedOpenSpan: 0.010 });
-  buildRowSchedule(cells[2].newRows, 0.150, 0.275, { firstRowPreOpened: true, openWeight: 6 });
-  buildRowSchedule(cells[3].newRows, 0.285, 0.352, { firstRowPreOpened: false, openWeight: 7 });
+  buildRowSchedule(cells[0].newRows, 0.012, 0.058, { fixedOpenSpan: 0.008 });
+  buildRowSchedule(cells[1].newRows, 0.072, 0.114, { fixedOpenSpan: 0.008 });
+  buildRowSchedule(cells[2].newRows, 0.130, 0.235, { firstRowPreOpened: true, openWeight: 6 });
+  buildRowSchedule(cells[3].newRows, 0.245, 0.305, { firstRowPreOpened: false, openWeight: 7 });
+  buildRowSchedule(cells[4].newRows, 0.670, 0.735, { firstRowPreOpened: true, openWeight: 6 });
 
   const cell3Gate = makeGate(0.38, scheduleGateRender);
   const out3Gate = makeGate(0.45, scheduleGateRender);
   const out4Gate = makeGate(0.32, scheduleGateRender);
   const pauseGate = makeGate(0.52, scheduleGateRender);
+  const cell5Gate = makeGate(0.38, scheduleGateRender);
+  const out5Gate = makeGate(0.45, scheduleGateRender);
 
   if (cursor) {
     cursor.style.left = '0px';
@@ -246,9 +253,340 @@ function mountNotebook(section) {
     if (btn) btn.disabled = false;
   }
 
+  // Compact interactive 3D latent trajectory canvas widget (real 51-evaluation PCA path from latent-path.json).
+  function createLatentPath3D(canvas, wrap) {
+    if (!canvas || !wrap) {
+      return { setData() {}, setState() {}, resize() {}, stop() {}, getAngles: () => ({ az: 0, el: 0 }) };
+    }
+    const ctx = canvas.getContext('2d');
+    const DEFAULT_AZ = -0.78;
+    const DEFAULT_EL = 0.34;
+    const CUBE_R = 1.08;
+    const CUBE_VERTS = [
+      [-CUBE_R, -CUBE_R, -CUBE_R], [CUBE_R, -CUBE_R, -CUBE_R],
+      [CUBE_R, CUBE_R, -CUBE_R], [-CUBE_R, CUBE_R, -CUBE_R],
+      [-CUBE_R, -CUBE_R, CUBE_R], [CUBE_R, -CUBE_R, CUBE_R],
+      [CUBE_R, CUBE_R, CUBE_R], [-CUBE_R, CUBE_R, CUBE_R],
+    ];
+    const CUBE_EDGES = [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ];
+
+    let pts = [];
+    let lut = null;
+    let az = DEFAULT_AZ;
+    let el = DEFAULT_EL;
+    let dragging = false;
+    let down = null;
+    let lastDragEnd = -1e9;
+    let activeStep = PAUSE_STEP;
+    let shown = false;
+    let spinReduced = false;
+    let spinRaf = 0;
+    let spinLast = 0;
+    let cssW = 0;
+    let cssH = 0;
+    let dpr = 1;
+
+    function viridisHex(frac) {
+      const idx = Math.max(0, Math.min(255, Math.round(clamp01(frac) * 255))) * 4;
+      if (!lut) return '#2bb3b1';
+      return `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`;
+    }
+
+    function sizeCanvas() {
+      const w = wrap.clientWidth;
+      const h = wrap.clientHeight;
+      if (!(w > 0 && h > 0)) return false;
+      const nextDpr = Math.min(3, (window.devicePixelRatio || 1) * (canvas.currentCSSZoom || 1));
+      const pw = Math.max(1, Math.round(w * nextDpr));
+      const ph = Math.max(1, Math.round(h * nextDpr));
+      if (canvas.width !== pw || canvas.height !== ph || cssW !== w || cssH !== h || dpr !== nextDpr) {
+        canvas.width = pw;
+        canvas.height = ph;
+        cssW = w;
+        cssH = h;
+        dpr = nextDpr;
+      }
+      return true;
+    }
+
+    function draw() {
+      if (!ctx || !sizeCanvas()) return;
+      const w = cssW;
+      const h = cssH;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#12110f';
+      ctx.fillRect(0, 0, w, h);
+
+      const cx = w * 0.5;
+      const cy = h * 0.52;
+      const camDist = 4.35;
+      const fovScale = Math.min(w * 0.56, h * 1.54);
+      const ca = Math.cos(az);
+      const sa = Math.sin(az);
+      const ce = Math.cos(el);
+      const se = Math.sin(el);
+
+      const proj = (x, y, z) => {
+        const rx = x * ca - z * sa;
+        const rz0 = x * sa + z * ca;
+        const ry = y * ce - rz0 * se;
+        const rz = y * se + rz0 * ce;
+        const f = fovScale / Math.max(0.6, camDist - rz);
+        return { sx: cx + rx * f, sy: cy - ry * f, rz, f };
+      };
+
+      // Subtle atmospheric depth glow at center of cube.
+      const rad = Math.min(w, h) * 0.52;
+      const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+      glow.addColorStop(0, 'rgba(43, 179, 177, 0.065)');
+      glow.addColorStop(1, 'rgba(18, 17, 15, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+
+      // 1. Subtle 3D bounding cube (depth-shaded edges).
+      const cv = CUBE_VERTS.map(([x, y, z]) => proj(x, y, z));
+      ctx.lineWidth = 1;
+      for (let i = 0; i < CUBE_EDGES.length; i += 1) {
+        const a = cv[CUBE_EDGES[i][0]];
+        const b = cv[CUBE_EDGES[i][1]];
+        const midZ = (a.rz + b.rz) * 0.5;
+        const front = midZ > 0;
+        ctx.strokeStyle = front ? 'rgba(110, 106, 98, 0.42)' : 'rgba(65, 63, 58, 0.28)';
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+
+      // 2. Principal-component axis labels on the bounding cube corner.
+      const axOrigin = proj(-CUBE_R, -CUBE_R, -CUBE_R);
+      const axEnds = [
+        { label: 'PC1', pt: proj(CUBE_R + 0.14, -CUBE_R, -CUBE_R) },
+        { label: 'PC2', pt: proj(-CUBE_R, CUBE_R + 0.14, -CUBE_R) },
+        { label: 'PC3', pt: proj(-CUBE_R, -CUBE_R, CUBE_R + 0.14) },
+      ];
+      ctx.font = '9.5px "Plex Mono", ui-monospace, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#7b766c';
+      for (const ax of axEnds) {
+        ctx.fillText(ax.label, ax.pt.sx, ax.pt.sy);
+      }
+      ctx.strokeStyle = 'rgba(179, 139, 89, 0.22)';
+      ctx.beginPath();
+      ctx.moveTo(axOrigin.sx, axOrigin.sy);
+      ctx.lineTo(cv[1].sx, cv[1].sy);
+      ctx.moveTo(axOrigin.sx, axOrigin.sy);
+      ctx.lineTo(cv[3].sx, cv[3].sy);
+      ctx.moveTo(axOrigin.sx, axOrigin.sy);
+      ctx.lineTo(cv[4].sx, cv[4].sy);
+      ctx.stroke();
+
+      if (!pts.length) return;
+
+      const n = pts.length;
+      const projected = new Array(n);
+      const floorPts = new Array(n);
+      let activeIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < n; i += 1) {
+        const [x, y, z, ev, infStep, ts] = pts[i];
+        projected[i] = { ...proj(x, y, z), i, ev, infStep, ts, frac: i / Math.max(1, n - 1) };
+        floorPts[i] = proj(x, -CUBE_R, z);
+        const d = Math.abs(infStep - activeStep);
+        if (d <= bestDist) { bestDist = d; activeIdx = i; }
+      }
+
+      // 3. Floor shadow projection of the trajectory for unmistakable 3D elevation cues.
+      ctx.strokeStyle = 'rgba(143, 137, 124, 0.20)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (let i = 0; i < n; i += 1) {
+        if (i === 0) ctx.moveTo(floorPts[i].sx, floorPts[i].sy);
+        else ctx.lineTo(floorPts[i].sx, floorPts[i].sy);
+      }
+      ctx.stroke();
+
+      // Drop line from the active step marker to the floor.
+      const act = projected[activeIdx];
+      const actFloor = floorPts[activeIdx];
+      ctx.save();
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = 'rgba(179, 139, 89, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(act.sx, act.sy);
+      ctx.lineTo(actFloor.sx, actFloor.sy);
+      ctx.stroke();
+      ctx.restore();
+
+      // 4. Connecting 3D polyline colored along Viridis.
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2.0;
+      for (let i = 0; i < n - 1; i += 1) {
+        const a = projected[i];
+        const b = projected[i + 1];
+        ctx.strokeStyle = viridisHex((a.frac + b.frac) * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(b.sx, b.sy);
+        ctx.stroke();
+      }
+
+      // 5. Depth-sorted 3D trajectory points (back to front).
+      const baseF = fovScale / camDist;
+      const sorted = [...projected].sort((a, b) => a.rz - b.rz);
+      for (let k = 0; k < sorted.length; k += 1) {
+        const q = sorted[k];
+        const isEnd = q.i === 0 || q.i === n - 1;
+        const isAct = q.i === activeIdx;
+        const scale = q.f / baseF;
+        const r = Math.max(2.1, Math.min(5.0, (isEnd || isAct ? 3.8 : 2.7) * scale));
+        ctx.fillStyle = viridisHex(q.frac);
+        ctx.beginPath();
+        ctx.arc(q.sx, q.sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = isAct ? '#b38b59' : 'rgba(18, 17, 15, 0.72)';
+        ctx.lineWidth = isAct ? 1.8 : 0.9;
+        ctx.stroke();
+      }
+
+      // 6. Bronze selection halo and label on the active step, plus subtle endpoint tags.
+      ctx.strokeStyle = '#b38b59';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(act.sx, act.sy, 7.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.font = '10px "Plex Mono", ui-monospace, Menlo, monospace';
+      ctx.textBaseline = 'middle';
+      const pStart = projected[0];
+      const pEnd = projected[n - 1];
+      ctx.fillStyle = '#c1baaa';
+      ctx.textAlign = pStart.sx < cx ? 'right' : 'left';
+      ctx.fillText('noise', pStart.sx + (pStart.sx < cx ? -8 : 8), pStart.sy);
+      ctx.fillStyle = '#e8e0d0';
+      ctx.textAlign = pEnd.sx > cx ? 'left' : 'right';
+      ctx.fillText('reef', pEnd.sx + (pEnd.sx > cx ? 8 : -8), pEnd.sy);
+
+      const prev = projected[Math.max(0, activeIdx - 2)];
+      const next = projected[Math.min(n - 1, activeIdx + 2)];
+      let nx = act.sx - (prev.sx + next.sx) * 0.5;
+      let ny = act.sy - (prev.sy + next.sy) * 0.5;
+      const nlen = Math.hypot(nx, ny);
+      if (nlen > 0.5) { nx /= nlen; ny /= nlen; } else { nx = -0.75; ny = -0.65; }
+      ctx.fillStyle = '#b38b59';
+      ctx.textAlign = nx < -0.15 ? 'right' : (nx > 0.15 ? 'left' : 'center');
+      ctx.fillText(`step ${act.infStep}`, act.sx + nx * 14, act.sy + ny * 13);
+
+      // Subtle corner hint.
+      ctx.fillStyle = 'rgba(143, 137, 124, 0.72)';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('PCA 3D · 99.7% var', 10, 8);
+    }
+
+    function shouldSpin() {
+      return shown && visible && !spinReduced && !document.hidden && pts.length > 0;
+    }
+
+    function stepSpin(now) {
+      spinRaf = 0;
+      if (!shouldSpin()) { spinLast = 0; return; }
+      const dt = spinLast ? Math.min(0.05, Math.max(0, (now - spinLast) / 1000)) : 1 / 60;
+      spinLast = now;
+      if (!dragging && (now - lastDragEnd) > 1600) {
+        az += 0.22 * dt;
+        draw();
+      }
+      spinRaf = requestAnimationFrame(stepSpin);
+    }
+
+    function ensureSpin() {
+      if (shouldSpin() && !spinRaf) {
+        spinLast = 0;
+        spinRaf = requestAnimationFrame(stepSpin);
+      } else if (!shouldSpin() && spinRaf) {
+        cancelAnimationFrame(spinRaf);
+        spinRaf = 0;
+        spinLast = 0;
+      }
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      down = { x: e.clientX, y: e.clientY, az, el, id: e.pointerId, touch: e.pointerType !== 'mouse', moved: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch {}
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!down || down.id !== e.pointerId) return;
+      const dx = e.clientX - down.x;
+      const dy = e.clientY - down.y;
+      if (!down.moved && Math.hypot(dx, dy) > 3) {
+        down.moved = true;
+        dragging = true;
+        canvas.classList.add('is-dragging');
+      }
+      if (down.moved) {
+        az = down.az + dx * 0.011;
+        if (!down.touch) el = Math.max(-1.15, Math.min(1.15, down.el + dy * 0.009));
+        draw();
+      }
+    });
+    const endDrag = (e) => {
+      if (!down || down.id !== e.pointerId) return;
+      if (down.moved) lastDragEnd = performance.now();
+      down = null;
+      dragging = false;
+      canvas.classList.remove('is-dragging');
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('dblclick', () => {
+      az = DEFAULT_AZ;
+      el = DEFAULT_EL;
+      lastDragEnd = performance.now();
+      draw();
+    });
+
+    return {
+      setData(points, viridis) {
+        pts = Array.isArray(points) ? points : [];
+        lut = viridis || null;
+        draw();
+        ensureSpin();
+      },
+      setState({ active, step, isReduced }) {
+        const nextShown = Boolean(active);
+        const nextStep = Number.isFinite(step) && step > 0 ? step : PAUSE_STEP;
+        const nextRed = Boolean(isReduced);
+        const changed = nextShown !== shown || nextStep !== activeStep || nextRed !== spinReduced;
+        shown = nextShown;
+        activeStep = nextStep;
+        spinReduced = nextRed;
+        if (shown && changed) draw();
+        ensureSpin();
+      },
+      resize() {
+        if (shown) draw();
+      },
+      stop() {
+        if (spinRaf) { cancelAnimationFrame(spinRaf); spinRaf = 0; spinLast = 0; }
+      },
+      getAngles() { return { az, el }; },
+    };
+  }
+
+  const latent3d = createLatentPath3D(canvas3d, wrap3d);
+
   // Recording data (loaded lazily when section approaches the viewport).
   let rec = null;
   let viridisRgba = null;
+  let latentPathData = null;
   const stepToEval = new Map();
 
   function evalIndexForStep(infStep) {
@@ -411,10 +749,10 @@ function mountNotebook(section) {
     const first = rows[0];
     const last = rows[rows.length - 1];
 
-    // Cell 3 reveal window: row 0 is already open (--open: 1) with its diff mark fading in,
+    // New-cell reveal window (Cells 3 and 5): row 0 is already open (--open: 1) with its diff mark fading in,
     // cursor ready at column 0, and subsequent rows closed until typing reaches them.
     if (revealStart >= 0 && p >= revealStart && p < revealEnd) {
-      const revealK = cell3Gate.value;
+      const revealK = cell.index === 5 ? cell5Gate.value : cell3Gate.value;
       setAnchorCursor(cell, false);
       setRowOpen(first, 1);
       setRowDiff(first, revealK);
@@ -499,36 +837,35 @@ function mountNotebook(section) {
     }
   }
 
-  let lastCell3Mode = '';
-  function updateCell3Reveal(cell, isReduced) {
+  function updateCellReveal(cell, revealK, isReduced) {
     if (!cell || !cell.el) return;
     const el = cell.el;
-    const revealK = isReduced ? 1 : cell3Gate.value;
-    if (revealK <= 0.001 && !isReduced) {
-      if (lastCell3Mode === 'hidden') return;
-      lastCell3Mode = 'hidden';
+    const k = isReduced ? 1 : revealK;
+    if (k <= 0.001 && !isReduced) {
+      if (cell.lastRevealMode === 'hidden') return;
+      cell.lastRevealMode = 'hidden';
       el.style.display = 'none';
       el.style.opacity = '0';
       el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
-    } else if (revealK < 0.999 && !isReduced) {
-      lastCell3Mode = 'reveal';
+    } else if (k < 0.999 && !isReduced) {
+      cell.lastRevealMode = 'reveal';
       const gap = track ? (parseFloat(getComputedStyle(track).rowGap) || 8) : 8;
       el.style.display = '';
-      el.style.opacity = revealK.toFixed(4);
+      el.style.opacity = k.toFixed(4);
       el.style.maxHeight = ''; el.style.visibility = '';
       el.style.marginBottom = '';
       el.style.overflow = '';
       const fullH = el.offsetHeight;
       if (fullH > 0) {
         el.style.overflow = 'hidden';
-        openTo(el, Math.ceil(fullH * revealK));
-        el.style.marginBottom = `${(-gap * (1 - revealK)).toFixed(1)}px`;
+        openTo(el, Math.ceil(fullH * k));
+        el.style.marginBottom = `${(-gap * (1 - k)).toFixed(1)}px`;
       }
     } else {
-      if (lastCell3Mode === 'shown') return;
-      lastCell3Mode = 'shown';
+      if (cell.lastRevealMode === 'shown') return;
+      cell.lastRevealMode = 'shown';
       el.style.display = '';
       el.style.opacity = '';
       el.style.maxHeight = ''; el.style.visibility = '';
@@ -649,9 +986,9 @@ function mountNotebook(section) {
 
   // Scripted pointer cursor for Beat 4 (Pause click), driven by the crisp reversible pauseGate.
   let lastCursorKey = '';
-  function updateCursor(pk, hide) {
+  function updateCursor(pk, hide, fade = 1) {
     if (!cursor || !btnPause) return;
-    if (hide || pk <= 0.001) {
+    if (hide || pk <= 0.001 || fade <= 0.001) {
       if (lastCursorKey !== 'off') {
         lastCursorKey = 'off';
         cursor.style.opacity = '0';
@@ -696,6 +1033,7 @@ function mountNotebook(section) {
       op = lerp(1, 0.85, k);
     }
 
+    op *= clamp01(fade);
     const key = `${x.toFixed(1)}|${y.toFixed(1)}|${op.toFixed(3)}|${sc.toFixed(3)}|${pressing ? 1 : 0}`;
     if (key === lastCursorKey) return;
     lastCursorKey = key;
@@ -737,17 +1075,22 @@ function mountNotebook(section) {
     const need1 = cellScrollNeed(cells[1] && cells[1].el, vh, maxScroll);
     const need2 = cellScrollNeed(cells[2] && cells[2].el, vh, maxScroll);
     const need3 = cellScrollNeed(cells[3] && cells[3].el, vh, maxScroll);
+    const need4 = cellScrollNeed(cells[4] && cells[4].el, vh, maxScroll);
 
     let scrollPx = 0;
-    if (isReduced || p >= 0.42) {
+    if (isReduced || p >= 0.745) {
       scrollPx = maxScroll;
-    } else if (p >= 0.355) {
-      scrollPx = lerp(need3, maxScroll, out3Gate.value);
-    } else if (p >= 0.28) {
+    } else if (p >= 0.660) {
+      scrollPx = lerp(need3, need4, cell5Gate.value);
+    } else if (p >= 0.350) {
       scrollPx = need3;
-    } else if (p >= 0.14) {
+    } else if (p >= 0.310) {
+      scrollPx = lerp(need3, maxScroll, out3Gate.value);
+    } else if (p >= 0.240) {
+      scrollPx = need3;
+    } else if (p >= 0.120) {
       scrollPx = lerp(need1, need2, cell3Gate.value);
-    } else if (p >= 0.075) {
+    } else if (p >= 0.065) {
       scrollPx = need1;
     } else {
       scrollPx = need0;
@@ -787,69 +1130,82 @@ function mountNotebook(section) {
     if (forceRender) {
       lastTrackKey = '';
       lastCursorKey = '';
-      lastCell3Mode = '';
+      for (const c of cells) c.lastRevealMode = '';
     }
 
-    if (p < 0.42 && manualActive) clearManual();
+    if (p < 0.350 && manualActive) clearManual();
 
     // 1. Determine active cell, execution prompts, and kernel state.
     // Ordinary notebook cells (1, 2, 4) are already present at p = 0; Cells 1 and 2 start loaded.
     let activeIdx = 0;
     let busy = false;
-    const prompts = ['[1]:', '[2]:', '[ ]:', '[ ]:'];
+    const prompts = ['[1]:', '[2]:', '[ ]:', '[ ]:', '[ ]:'];
 
-    if (p < 0.078) {
+    if (p < 0.068) {
       activeIdx = 0;
-      if (p >= 0.068) {
+      if (p >= 0.058) {
         prompts[0] = '[*]:';
         busy = true;
       }
-    } else if (p < 0.14) {
+    } else if (p < 0.120) {
       activeIdx = 1;
-      if (p >= 0.132) {
+      if (p >= 0.114) {
         prompts[1] = '[*]:';
         busy = true;
       }
-    } else if (p < 0.28) {
+    } else if (p < 0.240) {
       activeIdx = 2;
-    } else if (p < 0.355) {
+    } else if (p < 0.310) {
       activeIdx = 3;
-    } else if (p < 0.42) {
+    } else if (p < 0.350) {
       activeIdx = 2;
-      prompts[2] = p < 0.365 ? '[*]:' : '[3]:';
-      busy = p < 0.365;
-    } else {
+      prompts[2] = p < 0.320 ? '[*]:' : '[3]:';
+      busy = p < 0.320;
+    } else if (p < 0.660) {
       activeIdx = 3;
       prompts[2] = '[3]:';
       prompts[3] = '[*]:';
       busy = true;
+    } else {
+      activeIdx = 4;
+      prompts[2] = '[3]:';
+      prompts[3] = '[*]:';
+      prompts[4] = p < 0.740 ? '[ ]:' : (p < 0.750 ? '[*]:' : '[5]:');
+      busy = p >= 0.740 && p < 0.750;
     }
 
     // Update only the added Caliper lines (.cl.cl-new) and anchor cursors per cell.
     setCellNewRowsState(cells[0], p, {
       anchorStart: 0.00,
-      showCursor: !reduced && p < 0.068,
+      showCursor: !reduced && p < 0.058,
       forceComplete: reduced,
     });
     setCellNewRowsState(cells[1], p, {
-      anchorStart: 0.078,
-      showCursor: !reduced && p >= 0.078 && p < 0.132,
+      anchorStart: 0.068,
+      showCursor: !reduced && p >= 0.068 && p < 0.114,
       forceComplete: reduced,
     });
     setCellNewRowsState(cells[2], p, {
-      revealStart: 0.14,
-      revealEnd: 0.15,
-      showCursor: !reduced && p >= 0.14 && p < 0.275,
+      revealStart: 0.120,
+      revealEnd: 0.130,
+      showCursor: !reduced && p >= 0.120 && p < 0.235,
       forceComplete: reduced,
     });
-    updateCell3Reveal(cells[2], reduced);
+    updateCellReveal(cells[2], cell3Gate.value, reduced);
     setCellNewRowsState(cells[3], p, {
-      anchorStart: 0.28,
-      showCursor: !reduced && p >= 0.28 && p < 0.352,
+      anchorStart: 0.240,
+      showCursor: !reduced && p >= 0.240 && p < 0.305,
       forceComplete: reduced,
     });
+    setCellNewRowsState(cells[4], p, {
+      revealStart: 0.660,
+      revealEnd: 0.670,
+      showCursor: !reduced && p >= 0.660 && p < 0.735,
+      forceComplete: reduced,
+    });
+    updateCellReveal(cells[4], cell5Gate.value, reduced);
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < cells.length; i += 1) {
       setCellMeta(cells[i], {
         promptText: prompts[i],
         active: i === activeIdx,
@@ -910,15 +1266,41 @@ function mountNotebook(section) {
       }
     }
 
-    // 4. Step & Controls state (Beat 2 idle, Beat 3 running 1..24, Beat 4 paused at 24).
+    // 4. Cell 5 Output (compact interactive 3D latent_path points widget), driven by out5Gate.
+    const out5K = reduced ? 1 : out5Gate.value;
+    if (out5) {
+      if (out5K <= 0.001) {
+        out5.style.display = 'none';
+        out5.style.opacity = '0';
+        out5.style.maxHeight = ''; out5.style.visibility = '';
+        out5.style.overflow = '';
+      } else if (out5K < 0.999 && !reduced) {
+        out5.style.display = '';
+        out5.style.opacity = out5K.toFixed(4);
+        out5.style.maxHeight = ''; out5.style.visibility = '';
+        out5.style.overflow = '';
+        const h5 = out5.offsetHeight;
+        if (h5 > 0) {
+          out5.style.overflow = 'hidden';
+          openTo(out5, Math.ceil(h5 * out5K));
+        }
+      } else {
+        out5.style.display = '';
+        out5.style.opacity = '1';
+        out5.style.maxHeight = ''; out5.style.visibility = '';
+        out5.style.overflow = '';
+      }
+    }
+
+    // 5. Step & Controls state (Beat 2 idle, Beat 3 running 1..24, Beat 4 paused at 24).
     let baseMode = 'idle';
     let baseStep = 0;
     const pauseK = reduced ? 1 : pauseGate.value;
-    if (p >= 0.42 && p < 0.82) {
-      const u = clamp01((p - 0.42) / (0.82 - 0.42));
+    if (p >= 0.350 && p < 0.590) {
+      const u = clamp01((p - 0.350) / (0.590 - 0.350));
       baseMode = 'running';
       baseStep = Math.max(1, Math.min(PAUSE_STEP, 1 + Math.floor(u * (PAUSE_STEP - 0.001))));
-    } else if (p >= 0.82) {
+    } else if (p >= 0.590) {
       baseStep = PAUSE_STEP;
       baseMode = (reduced || pauseK >= 0.68) ? 'paused' : 'running';
     }
@@ -938,10 +1320,11 @@ function mountNotebook(section) {
     if (out4K > 0.001) {
       writeTqdm(infStep);
     }
+    latent3d.setState({ active: out5K > 0.001, step: infStep || PAUSE_STEP, isReduced: reduced });
 
-    // 5. Scroll inner track first so cursor coordinates reflect the updated layout.
+    // 6. Scroll inner track first so cursor coordinates reflect the updated layout.
     updateTrackScroll(p, reduced);
-    updateCursor(pauseK, reduced || manualActive);
+    updateCursor(pauseK, reduced || manualActive, 1 - cell5Gate.value);
   }
 
   // Interactive handlers for Pause / Resume / Step buttons.
@@ -1002,7 +1385,12 @@ function mountNotebook(section) {
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopResumeTimer();
+    if (document.hidden) {
+      stopResumeTimer();
+      latent3d.stop();
+    } else {
+      latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP, isReduced: reduced });
+    }
   });
 
   // Scroll & handoff driver.
@@ -1074,10 +1462,12 @@ function mountNotebook(section) {
     exitHeadGate.set(exit >= 0.12, instant);
     exitFadeGate.set(exit >= 0.80, instant);
 
-    cell3Gate.set(pinned >= 0.14, instant);
-    out3Gate.set(pinned >= 0.36, instant);
-    out4Gate.set(pinned >= 0.42, instant);
-    pauseGate.set(pinned >= 0.82, instant);
+    cell3Gate.set(pinned >= 0.120, instant);
+    out3Gate.set(pinned >= 0.315, instant);
+    out4Gate.set(pinned >= 0.350, instant);
+    pauseGate.set(pinned >= 0.590, instant);
+    cell5Gate.set(pinned >= 0.660, instant);
+    out5Gate.set(pinned >= 0.745, instant);
 
     for (let c = 0; c < cells.length; c += 1) {
       const rows = cells[c].newRows;
@@ -1153,6 +1543,8 @@ function mountNotebook(section) {
       out3Gate.set(true, true);
       out4Gate.set(true, true);
       pauseGate.set(true, true);
+      cell5Gate.set(true, true);
+      out5Gate.set(true, true);
       for (const cell of cells) {
         for (const row of cell.newRows) row.openGate.set(true, true);
       }
@@ -1182,10 +1574,18 @@ function mountNotebook(section) {
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1));
     idle(async () => {
       try {
-        const { loadRecording, VIRIDIS_RGBA } = await import(DATA_MODULE_URL);
-        const r = await loadRecording(new URL(DATA_URL, document.baseURI));
+        const base = new URL(DATA_URL, document.baseURI);
+        const [{ loadRecording, VIRIDIS_RGBA }, pathResp] = await Promise.all([
+          import(DATA_MODULE_URL),
+          fetch(new URL('latent-path.json', base)).then((res) => (res.ok ? res.json() : null)).catch(() => null),
+        ]);
+        const r = await loadRecording(base);
         rec = r;
         viridisRgba = VIRIDIS_RGBA;
+        latentPathData = pathResp;
+        if (latentPathData && Array.isArray(latentPathData.points)) {
+          latent3d.setData(latentPathData.points, VIRIDIS_RGBA);
+        }
         stepToEval.clear();
         if (Array.isArray(rec.steps)) {
           for (let i = 0; i < rec.steps.length; i += 1) {
@@ -1219,9 +1619,11 @@ function mountNotebook(section) {
       visible = now;
       if (!now) {
         stopResumeTimer();
+        latent3d.stop();
         settle();
       } else {
         request();
+        latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP, isReduced: reduced });
       }
     }
   }, { rootMargin: '100% 0px' }).observe(section);
@@ -1236,6 +1638,7 @@ function mountNotebook(section) {
       lastVpW = w;
       lastVpH = h;
       measureLayout();
+      latent3d.resize();
       if (reduced) renderState(1, true);
       else settle();
     }).observe(viewport);
@@ -1244,6 +1647,7 @@ function mountNotebook(section) {
   window.addEventListener('scroll', request, { passive: true });
   window.addEventListener('resize', () => {
     measureLayout();
+    latent3d.resize();
     if (reduced) renderState(1, true);
     else settle();
   }, { passive: true });

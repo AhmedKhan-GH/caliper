@@ -139,6 +139,7 @@ const STYLE = `
 .unet-readout .ro-bar { width: 100%; height: 6px; margin-top: 6px; image-rendering: auto; }
 .unet-readout canvas[hidden], .unet-readout div:empty { display: none; }
 .unet-readout .ro-scale { display: flex; justify-content: space-between; gap: 12px; color: #83827e; }
+.unet-cursor { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; z-index: 4; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .65)); will-change: transform, opacity; }
 @media (max-width: 600px) {
   .unet-readout { bottom: 8px; padding: 5px 7px 7px; font-size: 11px; }
   .unet-readout.is-x0 { left: 8px; width: 104px; white-space: normal; }
@@ -265,8 +266,15 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
   slabBox.className = 'unet-readout is-slab';
   slabBox.hidden = true;
   slabBox.innerHTML = '<div class="ro-title"></div><div class="ro-meta"></div><canvas class="ro-map"></canvas><div class="ro-meta ro-range"></div><canvas class="ro-bar" width="256" height="1"></canvas><div class="ro-scale"><span></span><span></span></div><div class="ro-meta ro-clip"></div><div class="ro-meta ro-hint"></div>';
+  const cursorEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  cursorEl.setAttribute('class', 'unet-cursor');
+  cursorEl.setAttribute('viewBox', '0 0 18 22');
+  cursorEl.setAttribute('width', '16');
+  cursorEl.setAttribute('height', '20');
+  cursorEl.setAttribute('aria-hidden', 'true');
+  cursorEl.innerHTML = '<path d="M2 1.5l12.5 10.2-5.4.7 3.1 6.4-2.4 1.2-3.1-6.4-4.7 3.8z" fill="#e8e0d0" stroke="#12110f" stroke-width="1.4" stroke-linejoin="round"/>';
   x0Box.hidden = true;
-  view.append(canvas, svg, labelsEl, gizmo, x0Box, slabBox);
+  view.append(canvas, svg, labelsEl, gizmo, x0Box, slabBox, cursorEl);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -620,7 +628,42 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 
   // ---- Interaction: drag orbits, hover marks a slab, click or tap pins it ----
   let hover = '', pinned = '', dragAz = 0, dragEl = 0, mouse = null, dragging = false;
+  let scriptedId = '', scriptedK = 0, scriptedReduced = false, scriptedDone = false, scriptedReversing = false, userOverride = false, lastCursorKey = '';
   const request = () => { if (onRequest) onRequest(); else requestAnimationFrame(render); };
+  function hideCursor() {
+    if (lastCursorKey !== 'off') {
+      lastCursorKey = 'off';
+      cursorEl.style.opacity = '0';
+    }
+  }
+  function takeUserControl() {
+    if (!userOverride) {
+      userOverride = true;
+      hideCursor();
+    }
+  }
+  function setScriptedClick(id, k, { isReduced = false, active = true } = {}) {
+    if (userOverride) { hideCursor(); return; }
+    scriptedId = id || '';
+    scriptedK = clamp01(k);
+    scriptedReduced = Boolean(isReduced);
+    if (active) {
+      scriptedReversing = false;
+      if (scriptedK >= 0.999) scriptedDone = true;
+    } else {
+      if (scriptedDone) scriptedReversing = true;
+      if (scriptedK <= 0.001) { scriptedDone = false; scriptedReversing = false; }
+    }
+    const wantPin = scriptedId && (scriptedReduced || scriptedK >= 0.60) ? scriptedId : '';
+    if (wantPin !== pinned) {
+      pinned = wantPin;
+      view.dataset.pinned = pinned;
+      shownSlab = '';
+    }
+  }
+  function resetUserOverride() {
+    userOverride = false;
+  }
   // The browser may drop the GPU context, for example in a background tab or after a Back navigation in Safari.
   // The renderer re-uploads its textures and geometry when the context returns, and this draws the view again.
   canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
@@ -651,6 +694,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     let down = null;
     view.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      takeUserControl();
       down = { x: e.clientX, y: e.clientY, az: dragAz, el: dragEl, moved: false, id: e.pointerId, touch: e.pointerType !== 'mouse' };
     });
     view.addEventListener('pointermove', (e) => {
@@ -690,7 +734,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     view.addEventListener('pointerup', end);
     view.addEventListener('pointercancel', end);
     view.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { mouse = null; if (!down) setHover(''); } });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pinned) setPinned(''); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pinned) { takeUserControl(); setPinned(''); } });
   }
 
   // ---- State, sizing, rendering ----
@@ -752,7 +796,8 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
       if (id !== hover) { hover = id; view.dataset.hover = id; drawReadouts(step, small); }
     }
     highlight.reset();
-    for (const id of new Set([hover, pinned].filter(Boolean))) {
+    const scriptHover = (!userOverride && !scriptedReduced && !scriptedReversing && scriptedId && scriptedK >= 0.44 && scriptedK < 0.60) ? scriptedId : '';
+    for (const id of new Set([hover, pinned, scriptHover].filter(Boolean))) {
       const s = slabs.find((q) => q.p.id === id), c = s.group.position, hs = s.p.s / 2, y = c.y + s.p.h / 2;
       const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(c.x + x * hs, y, c.z + z * hs));
       for (let i = 0; i < 4; i++) highlight.add(q[i], q[(i + 1) % 4], BRONZE, 1, 1.8);
@@ -761,10 +806,51 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
     renderer.render(scene, camera);
     placeLabels(t, show);
     drawGizmo();
+    if (userOverride || scriptedReduced || scriptedReversing || !scriptedId || scriptedK <= 0.001 || scriptedK >= 0.999) {
+      hideCursor();
+    } else {
+      const targetSlab = slabOf[scriptedId];
+      if (!targetSlab) {
+        hideCursor();
+      } else {
+        const c = targetSlab.group.position;
+        const pt = toScreen(new THREE.Vector3(c.x, c.y + targetSlab.p.h / 2, c.z));
+        const tipX = pt.x - 2;
+        const tipY = pt.y - 1.5;
+        let cx = tipX;
+        let cy = tipY;
+        let op = 1;
+        let sc = 1;
+        if (scriptedK < 0.50) {
+          const u = clamp01(scriptedK / 0.50);
+          const ek = 1 - Math.pow(1 - u, 3);
+          cx = lerp(tipX + 66, tipX, ek);
+          cy = lerp(tipY + 42, tipY, ek);
+          op = clamp01(u / 0.25);
+        } else if (scriptedK < 0.74) {
+          const u = clamp01((scriptedK - 0.50) / 0.24);
+          const dip = Math.sin(u * Math.PI);
+          cy = tipY + dip * 1.6;
+          sc = 1 - 0.14 * dip;
+        } else {
+          const u = clamp01((scriptedK - 0.74) / 0.26);
+          const ek = 1 - Math.pow(1 - u, 3);
+          cx = tipX + 14 * ek;
+          cy = tipY + 18 * ek;
+          op = 1 - ek;
+        }
+        const ck = `${cx.toFixed(1)}|${cy.toFixed(1)}|${op.toFixed(3)}|${sc.toFixed(3)}`;
+        if (ck !== lastCursorKey) {
+          lastCursorKey = ck;
+          cursorEl.style.opacity = op.toFixed(3);
+          cursorEl.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) scale(${sc.toFixed(3)})`;
+        }
+      }
+    }
   }
   resize();
   function refresh() { shownStep = -1; shownSlab = ''; request(); }
-  return { set, render, resize, setRecording, refresh, canvas };
+  return { set, render, resize, setRecording, refresh, setScriptedClick, resetUserOverride, canvas };
 }
 
 // ---- Scroll-driven section ----
@@ -819,9 +905,11 @@ function mountScroll(section) {
   const inGate = makeGate(0.44);
   const headGate = makeGate(0.28);
   const explodeGate = makeGate(0.58);
+  const clickGate = makeGate(0.62);
   const exitDimGate = makeGate(0.42);
   const exitFadeGate = makeGate(0.28);
-  const allGates = [inGate, headGate, explodeGate, exitDimGate, exitFadeGate];
+  const allGates = [inGate, headGate, explodeGate, clickGate, exitDimGate, exitFadeGate];
+  const SCRIPTED_SLAB = 'down1';
   const JUMP = 0.22;
 
   const request = () => { if (!raf && visible) { lastNow = 0; raf = requestAnimationFrame(unetFrame); } };
@@ -852,7 +940,8 @@ function mountScroll(section) {
     let keepGoing = false;
     if (reduced.matches) {
       snapNext = false;
-      for (const g of allGates) setGate(g, g === inGate || g === headGate || g === explodeGate, true);
+      for (const g of allGates) setGate(g, g === inGate || g === headGate || g === explodeGate || g === clickGate, true);
+      view.setScriptedClick(SCRIPTED_SLAB, 1, { isReduced: true, active: true });
       smoothP = 1;
       t = 1; az = -30; el = 26; lift = 0; labelAlpha = 1; step = frames - 1;
       if (lastHandoff !== 'R') {
@@ -865,6 +954,7 @@ function mountScroll(section) {
       }
     } else {
       const { approach: q, pinned: p, exit: x } = progress();
+      if (p <= 0.001 && q < 0.05) view.resetUserOverride();
       const jumped = snapNext || Math.abs(p - smoothP) > JUMP;
       if (jumped) {
         snapNext = false;
@@ -879,12 +969,14 @@ function mountScroll(section) {
       setGate(inGate, q >= 0.16 || p > 0, jumped);
       setGate(headGate, q >= 0.85 || p > 0, jumped);
       setGate(explodeGate, p >= 0.06, jumped);
+      setGate(clickGate, p >= 0.22, jumped);
       setGate(exitDimGate, x >= 0.18, jumped);
       setGate(exitFadeGate, x >= 0.80, jumped);
 
       for (const g of allGates) {
         if (advanceGate(g, dt)) keepGoing = true;
       }
+      view.setScriptedClick(SCRIPTED_SLAB, clickGate.val, { isReduced: false, active: clickGate.target === 1 });
 
       // Discrete explode pops the 18 slabs open crisply; continuous scroll scrubs the 51 evaluations and orbit.
       t = explodeGate.val;
@@ -912,7 +1004,7 @@ function mountScroll(section) {
         }
       }
     }
-    const viewKey = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
+    const viewKey = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${clickGate.val.toFixed(4)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
     if (viewKey !== lastView) {
       lastView = viewKey;
       view.set({ t, az, el, lift, labelAlpha, step });
