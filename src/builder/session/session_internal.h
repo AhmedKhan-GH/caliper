@@ -123,6 +123,12 @@ struct Document {
     std::optional<std::string> instrument_id;  // workspace folder id under instruments/<id>/, when associated
     std::optional<std::string> path;  // relative to the workspace
     std::string saved_text;           // the canonical text when last opened or saved
+    bool staged = false;              // held offscreen until blueprint.check passes
+    CommandOrigin staged_origin = CommandOrigin::ui;
+    std::optional<blueprint::Blueprint> displayed_blueprint;
+    std::optional<std::string> displayed_instrument_id;
+    std::optional<std::string> displayed_path;
+    std::string displayed_saved_text;
 
     bool dirty() const { return !path || blueprint::to_toml(blueprint) != saved_text; }
 };
@@ -273,7 +279,9 @@ struct Session::Impl {
     LoadedBlueprint load_instrument(const std::string& id, const blueprint::SourceResolver& res) const;
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
     UndoRecord replace_document(Document next);
-    UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes);
+    UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes,
+                                std::optional<bool> set_staged = std::nullopt,
+                                CommandOrigin stage_origin = CommandOrigin::ui);
     bool instrument_saved(const std::string& id) const;
     std::string default_save_id(const Document& d) const;
     CommandOutput panel_render(const CommandContext& ctx);
@@ -325,6 +333,7 @@ struct Session::Impl {
     Error view_blueprint(const std::string& instrument, const std::string& preview, blueprint::Blueprint* out);
     CommandOutput blueprint_get(const CommandContext& ctx);
     CommandOutput blueprint_validate(const CommandContext& ctx);
+    CommandOutput blueprint_check(const CommandContext& ctx);
     BlueprintEdit edit_blueprint(const blueprint::Blueprint& s, const std::string& name, nlohmann::json& args);
     CommandOutput blueprint_edit(const CommandContext& ctx);
     CommandOutput provenance_approve(const CommandContext& ctx);

@@ -37,5 +37,9 @@ inline constexpr std::size_t kLintUnconditionalPlotsMax = 2;
 inline constexpr std::size_t kLintRunMutationCmdsMax = 2;
 inline constexpr std::size_t kLintFadersWithoutViewMax = 2;
 
+// Rendered UI layout lint thresholds (docs/agents/instrument-design.md).
+inline constexpr double kLintTextClipTolerancePx = 2.0;
+inline constexpr double kLintTextOverlapRatioMin = 0.25;
+
 }  // namespace limits
 }  // namespace caliper_ui

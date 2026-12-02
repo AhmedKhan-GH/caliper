@@ -129,10 +129,18 @@ public:
                                    int height) override {
         cb::Session* s = session_ ? session_() : nullptr;
         renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr);
+        renderer_.set_workspace(s ? s->workspace() : std::string());
         const cb::blueprint::Panel* p = blueprint.find_panel(data.panel);
         if (p && p->primitive == cb::blueprint::Primitive::scene && !p->entities.empty())
             return render_entities(*p, data, width, height);
         return panel_render_output(renderer_.render_panel(blueprint, data, width, height));
+    }
+    cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
+                                      int width, int height) override {
+        cb::Session* s = session_ ? session_() : nullptr;
+        renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr);
+        renderer_.set_workspace(s ? s->workspace() : std::string());
+        return blueprint_check_output(renderer_.check_blueprint(blueprint, panels, width, height));
     }
 
 private:
@@ -205,6 +213,7 @@ struct BlueprintPage::Impl {
     uint64_t agent_opens_taken = 0;         // AppSession::agent_blueprints_opened() then
     bool opened_by_agent = false;           // every open the last take_open() took was an agent's
     std::optional<uint64_t> journal_read;   // AppSession::journaled() when the open blueprint was last read
+    std::optional<uint64_t> opens_read;     // AppSession::blueprints_opened() when the open blueprint was last read
 
     std::string title;
     std::string instrument_id;
@@ -644,6 +653,7 @@ struct BlueprintPage::Impl {
         source = s ? std::make_unique<PageSource>(*s, app) : nullptr;
         runtime->set_source(source.get());
         journal_read.reset();
+        opens_read.reset();
         builder.reset();
         if (s) {
             AppSession* a = &app;
@@ -675,13 +685,15 @@ struct BlueprintPage::Impl {
         }
     }
 
-    // The open blueprint, read again when the journal recorded a command since.
+    // The open blueprint, read again when the journal recorded a command or a staged blueprint was revealed since.
     void refresh(AppSession& app) {
         if (from_file || !bound || app.worker_busy()) return;
         const uint64_t j = app.journaled();
-        if (journal_read && *journal_read == j) return;
+        const uint64_t o = app.blueprints_opened();
+        if (journal_read && *journal_read == j && opens_read && *opens_read == o) return;
         journal_read = j;
-        const std::optional<cb::OpenBlueprint> open = bound->open_blueprint();
+        opens_read = o;
+        const std::optional<cb::OpenBlueprint> open = bound->displayed_open_blueprint();
         if (!open) {
             runtime->clear_blueprint();
             has_blueprint = false;
@@ -1070,13 +1082,13 @@ bool BlueprintPage::take_new() {
 
 bool BlueprintPage::has_open_blueprint(AppSession& session) {
     cb::Session* s = session.session();
-    return s && !session.worker_busy() && s->open_blueprint().has_value();
+    return s && !session.worker_busy() && s->displayed_open_blueprint().has_value();
 }
 
 std::string BlueprintPage::open_title(AppSession& session) {
     cb::Session* s = session.session();
     if (!s || session.worker_busy()) return {};
-    const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
+    const std::optional<cb::OpenBlueprint> open = s->displayed_open_blueprint();
     if (!open) return {};
     const auto& a = open->blueprint.instrument;
     return a.title && !a.title->empty() ? *a.title : open->id.value_or("Untitled");
@@ -1085,7 +1097,7 @@ std::string BlueprintPage::open_title(AppSession& session) {
 bool BlueprintPage::has_unsaved_blueprint(AppSession& session) {
     cb::Session* s = session.session();
     if (!s || session.worker_busy()) return false;
-    const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
+    const std::optional<cb::OpenBlueprint> open = s->displayed_open_blueprint();
     return open && open->dirty;
 }
 
@@ -1110,6 +1122,7 @@ void BlueprintPage::enter(AppSession& session) {
     impl_->from_file = false;
     impl_->bind(session);
     impl_->journal_read.reset();
+    impl_->opens_read.reset();
     impl_->refresh(session);
 }
 
@@ -1374,6 +1387,7 @@ void BlueprintPage::leave() {
     impl_->focused.clear();
     impl_->runtime->clear_blueprint();
     impl_->journal_read.reset();
+    impl_->opens_read.reset();
     impl_->has_blueprint = false;
     impl_->from_file = false;
     impl_->instrument_id.clear();

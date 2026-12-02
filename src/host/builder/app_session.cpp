@@ -555,6 +555,10 @@ struct AppSession::Impl {
                                        int height) override {
             return im->render_panel(blueprint, data, width, height);
         }
+        cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint,
+                                          const std::vector<cb::PanelData>& panels, int width, int height) override {
+            return im->check_blueprint(blueprint, panels, width, height);
+        }
         cb::CommandOutput capture_frame() override { return im->capture_frame(); }
         cb::CommandOutput camera_command(const std::string& name, const json& args) override {
             return im->camera_command(name, args);
@@ -716,6 +720,11 @@ struct AppSession::Impl {
             const auto t0 = Clock::now();
             cb::SessionOptions so;
             so.journal.on_append = [this](const cb::JournalEvent& e) { note(e); };
+            so.on_blueprint_revealed = [this](cb::CommandOrigin origin) {
+                const bool agent = origin == cb::CommandOrigin::agent || origin == cb::CommandOrigin::mcp;
+                if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
+                blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
+            };
             so.permissions_file = opt.permissions_file;
             so.protected_files = opt.protected_files;
             cb::Session::Open o = cb::Session::open(opt.workspace, std::move(so));
@@ -790,7 +799,16 @@ struct AppSession::Impl {
 
     void note(const cb::JournalEvent& e) {
         const bool agent = e.origin == cb::CommandOrigin::agent || e.origin == cb::CommandOrigin::mcp;
-        if (e.ok && (e.name == "instrument.open" || (agent && (e.name == "blueprint.new" || e.name == "blueprint.open")))) {
+        bool staged_new = false;
+        if (e.name == "blueprint.new") {
+            if (e.args.is_object() && e.args.value("staged", false)) {
+                staged_new = true;
+            } else if (cb::Session* s = ready_session()) {
+                staged_new = s->open_blueprint_staged();
+            }
+        }
+        if (e.ok && (e.name == "instrument.open" ||
+                     (agent && ((e.name == "blueprint.new" && !staged_new) || e.name == "blueprint.open")))) {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
         }
@@ -965,6 +983,19 @@ struct AppSession::Impl {
             return failed(caliper_codes::kCommandNotAvailable,
                           "panel.render needs the blueprint runtime, which this build of the app does not have yet.");
         return r->render_panel(blueprint, data, width, height);
+    }
+
+    cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
+                                      int width, int height) {
+        std::shared_ptr<PanelRenderSeam> r;
+        {
+            std::lock_guard<std::mutex> lock(renderer_m);
+            r = renderer;
+        }
+        if (!r)
+            return failed(caliper_codes::kCommandNotAvailable,
+                          "blueprint.check needs the blueprint runtime, which this build of the app does not have yet.");
+        return r->check_blueprint(blueprint, panels, width, height);
     }
 
     cb::CommandOutput camera_command(const std::string& name, const json& args) {

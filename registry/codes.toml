@@ -911,6 +911,14 @@ copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kBlueprintInvalidId\b' },
 ]
 
+[entries."blueprint.lint_empty_render"]
+summary = "Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kBlueprintLintEmptyRender\b' },
+]
+
 [entries."blueprint.lint_no_continuous_link"]
 summary = "A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame."
 source = "src/builder/session/ui_lint.cpp"
@@ -3281,6 +3289,24 @@ status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintStockChartStack\b' },
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintStockChartStack\b' },
+]
+
+[entries."piece.ui_lint_text_clipped"]
+summary = "Rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kPieceUiLintTextClipped\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintTextClipped\b' },
+]
+
+[entries."piece.ui_lint_text_overlap"]
+summary = "Two distinct rendered text items in a UI panel collide with overlapping bounding boxes."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kPieceUiLintTextOverlap\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintTextOverlap\b' },
 ]
 
 [entries."piece.ui_lint_unreadable_text"]

@@ -5109,6 +5109,26 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintFadersWithoutViewMax = (?P<value>\d+);' },
 ]
 
+[limit.piece_ui_lint_text_clip_tolerance_px]
+summary = "Logical pixel tolerance allowed past an active clip rectangle before rendered UI text is flagged as clipped."
+source = "Estimate of 2.0 logical pixels in src/host/ui_piece/ui_limits.h allowing glyph antialiasing and rounding slack before flagging clipped text; docs/agents/instrument-design.md#layout-and-readability."
+status = "active"
+class = "tuning"
+value = 2.0
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextClipTolerancePx = (?P<value>\d+\.\d+);' },
+]
+
+[limit.piece_ui_lint_text_overlap_ratio_min]
+summary = "Minimum intersection-over-smaller-box area ratio after glyph inset before rendered UI text pairs are flagged as overlapping."
+source = "Estimate of 0.25 minimum intersection-over-smaller-box area ratio (after 1.5 px glyph-box inset) in src/host/ui_piece/ui_limits.h to flag colliding text labels without false positives on adjacent baselines; docs/agents/instrument-design.md#layout-and-readability."
+status = "active"
+class = "tuning"
+value = 0.25
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextOverlapRatioMin = (?P<value>\d+\.\d+);' },
+]
+
 [limit.blueprint_lint_panels_max]
 summary = "Maximum panels in a blueprint before blueprint UI lint flags a panel wall."
 source = "Cowan, The Magical Number 4 in Short-Term Memory, Behavioral and Brain Sciences 24(1):87-114, 2001, and docs/agents/instrument-design.md#one-question-and-one-decisive-visual."

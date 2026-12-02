@@ -63,6 +63,7 @@ CODES: dict[str, str] = {
     "blueprint.history_not_allowed": "blueprint.history_not_allowed",
     "blueprint.internal": "blueprint.internal",
     "blueprint.invalid_id": "blueprint.invalid_id",
+    "blueprint.lint_empty_render": "blueprint.lint_empty_render",
     "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
     "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
     "blueprint.missing_key": "blueprint.missing_key",
@@ -344,6 +345,8 @@ CODES: dict[str, str] = {
     "piece.ui_lint_discrete_filter_table": "piece.ui_lint_discrete_filter_table",
     "piece.ui_lint_empty_panel": "piece.ui_lint_empty_panel",
     "piece.ui_lint_stock_chart_stack": "piece.ui_lint_stock_chart_stack",
+    "piece.ui_lint_text_clipped": "piece.ui_lint_text_clipped",
+    "piece.ui_lint_text_overlap": "piece.ui_lint_text_overlap",
     "piece.ui_lint_unreadable_text": "piece.ui_lint_unreadable_text",
     "piece.ui_parse_error": "piece.ui_parse_error",
     "piece.ui_type_error": "piece.ui_type_error",
@@ -613,6 +616,7 @@ BLUEPRINT_DUPLICATE_SHORTCUT = "blueprint.duplicate_shortcut"
 BLUEPRINT_HISTORY_NOT_ALLOWED = "blueprint.history_not_allowed"
 BLUEPRINT_INTERNAL = "blueprint.internal"
 BLUEPRINT_INVALID_ID = "blueprint.invalid_id"
+BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render"
 BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link"
 BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall"
 BLUEPRINT_MISSING_KEY = "blueprint.missing_key"
@@ -894,6 +898,8 @@ PIECE_UI_LINT_BUTTON_PANEL = "piece.ui_lint_button_panel"
 PIECE_UI_LINT_DISCRETE_FILTER_TABLE = "piece.ui_lint_discrete_filter_table"
 PIECE_UI_LINT_EMPTY_PANEL = "piece.ui_lint_empty_panel"
 PIECE_UI_LINT_STOCK_CHART_STACK = "piece.ui_lint_stock_chart_stack"
+PIECE_UI_LINT_TEXT_CLIPPED = "piece.ui_lint_text_clipped"
+PIECE_UI_LINT_TEXT_OVERLAP = "piece.ui_lint_text_overlap"
 PIECE_UI_LINT_UNREADABLE_TEXT = "piece.ui_lint_unreadable_text"
 PIECE_UI_PARSE_ERROR = "piece.ui_parse_error"
 PIECE_UI_TYPE_ERROR = "piece.ui_type_error"

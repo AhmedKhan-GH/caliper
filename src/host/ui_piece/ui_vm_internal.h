@@ -74,9 +74,16 @@ struct UiVm::Impl {
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pending_pick_write;
     std::vector<UiCommandCall> pending_commands;
+    std::vector<std::string> missing_sources;
+    std::vector<std::string> empty_sources;
+    std::vector<std::string> nan_sources;
 
     ~Impl();
     void close();
+
+    void record_missing_source(std::string label);
+    void record_empty_source(std::string label);
+    void record_nan_source(std::string label);
 
     static Impl* from_state(lua_State* state) {
         return static_cast<Impl*>(lua_callbacks(state)->userdata);

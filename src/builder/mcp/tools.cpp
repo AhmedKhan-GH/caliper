@@ -24,6 +24,44 @@ bool changes_the_app_view(const CommandDescriptor& d) {
     return d.name == "app.launch" || d.effect == CommandEffect::run;
 }
 
+bool has_top_level_png(const CommandDescriptor& d) {
+    const auto props = d.result.find("properties");
+    return props != d.result.end() && props->is_object() && props->contains("png_base64");
+}
+
+bool has_panel_pngs(const CommandDescriptor& d) {
+    const auto props = d.result.find("properties");
+    if (props == d.result.end() || !props->is_object()) return false;
+    const auto panels = props->find("panels");
+    if (panels == props->end() || !panels->is_object()) return false;
+    const auto items = panels->find("items");
+    if (items == panels->end() || !items->is_object()) return false;
+    const auto iprops = items->find("properties");
+    return iprops != items->end() && iprops->is_object() && iprops->contains("png_base64");
+}
+
+void strip_png_base64_from_object_schema(json& obj) {
+    if (!obj.is_object()) return;
+    if (auto props = obj.find("properties"); props != obj.end() && props->is_object()) {
+        props->erase("png_base64");
+    }
+    if (auto req = obj.find("required"); req != obj.end() && req->is_array()) {
+        json kept = json::array();
+        for (const auto& r : *req)
+            if (r != "png_base64") kept.push_back(r);
+        *req = std::move(kept);
+    }
+}
+
+bool is_valid_png_base64(const json& val) {
+    if (!val.is_string()) return false;
+    const std::string& b64 = val.get_ref<const std::string&>();
+    if (b64.empty() || b64.size() % 4 != 0) return false;
+    std::string bytes;
+    std::uint32_t w = 0, h = 0;
+    return detail::base64_decode(b64.substr(0, 64), &bytes) && detail::png_size(bytes, &w, &h);
+}
+
 }  // namespace
 
 bool is_valid_mcp_tool_name(std::string_view name) {
@@ -37,22 +75,18 @@ bool is_valid_mcp_tool_name(std::string_view name) {
 }
 
 bool command_returns_png(const CommandDescriptor& d) {
-    const auto props = d.result.find("properties");
-    return props != d.result.end() && props->is_object() && props->contains("png_base64");
+    return has_top_level_png(d) || has_panel_pngs(d);
 }
 
 json tool_output_schema(const CommandDescriptor& d) {
     const auto type = d.result.find("type");
     if (!d.result.is_object() || type == d.result.end() || *type != "object") return nullptr;
     json schema = d.result;
-    if (!command_returns_png(d)) return schema;
-    schema["properties"].erase("png_base64");
-    auto req = schema.find("required");
-    if (req != schema.end() && req->is_array()) {
-        json kept = json::array();
-        for (const auto& r : *req)
-            if (r != "png_base64") kept.push_back(r);
-        *req = std::move(kept);
+    if (has_top_level_png(d)) {
+        strip_png_base64_from_object_schema(schema);
+    }
+    if (has_panel_pngs(d)) {
+        strip_png_base64_from_object_schema(schema["properties"]["panels"]["items"]);
     }
     return schema;
 }
@@ -207,13 +241,9 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
     }
     json structured = result;
     json content = json::array();
-    if (command_returns_png(d)) {
+    if (has_top_level_png(d)) {
         const auto png = structured.find("png_base64");
-        std::string bytes;
-        std::uint32_t w = 0, h = 0;
-        if (png == structured.end() || !png->is_string() || png->get_ref<const std::string&>().size() % 4 != 0 ||
-            !detail::base64_decode(png->get_ref<const std::string&>().substr(0, 64), &bytes) ||
-            !detail::png_size(bytes, &w, &h)) {
+        if (png == structured.end() || !is_valid_png_base64(*png)) {
             structured.erase("png_base64");
             return tool_error_result({caliper_codes::kMcpInvalidResult,
                                       "The app's result has no PNG in png_base64. The rest of the result: " +
@@ -222,6 +252,26 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
         }
         content.push_back({{"type", "image"}, {"data", png->get<std::string>()}, {"mimeType", "image/png"}});
         structured.erase("png_base64");
+    }
+    if (has_panel_pngs(d)) {
+        const auto panels = structured.find("panels");
+        if (panels != structured.end() && panels->is_array()) {
+            for (std::size_t i = 0; i < panels->size(); ++i) {
+                json& panel = (*panels)[i];
+                if (!panel.is_object()) continue;
+                const auto png = panel.find("png_base64");
+                if (png == panel.end() || !is_valid_png_base64(*png)) {
+                    panel.erase("png_base64");
+                    return tool_error_result({caliper_codes::kMcpInvalidResult,
+                                              "The app's result has no PNG in panels[" + std::to_string(i) +
+                                                  "].png_base64. The rest of the result: " +
+                                                  dump(structured).substr(0, 4096),
+                                              "result.panels[" + std::to_string(i) + "].png_base64"});
+                }
+                content.push_back({{"type", "image"}, {"data", png->get<std::string>()}, {"mimeType", "image/png"}});
+                panel.erase("png_base64");
+            }
+        }
     }
     const json schema = tool_output_schema(d);
     if (!schema.is_null()) {

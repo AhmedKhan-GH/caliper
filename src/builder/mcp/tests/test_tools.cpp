@@ -90,6 +90,11 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
         if (command_returns_png(d)) {
             CHECK_FALSE(out["properties"].contains("png_base64"));
             for (const auto& r : out.value("required", json::array())) CHECK(r != "png_base64");
+            if (out["properties"].contains("panels") && out["properties"]["panels"].contains("items")) {
+                const json& item = out["properties"]["panels"]["items"];
+                CHECK_FALSE(item["properties"].contains("png_base64"));
+                for (const auto& r : item.value("required", json::array())) CHECK(r != "png_base64");
+            }
         } else {
             CHECK(out == d.result);
         }
@@ -205,6 +210,69 @@ TEST_CASE("a PNG result becomes image content and its size stays structured") {
     CHECK(error_of(tool_result_from_command(d, {{"png_base64", "%%%"}, {"width", 2}, {"height", 3}}))["code"] ==
           "mcp.invalid_result");
     CHECK(error_of(tool_result_from_command(d, {{"width", 2}, {"height", 3}}))["code"] == "mcp.invalid_result");
+}
+
+TEST_CASE("blueprint.check emits one image block per panel and strips png_base64 from structuredContent") {
+    const CommandDescriptor* d = find_command_descriptor("blueprint.check");
+    REQUIRE(d != nullptr);
+    CHECK(command_returns_png(*d));
+
+    const json schema = tool_output_schema(*d);
+    REQUIRE(schema.is_object());
+    const json& item_schema = schema["properties"]["panels"]["items"];
+    CHECK_FALSE(item_schema["properties"].contains("png_base64"));
+    for (const auto& r : item_schema["required"]) CHECK(r != "png_base64");
+
+    const std::string b64 = detail::base64_encode(tiny_png());
+    const json panel_a = {
+        {"id", "stage"},        {"primitive", "ui"},         {"width", 960},
+        {"height", 900},        {"png_base64", b64},         {"frame_ms", 2.4},
+        {"runtime_error", ""},  {"missing_sources", json::array()},
+        {"empty_sources", json::array()}, {"nan_sources", json::array()},
+        {"clipped_text", json::array()},  {"overlapping_text", json::array()},
+    };
+    const json panel_b = {
+        {"id", "inspector"},    {"primitive", "ui"},         {"width", 480},
+        {"height", 900},        {"png_base64", b64},         {"frame_ms", 1.8},
+        {"runtime_error", ""},  {"missing_sources", json::array()},
+        {"empty_sources", json::array()}, {"nan_sources", json::array()},
+        {"clipped_text", json::array()},  {"overlapping_text", json::array()},
+    };
+    const json raw = {
+        {"ok", true},
+        {"staged", false},
+        {"revealed", true},
+        {"total_frame_ms", 4.2},
+        {"panels", json::array({panel_a, panel_b})},
+        {"runtime_errors", json::array()},
+        {"missing_sources", json::array()},
+        {"empty_sources", json::array()},
+        {"nan_values", json::array()},
+        {"clipped_text", json::array()},
+        {"overlapping_text", json::array()},
+        {"lint", json::array()},
+    };
+    const json r = tool_result_from_command(*d, raw);
+    REQUIRE(r["isError"] == false);
+    REQUIRE(r["content"].size() == 3);
+    CHECK(r["content"][0] == json{{"type", "image"}, {"data", b64}, {"mimeType", "image/png"}});
+    CHECK(r["content"][1] == json{{"type", "image"}, {"data", b64}, {"mimeType", "image/png"}});
+    CHECK(r["content"][2]["type"] == "text");
+
+    const json& sc = r["structuredContent"];
+    REQUIRE(sc["panels"].size() == 2);
+    CHECK_FALSE(sc["panels"][0].contains("png_base64"));
+    CHECK_FALSE(sc["panels"][1].contains("png_base64"));
+    CHECK(sc["panels"][0]["id"] == "stage");
+    CHECK(sc["panels"][1]["id"] == "inspector");
+    CHECK(json::parse(r["content"][2]["text"].get<std::string>()) == sc);
+
+    // Invalid PNG in one panel produces mcp.invalid_result.
+    json bad = raw;
+    bad["panels"][1]["png_base64"] = "bm90IGEgcG5n";
+    const json err = error_of(tool_result_from_command(*d, bad));
+    CHECK(err["code"] == "mcp.invalid_result");
+    CHECK(err["where"] == "result.panels[1].png_base64");
 }
 
 TEST_CASE("an error becomes a tool error that carries its code") {

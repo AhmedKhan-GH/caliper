@@ -19,8 +19,11 @@ namespace {
 
 double check_finite_number(lua_State* state, int idx, const char* what) {
     const double v = luaL_checknumber(state, idx);
-    if (!std::isfinite(v))
+    if (!std::isfinite(v)) {
+        if (UiVm::Impl* self = UiVm::Impl::from_state(state))
+            self->record_nan_source(what);
         luaL_error(state, "%s must be a finite number", what);
+    }
     return v;
 }
 
@@ -41,8 +44,11 @@ bool is_finite_float_double(double v) {
 
 float check_finite_float(lua_State* state, int idx, const char* what) {
     const double v = luaL_checknumber(state, idx);
-    if (!is_finite_float_double(v))
+    if (!is_finite_float_double(v)) {
+        if (UiVm::Impl* self = UiVm::Impl::from_state(state))
+            self->record_nan_source(what);
         luaL_error(state, "%s must be a finite number in 32-bit float range", what);
+    }
     return static_cast<float>(v);
 }
 
@@ -215,14 +221,21 @@ void read_number_array(
     std::size_t count,
     std::vector<double>& out,
     const char* what,
-    bool require_finite = false) {
+    bool require_finite = false,
+    UiVm::Impl* self = nullptr,
+    std::string_view nan_source = {}) {
     out.resize(count);
+    bool saw_nonfinite = false;
     for (std::size_t i = 0; i < count; ++i) {
         lua_rawgeti(state, idx, static_cast<int>(i) + 1);
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
+        if (isnum && !std::isfinite(v))
+            saw_nonfinite = true;
         if (!isnum || (require_finite && !std::isfinite(v))) {
+            if (saw_nonfinite && self)
+                self->record_nan_source(nan_source.empty() ? std::string(what) : std::string(nan_source));
             luaL_error(
                 state,
                 require_finite ? "%s element %d must be a finite number" : "%s element %d must be a number",
@@ -231,6 +244,8 @@ void read_number_array(
         }
         out[i] = v;
     }
+    if (saw_nonfinite && self)
+        self->record_nan_source(nan_source.empty() ? std::string(what) : std::string(nan_source));
 }
 
 void fill_index_xs(std::size_t count, std::vector<double>& xs) {
@@ -375,6 +390,7 @@ int l_plot_line(lua_State* state) {
         }
     }
 
+    const std::string nan_tag = "plot.line(" + std::string(label, len) + ")";
     std::vector<double> xs;
     std::vector<double> ys;
     if (has_two_arrays) {
@@ -382,14 +398,14 @@ int l_plot_line(lua_State* state) {
         const int ny = lua_objlen(state, 3);
         const std::size_t count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
         self->consume_plot_points(state, count);
-        read_number_array(state, 2, count, xs, "plot line x array");
-        read_number_array(state, 3, count, ys, "plot line y array");
+        read_number_array(state, 2, count, xs, "plot line x array", false, self, nan_tag);
+        read_number_array(state, 3, count, ys, "plot line y array", false, self, nan_tag);
     } else {
         const int ny = lua_objlen(state, 2);
         const std::size_t count = static_cast<std::size_t>(std::max(0, ny));
         self->consume_plot_points(state, count);
         fill_index_xs(count, xs);
-        read_number_array(state, 2, count, ys, "plot line y array");
+        read_number_array(state, 2, count, ys, "plot line y array", false, self, nan_tag);
     }
 
     const std::string_view label_sv(label, len);
@@ -431,10 +447,11 @@ int l_plot_scatter(lua_State* state) {
     const std::size_t count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
     self->consume_plot_points(state, count);
 
+    const std::string nan_tag = "plot.scatter(" + std::string(label, len) + ")";
     std::vector<double> xs;
     std::vector<double> ys;
-    read_number_array(state, 2, count, xs, "plot scatter x array");
-    read_number_array(state, 3, count, ys, "plot scatter y array");
+    read_number_array(state, 2, count, xs, "plot scatter x array", false, self, nan_tag);
+    read_number_array(state, 3, count, ys, "plot scatter y array", false, self, nan_tag);
 
     const std::string_view label_sv(label, len);
     if (!self->plot_open) {
@@ -474,6 +491,7 @@ int l_plot_bars(lua_State* state) {
         }
     }
 
+    const std::string nan_tag = "plot.bars(" + std::string(label, len) + ")";
     std::vector<double> xs;
     std::vector<double> ys;
     if (has_two_arrays) {
@@ -481,14 +499,14 @@ int l_plot_bars(lua_State* state) {
         const int ny = lua_objlen(state, 3);
         const std::size_t count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
         self->consume_plot_points(state, count);
-        read_number_array(state, 2, count, xs, "plot bars x array");
-        read_number_array(state, 3, count, ys, "plot bars y array");
+        read_number_array(state, 2, count, xs, "plot bars x array", false, self, nan_tag);
+        read_number_array(state, 3, count, ys, "plot bars y array", false, self, nan_tag);
     } else {
         const int ny = lua_objlen(state, 2);
         const std::size_t count = static_cast<std::size_t>(std::max(0, ny));
         self->consume_plot_points(state, count);
         fill_index_xs(count, xs);
-        read_number_array(state, 2, count, ys, "plot bars value array");
+        read_number_array(state, 2, count, ys, "plot bars value array", false, self, nan_tag);
     }
 
     const std::string_view label_sv(label, len);
@@ -548,13 +566,14 @@ int l_plot_shaded(lua_State* state) {
     const std::size_t count = static_cast<std::size_t>(std::max(0, min_len));
     self->consume_plot_points(state, count);
 
+    const std::string nan_tag = "plot.shaded(" + std::string(label, len) + ")";
     std::vector<double> xs;
     std::vector<double> ys1;
     std::vector<double> ys2;
-    read_number_array(state, 2, count, xs, "plot shaded x array");
-    read_number_array(state, 3, count, ys1, "plot shaded y1 array");
+    read_number_array(state, 2, count, xs, "plot shaded x array", false, self, nan_tag);
+    read_number_array(state, 3, count, ys1, "plot shaded y1 array", false, self, nan_tag);
     if (has_y2_array)
-        read_number_array(state, 4, count, ys2, "plot shaded y2 array");
+        read_number_array(state, 4, count, ys2, "plot shaded y2 array", false, self, nan_tag);
 
     const double* ys2_ptr = has_y2_array ? ys2.data() : nullptr;
     const std::string_view label_sv(label, len);
@@ -595,13 +614,17 @@ int l_plot_inf_lines_impl(lua_State* state, bool horizontal) {
         const int n = lua_objlen(state, 2);
         const std::size_t count = static_cast<std::size_t>(std::max(0, n));
         self->consume_plot_points(state, count);
+        const std::string nan_tag =
+            std::string(horizontal ? "plot.hline(" : "plot.vline(") + std::string(label, len) + ")";
         read_number_array(
             state,
             2,
             count,
             coords,
             horizontal ? "plot hline coordinate array" : "plot vline coordinate array",
-            /*require_finite=*/true);
+            /*require_finite=*/true,
+            self,
+            nan_tag);
     } else {
         luaL_error(state, "%s coordinates must be a finite number or number array", fn_name);
     }
@@ -936,8 +959,9 @@ int l_plot_heatmap(lua_State* state) {
             avail);
     }
 
+    const std::string nan_tag = "plot.heatmap(" + std::string(label, len) + ")";
     std::vector<double> values;
-    read_number_array(state, values_idx, cells, values, "plot.heatmap values");
+    read_number_array(state, values_idx, cells, values, "plot.heatmap values", false, self, nan_tag);
     if (pushed_values)
         lua_pop(state, 1);
 
@@ -2424,8 +2448,13 @@ void read_finite_float_array(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v))
+        if (!isnum || !std::isfinite(v)) {
+            if (isnum && !std::isfinite(v)) {
+                if (UiVm::Impl* self = UiVm::Impl::from_state(state))
+                    self->record_nan_source(what);
+            }
             luaL_error(state, "%s element %d must be a finite number", what, static_cast<int>(i) + 1);
+        }
         out[i] = static_cast<float>(v);
     }
 }
@@ -2442,8 +2471,13 @@ void read_finite_nonneg_float_array(
         int isnum = 0;
         const double v = lua_tonumberx(state, -1, &isnum);
         lua_pop(state, 1);
-        if (!isnum || !std::isfinite(v) || v < 0.0)
+        if (!isnum || !std::isfinite(v) || v < 0.0) {
+            if (isnum && !std::isfinite(v)) {
+                if (UiVm::Impl* self = UiVm::Impl::from_state(state))
+                    self->record_nan_source(what);
+            }
             luaL_error(state, "%s element %d must be a finite non-negative number", what, static_cast<int>(i) + 1);
+        }
         out[i] = static_cast<float>(v);
     }
 }

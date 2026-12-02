@@ -803,6 +803,8 @@ int l_ui_progress_bar(lua_State* state) {
     self->consume_widget(state);
     const double raw_frac = luaL_checknumber(state, 1);
     float frac = 0.0f;
+    if (!std::isfinite(raw_frac))
+        self->record_nan_source("ui.progress_bar");
     if (!std::isnan(raw_frac)) {
         if (raw_frac <= 0.0) {
             frac = 0.0f;

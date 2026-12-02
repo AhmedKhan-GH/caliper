@@ -878,13 +878,15 @@ const Row kRows[] = {
     // blueprint
     {"blueprint.new", true, false, true,
      "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and "
-     "layout commands edit. A blueprint is the text that describes an instrument built from data: its sources, its panels "
-     "and their layout. Undo returns to the blueprint that was open before.",
+     "layout commands edit. Pass staged true to hold the blueprint offscreen while adding sources, pieces, and panels, then validate "
+     "pieces with piece.check and run blueprint.check to inspect and reveal it on first display (docs/agents/instrument-design.md). "
+     "Undo returns to the blueprint that was open before.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "title": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The instrument's title for a person."},
         "description": {"type": "string", "maxLength": 4096, "description": "What the instrument shows, in a sentence or two."},
-        "layout_locked": {"type": "boolean", "description": "Whether the whole layout is locked, making every component non-closable and fixing its layout; false when absent."}}})json",
+        "layout_locked": {"type": "boolean", "description": "Whether the whole layout is locked, making every component non-closable and fixing its layout; false when absent."},
+        "staged": {"type": "boolean", "description": "Hold the blueprint offscreen until blueprint.check passes cleanly, so the person never sees an unchecked draft; false when absent."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
         "text": {"type": "string", "description": "The new blueprint's TOML text."}}})json",
@@ -920,10 +922,13 @@ const Row kRows[] = {
      "{}"},
     {"blueprint.set_text", true, false, true,
      "Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the "
-     "open blueprint stays as it was. Use blueprint.validate first to see every error. Undo restores the previous text. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
+     "open blueprint stays as it was. Pass staged true to hold the replacement offscreen until blueprint.check passes cleanly "
+     "(docs/agents/instrument-design.md). Use blueprint.validate first to see every error. Undo restores the previous text. "
+     "The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
      R"json({"type": "object", "additionalProperties": false, "required": ["text"],
       "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "The whole blueprint as TOML text, with caliper_blueprint = )json" CALIPER_VERSION_BLUEPRINT_FORMAT_STR R"json(, an optional [instrument] table, [[source]] and [[panel]] tables and a [layout] table."},
+        "staged": {"type": "boolean", "description": "Hold the blueprint offscreen until blueprint.check passes cleanly, so the person never sees an unchecked draft; false when absent."},
         "dry_run": {"$use": "dry_run"}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["warnings", "diff", "applied"],
       "properties": {
@@ -932,9 +937,10 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"text": "caliper_blueprint = )json" CALIPER_VERSION_BLUEPRINT_FORMAT_STR R"json(\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
     {"blueprint.validate", false, false, true,
-     "Checks a blueprint and lists its errors and warnings, each with a code, a message and where it is. It checks the "
-     "given text, or the open blueprint when no text is given. An invalid blueprint is reported in the result, not as an "
-     "error. It changes nothing.",
+     "Checks a blueprint and lists its schema errors, camera conflicts, and UI design lint warnings, each with a code, a "
+     "message and where it is (docs/agents/instrument-design.md). Follow static validation with blueprint.check to render "
+     "every panel offscreen before first display. It checks the given text, or the open blueprint when no text is given. An "
+     "invalid blueprint is reported in the result, not as an error. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "A blueprint as TOML text; the open blueprint when absent."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["valid", "errors", "warnings"],
@@ -942,6 +948,56 @@ const Row kRows[] = {
         "valid": {"type": "boolean", "description": "Whether the blueprint has no errors."},
         "errors": {"type": "array", "items": {"$use": "diagnostic"}, "description": "The errors, in the order of the text."},
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "The warnings, such as blueprint.not_portable for a source that cannot run in Caliper Web."}}})json",
+     "{}"},
+    {"blueprint.check", false, false, true,
+     "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies "
+     "runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, "
+     "and UI design lint before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the "
+     "open blueprint is staged, it promotes the verified instrument onto the live display.",
+     R"json({"type": "object", "additionalProperties": false, "required": [],
+      "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent."},
+        "width": {"type": "integer", "minimum": 320, "maximum": 4096, "description": "Target layout width in pixels; 1440 when absent."},
+        "height": {"type": "integer", "minimum": 240, "maximum": 4096, "description": "Target layout height in pixels; 900 when absent."},
+        "reveal": {"type": "boolean", "description": "When ok is true and the open blueprint is staged, reveal it on the live display; true when absent."}}})json",
+     R"json({"type": "object", "additionalProperties": false,
+      "required": ["ok", "staged", "revealed", "total_frame_ms", "panels", "runtime_errors", "missing_sources", "empty_sources", "nan_values", "clipped_text", "overlapping_text", "lint"],
+      "properties": {
+        "ok": {"type": "boolean", "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, or lint findings occur."},
+        "staged": {"type": "boolean", "description": "Whether the open blueprint remains staged offscreen after this call."},
+        "revealed": {"type": "boolean", "description": "True when this call promoted a staged blueprint onto the live display."},
+        "total_frame_ms": {"type": "number", "description": "Sum of settle-frame render times across all panels, in milliseconds."},
+        "panels": {"type": "array", "description": "Per-panel render images and runtime/layout telemetry.",
+          "items": {"type": "object", "additionalProperties": false,
+            "required": ["id", "primitive", "width", "height", "png_base64", "frame_ms", "runtime_error", "missing_sources", "empty_sources", "nan_sources", "clipped_text", "overlapping_text"],
+            "properties": {
+              "id": {"type": "string", "description": "The panel's id."},
+              "primitive": {"type": "string", "description": "The panel's primitive."},
+              "width": {"type": "integer", "minimum": 1, "description": "Rendered panel width in pixels."},
+              "height": {"type": "integer", "minimum": 1, "description": "Rendered panel height in pixels."},
+              "png_base64": {"type": "string", "description": "The rendered panel PNG image encoded in base64."},
+              "frame_ms": {"type": "number", "description": "Settle-frame render time for this panel, in milliseconds."},
+              "runtime_error": {"type": "string", "description": "Runtime or piece error message for this panel, or empty when none."},
+              "missing_sources": {"type": "array", "items": {"type": "string"}, "description": "Missing or unresolved source names encountered by this panel."},
+              "empty_sources": {"type": "array", "items": {"type": "string"}, "description": "Empty or unprimed source names encountered by this panel."},
+              "nan_sources": {"type": "array", "items": {"type": "string"}, "description": "Sources or draw calls in this panel containing NaN or infinite values."},
+              "clipped_text": {"type": "array", "items": {"type": "string"}, "description": "Rendered text items extending past their clip rectangle beyond tolerance."},
+              "overlapping_text": {"type": "array", "items": {"type": "string"}, "description": "Pairs of rendered text items whose bounding boxes collide."}}}},
+        "runtime_errors": {"type": "array", "items": {"type": "string"}, "description": "Runtime errors aggregated across all panels."},
+        "missing_sources": {"type": "array", "items": {"type": "string"}, "description": "Missing or unresolved sources aggregated across all panels."},
+        "empty_sources": {"type": "array", "items": {"type": "string"}, "description": "Empty or unprimed sources aggregated across all panels."},
+        "nan_values": {"type": "array", "items": {"type": "string"}, "description": "Non-finite value sources aggregated across all panels."},
+        "clipped_text": {"type": "array", "items": {"type": "string"}, "description": "Clipped text findings aggregated across all panels."},
+        "overlapping_text": {"type": "array", "items": {"type": "string"}, "description": "Overlapping text findings aggregated across all panels."},
+        "lint": {"type": "array", "description": "Schema errors, UI design lint warnings, and rendered layout lint findings.",
+          "items": {"type": "object", "additionalProperties": false,
+            "required": ["code", "message", "where", "line", "column"],
+            "properties": {
+              "code": {"type": "string", "description": "A stable diagnostic or lint code."},
+              "message": {"type": "string", "description": "One plain sentence describing the finding."},
+              "where": {"type": "string", "description": "Where in the blueprint or panel the finding occurred."},
+              "line": {"type": "integer", "minimum": 0, "description": "Line number, from 1; 0 when not located."},
+              "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}}}})json",
      "{}"},
 
     // source
@@ -1872,10 +1928,10 @@ const Row kRows[] = {
 
     // pieces and programmable graphics (design/programmable-graphics.md, Commands)
     {"piece.check", false, false, false,
-     "Checks a piece on its own without saving it: its name, its manifest, its imports, and each pass of the derive "
-     "half and the draw half composed with the prelude and the generated header and compiled as the script and the "
-     "viewer compile it. Returns the messages with the file, line and column, the piece's hash, and the generated "
-     "header of each half, which names every binding the files may use. It changes nothing.",
+     "Checks a piece on its own without saving it: its name, its manifest, its imports, each pass of the derive and draw "
+     "halves, and Luau UI syntax and design lint (docs/agents/instrument-design.md). Run piece.check on every piece while "
+     "staging a blueprint, then run blueprint.check offscreen before first display. Returns the messages with file, line and "
+     "column, the piece's hash, and the generated header of each half. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["piece"], "properties": {"piece": {"$use": "piece", "description": "The piece, as piece.update takes it."}, "headers": {"type": "boolean", "description": "Whether the result carries the generated headers; true when absent."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["ok", "hash", "messages", "passes", "headers"], "properties": {"ok": {"type": "boolean", "description": "Whether the manifest and every pass pass the checks."}, "hash": {"type": ["string", "null"], "description": "The piece's hash, or null when the manifest or an import is refused."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}, "passes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["half", "index", "ok"], "properties": {"half": {"type": "string", "enum": ["derive", "draw"], "description": "The half of the pass."}, "index": {"type": "integer", "minimum": 0, "description": "The pass's index in its half."}, "ok": {"type": "boolean", "description": "Whether the pass compiled and passed its checks."}}}, "description": "One item for each pass, the derive passes first."}, "headers": {"type": "object", "additionalProperties": false, "required": ["derive", "draw"], "properties": {"derive": {"type": "string", "description": "The derive half's generated header."}, "draw": {"type": "string", "description": "The draw half's generated header for its first pass."}}, "description": "The generated headers, or empty texts when headers is false."}}})json",
      R"json({"piece": {"name": "uv_field", "draw": {"camera": "none", "passes": [{"kind": "render", "fragment": "fs"}]}, "files": {"draw": "@fragment fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(in.uv, 0.0, 1.0); }"}}})json"},
@@ -2109,6 +2165,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"blueprint.get", E::read},
     {"blueprint.set_text", E::edit},
     {"blueprint.validate", E::read},
+    {"blueprint.check", E::read},
     {"source.add", E::edit},
     {"source.patch", E::edit},
     {"source.remove", E::edit},

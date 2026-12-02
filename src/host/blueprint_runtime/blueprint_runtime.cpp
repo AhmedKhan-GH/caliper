@@ -3366,6 +3366,7 @@ struct OffscreenUiSession::Impl {
     const blueprint::Program* prog = nullptr;
     ResolvedUiProgram resolved;
     std::uint64_t frame_counter = 0;
+    caliper_ui::UiPanelDrawOutput last_output;
 
     // Declared in strict reverse destruction order:
     // ui_host -> scene_host (owned SceneViews) -> draw_host -> gfx.
@@ -3380,9 +3381,10 @@ struct OffscreenUiSession::Impl {
          caliper_builder::ValueStore* vals,
          caliper_builder::StepHistory* hist,
          void* native_device,
-         void* native_queue)
+         void* native_queue,
+         std::string workspace_override)
         : blueprint(bp), panel_id(std::move(pid)), ui_data(data), values(vals), history(hist) {
-        const std::string workspace = current_program_workspace();
+        const std::string workspace = workspace_override.empty() ? current_program_workspace() : workspace_override;
         prog = find_ui_program(blueprint, panel_id, workspace);
         if (!prog) return;
         resolved = resolve_ui_program(blueprint, *prog, workspace);
@@ -3480,8 +3482,10 @@ OffscreenUiSession::OffscreenUiSession(
     caliper_builder::ValueStore* values,
     caliper_builder::StepHistory* history,
     void* native_device,
-    void* native_queue)
-    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, native_device, native_queue)) {}
+    void* native_queue,
+    std::string workspace)
+    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, native_device, native_queue,
+                                   std::move(workspace))) {}
 
 OffscreenUiSession::~OffscreenUiSession() = default;
 
@@ -3493,8 +3497,23 @@ bool OffscreenUiSession::draw(const ImRect& content, const BlueprintLook& look) 
     const caliper_ui::UiFrameInput input = build_ui_frame_input(
         impl_->blueprint, impl_->panel_id, *impl_->prog, impl_->resolved, content, ++impl_->frame_counter,
         /*viewer_only=*/true, impl_->values, impl_->history, impl_->ui_data);
-    impl_->ui_host.draw(content.Min, content.Max, input, to_ui_look(look));
+    impl_->last_output = impl_->ui_host.draw(content.Min, content.Max, input, to_ui_look(look));
     return true;
+}
+
+const caliper_ui::UiPanelDrawOutput& OffscreenUiSession::last_output() const {
+    static const caliper_ui::UiPanelDrawOutput kEmpty;
+    return impl_ ? impl_->last_output : kEmpty;
+}
+
+double OffscreenUiSession::frame_ms_cap() const {
+    if (!impl_ || !impl_->prog || impl_->resolved.frame_ms <= 0.0)
+        return caliper_ui::limits::kFrameMsMax;
+    return std::min(caliper_ui::limits::kFrameMsMax, impl_->resolved.frame_ms);
+}
+
+bool OffscreenUiSession::has_program() const {
+    return impl_ && impl_->prog != nullptr;
 }
 
 }  // namespace caliper_host
