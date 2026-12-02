@@ -51,6 +51,9 @@ body { background: transparent; }
 .btn-solid:hover, .btn-solid:focus-visible { background: var(--bronze-hover); }
 .btn-outline { border: 1px solid var(--bronze); color: var(--parchment); }
 .btn-outline:hover, .btn-outline:focus-visible { border-color: var(--bronze-hover); background: rgba(179, 139, 89, .12); }
+/* A dark solid with a fine border, the same as the Sternbild bar's second button: solid, but neither gold nor parchment. */
+.btn-dark { border: 1px solid #3a3833; background: #1f1e1b; color: var(--parchment); }
+.btn-dark:hover, .btn-dark:focus-visible { background: #2a2925; }
 /* Disabled buttons use the opaque colors that the header's half-opacity buttons show on its dark ground,
    so the water behind them does not tint them. */
 .btn.is-disabled { cursor: not-allowed; user-select: none; }
