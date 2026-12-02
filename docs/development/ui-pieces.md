@@ -176,8 +176,8 @@ Scripts can also override the active space per call through `space` and optional
 |---|---|---|
 | `plot` | `plot.begin(title, opts?) -> boolean` | Opens an ImPlot frame with optional size, axis labels, and flags |
 | `plot` | `plot.line(label, xs_or_ys, ys?, style?)` | Plots a 1-D or 2-D line series with Sternbild `ImPlotSpec` defaults |
-| `plot` | `plot.scatter(label, xs, ys, style?)` | Plots scatter markers over paired `xs` and `ys` coordinates |
-| `plot` | `plot.bars(label, xs_or_values, ys?, style?)` | Plots vertical or horizontal bars from one or two arrays |
+| `plot` | `plot.scatter(label, xs_or_source, ys_or_style?, style?)` | Plots scatter markers from paired arrays or a bound source slot with optional mark keys |
+| `plot` | `plot.bars(label, xs_or_values_or_source, ys_or_style?, style?)` | Plots vertical or horizontal bars from arrays or a bound source slot with optional mark keys |
 | `plot` | `plot.shaded(label, xs, y1, y2?, style?)` | Fills the shaded band between `y1` and `y2` (or a reference line) |
 | `plot` | `plot.vline(label, xs, style?)` | Draws vertical reference lines at `xs` |
 | `plot` | `plot.hline(label, ys, style?)` | Draws horizontal reference lines at `ys` |
@@ -246,6 +246,8 @@ Scripts can also override the active space per call through `space` and optional
 | `canvas` | `canvas.brush(id, opts?) -> ({ MarkKey }, RegionGestureState)` | Runs a host-owned rectangular brush over registered marks and returns enclosed keys on the same frame |
 | `canvas` | `canvas.lasso(id, opts?) -> ({ MarkKey }, RegionGestureState)` | Runs a host-owned freehand polygon lasso over registered marks and returns enclosed keys on the same frame |
 | `canvas` | `canvas.mark(key, x, y, opts?)` | Registers a mark center `(x, y)` under `key` in the active surface for same-frame brush and lasso tests |
+
+| `canvas` | `canvas.mark(x, y, w, h, opts) -> boolean` | Registers an invisible keyed hit rectangle with automatic Sternbild highlight and returns current hit status |
 
 #### Vector Canvas Pattern
 
@@ -448,13 +450,47 @@ The C++ runtime owns pointer capture, drag constraints, region selection, and `E
 
 `canvas.brush` draws a Sternbild selection box (`theme.accent` at `0.14` alpha and a `1 px` `theme.accent` border) unless `opts.draw` is `false`. Inside `plot.begin`, `RegionGestureState.plot_bounds` reports the brushed axis domain. `canvas.lasso` decimates points at `2.0 px` minimum spacing up to `32,768` vertices (`limits::kGestureLassoVerticesMax`) and tests marks with even-odd point-in-polygon math. Unless `opts.draw` is `false`, `canvas.lasso` paints a closed Sternbild fill with a `theme.ground` halo and a `theme.accent` stroke. Inside `scene.begin`, both gestures also publish `UiRegionGesture` to `UiSceneProvider::stage_region_gesture` for GPU selection passes. Static lint (`ui_lint.cpp`) treats `canvas.drag`, `canvas.brush`, and `canvas.lasso` as first-class continuous gestures.
 
+### Linked Key Spaces
+
+Any mark in `canvas`, `plot`, `ui.image`, or `scene` can carry a `key` inside a named key space. A key is a finite number or a non-empty string (`PickKey`). When a view binds a blueprint source slot, its key space defaults to the root blueprint source ID. Its key defaults to the zero-based row or texel index. Two panels that read one source thus share hover and selection with zero script code.
+
+Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`, and `selectable` fields on their option tables. When `key_space` matches a bound source slot, the runtime maps it to that root blueprint source ID. When no source binds, `key_space` defaults to `"default"`. `canvas.mark(x, y, w, h, opts)` places an invisible keyed hit region over custom drawings.
+
+`BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A clear call on hover or selection also increments `version`, thus scripts detect every state change without stale caches. Hover and click hit tests run directly during `VectorSurface`, `plot`, `image`, and `scene` draws on the same frame. Because `BlueprintRuntime::draw` draws the pointer-hovered panel first, sibling panels highlight the active key in that exact frame.
+
+Every view in the same key space highlights active keys automatically with Sternbild tokens (`theme.focus` for hover and `theme.accent` for selection). Set `auto_highlight = false` on a mark option table to suppress automatic highlight while hover and click events stay active. Set `selectable = false` to emit hover events without selection writes on click. Declarative `scene` panels with entities also receive active integer keys from shared source spaces on the same frame.
+
+| Function | Signature | Behavior |
+|---|---|---|
+| `picks.hovered` | `picks.hovered(space_or_panel?) -> PickData?` | Returns active hover for a space or panel, or latest hover when omitted, with `version`, `space`, and `key` |
+| `picks.selection` | `picks.selection(space_or_panel?) -> PickData?` | Returns active selection for a space or panel, or latest selection when omitted, with `version`, `space`, `key`, and `keys` |
+| `picks.hover` | `picks.hover(target?)` | Sets or clears hover in a key space from a `PickKey`, `PickTarget` table, or `nil` |
+| `picks.select` | `picks.select(target?)` | Sets or clears single-key or multi-key selection from a `PickKey`, `PickTarget` table, or `nil` |
+| `picks.version` | `picks.version(space?) -> number` | Returns the monotonic integer version for one space or the global version when omitted |
+
+```luau
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local aw, ah = ui.avail_size()
+        if plot.begin("Scatter", { width = aw, height = ah - 24, legend = false }) then
+            plot.scatter("rows", "probe", { x = 1, y = 2, marker_size = 7 })
+            plot.finish()
+        end
+        local h = picks.hovered("probe")
+        local ver = picks.version("probe")
+        ui.text_mono(string.format("hover=%s v=%d", h and tostring(h.key) or "none", ver))
+    end,
+}
+```
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
 
 State and source tables connect a UI piece to the open blueprint session without raw pointers. `state.get(id)` and `state.set(id, value)` read and update session `ValueStore` (`src/builder/include/caliper_builder/session/values.h`). `params.get(name)` reads resolved `[[program]]` parameters and reference bindings. `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, and `sources.resource(name)` expose read-only snapshots at the active time cursor step. Through `sources.resource(name)`, a script also reads published `[[resources]]` from a companion `derive.wgsl` half.
 
-Frame metadata, cursor state, and linked selections arrive through `ctx`, `cursor`, and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `cursor.get()` returns a read-only `CursorInfo` table with the active step, kept step bounds, live flag, playback state, and kept `steps` array. `cursor.set(target)` jumps to a step number or applies a `CursorSetOpts` table, `cursor.step(delta)` steps through kept history, and `cursor.follow()` resumes live mode. `picks.selection(panel_id?)` reads the linked selection of the current panel or a named panel. `picks.hovered()` reads the active hover hit, and `picks.select(target)` updates linked selection.
+Frame metadata, cursor state, and linked selections arrive through `ctx`, `cursor`, and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `cursor.get()` returns a read-only `CursorInfo` table with the active step, kept step bounds, live flag, playback state, and kept `steps` array. `cursor.set(target)` jumps to a step number or applies a `CursorSetOpts` table, `cursor.step(delta)` steps through kept history, and `cursor.follow()` resumes live mode. `picks.selection(space_or_panel?)` and `picks.hovered(space_or_panel?)` read versioned picks across key spaces, while `picks.select(target?)`, `picks.hover(target?)`, and `picks.version(space?)` update or query pick state.
 
 Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` update values directly, and `cmd.run(name, args?)` queues typed commands. Each `cmd.run` call appends a typed request to a per-frame buffer and never invokes session code inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`), and `run.start` or `run.fork` review cards. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `cmd.run` sends no HTTP write requests, and `state.set`, `picks.select`, and `cursor.*` stay local to the page.
 
@@ -468,7 +504,7 @@ Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` up
 | `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
 | `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
 | `cursor` | `cursor.get()`, `cursor.set(target)`, `cursor.step(delta)`, `cursor.follow()` | Read-only `CursorInfo` snapshot and continuous step scrub in Caliper App and Caliper Web |
-| `picks` | `picks.selection(panel_id?)`, `picks.hovered()`, `picks.select(target)` | Linked selection and hover state across panels |
+| `picks` | `picks.selection(space_or_panel?)`, `picks.hovered(space_or_panel?)`, `picks.select(target?)`, `picks.hover(target?)`, `picks.version(space?)` | Versioned linked hover and selection state across key spaces |
 | `anim` | `anim.value(id, target, opts?)`, `anim.vec2(id, tx, ty, opts?)`, `anim.settled(id?)` | Deterministic host-owned eased channels per VM |
 | `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
 
@@ -529,13 +565,13 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
 | `AreaOpts` | `order: number?`, `bg: number?`, `border: boolean?`, `padding: number?`, `scroll: boolean?`, `interactive: boolean?` |
 | `PlotOpts` | `width: number?`, `height: number?`, `x_label: string?`, `y_label: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `x_log: boolean?`, `y_log: boolean?`, `legend: boolean?` |
-| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?`, `key: MarkKey?`, `keys: ({ number } \| { string } \| { MarkKey })?`, `key_space: string?` |
-| `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?` |
+| `PlotSpec` | `color: number?`, `line_weight: number?`, `fill_color: number?`, `fill_alpha: number?`, `marker: string?`, `marker_size: number?`, `bar_size: number?`, `horizontal: boolean?`, `key: PickKey?`, `keys: PickKeyList?`, `key_space: string?`, `source: string?`, `x: ColumnRef?`, `y: ColumnRef?`, `auto_highlight: boolean?`, `selectable: boolean?` |
+| `HeatmapOpts` | `colormap: string?`, `scale_min: number?`, `scale_max: number?`, `min: number?`, `max: number?`, `label_format: string?`, `x_min: number?`, `x_max: number?`, `y_min: number?`, `y_max: number?`, `col_major: boolean?`, `selectable: boolean?`, `key_space: string?`, `auto_highlight: boolean?` |
 | `PlotDragOpts` | `color: number?`, `thickness: number?`, `size: number?`, `no_fit: boolean?`, `no_inputs: boolean?`, `delayed: boolean?` |
 | `PlotLimits` | `x_min: number`, `x_max: number`, `y_min: number`, `y_max: number` |
 | `CoordSpace` | `"pixels" \| "plot" \| "world"` |
 | `MarkKey` | `number \| string` |
-| `CanvasMarkOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?` |
+| `CanvasMarkOpts` | `key: PickKey?`, `key_space: string?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `auto_highlight: boolean?`, `selectable: boolean?` |
 | `DragOpts` | `space: CoordSpace?`, `z: number?`, `axis: ("x" \| "y")?`, `path: { { number } }?`, `min_x: number?`, `max_x: number?`, `min_y: number?`, `max_y: number?`, `snap_x: number?`, `snap_y: number?`, `snap_values: { number }?`, `radius: number?` |
 | `DragState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `hovered: boolean`, `dx: number`, `dy: number`, `t: number?` |
 | `GestureMark` | `key: MarkKey`, `x: number`, `y: number`, `z: number?`, `key_space: string?` |
@@ -543,20 +579,22 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `LassoOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
 | `RegionBounds` | `x0: number`, `y0: number`, `x1: number`, `y1: number` |
 | `RegionGestureState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `cleared: boolean`, `has_selection: boolean`, `x0: number`, `y0: number`, `x1: number`, `y1: number`, `plot_bounds: RegionBounds?`, `points: { { number } }?` |
-| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
-| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
-| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
-| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?`, `key: MarkKey?`, `key_space: string?` |
+| `ImageOpts` | `width: number?`, `height: number?`, `colormap: string?`, `min: number?`, `max: number?`, `border: boolean?`, `selectable: boolean?`, `space: CoordSpace?`, `z: number?`, `key: PickKey?`, `key_space: string?`, `auto_highlight: boolean?` |
+| `FillOpts` | `rule: string?`, `id: string?`, `hit_padding: number?`, `screen_space: boolean?`, `space: CoordSpace?`, `z: number?`, `key: PickKey?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
+| `StrokeOpts` | `join: string?`, `cap: string?`, `miter_limit: number?`, `screen_space: boolean?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `key: PickKey?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
+| `CanvasTextOpts` | `mono: boolean?`, `size: number?`, `align_x: number?`, `align_y: number?`, `id: string?`, `space: CoordSpace?`, `z: number?`, `key: PickKey?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
 | `CanvasLocalPointer` | `hovered: boolean`, `active: boolean`, `x: number`, `y: number`, `dx: number`, `dy: number`, `origin_x: number`, `origin_y: number`, `drag_x: number`, `drag_y: number`, `down: boolean`, `pressed: boolean`, `dragging: boolean`, `released: boolean`, `clicked: boolean`, `double_clicked: boolean` |
 | `SceneOpts` | `camera: string?`, `interactive: boolean?`, `y_down: boolean?`, `center_x: number?`, `center_y: number?`, `half_height: number?`, `lock_view: boolean?`, `target: { number }?`, `distance: number?`, `azimuth: number?`, `elevation: number?`, `up: string?`, `axes: boolean?`, `labels: boolean?`, `scale_bar: boolean?`, `program: string?`, `panel: string?`, `live_scene: string?` |
-| `ScenePointsOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?` |
-| `SceneLinesOpts` | `xs: { number }`, `ys: { number }`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `width: number?`, `strip: boolean?` |
+| `ScenePointsOpts` | `xs: { number }?`, `ys: { number }?`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?`, `source: string?`, `x: ColumnRef?`, `y: ColumnRef?`, `z: ColumnRef?`, `color_col: ColumnRef?`, `size_col: ColumnRef?`, `colormap: string?`, `vmin: number?`, `vmax: number?`, `key: PickKey?`, `keys: PickKeyList?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
+| `SceneLinesOpts` | `xs: { number }?`, `ys: { number }?`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `width: number?`, `strip: boolean?`, `source: string?`, `x: ColumnRef?`, `y: ColumnRef?`, `z: ColumnRef?`, `color_col: ColumnRef?`, `colormap: string?`, `vmin: number?`, `vmax: number?`, `key: PickKey?`, `keys: PickKeyList?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
 | `SeriesData` | `x: { number }`, `y: { number }` |
 | `TensorData` | `shape: { number }`, `dtype: string`, `values: { number }`, `truncated: boolean?` |
 | `TableData` | `columns: { string }`, `rows: { { any } }`, `total_rows: number`, `truncated: boolean?` |
 | `ResourceData` | `step: number`, `count: number`, `stride: number`, `width: number`, `height: number`, `fields: { string }`, `values: { any }`, `truncated: boolean?` |
-| `PickData` | `entity: string?`, `index: number?`, `row_id: number?`, `row: number?`, `column: number?`, `x: number?`, `y: number?`, `z: number?`, `value: number?`, `step: number?`, `annotation: string?`, `program: string?`, `item: number?`, `fields: { [string]: number }?` |
-| `PickTarget` | `number` or `{ clear: boolean?, entity: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
+| `PickKey` | `number \| string` |
+| `PickKeyList` | `{ number } \| { string } \| { PickKey }` |
+| `PickData` | `key: PickKey?`, `keys: { PickKey }?`, `panel: string?`, `version: number`, `entity: string?`, `space: string?`, `index: number?`, `row_id: number?`, `row: number?`, `column: number?`, `x: number?`, `y: number?`, `z: number?`, `value: number?`, `step: number?`, `annotation: string?`, `program: string?`, `item: number?`, `fields: { [string]: number }?` |
+| `PickTarget` | `PickKey` or `{ clear: boolean?, key: PickKey?, keys: PickKeyList?, entity: string?, space: string?, index: number?, row_id: number?, row: number?, column: number?, x: number?, y: number?, z: number?, value: number?, step: number?, annotation: string?, fields: { [string]: number }? }` |
 | `CursorInfo` | `step: number`, `first: number`, `latest: number`, `live: boolean`, `playing: boolean`, `speed: number`, `has_history: boolean`, `steps: { number }` |
 | `CursorSetOpts` | `step: number?`, `live: boolean?`, `playing: boolean?`, `speed: number?` |
 | `AnimCurve` | `"smooth" \| "out_cubic" \| "linear"` |
@@ -786,11 +824,11 @@ Before a `down`, `click`, `drag`, or `wheel` step runs at a new pointer location
 
 When `gestures` is present, `blueprint.check` returns a `replay` array with one entry per step. Each entry holds `step`, `op`, `png_base64`, `changed_panels`, `mutated_links`, `linked_changed`, and `anim_settled`. When callers omit `gestures`, `replay` is empty `[]`. Through Caliper MCP, `src/builder/mcp/tools.cpp` extracts each `png_base64` entry into a separate image block and strips base64 payloads from `structuredContent`.
 
-On every rendered frame inside a step, the checker diffs `ValueStore` versions, `StepHistory` cursor state, and per-panel RGBA pixels. It builds a static dependency map per panel from declarative references, source history chains, and program parameters. For UI panels, `analyze_ui_piece` also collects AST reads of `state.get`, `picks.selection`, `picks.hovered`, and `cursor.get`. If a step mutates a link that a visible sibling panel reads and zero linked siblings change pixels on that frame, `linked_changed` becomes `false`. The checker then appends `blueprint.lint_broken_link` to `lint` and sets `ok` to `false`. When `expect_linked_change` is `true`, the checker also emits `blueprint.lint_broken_link` if no link write occurs.
+On every rendered frame inside a step, the checker diffs `ValueStore` versions, key-space versions, `StepHistory` cursor state, and per-panel RGBA pixels. It builds a static dependency map per panel from declarative references, source history chains, shared key spaces, and program parameters. For UI panels, `analyze_ui_piece` collects AST reads of `state.get`, `picks.selection`, `picks.hovered`, `picks.version`, `cursor.get`, and active `key_spaces_used`. If a step mutates a link or key space that a sibling reads and zero siblings change pixels, `linked_changed` becomes `false`. The checker then appends `blueprint.lint_broken_link` to `lint` and sets `ok` to `false`. When `expect_linked_change` is `true`, the checker also emits `blueprint.lint_broken_link` if no link write occurs.
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`).
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`). It also holds `linked_picks/linked_picks.blueprint.toml`, its hover replay (`linked_picks/gestures.json`), and its `baseline.png` and `hovered.png` captures.
 
 Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 
@@ -805,6 +843,8 @@ cmake-build-release/src/host/blueprint_runtime/caliper_blueprint_runtime_tests -
 ```
 
 Each benchmark measures 60 frames after four warm-up frames. It reports the median and 95th percentile against the 16.67 ms display period. These measurements describe the local machine. CTest skips both benchmark cases.
+
+Gallery PNG files stay below `200 KiB`. The `unified_drawing` and `linked_picks` captures stay below `150 KiB`.
 
 ## Native and WebAssembly Builds
 
