@@ -590,7 +590,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn("../docs/cpp/", iface_parser.links)
         self.assertIn("../docs/reference/cli/", iface_parser.links)
         self.assertIn("The <code>caliper</code> command-line commands.", iface_html)
-        self.assertIn('<span class="entry-status">In progress</span>', iface_html)
+        self.assertNotIn('<span class="entry-status">', iface_html)
 
         off_parser = _NavAndRowParser()
         off_parser.feed(off_html)

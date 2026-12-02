@@ -193,6 +193,7 @@ struct WatchOptions {
     std::string group_prefix;
     bool scene = true;
     Session* session = nullptr;        // nullptr uses default_session()
+    std::optional<ServeOptions> serve_options;  // optional serve() options when watch() starts serving
 };
 
 namespace detail {
@@ -1147,7 +1148,9 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
         }
     }
 
-    // Optimizer integration: serve(), lr param, pre-program MPS sync, and `model` 3-D scene.
+    // Optimizer integration: pre-program MPS sync, lr param, `model` 3-D scene, then serve().
+    // Registering lr and `model` before serve() guarantees that any fast-attaching client
+    // reading CALIPER_RUN_LINK_FILE immediately observes them in the initial snapshot.
     if (optimizer != nullptr) {
         sess.enable_programs(true);
 #if defined(__APPLE__)
@@ -1155,16 +1158,13 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             if (torch::mps::is_available()) torch::mps::commit();
         });
 #endif
-        if (!sess.serving() && !sess.connected()) {
-            sess.serve();
-        }
         auto& pgroups = optimizer->param_groups();
         if (!pgroups.empty()) {
             const double start_lr = pgroups[0].options().get_lr();
             if (start_lr > 0.0 && std::isfinite(start_lr)) {
                 ParamOptions po;
                 po.min = start_lr / 1000.0;
-                po.max = start_lr * 10.0;
+                po.max = (std::max)(start_lr * 10.0, 2.0);
                 po.log = true;
                 po.help = "The learning rate of parameter group 0. A new value applies at the next step and "
                           "moves every group by the same factor.";
@@ -1197,6 +1197,13 @@ inline WatchHandle watch_impl(torch::nn::Module& model, torch::optim::Optimizer*
             Scene sc = st->model_scene;
             st->publish_model_scene_unlocked(sc, /*with_colors=*/false, {});
             st->last_scene_emit = std::chrono::steady_clock::now();
+        }
+        if (!sess.serving() && !sess.connected()) {
+            if (opts.serve_options.has_value()) {
+                sess.serve(*opts.serve_options);
+            } else {
+                sess.serve();
+            }
         }
     }
 

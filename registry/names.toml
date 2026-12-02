@@ -107,7 +107,6 @@ site_id = "caliper-cpp"
 site_summary = "Stream from C++ programs and show Caliper's views in them; its C interface also works from other languages."
 menu_summary = "Stream and show views in C++ and C"
 site_doc = "docs/cpp/index.md"
-site_status = "In progress"
 copies = [
     { file = "include/caliper/embed.h", pattern = '^ \* caliper/embed\.h - the embed C ABI of libcaliper$' },
     { file = "cmake/CaliperPackage.cmake", pattern = '^# ---- Sending library \((?P<value>Caliper::Caliper)\) ----$' },

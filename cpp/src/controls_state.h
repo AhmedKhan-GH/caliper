@@ -124,6 +124,7 @@ public:
     bool paused() const;
     int64_t current_step() const;
     void step(std::optional<int64_t> step_number, const std::function<void()>& after_step = nullptr);
+    void flush_step_if_due(bool force = false);
 
     // Wire message handlers (called on pump thread)
     void on_control(caliper_net::ConnId conn, const caliper_net::wire::Control& msg);
@@ -153,6 +154,8 @@ private:
     std::string state_ = CALIPER_NET_RUN_NONE;
     int64_t step_n_ = 0;
     uint32_t steps_left_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> last_step_broadcast_;
+    std::optional<int64_t> reported_step_;
     int release_grace_ms_ = CALIPER_NET_RELEASE_GRACE_MS;
     bool shutting_down_ = false;
 

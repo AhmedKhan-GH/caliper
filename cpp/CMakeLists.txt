@@ -54,60 +54,6 @@ elseif(UNIX)
     )
 endif()
 
-# Lazy GPU producer runtime (loaded via dlopen from caliper_cpp only when a
-# PROGRAM arrives). Links Metal and Foundation privately inside its own dylib
-# so libcaliper_cpp.dylib stays completely GPU- and window-framework-free.
-if(APPLE AND TARGET caliper_producer)
-    set(_producer_symbols
-        caliper_producer_abi_version
-        caliper_producer_create
-        caliper_producer_import
-        caliper_producer_release
-        caliper_producer_compile
-        caliper_producer_prepare
-        caliper_producer_rebind
-        caliper_producer_run
-        caliper_producer_read_output
-        caliper_producer_set_params
-        caliper_producer_read_status
-        caliper_producer_remove
-        caliper_producer_destroy
-        caliper_producer_reaping
-        caliper_producer_error_free
-        caliper_producer_compile_derive
-        caliper_producer_read_resource
-        caliper_producer_buffer_contents
-        caliper_producer_buffer_length
-    )
-    list(TRANSFORM _producer_symbols PREPEND "_" OUTPUT_VARIABLE _producer_macho)
-    list(JOIN _producer_macho "\n" _producer_list)
-    set(_producer_exports "${CMAKE_CURRENT_BINARY_DIR}/caliper_producer.exports")
-    file(CONFIGURE OUTPUT "${_producer_exports}" CONTENT "${_producer_list}\n")
-    list(TRANSFORM _producer_macho PREPEND "LINKER:-u," OUTPUT_VARIABLE _producer_u)
-
-    add_library(caliper_producer_shared SHARED src/producer_shared_apple.mm)
-    set_source_files_properties(src/producer_shared_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(caliper_producer_shared PRIVATE
-        caliper_producer
-        "-framework Metal"
-        "-framework Foundation"
-    )
-    target_link_options(caliper_producer_shared PRIVATE
-        ${_producer_u}
-        "LINKER:-exported_symbols_list,${_producer_exports}"
-    )
-    set_target_properties(caliper_producer_shared PROPERTIES
-        OUTPUT_NAME caliper_producer
-        CXX_STANDARD 17
-        CXX_STANDARD_REQUIRED ON
-        OBJCXX_STANDARD 17
-        OBJCXX_STANDARD_REQUIRED ON
-        BUILD_RPATH "@loader_path"
-        INSTALL_RPATH "@loader_path"
-        LINK_DEPENDS "${_producer_exports}"
-    )
-endif()
-
 # Caliper C++ Embed component (Caliper::Embed): header-only C++17 RAII wrapper
 # (cpp/include/caliper/embed.hpp) over caliper_embed and Caliper::Caliper.
 # Keep caliper_embed in its existing CaliperEmbedTargets export set so the
@@ -125,6 +71,9 @@ if(TARGET caliper_embed)
     target_compile_features(caliper_cpp_embed INTERFACE cxx_std_17)
 endif()
 
-if(BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
-    add_subdirectory(tests)
+# When configured standalone or after src/host/producer is already available,
+# also wire caliper_producer_shared and cpp/tests directly. In the root build,
+# root CMakeLists.txt includes cpp/producer_and_tests.cmake after src/host/producer.
+if(NOT CALIPER_CPP_DEFER_PRODUCER_AND_TESTS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/producer_and_tests.cmake")
 endif()

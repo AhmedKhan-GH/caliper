@@ -6,17 +6,29 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
 #  include <process.h>
 #else
+#  include <cerrno>
+#  include <cstdio>
+#  include <fcntl.h>
 #  include <unistd.h>
 #endif
 #if defined(__APPLE__)
@@ -46,6 +58,20 @@ uint64_t process_pid() {
 #endif
 }
 
+std::string read_env_var(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || !value) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
+}
+
 void fill_random_bytes(uint8_t* dst, size_t n) {
 #if defined(__APPLE__)
     arc4random_buf(dst, n);
@@ -53,6 +79,114 @@ void fill_random_bytes(uint8_t* dst, size_t n) {
     std::random_device rd;
     for (size_t i = 0; i < n; ++i) dst[i] = static_cast<uint8_t>(rd());
 #endif
+}
+
+std::string random_hex_str(size_t nbytes) {
+    std::vector<uint8_t> buf(nbytes);
+    fill_random_bytes(buf.data(), buf.size());
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(nbytes * 2);
+    for (uint8_t b : buf) {
+        out.push_back(kHex[(b >> 4) & 0x0Fu]);
+        out.push_back(kHex[b & 0x0Fu]);
+    }
+    return out;
+}
+
+void write_run_link_file_if_set(const std::string& serve_url) {
+    if (serve_url.empty()) return;
+    const std::string link_path = read_env_var("CALIPER_RUN_LINK_FILE");
+    if (link_path.empty()) return;
+    namespace fs = std::filesystem;
+    try {
+        const fs::path target = fs::u8path(link_path);
+        if (target.has_parent_path()) {
+            std::error_code ec;
+            fs::create_directories(target.parent_path(), ec);
+        }
+        const std::string line = serve_url + "\n";
+        const std::string base = target.filename().u8string();
+        static std::mutex link_mu;
+        std::lock_guard<std::mutex> lk(link_mu);
+#if defined(_WIN32)
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const std::string tmp_name =
+                "." + base + ".tmp." + std::to_string(process_pid()) + "." + random_hex_str(8);
+            const fs::path tmp = target.has_parent_path()
+                                     ? (target.parent_path() / fs::u8path(tmp_name))
+                                     : fs::u8path(tmp_name);
+            std::error_code ec;
+            if (fs::exists(tmp, ec)) continue;
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                if (!out) return;
+                out.write(line.data(), static_cast<std::streamsize>(line.size()));
+                out.flush();
+                if (!out.good()) {
+                    out.close();
+                    fs::remove(tmp, ec);
+                    return;
+                }
+            }
+            const std::wstring tmp_w = tmp.wstring();
+            const std::wstring target_w = target.wstring();
+            bool moved = false;
+            for (int retry = 0; retry < 5; ++retry) {
+                if (MoveFileExW(tmp_w.c_str(), target_w.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) {
+                    moved = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if (!moved) {
+                fs::remove(tmp, ec);
+            }
+            return;
+        }
+#else
+        int fd = -1;
+        std::string tmp_str;
+        int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#  ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#  endif
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const std::string tmp_name =
+                "." + base + ".tmp." + std::to_string(process_pid()) + "." + random_hex_str(8);
+            const fs::path tmp = target.has_parent_path()
+                                     ? (target.parent_path() / fs::u8path(tmp_name))
+                                     : fs::u8path(tmp_name);
+            tmp_str = tmp.string();
+            fd = ::open(tmp_str.c_str(), flags, 0600);
+            if (fd >= 0) break;
+            if (errno != EEXIST) return;
+        }
+        if (fd < 0) return;
+
+        size_t written = 0;
+        bool ok = true;
+        while (written < line.size()) {
+            const ssize_t n = ::write(fd, line.data() + written, line.size() - written);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                ok = false;
+                break;
+            }
+            written += static_cast<size_t>(n);
+        }
+        const int close_rc = ::close(fd);
+        if (!ok || close_rc != 0) {
+            ::unlink(tmp_str.c_str());
+            return;
+        }
+        const std::string target_str = target.string();
+        if (::rename(tmp_str.c_str(), target_str.c_str()) != 0) {
+            ::unlink(tmp_str.c_str());
+        }
+#endif
+    } catch (...) {
+    }
 }
 
 std::string normalize_hub_url(const std::string& raw, const std::string& token_opt) {
@@ -376,6 +510,7 @@ void SessionImpl::ensure_net_started_locked(int listen_port, const std::string& 
 }
 
 void SessionImpl::serve(const ServeOptions& opts) {
+    std::string serve_url;
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (!opts.script.empty()) script_ = opts.script;
@@ -392,8 +527,13 @@ void SessionImpl::serve(const ServeOptions& opts) {
             net_->enable_interventions(interventions_enabled_);
             if (!net_->listening()) net_->listen(static_cast<int>(opts.port));
         }
+        if (net_ && net_->listening()) {
+            serve_url = "http://127.0.0.1:" + std::to_string(net_->port()) + "/?" + CALIPER_NET_TOKEN_PARAM + "=" +
+                        token_;
+        }
     }
     sync_views();
+    write_run_link_file_if_set(serve_url);
 }
 
 void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts) {
@@ -419,6 +559,7 @@ void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts
 }
 
 void SessionImpl::disconnect() {
+    controls_->flush_step_if_due(/*force=*/true);
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) net_->disconnect_upstream();
@@ -428,6 +569,9 @@ void SessionImpl::disconnect() {
 
 void SessionImpl::close() {
     closing_.store(true, std::memory_order_release);
+
+    // Flush any trailing unreported step count before tearing down pump/net.
+    controls_->flush_step_if_due(/*force=*/true);
 
     // 1. Stop and join pump_thread_ before shutting down programs so no concurrent
     // on_program() or control dispatch can race with teardown.
@@ -555,6 +699,7 @@ void SessionImpl::pump_loop_entry(std::weak_ptr<SessionImpl> weak) {
         auto self = weak.lock();
         if (!self || self->pump_stop_.load(std::memory_order_acquire)) break;
         const bool pending_scenes = self->flush_scene_pending();
+        self->controls_->flush_step_if_due();
         NetSender* net = nullptr;
         {
             std::lock_guard<std::mutex> lk(self->mu_);
@@ -696,6 +841,72 @@ void SessionImpl::drop_conn_locked(ConnId conn) {
         svec.erase(std::remove_if(svec.begin(), svec.end(),
                                   [&](const SceneSub& ss) { return ss.conn == conn; }),
                    svec.end());
+    }
+}
+
+void SessionImpl::reconcile_groups_locked(const std::string& name, const OfferDesc& offer) {
+    struct Rebind {
+        ConnId conn = 0;
+        uint32_t sub = 0;
+        int64_t old_gid = -1;
+        double max_rate = kDefaultRateHz;
+        Json new_dv;
+    };
+    std::vector<Rebind> rebinds;
+    for (const auto& [key, as] : subs_) {
+        if (as.view != name || as.group < 0) continue;
+        auto git = groups_.find(as.group);
+        const Json cur_dv = (git != groups_.end()) ? git->second.resolved_dv : Json();
+        Json next_dv;
+        try {
+            next_dv = resolve_data_view(offer, cur_dv, series_retain_);
+        } catch (const DataViewError&) {
+            next_dv = offer.default_view;
+        }
+        const std::string old_key = (git != groups_.end()) ? git->second.dv_key : std::string();
+        const std::string new_key = next_dv.dump();
+        if (git == groups_.end() || new_key != old_key || as.kind != offer.kind) {
+            rebinds.push_back({as.conn, as.sub, as.group, as.max_rate, std::move(next_dv)});
+        }
+    }
+    for (auto& rb : rebinds) {
+        if (rb.old_gid >= 0) {
+            auto ogit = groups_.find(rb.old_gid);
+            if (ogit != groups_.end()) {
+                ogit->second.members.erase({rb.conn, rb.sub});
+                if (ogit->second.members.empty()) {
+                    group_by_key_.erase({ogit->second.view, ogit->second.dv_key});
+                    groups_.erase(ogit);
+                }
+            }
+        }
+        int64_t new_gid = -1;
+        if (offer.kind != CALIPER_NET_KIND_SERIES) {
+            const std::string new_key = rb.new_dv.dump();
+            auto git = group_by_key_.find({name, new_key});
+            if (git == group_by_key_.end()) {
+                new_gid = next_group_id_++;
+                GroupRecord gr;
+                gr.id = new_gid;
+                gr.view = name;
+                gr.dv_key = new_key;
+                gr.resolved_dv = rb.new_dv;
+                gr.members.insert({rb.conn, rb.sub});
+                groups_[new_gid] = std::move(gr);
+                group_by_key_[{name, new_key}] = new_gid;
+            } else {
+                new_gid = git->second;
+                groups_[new_gid].members.insert({rb.conn, rb.sub});
+            }
+        }
+        auto sit = subs_.find({rb.conn, rb.sub});
+        if (sit != subs_.end()) {
+            sit->second.group = new_gid;
+            sit->second.kind = offer.kind;
+        }
+        if (net_) {
+            net_->sub_open_json(rb.conn, rb.sub, name, offer.kind, new_gid, rb.new_dv, rb.max_rate, -1);
+        }
     }
 }
 
@@ -1165,6 +1376,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         std::lock_guard<std::mutex> lk(mu_);
         auto [it, inserted] = views_.try_emplace(name);
         ViewRecord& vr = it->second;
+        bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
             vr.name = name;
@@ -1172,6 +1384,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
             views_changed = true;
         } else if (!offers_equal(vr.offer, offer)) {
             views_changed = true;
+            offer_changed = true;
         }
         vr.kind = kind;
         vr.offer = offer;
@@ -1186,6 +1399,10 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         vr.latest_tensors["default"] = owned;
         local_active = local_.is_open();
 
+        if (offer_changed) {
+            reconcile_groups_locked(name, offer);
+        }
+
         for (const auto& [gid, gr] : groups_) {
             if (gr.view == name && !gr.members.empty()) {
                 targets.emplace_back(gid, gr.resolved_dv);
@@ -1199,14 +1416,26 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
     if (views_changed) sync_views();
 
     if (local_active) {
-        PreparedSnapshot ps =
-            apply_data_view(owned, src, kind, default_dv, cmap, opts.vmin, opts.vmax, opts.raw);
-        std::lock_guard<std::mutex> lk(mu_);
-        if (local_.is_open()) local_.publish_snapshot(name, ps, now);
+        try {
+            PreparedSnapshot ps =
+                apply_data_view(owned, src, kind, default_dv, cmap, opts.vmin, opts.vmax, opts.raw);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (local_.is_open()) local_.publish_snapshot(name, ps, now);
+        } catch (const DataViewError&) {
+        }
     }
 
     for (const auto& [gid, dv] : targets) {
-        PreparedSnapshot ps = apply_data_view(owned, src, kind, dv, cmap, opts.vmin, opts.vmax, opts.raw);
+        PreparedSnapshot ps;
+        try {
+            ps = apply_data_view(owned, src, kind, dv, cmap, opts.vmin, opts.vmax, opts.raw);
+        } catch (const DataViewError&) {
+            try {
+                ps = apply_data_view(owned, src, kind, default_dv, cmap, opts.vmin, opts.vmax, opts.raw);
+            } catch (const DataViewError&) {
+                continue;
+            }
+        }
         auto snap = make_net_snap(name, seq, now, ps);
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) net_->publish_snap(gid, std::move(snap));
@@ -1262,6 +1491,7 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         std::lock_guard<std::mutex> lk(mu_);
         auto [it, inserted] = views_.try_emplace(name);
         ViewRecord& vr = it->second;
+        bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
             vr.name = name;
@@ -1269,6 +1499,7 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
             views_changed = true;
         } else if (!offers_equal(vr.offer, offer)) {
             views_changed = true;
+            offer_changed = true;
         }
         vr.kind = CALIPER_NET_KIND_POINTS;
         vr.offer = offer;
@@ -1283,6 +1514,10 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         vr.latest_aux = aux_owned;
         vr.latest_classes = opts.classes;
         local_active = local_.is_open();
+
+        if (offer_changed) {
+            reconcile_groups_locked(name, offer);
+        }
 
         for (const auto& [gid, gr] : groups_) {
             if (gr.view == name && !gr.members.empty()) {
@@ -1304,8 +1539,19 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
     }
 
     for (const auto& [gid, dv] : targets) {
-        PreparedSnapshot ps = apply_data_view(xyz_owned, src, CALIPER_NET_KIND_POINTS, dv, cmap, opts.vmin,
-                                              opts.vmax, false, aux_owned ? &(*aux_owned) : nullptr, opts.classes);
+        PreparedSnapshot ps;
+        try {
+            ps = apply_data_view(xyz_owned, src, CALIPER_NET_KIND_POINTS, dv, cmap, opts.vmin, opts.vmax, false,
+                                 aux_owned ? &(*aux_owned) : nullptr, opts.classes);
+        } catch (const DataViewError&) {
+            try {
+                ps = apply_data_view(xyz_owned, src, CALIPER_NET_KIND_POINTS, offer.default_view, cmap,
+                                     opts.vmin, opts.vmax, false, aux_owned ? &(*aux_owned) : nullptr,
+                                     opts.classes);
+            } catch (const DataViewError&) {
+                continue;
+            }
+        }
         auto snap = make_net_snap(name, seq, now, ps);
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) net_->publish_snap(gid, std::move(snap));

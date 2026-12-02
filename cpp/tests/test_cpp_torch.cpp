@@ -329,6 +329,20 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     CHECK(has_view(init_views, "activations"));
     CHECK(has_view(init_views, "model"));
 
+    // Initial CONTROLS snapshot immediately includes `lr` with max >= 2.0 (registered before serve()).
+    wire::Controls init_controls;
+    REQUIRE(viewer.wait_for<wire::Controls>(&init_controls));
+    bool found_lr_ctrl = false;
+    double lr_max = 0.0;
+    for (const Json& p : init_controls.params.items()) {
+        if (const Json* nm = p.find("name"); nm && nm->is_string() && nm->as_string() == "lr") {
+            found_lr_ctrl = true;
+            if (const Json* mx = p.find("max"); mx && mx->is_number()) lr_max = mx->as_double();
+        }
+    }
+    CHECK(found_lr_ctrl);
+    CHECK(lr_max >= 2.0);
+
     wire::Subscribe sub_scene;
     sub_scene.sub = 1;
     sub_scene.view = "model";
@@ -400,12 +414,12 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
         &w_snap, [](const wire::Snapshot& s) { return s.view == "weights"; }, 5000, &w_raw));
     CHECK(w_snap.data.shape == std::vector<int64_t>{4, 9});  // conv1.weight (4,1,3,3) -> (4,9)
 
-    // Live viewer CONTROL `set` on `lr` -> updates optimizer lr on next step!
+    // Live viewer CONTROL `set` on `lr` (0.5 > 0.01*10, within [start_lr/1000, max(start_lr*10, 2.0)])
     wire::Control set_lr;
     set_lr.request_id = 10;
     set_lr.op = CALIPER_NET_OP_SET;
     set_lr.name = "lr";
-    set_lr.value = Json(0.025);
+    set_lr.value = Json(0.5);
     REQUIRE(viewer.send(set_lr));
     wire::ControlReply lr_ack;
     REQUIRE(viewer.wait_for<wire::ControlReply>(
@@ -417,7 +431,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     auto loss3 = torch::nll_loss(torch::log_softmax(model->forward(x), 1), y);
     loss3.backward();
     optimizer.step();
-    CHECK(optimizer.param_groups()[0].options().get_lr() == doctest::Approx(0.025));
+    CHECK(optimizer.param_groups()[0].options().get_lr() == doctest::Approx(0.5));
 
     wire::Series lr_ser2;
     std::shared_ptr<const caliper_net::Bytes> lr_raw2;
@@ -426,7 +440,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     REQUIRE(lr_ser2.values.size >= sizeof(float));
     float last_lr = 0.0f;
     std::memcpy(&last_lr, lr_ser2.values.data + lr_ser2.values.size - sizeof(float), sizeof(float));
-    CHECK(last_lr == doctest::Approx(0.025f));
+    CHECK(last_lr == doctest::Approx(0.5f));
 
     // Live viewer `pause` + `step(1)` + `resume` on training thread
     {
