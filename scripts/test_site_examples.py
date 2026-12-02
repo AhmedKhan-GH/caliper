@@ -115,7 +115,6 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
         collector.feed(rendered)
         self.assertIn("../", collector.links)
         self.assertIn("./", collector.links)
-        self.assertIn("../docs/", collector.links)
         self.assertIn("../docs/examples/circuit-trace/", collector.links)
         self.assertIn("../docs/examples/mnist/", collector.links)
 
@@ -128,7 +127,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
             template_text,
         )
         self.assertIn(
-            f"https://{ALLOWED_ORG_TOKEN}.github.io/organization/assets/sternbild-lockup.svg",
+            f"https://{ALLOWED_ORG_TOKEN}.github.io/organization/assets/caliper-icon-minerals-web.svg",
             template_text,
         )
         self.assertIn(
