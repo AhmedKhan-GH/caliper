@@ -646,6 +646,10 @@
   min-width: 0;
 }
 
+.ft-res.is-fork {
+  border-color: rgba(44, 159, 151, 0.36);
+}
+
 .ft-res-item {
   min-width: 0;
   overflow-wrap: break-word;

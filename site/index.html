@@ -29,26 +29,26 @@ a { color: inherit; text-decoration: none; }
 img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
-<link rel="stylesheet" href="site.css?v=202612022100">
-<link rel="stylesheet" href="landing.css?v=202612022300">
-<link rel="stylesheet" href="finetune.css?v=202611301925">
-<link rel="stylesheet" href="player.css?v=202612022100">
+<link rel="stylesheet" href="site.css?v=202612022400">
+<link rel="stylesheet" href="landing.css?v=202612022400">
+<link rel="stylesheet" href="finetune.css?v=202612022400">
+<link rel="stylesheet" href="player.css?v=202612022400">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
 <link rel="preload" href="assets/fonts/DMSans-VF.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="modulepreload" href="vendor/three-0.187.0/three.module.min.js">
 <link rel="modulepreload" href="vendor/three-0.187.0/three.core.min.js">
-<link rel="modulepreload" href="ocean.js?v=202612021900">
-<script type="module" src="ocean.js?v=202612021900"></script>
+<link rel="modulepreload" href="ocean.js?v=202612022400">
+<script type="module" src="ocean.js?v=202612022400"></script>
 <script src="vendor/gsap-3.15.1/gsap.min.js" defer></script>
-<script src="editor.js?v=202612022100" defer></script>
-<script type="module" src="unet.js?v=202612022300"></script>
-<script type="module" src="notebook.js?v=202612022300"></script>
-<script type="module" src="attribution.js?v=202612022100"></script>
-<script type="module" src="player.js?v=202612022100"></script>
+<script src="editor.js?v=202612022400" defer></script>
+<script type="module" src="unet.js?v=202612022400"></script>
+<script type="module" src="notebook.js?v=202612022400"></script>
+<script type="module" src="attribution.js?v=202612022400"></script>
+<script type="module" src="player.js?v=202612022400"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
-<script src="site.js?v=202612022100" defer></script>
+<script src="site.js?v=202612022400" defer></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
@@ -436,22 +436,22 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     <div class="inner">
       <h2 class="start-title" id="examples-title">Examples</h2>
       <div class="ex-grid">
-        <a class="ex-card" href="docs/examples/mnist/">
+        <article class="ex-card">
           <img src="assets/mnist-instrument.jpg" width="1600" height="1000" alt="Caliper App during MNIST training: a 3-D embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram" loading="lazy" decoding="async">
-          <span class="ex-body">
+          <div class="ex-body">
             <span class="ex-kind">Built in</span>
-            <span class="ex-title">MNIST</span>
-            <span class="ex-text">Caliper App shows MNIST training live, with the 3-D fc1 embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram.</span>
-          </span>
-        </a>
-        <a class="ex-card" href="examples/#example-circuit-trace">
+            <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/">MNIST</a></h3>
+            <p class="ex-text">Caliper App shows MNIST training live, with the 3-D fc1 embedding of 512 test digits, convolution filters and activations, loss and accuracy curves, and a weight histogram.</p>
+          </div>
+        </article>
+        <article class="ex-card">
           <img src="assets/examples/circuit-trace.jpg" width="2400" height="1172" alt="Circuit Trace in Caliper App: the attribution graph for the Dallas prompt, the output probabilities with Austin first, feature clamp controls and feature examples" loading="lazy" decoding="async">
-          <span class="ex-body">
+          <div class="ex-body">
             <span class="ex-kind">External example</span>
-            <span class="ex-title">Circuit Trace</span>
-            <span class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</span>
-          </span>
-        </a>
+            <h3 class="ex-title"><a class="ex-link" href="examples/#example-circuit-trace">Circuit Trace</a></h3>
+            <p class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</p>
+          </div>
+        </article>
       </div>
       <p class="sec-more"><a href="examples/">All examples →</a></p>
     </div>
