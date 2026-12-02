@@ -34,7 +34,7 @@ button.btn-outline { border: 1px solid var(--bronze); background: transparent; }
 html { overflow-x: clip; }
 
 /* Download: the published release, its files and the install command. */
-.download { padding: 112px 0 0; }
+.download { padding: 112px 0 128px; }
 .dl-lead { max-width: 62ch; margin: -14px 0 32px; font: 400 16px/1.55 var(--text); color: var(--secondary); }
 .dl-rows { display: flex; flex-direction: column; gap: 20px; }
 .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
@@ -61,7 +61,7 @@ html { overflow-x: clip; }
   .dl-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .download { padding-top: 80px; }
+  .download { padding: 80px 0 96px; }
   .dl-pair { grid-template-columns: minmax(0, 1fr); }
   .dl-card { padding: 20px; }
 }
