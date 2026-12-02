@@ -41,6 +41,24 @@
       "gestures": "tests/gallery/gesture_replay/gestures.json",
       "step": 1,
       "reference": "gesture_replay/after.png"
+    },
+    {
+      "id": "motion/mid_flight",
+      "kind": "motion",
+      "workspace": "tests/gallery/motion",
+      "blueprint": "tests/gallery/motion/motion.blueprint.toml",
+      "gestures": "tests/gallery/motion/gestures.json",
+      "step": 1,
+      "reference": "motion/mid_flight.png"
+    },
+    {
+      "id": "motion/settled",
+      "kind": "motion",
+      "workspace": "tests/gallery/motion",
+      "blueprint": "tests/gallery/motion/motion.blueprint.toml",
+      "gestures": "tests/gallery/motion/gestures.json",
+      "step": 2,
+      "reference": "motion/settled.png"
     }
   ]
 }
