@@ -20,7 +20,7 @@
 .pl-mark:focus-visible::before { background: var(--bronze-hover); }
 
 button.btn { border: 0; cursor: pointer; }
-button.btn-outline { border: 1px solid var(--bronze); }
+button.btn-outline { border: 1px solid var(--bronze); background: transparent; }
 .hero-actions .btn svg { width: 11px; height: 11px; flex: none; }
 
 /* On a phone the header has no room, so play and reset float at the lower right, clear of the panels' captions. */
