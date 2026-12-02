@@ -77,6 +77,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
     def test_live_repo_build_and_rendered_fields(self) -> None:
         entries = registry_examples.load_examples(REPO_ROOT)
         circuit_trace = next(entry for entry in entries if entry["slug"] == "circuit-trace")
+        stable_diffusion = next(entry for entry in entries if entry["slug"] == "stable-diffusion")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             out_dir = Path(tmpdir) / "examples"
@@ -86,7 +87,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertTrue(out_html.is_file())
-            self.assertFalse((out_dir / "media").exists())
+            self.assertTrue((out_dir / "media" / "stable-diffusion.jpg").is_file())
 
             raw_bytes = out_html.read_bytes()
             self.assertNotIn(b"\r\n", raw_bytes)
@@ -99,18 +100,34 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
         self.assertIn('<span class="card-badge">Built in</span>', rendered)
         self.assertIn("Bundled with Caliper App in examples/mnist", rendered)
         self.assertIn("Circuit Trace", rendered)
+        self.assertIn("Stable Diffusion", rendered)
         self.assertLess(rendered.index('id="example-mnist"'), rendered.index('id="example-circuit-trace"'))
+        self.assertLess(
+            rendered.index('id="example-circuit-trace"'),
+            rendered.index('id="example-stable-diffusion"'),
+        )
         self.assertIn(circuit_trace["question"], rendered)
         self.assertIn(circuit_trace["summary"], rendered)
         for req in circuit_trace["requirements"]:
             self.assertIn(req, rendered)
+        self.assertIn(stable_diffusion["question"], rendered)
+        self.assertIn(stable_diffusion["summary"], rendered)
+        for req in stable_diffusion["requirements"]:
+            self.assertIn(req, rendered)
 
         self.assertIn('src="../assets/examples/circuit-trace.jpg"', rendered)
+        self.assertIn('src="media/stable-diffusion.jpg"', rendered)
         self.assertIn('href="../docs/examples/circuit-trace/"', rendered)
+        self.assertIn('href="../docs/examples/stable-diffusion/"', rendered)
         self.assertIn('href="../docs/examples/mnist/"', rendered)
         self.assertIn(
             'href="https://github.com/AhmedKhan-GH/caliper-circuit-trace/tree/'
             '58fd56a64525b9ad1090a434e7dd3aea162b885a"',
+            rendered,
+        )
+        self.assertIn(
+            'href="https://github.com/AhmedKhan-GH/caliper-stable-diffusion/tree/'
+            '33a47c61ecb6cf52420c28e42a1e8ecd60d0df94"',
             rendered,
         )
         self.assertIn("https://AhmedKhan-GH.github.io/organization/assets/fonts/SternbildDisplay-Regular.woff2", rendered)
