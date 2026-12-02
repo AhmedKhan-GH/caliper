@@ -545,6 +545,41 @@ Registered UI piece refusal and runtime codes (registry/codes.toml):
   program.ui_over_limits  Frame exceeded the widget (512), plot-point (65,536), heatmap-cell (65,536), image-pixel (16,384), canvas-primitive (65,536), scene-viewport (8), scene-batch (65,536), or command (8) cap
 ```
 
+## Offscreen Gesture Replay and Gallery
+
+`blueprint.check` accepts an optional `gestures` array that replays pointer, wheel, and keyboard actions offscreen without a window. The replay engine clones the live `ValueStore` and `StepHistory` and runs an isolated `BlueprintRuntime` instance. As a result, `state.set`, `picks.select`, and `cursor.*` writes propagate across panels in the same frame and never mutate the open session.
+
+### Gesture Step Schema
+
+Each entry in `gestures` names an operation in `op` and optional target, button, wheel, key, frame, and `dt` fields. Caliper accepts at most 64 steps per call (`blueprint_check_gestures_max` in `registry/limits.toml`) and clamps `frames` to `[1, 32]` (`blueprint_check_gesture_drag_frames_max`). Caliper also clamps `dt` to `[0.001, 1.0]` seconds.
+
+| Field | Type | Purpose |
+|---|---|---|
+| `op` | `string` | Action kind: `move`, `down`, `up`, `click`, `drag`, `wheel`, `key`, or `wait` |
+| `x`, `y`, `x2`, `y2` | `number` | Window pixel coordinates for start and drag end points |
+| `panel` | `string` | Panel or control identifier for fractional target coordinates |
+| `fx`, `fy`, `fx2`, `fy2` | `number` | Fractional `[0.0, 1.0]` coordinates inside the content rectangle of the target panel |
+| `button` | `integer` | Mouse button index: `0` left (default), `1` right, or `2` middle |
+| `wheel_x`, `wheel_y` | `number` | Horizontal and vertical scroll deltas for `wheel` |
+| `key` | `string` | Key name for `key` (for example `Escape`, `Space`, `LeftArrow`, `RightArrow`, or `Return`) |
+| `frames` | `integer` | Interpolated frames for `drag` (default `4`) or idle frames for `wait` (default `1`) |
+| `dt` | `number` | Frame delta time in seconds (default `1/60`, clamped to `[0.001, 1.0]`) |
+| `expect_linked_change` | `boolean` | When `true`, requires a link write and a pixel change in a sibling panel on the same frame |
+
+Before a `down`, `click`, `drag`, or `wheel` step runs at a new pointer location, `BlueprintOffscreen` injects one hover frame. This pre-hover frame populates hit caches from the previous frame inside `VectorSurface` and embedded `UiSceneHost` views. After a release on `up`, `click`, or `drag`, the runner steps up to three extra frames while any GPU pick readback stays in flight.
+
+### Same-Frame Link Verification
+
+When `gestures` is present, `blueprint.check` returns a `replay` array with one entry per step. Each entry holds `step`, `op`, `png_base64`, `changed_panels`, `mutated_links`, and `linked_changed`. When callers omit `gestures`, `replay` is empty `[]`. Through Caliper MCP, `src/builder/mcp/tools.cpp` extracts each `png_base64` entry into a separate image block and strips base64 payloads from `structuredContent`.
+
+On every rendered frame inside a step, the checker diffs `ValueStore` versions, `StepHistory` cursor state, and per-panel RGBA pixels. It builds a static dependency map per panel from declarative references, source history chains, and program parameters. For UI panels, `analyze_ui_piece` also collects AST reads of `state.get`, `picks.selection`, `picks.hovered`, and `cursor.get`. If a step mutates a link that a visible sibling panel reads and zero linked siblings change pixels on that frame, `linked_changed` becomes `false`. The checker then appends `blueprint.lint_broken_link` to `lint` and sets `ok` to `false`. When `expect_linked_change` is `true`, the checker also emits `blueprint.lint_broken_link` if no link write occurs.
+
+### Reference Gallery
+
+The `tests/gallery/` folder stores `960x600` offscreen reference PNGs and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It also holds a two-panel showcase blueprint (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures.
+
+The GPU test suite `caliper_blueprint_runtime_gpu` (`src/host/blueprint_runtime/tests/test_gesture_replay_gallery.cpp`) renders every gallery target at `960x600` and compares pixels against stored references. Each check requires pixel differences at or below `0.5%` and keeps every PNG file below `200 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to regenerate reference images after an intentional visual change.
+
 ## Native and WebAssembly Builds
 
 Two internal C++17 static libraries separate headless script validation from Dear ImGui, ImPlot, and graphics backends. This split preserves the dependency graph in [Code Conventions](code-conventions.md#module-boundaries-and-include-rules). Pure CPU unit tests thus run on macOS and Windows with no window or GPU.
