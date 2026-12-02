@@ -844,6 +844,24 @@ void StepHistory::tick(double seconds) {
     c.step = (std::int64_t)next;
 }
 
+std::unique_ptr<StepHistory> StepHistory::clone() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto copy = std::make_unique<StepHistory>(impl_->budget_bytes);
+    const Impl& src = *impl_;
+    Impl& dst = *copy->impl_;
+    dst.rings = src.rings;
+    dst.resources = src.resources;
+    dst.pins = src.pins;
+    dst.resource_bytes = src.resource_bytes;
+    dst.resource_serial = src.resource_serial;
+    dst.cursor = src.cursor;
+    dst.blueprint_speed = src.blueprint_speed;
+    dst.play = src.play;
+    dst.newest = src.newest;
+    dst.publish_ids();
+    return copy;
+}
+
 nlohmann::json cursor_json(const CursorState& c) {
     return {{"step", c.step},       {"first", c.first},     {"latest", c.latest},
             {"live", c.live},       {"playing", c.playing}, {"speed", c.speed}};

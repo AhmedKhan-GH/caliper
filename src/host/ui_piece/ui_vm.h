@@ -45,6 +45,7 @@ struct UiPieceAnalysis {
     bool has_continuous_gesture = false;   // direct continuous gesture or slider feeding local geometry
     bool has_slider_control = false;       // ui.slider, ui.slider_int, or ui.range
     bool reads_cursor = false;             // cursor.get
+    bool reads_picks = false;              // picks.selection or picks.hovered
     std::size_t max_simultaneous_plots = 0;
 
     // State keys written by a slider/range control in this piece.

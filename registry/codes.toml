@@ -912,6 +912,14 @@ copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kBlueprintInvalidId\b' },
 ]
 
+[entries."blueprint.lint_broken_link"]
+summary = "A replayed gesture mutated linked state, pick, or cursor data, or expected a linked update, without any linked sibling panel updating its pixels in the same frame."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kBlueprintLintBrokenLink\b' },
+]
+
 [entries."blueprint.lint_empty_render"]
 summary = "Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"

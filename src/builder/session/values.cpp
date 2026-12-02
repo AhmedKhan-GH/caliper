@@ -748,6 +748,33 @@ nlohmann::json ValueStore::describe_states(const blueprint::Blueprint& blueprint
     return out;
 }
 
+std::unique_ptr<ValueStore> ValueStore::clone() const {
+    auto copy = std::make_unique<ValueStore>();
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const Impl& src = *impl_;
+    Impl& dst = *copy->impl_;
+    dst.opened = src.opened;
+    dst.doc_id = src.doc_id;
+    dst.states = src.states;
+    dst.controls = src.controls;
+    dst.control_states = src.control_states;
+    dst.selects = src.selects;
+    dst.panels = src.panels;
+    dst.state_values = src.state_values;
+    dst.control_values = src.control_values;
+    dst.picks = src.picks;
+    dst.follows = src.follows;
+    dst.cursor = src.cursor;
+    dst.versions = src.versions;
+    dst.counter = src.counter;
+    return copy;
+}
+
+std::map<InputKey, std::uint64_t> ValueStore::version_snapshot() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->versions;
+}
+
 nlohmann::json pick_fields_json(const PickFields& fields) {
     nlohmann::json out = {{"entity", fields.entity}};
     if (fields.index) out["index"] = *fields.index;

@@ -230,11 +230,17 @@ public:
     caliper_builder::CommandOutput check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
                                                    const std::vector<caliper_builder::PanelData>& panel_data,
                                                    int width, int height) override {
+        return check_blueprint(blueprint, panel_data, width, height, caliper_builder::BlueprintCheckOptions{});
+    }
+    caliper_builder::CommandOutput check_blueprint(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                   const std::vector<caliper_builder::PanelData>& panel_data,
+                                                   int width, int height,
+                                                   const caliper_builder::BlueprintCheckOptions& options) override {
         if (session_) {
             renderer.set_workspace(session_->workspace());
             renderer.set_instrument_state(&session_->values(), &session_->history());
         }
-        return blueprint_check_output(renderer.check_blueprint(blueprint, panel_data, width, height));
+        return blueprint_check_output(renderer.check_blueprint(blueprint, panel_data, width, height, options));
     }
 
 private:

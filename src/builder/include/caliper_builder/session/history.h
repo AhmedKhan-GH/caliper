@@ -200,6 +200,10 @@ public:
     // becomes live. Called once a frame.
     void tick(double seconds);
 
+    // Clones kept step rings, resource rings, and cursor state into an isolated
+    // StepHistory (used by non-mutating offscreen gesture replay).
+    std::unique_ptr<StepHistory> clone() const;
+
 private:
     void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value, bool declared_only);
 

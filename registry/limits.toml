@@ -2572,6 +2572,28 @@ copies = [
 # Input Safety: Blueprint Format, Piece Manifests, and WGSL Reflection Bounds
 # ---------------------------------------------------------------------------
 
+[limit.blueprint_check_gestures_max]
+summary = "Maximum scripted gesture steps accepted by one blueprint.check call."
+source = "Offscreen replay bound in src/builder/include/caliper_builder/session/session.h and src/builder/commands/command_table.cpp."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/builder/include/caliper_builder/session/session.h", pattern = 'kBlueprintCheckGesturesMax = (?P<value>\d+);' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"gestures": \{"type": "array", "maxItems": (?P<value>\d+),' },
+]
+
+[limit.blueprint_check_gesture_drag_frames_max]
+summary = "Maximum interpolation or idle frames allowed for a single drag or wait step in blueprint.check."
+source = "Offscreen replay bound in src/builder/include/caliper_builder/session/session.h and src/builder/commands/command_table.cpp."
+status = "active"
+class = "input_safety"
+value = 32
+copies = [
+    { file = "src/builder/include/caliper_builder/session/session.h", pattern = 'kBlueprintCheckGestureDragFramesMax = (?P<value>\d+);' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"frames": \{"type": "integer", "minimum": 1, "maximum": (?P<value>\d+),' },
+]
+
 [limit.blueprint_max_text_bytes]
 summary = "Maximum byte size of one blueprint document in TOML or JSON form."
 source = "Half of the 1 MiB Caliper API request body limit in blueprint.h and instrument_loader.h."

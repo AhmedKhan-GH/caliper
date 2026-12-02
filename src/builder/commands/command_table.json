@@ -2119,6 +2119,116 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "gestures": {
+            "description": "Optional scripted pointer and key steps replayed offscreen across all panels without mutating live session state.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "button": {
+                  "description": "Mouse button (0 left, 1 right, 2 middle); 0 when absent.",
+                  "maximum": 2,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "dt": {
+                  "description": "Per-frame delta time in seconds; 1/60 when absent.",
+                  "maximum": 1.0,
+                  "minimum": 0.001,
+                  "type": "number"
+                },
+                "expect_linked_change": {
+                  "description": "Require at least one linked sibling panel to change rendered pixels on the same frame.",
+                  "type": "boolean"
+                },
+                "frames": {
+                  "description": "Interpolation frames for drag or idle frames for wait; defaults to 4 for drag and 1 for wait.",
+                  "maximum": 32,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "fx": {
+                  "description": "Start X fraction (0.0 to 1.0) inside the panel content rectangle.",
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "fx2": {
+                  "description": "End X fraction (0.0 to 1.0) inside the panel content rectangle for drag.",
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "fy": {
+                  "description": "Start Y fraction (0.0 to 1.0) inside the panel content rectangle.",
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "fy2": {
+                  "description": "End Y fraction (0.0 to 1.0) inside the panel content rectangle for drag.",
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "key": {
+                  "description": "Key name for key (for example Escape, Space, LeftArrow, RightArrow, Return).",
+                  "maxLength": 32,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "op": {
+                  "description": "Gesture operation to inject on this step.",
+                  "enum": [
+                    "move",
+                    "down",
+                    "up",
+                    "click",
+                    "drag",
+                    "wheel",
+                    "key",
+                    "wait"
+                  ],
+                  "type": "string"
+                },
+                "panel": {
+                  "description": "Panel or control id for fractional coordinates fx and fy.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "wheel_x": {
+                  "description": "Horizontal scroll wheel delta for wheel.",
+                  "type": "number"
+                },
+                "wheel_y": {
+                  "description": "Vertical scroll wheel delta for wheel.",
+                  "type": "number"
+                },
+                "x": {
+                  "description": "Start or target window X coordinate in logical pixels.",
+                  "type": "number"
+                },
+                "x2": {
+                  "description": "End window X coordinate in logical pixels for drag.",
+                  "type": "number"
+                },
+                "y": {
+                  "description": "Start or target window Y coordinate in logical pixels.",
+                  "type": "number"
+                },
+                "y2": {
+                  "description": "End window Y coordinate in logical pixels for drag.",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "op"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
           "height": {
             "description": "Target layout height in pixels; 900 when absent.",
             "maximum": 4096,
@@ -2171,7 +2281,7 @@
             "type": "array"
           },
           "lint": {
-            "description": "Schema errors, UI design lint warnings, and rendered layout lint findings.",
+            "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -2224,7 +2334,7 @@
             "type": "array"
           },
           "ok": {
-            "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, or lint findings occur.",
+            "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or lint findings occur.",
             "type": "boolean"
           },
           "overlapping_text": {
@@ -2323,6 +2433,52 @@
             },
             "type": "array"
           },
+          "replay": {
+            "description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "changed_panels": {
+                  "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "linked_changed": {
+                  "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                  "type": "boolean"
+                },
+                "mutated_links": {
+                  "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step.",
+                  "type": "boolean"
+                },
+                "op": {
+                  "description": "Gesture operation executed on this step.",
+                  "type": "string"
+                },
+                "png_base64": {
+                  "description": "Full-frame rendered PNG image after this step, encoded in base64.",
+                  "type": "string"
+                },
+                "step": {
+                  "description": "Zero-based index of the replayed gesture step.",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "step",
+                "op",
+                "png_base64",
+                "changed_panels",
+                "mutated_links",
+                "linked_changed"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "revealed": {
             "description": "True when this call promoted a staged blueprint onto the live display.",
             "type": "boolean"
@@ -2349,6 +2505,7 @@
           "revealed",
           "total_frame_ms",
           "panels",
+          "replay",
           "runtime_errors",
           "missing_sources",
           "empty_sources",
@@ -2359,7 +2516,7 @@
         ],
         "type": "object"
       },
-      "summary": "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, and UI design lint before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes the verified instrument onto the live display."
+      "summary": "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, UI design lint, and optional scripted gesture replay with same-frame link checks before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes the verified instrument onto the live display."
     },
     {
       "agents": true,

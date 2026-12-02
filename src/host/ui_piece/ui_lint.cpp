@@ -596,6 +596,7 @@ struct LintVisitor : Luau::AstVisitor {
     bool has_cursor_control = false;
     bool has_run_eval = false;
     bool reads_cursor = false;
+    bool reads_picks = false;
 
     std::unordered_set<const Luau::AstLocal*> canvas_input_locals;
     std::unordered_set<const Luau::AstLocal*> scene_input_locals;
@@ -867,6 +868,9 @@ struct LintVisitor : Luau::AstVisitor {
         } else if (api->table == "picks") {
             if (api->method == "selection") {
                 has_discrete_selection = true;
+                reads_picks = true;
+            } else if (api->method == "hovered") {
+                reads_picks = true;
             }
         } else if (api->table == "cursor") {
             if (api->method == "set" || api->method == "step") {
@@ -1513,6 +1517,7 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
     out.has_custom_geometry = visitor.has_custom_geometry;
     out.has_slider_control = visitor.fader_count > 0;
     out.reads_cursor = visitor.reads_cursor;
+    out.reads_picks = visitor.reads_picks;
     out.max_simultaneous_plots = max_plots;
 
     const bool interactive_scene =

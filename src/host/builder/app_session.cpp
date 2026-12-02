@@ -557,7 +557,12 @@ struct AppSession::Impl {
         }
         cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint,
                                           const std::vector<cb::PanelData>& panels, int width, int height) override {
-            return im->check_blueprint(blueprint, panels, width, height);
+            return im->check_blueprint(blueprint, panels, width, height, cb::BlueprintCheckOptions{});
+        }
+        cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint,
+                                          const std::vector<cb::PanelData>& panels, int width, int height,
+                                          const cb::BlueprintCheckOptions& options) override {
+            return im->check_blueprint(blueprint, panels, width, height, options);
         }
         cb::CommandOutput capture_frame() override { return im->capture_frame(); }
         cb::CommandOutput camera_command(const std::string& name, const json& args) override {
@@ -992,7 +997,7 @@ struct AppSession::Impl {
     }
 
     cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
-                                      int width, int height) {
+                                      int width, int height, const cb::BlueprintCheckOptions& options) {
         std::shared_ptr<PanelRenderSeam> r;
         {
             std::lock_guard<std::mutex> lock(renderer_m);
@@ -1001,7 +1006,7 @@ struct AppSession::Impl {
         if (!r)
             return failed(caliper_codes::kCommandNotAvailable,
                           "blueprint.check needs the blueprint runtime, which this build of the app does not have yet.");
-        return r->check_blueprint(blueprint, panels, width, height);
+        return r->check_blueprint(blueprint, panels, width, height, options);
     }
 
     cb::CommandOutput camera_command(const std::string& name, const json& args) {

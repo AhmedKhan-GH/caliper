@@ -114,6 +114,7 @@ inline constexpr char kBlueprintDuplicateShortcut[] = "blueprint.duplicate_short
 inline constexpr char kBlueprintHistoryNotAllowed[] = "blueprint.history_not_allowed";
 inline constexpr char kBlueprintInternal[] = "blueprint.internal";
 inline constexpr char kBlueprintInvalidId[] = "blueprint.invalid_id";
+inline constexpr char kBlueprintLintBrokenLink[] = "blueprint.lint_broken_link";
 inline constexpr char kBlueprintLintEmptyRender[] = "blueprint.lint_empty_render";
 inline constexpr char kBlueprintLintNoContinuousLink[] = "blueprint.lint_no_continuous_link";
 inline constexpr char kBlueprintLintPanelWall[] = "blueprint.lint_panel_wall";

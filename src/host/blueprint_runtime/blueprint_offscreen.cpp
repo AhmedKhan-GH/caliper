@@ -13,13 +13,17 @@
 #include "renderer/host_renderer.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_vm.h"
 
 #if defined(__APPLE__)
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
 
+#include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/session/history.h>
+#include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/values.h>
 
 #include <imgui.h>
@@ -29,8 +33,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -81,6 +88,7 @@ std::unique_ptr<BlueprintOffscreen> BlueprintOffscreen::create(int width, int he
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
+    io.AddFocusEvent(true);
     if (!shared) {
         sternbild::FontPaths fonts = sternbild::default_font_paths();
         fonts.display_font.clear();   // the wordmark's face; a blueprint has no wordmark
@@ -160,8 +168,9 @@ void BlueprintOffscreen::with_context(const std::function<void()>& fn) {
     fn();
 }
 
-bool BlueprintOffscreen::render(int frames, const std::function<void(const ImRect&)>& draw, std::vector<uint8_t>* rgba,
-                           std::string* why) {
+bool BlueprintOffscreen::render_step(float dt, const std::function<void(ImGuiIO&)>& input,
+                                     const std::function<void(const ImRect&)>& draw, std::vector<uint8_t>* rgba,
+                                     std::string* why) {
     if (!canvas_) {
         if (why) *why = "no canvas";
         return false;
@@ -171,24 +180,23 @@ bool BlueprintOffscreen::render(int frames, const std::function<void(const ImRec
     ImPlot::SetCurrentContext(implot_);
     ImPlot3D::SetCurrentContext(implot3d_);
     ImGuiIO& io = ImGui::GetIO();
-    for (int f = 0; f < std::max(1, frames); ++f) {
-        io.DisplaySize = ImVec2((float)w_, (float)h_);
-        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-        io.DeltaTime = 1.0f / 60.0f;
-        textures_->collect();
-        renderer_->canvas_new_frame();
-        ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(io.DisplaySize);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::Begin("##blueprint.canvas", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::PopStyleVar(2);
-        draw(ImRect(ImVec2(0, 0), io.DisplaySize));
-        ImGui::End();
-        renderer_->canvas_render();
-    }
+    io.DisplaySize = ImVec2((float)w_, (float)h_);
+    io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    io.DeltaTime = std::clamp(std::isfinite(dt) ? dt : (1.0f / 60.0f), 0.001f, 1.0f);
+    if (input) input(io);
+    textures_->collect();
+    renderer_->canvas_new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##blueprint.canvas", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(2);
+    draw(ImRect(ImVec2(0, 0), io.DisplaySize));
+    ImGui::End();
+    renderer_->canvas_render();
     if (rgba) {
         rgba->assign((size_t)w_ * (size_t)h_ * 4, 0);
         if (!renderer_->canvas_read_pixels(rgba->data(), w_ * 4)) {
@@ -196,6 +204,15 @@ bool BlueprintOffscreen::render(int frames, const std::function<void(const ImRec
             return false;
         }
         for (size_t i = 3; i < rgba->size(); i += 4) (*rgba)[i] = 255;
+    }
+    return true;
+}
+
+bool BlueprintOffscreen::render(int frames, const std::function<void(const ImRect&)>& draw, std::vector<uint8_t>* rgba,
+                                std::string* why) {
+    const int n = std::max(1, frames);
+    for (int f = 0; f < n; ++f) {
+        if (!render_step(1.0f / 60.0f, nullptr, draw, (f + 1 == n) ? rgba : nullptr, why)) return false;
     }
     return true;
 }
@@ -492,13 +509,339 @@ bool content_area_is_blank(const std::vector<uint8_t>& rgba, int img_w, int img_
     return true;
 }
 
+ImGuiKey parse_gesture_key(std::string_view name) {
+    if (name.empty()) return ImGuiKey_None;
+    if (name == " ") return ImGuiKey_Space;
+    std::string low;
+    low.reserve(name.size());
+    for (unsigned char c : name) low.push_back(static_cast<char>(std::tolower(c)));
+    if (low.size() == 1) {
+        const char c = low[0];
+        if (c >= 'a' && c <= 'z') return static_cast<ImGuiKey>(ImGuiKey_A + (c - 'a'));
+        if (c >= '0' && c <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (c - '0'));
+        if (c == '-') return ImGuiKey_Minus;
+        if (c == '=') return ImGuiKey_Equal;
+        if (c == '.') return ImGuiKey_Period;
+        if (c == ',') return ImGuiKey_Comma;
+        if (c == '/') return ImGuiKey_Slash;
+        if (c == '[') return ImGuiKey_LeftBracket;
+        if (c == ']') return ImGuiKey_RightBracket;
+    }
+    if (low == "escape" || low == "esc") return ImGuiKey_Escape;
+    if (low == "space") return ImGuiKey_Space;
+    if (low == "leftarrow" || low == "left") return ImGuiKey_LeftArrow;
+    if (low == "rightarrow" || low == "right") return ImGuiKey_RightArrow;
+    if (low == "uparrow" || low == "up") return ImGuiKey_UpArrow;
+    if (low == "downarrow" || low == "down") return ImGuiKey_DownArrow;
+    if (low == "return" || low == "enter") return ImGuiKey_Enter;
+    if (low == "tab") return ImGuiKey_Tab;
+    if (low == "backspace") return ImGuiKey_Backspace;
+    if (low == "delete" || low == "del") return ImGuiKey_Delete;
+    if (low == "home") return ImGuiKey_Home;
+    if (low == "end") return ImGuiKey_End;
+    if (low == "pageup") return ImGuiKey_PageUp;
+    if (low == "pagedown") return ImGuiKey_PageDown;
+    return ImGuiKey_None;
+}
+
+bool rect_pixels_changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int img_w, int img_h,
+                         const ImRect& rect) {
+    const std::size_t expected = static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h) * 4u;
+    if (a.size() < expected || b.size() < expected) return false;
+    const int x0 = std::clamp(static_cast<int>(std::floor(rect.Min.x)), 0, img_w);
+    const int y0 = std::clamp(static_cast<int>(std::floor(rect.Min.y)), 0, img_h);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(rect.Max.x)), 0, img_w);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(rect.Max.y)), 0, img_h);
+    if (x1 <= x0 || y1 <= y0) return false;
+
+    int diff_pixels = 0;
+    for (int y = y0; y < y1; ++y) {
+        const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(img_w) * 4u;
+        for (int x = x0; x < x1; ++x) {
+            const std::size_t idx = row + static_cast<std::size_t>(x) * 4u;
+            const int dr = std::abs(static_cast<int>(a[idx + 0]) - static_cast<int>(b[idx + 0]));
+            const int dg = std::abs(static_cast<int>(a[idx + 1]) - static_cast<int>(b[idx + 1]));
+            const int db = std::abs(static_cast<int>(a[idx + 2]) - static_cast<int>(b[idx + 2]));
+            if (dr > 2 || dg > 2 || db > 2) {
+                if (++diff_pixels >= 4) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool same_cursor_state(const caliper_builder::CursorState& a, const caliper_builder::CursorState& b) {
+    return a.step == b.step && a.first == b.first && a.latest == b.latest && a.live == b.live &&
+           a.playing == b.playing && a.speed == b.speed;
+}
+
+std::set<caliper_builder::InputKey> diff_mutated_inputs(
+    const std::map<caliper_builder::InputKey, std::uint64_t>& before_ver,
+    const std::map<caliper_builder::InputKey, std::uint64_t>& after_ver,
+    const caliper_builder::CursorState& before_cur,
+    const caliper_builder::CursorState& after_cur) {
+    std::set<caliper_builder::InputKey> out;
+    for (const auto& [k, v] : after_ver) {
+        const auto it = before_ver.find(k);
+        if (it == before_ver.end() || it->second != v) out.insert(k);
+    }
+    if (!same_cursor_state(before_cur, after_cur)) {
+        out.insert(caliper_builder::InputKey{caliper_builder::InputKey::Kind::cursor, ""});
+    }
+    return out;
+}
+
+std::string format_mutated_keys(const std::set<caliper_builder::InputKey>& keys) {
+    std::string out;
+    for (const caliper_builder::InputKey& k : keys) {
+        if (!out.empty()) out += ", ";
+        switch (k.kind) {
+            case caliper_builder::InputKey::Kind::state: out += "state." + k.id; break;
+            case caliper_builder::InputKey::Kind::control: out += "control." + k.id; break;
+            case caliper_builder::InputKey::Kind::selection: out += "selection." + k.id; break;
+            case caliper_builder::InputKey::Kind::cursor: out += "cursor"; break;
+            case caliper_builder::InputKey::Kind::source: out += "source." + k.id; break;
+        }
+    }
+    return out;
+}
+
+struct PanelLinkDeps {
+    std::set<caliper_builder::InputKey> inputs;
+    bool reads_any_selection = false;
+    bool reads_cursor = false;
+};
+
+void add_ref_dep(PanelLinkDeps& deps, const blueprint::Reference& ref, const blueprint::Blueprint& bp) {
+    using K = caliper_builder::InputKey::Kind;
+    switch (ref.kind) {
+        case blueprint::Reference::Kind::state:
+            if (ref.target == blueprint::kCursorState) {
+                deps.reads_cursor = true;
+                deps.inputs.insert({K::cursor, ""});
+            } else {
+                deps.inputs.insert({K::state, ref.target});
+            }
+            break;
+        case blueprint::Reference::Kind::control:
+            deps.inputs.insert({K::control, ref.target});
+            if (const blueprint::Control* c = bp.find_control(ref.target)) {
+                if (const auto target = blueprint::parse_control_target(c->bind);
+                    target && target->kind == blueprint::ControlTarget::Kind::state) {
+                    deps.inputs.insert({K::state, target->name});
+                }
+            }
+            break;
+        case blueprint::Reference::Kind::selection:
+            deps.inputs.insert({K::selection, ref.target});
+            break;
+    }
+}
+
+void add_source_deps(PanelLinkDeps& deps, const blueprint::Blueprint& bp, const std::string& source_id) {
+    using K = caliper_builder::InputKey::Kind;
+    std::string cur = source_id;
+    const std::size_t max_hops = bp.sources.size() + 1;
+    for (std::size_t hop = 0; hop < max_hops; ++hop) {
+        const blueprint::Source* src = bp.find_source(cur);
+        if (!src) return;
+        if (src->history && *src->history > 0) {
+            deps.reads_cursor = true;
+            deps.inputs.insert({K::cursor, ""});
+        }
+        for (const blueprint::Transform& t : src->transforms) {
+            if (t.op == blueprint::TransformOp::window) {
+                deps.reads_cursor = true;
+                deps.inputs.insert({K::cursor, ""});
+            }
+            for (const auto& [k, ref] : t.references) add_ref_dep(deps, ref, bp);
+        }
+        if (!src->from) return;
+        cur = *src->from;
+    }
+}
+
+void add_bound_text_deps(PanelLinkDeps& deps, const blueprint::BoundText& bt, const blueprint::Blueprint& bp) {
+    using K = caliper_builder::InputKey::Kind;
+    for (const auto& [fname, spec] : bt.fields) {
+        if (const auto* r = std::get_if<blueprint::Reference>(&spec)) {
+            add_ref_dep(deps, *r, bp);
+        } else if (const auto* s = std::get_if<std::string>(&spec)) {
+            add_source_deps(deps, bp, *s);
+            deps.reads_cursor = true;
+            deps.inputs.insert({K::cursor, ""});
+        }
+    }
+}
+
+void walk_json_refs(PanelLinkDeps& deps, const nlohmann::json& j, const blueprint::Blueprint& bp, int depth = 0) {
+    if (depth > 16 || j.is_null()) return;
+    if (j.is_object()) {
+        if (const auto r = blueprint::parse_reference(j)) {
+            add_ref_dep(deps, *r, bp);
+            return;
+        }
+        for (auto it = j.begin(); it != j.end(); ++it) {
+            walk_json_refs(deps, it.value(), bp, depth + 1);
+        }
+    } else if (j.is_array()) {
+        for (const auto& el : j) walk_json_refs(deps, el, bp, depth + 1);
+    }
+}
+
+std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Blueprint& bp,
+                                                             const std::string& workspace) {
+    using K = caliper_builder::InputKey::Kind;
+    std::map<std::string, PanelLinkDeps> out;
+    for (const blueprint::Panel& panel : bp.panels) {
+        PanelLinkDeps& deps = out[panel.id];
+        for (const auto& [slot, sv] : panel.bind) {
+            if (sv.reference) add_ref_dep(deps, *sv.reference, bp);
+            for (const std::string& b : sv.bindings) {
+                add_source_deps(deps, bp, binding_root_source(b));
+            }
+        }
+        for (const auto& [k, ref] : panel.options.references) add_ref_dep(deps, ref, bp);
+        if (panel.options.bound_text) add_bound_text_deps(deps, *panel.options.bound_text, bp);
+        for (const blueprint::Entity& ent : panel.entities) {
+            if (ent.source) add_source_deps(deps, bp, *ent.source);
+            for (const auto& [slot, val] : ent.slots) {
+                if (const auto* r = std::get_if<blueprint::Reference>(&val)) {
+                    add_ref_dep(deps, *r, bp);
+                } else if (const auto* b = std::get_if<std::string>(&val)) {
+                    add_source_deps(deps, bp, binding_root_source(*b));
+                }
+            }
+            walk_json_refs(deps, ent.options, bp);
+        }
+        for (const blueprint::Annotation& ann : panel.annotations) {
+            walk_json_refs(deps, ann.value, bp);
+            walk_json_refs(deps, ann.range, bp);
+            walk_json_refs(deps, ann.at, bp);
+            if (ann.text) add_bound_text_deps(deps, *ann.text, bp);
+        }
+    }
+    for (const blueprint::Program& prog : bp.programs) {
+        std::string target_panel;
+        if (prog.panel && !prog.panel->empty()) {
+            target_panel = *prog.panel;
+        } else if (prog.output.kind == blueprint::OutputKind::geometry && !prog.output.panel.empty()) {
+            target_panel = prog.output.panel;
+        }
+        if (target_panel.empty()) continue;
+        PanelLinkDeps& deps = out[target_panel];
+        for (const auto& [pname, val] : prog.params) {
+            if (const auto* r = std::get_if<blueprint::Reference>(&val)) {
+                add_ref_dep(deps, *r, bp);
+            }
+        }
+        if (prog.piece) {
+            const caliper_builder::FoundPiece fp =
+                caliper_builder::resolve_pin(caliper_builder::PieceLibrary::builtin(), workspace, bp, *prog.piece);
+            if (!fp.error && fp.piece.ui) {
+                const auto ui_it = fp.piece.files.find("ui.luau");
+                if (ui_it != fp.piece.files.end() && !ui_it->second.empty()) {
+                    const caliper_ui::UiPieceAnalysis an = caliper_ui::analyze_ui_piece(ui_it->second);
+                    for (const std::string& st : an.state_keys_read) deps.inputs.insert({K::state, st});
+                    if (an.reads_cursor) {
+                        deps.reads_cursor = true;
+                        deps.inputs.insert({K::cursor, ""});
+                    }
+                    if (an.reads_picks) deps.reads_any_selection = true;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+bool panel_depends_on_mutated(const PanelLinkDeps& deps, const std::set<caliper_builder::InputKey>& mutated) {
+    using K = caliper_builder::InputKey::Kind;
+    for (const caliper_builder::InputKey& k : mutated) {
+        if (deps.inputs.count(k)) return true;
+        if (deps.reads_cursor && k.kind == K::cursor) return true;
+        if (deps.reads_any_selection && k.kind == K::selection) return true;
+    }
+    return false;
+}
+
+class ReplayPanelSource final : public BlueprintPanelSource {
+public:
+    ReplayPanelSource(const std::map<std::string, const caliper_builder::PanelData*>& fallback,
+                      const caliper_builder::BlueprintCheckOptions& opts,
+                      caliper_builder::ValueStore* rv,
+                      caliper_builder::StepHistory* rh)
+        : fallback_(fallback), opts_(opts), rv_(rv), rh_(rh) {}
+
+    caliper_builder::PanelData resolve(const blueprint::Blueprint& bp, std::string_view panel_id) override {
+        if (opts_.resolve_panel) {
+            caliper_builder::ChainContext cc;
+            cc.values = rv_;
+            cc.history = rh_;
+            if (rh_) {
+                const caliper_builder::CursorState cur = rh_->cursor();
+                cc.cursor_step = cur.step;
+                cc.cursor_live = cur.live;
+            }
+            return opts_.resolve_panel(bp, panel_id, cc);
+        }
+        const auto it = fallback_.find(std::string(panel_id));
+        if (it != fallback_.end() && it->second) return *it->second;
+        caliper_builder::PanelData empty;
+        empty.panel = std::string(panel_id);
+        if (const blueprint::Panel* p = bp.find_panel(panel_id)) empty.primitive = p->primitive;
+        return empty;
+    }
+
+    uint64_t generation(const blueprint::Blueprint& bp, std::string_view panel_id) override {
+        if (opts_.panel_generation) {
+            caliper_builder::ChainContext cc;
+            cc.values = rv_;
+            cc.history = rh_;
+            if (rh_) {
+                const caliper_builder::CursorState cur = rh_->cursor();
+                cc.cursor_step = cur.step;
+                cc.cursor_live = cur.live;
+            }
+            return opts_.panel_generation(bp, panel_id, cc);
+        }
+        if (opts_.resolve_panel) {
+            std::uint64_t h = 14695981039346656037ull;
+            auto mix = [&](std::uint64_t v) {
+                h ^= v;
+                h *= 1099511628211ull;
+            };
+            if (rv_) {
+                for (const auto& [k, v] : rv_->version_snapshot()) {
+                    mix(static_cast<std::uint64_t>(k.kind));
+                    mix(v);
+                }
+            }
+            if (rh_) {
+                const caliper_builder::CursorState c = rh_->cursor();
+                mix(static_cast<std::uint64_t>(c.step));
+                mix(static_cast<std::uint64_t>(c.live ? 1 : 0));
+            }
+            return h == 0 ? 1ull : h;
+        }
+        return 0;
+    }
+
+private:
+    const std::map<std::string, const caliper_builder::PanelData*>& fallback_;
+    const caliper_builder::BlueprintCheckOptions& opts_;
+    caliper_builder::ValueStore* rv_ = nullptr;
+    caliper_builder::StepHistory* rh_ = nullptr;
+};
+
 }  // namespace
 
 BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
     const blueprint::Blueprint& s,
     const std::vector<caliper_builder::PanelData>& panel_data,
     int width,
-    int height) {
+    int height,
+    const caliper_builder::BlueprintCheckOptions& options) {
     BlueprintCheckResult out;
     const int target_w = std::clamp(width, 320, 4096);
     const int target_h = std::clamp(height, 240, 4096);
@@ -896,6 +1239,409 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         out.controls.push_back(std::move(cr));
     }
 
+    if (!options.gestures.empty()) {
+        if (!canvas_->resize(target_w, target_h)) {
+            out.error = "The replay size " + std::to_string(target_w) + "x" + std::to_string(target_h) +
+                        " cannot be drawn.";
+            return out;
+        }
+
+        const blueprint::Blueprint& bp_replay = options.raw_blueprint ? *options.raw_blueprint : s;
+        std::unique_ptr<caliper_builder::ValueStore> owned_values;
+        std::unique_ptr<caliper_builder::StepHistory> owned_history;
+        caliper_builder::ValueStore* rv = options.replay_values.get();
+        caliper_builder::StepHistory* rh = options.replay_history.get();
+        if (!rv) {
+            if (values_) {
+                owned_values = values_->clone();
+            } else {
+                owned_values = std::make_unique<caliper_builder::ValueStore>();
+                owned_values->reset(bp_replay);
+            }
+            rv = owned_values.get();
+        }
+        if (!rh) {
+            if (history_) {
+                owned_history = history_->clone();
+            } else {
+                owned_history = std::make_unique<caliper_builder::StepHistory>();
+                owned_history->configure(bp_replay);
+            }
+            rh = owned_history.get();
+        }
+        if (!options.replay_values && !values_) {
+            rv->set_cursor(rh->cursor());
+        }
+
+        ReplayPanelSource replay_src(data_by_panel, options, rv, rh);
+        auto rt = std::make_unique<BlueprintRuntime>(canvas_->textures());
+        rt->set_isolated(workspace_);
+        rt->set_instrument_state(rv, rh);
+        rt->set_source(&replay_src);
+#if defined(__APPLE__)
+        if (canvas_->native_device()) {
+            void* dev = canvas_->native_device();
+            void* q = canvas_->native_queue();
+            rt->set_scene_layer([dev, q](std::unique_ptr<caliper_gfx::Backend>* owned,
+                                         caliper_gfx::Backend** gfx,
+                                         const caliper_gfx::ProgramDesc** programs,
+                                         std::string* why_err) -> bool {
+                *owned = caliper_gfx::make_metal_backend(dev, q);
+                if (!*owned) {
+                    if (why_err) *why_err = "no Metal backend";
+                    return false;
+                }
+                *gfx = owned->get();
+                *programs = caliper_gfx::shaders::kMetalPrograms;
+                return true;
+            });
+        }
+#endif
+        rt->set_blueprint(bp_replay);
+
+        auto teardown_rt = [&] {
+            canvas_->with_context([&] {
+                ImGuiIO& io = ImGui::GetIO();
+                io.AddMouseButtonEvent(0, false);
+                io.AddMouseButtonEvent(1, false);
+                io.AddMouseButtonEvent(2, false);
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                rt.reset();
+            });
+        };
+
+        auto draw_replay = [&](const ImRect& area) { rt->draw(area, canvas_->look()); };
+
+        std::vector<uint8_t> curr_rgba;
+        for (int w = 0; w < 3; ++w) {
+            auto neutral_in = [w](ImGuiIO& io) {
+                if (w == 0) {
+                    io.AddFocusEvent(true);
+                    io.AddMouseButtonEvent(0, false);
+                    io.AddMouseButtonEvent(1, false);
+                    io.AddMouseButtonEvent(2, false);
+                    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                }
+            };
+            if (!canvas_->render_step(1.0f / 60.0f, neutral_in, draw_replay, (w == 2) ? &curr_rgba : nullptr, &why)) {
+                teardown_rt();
+                out.error = "Gesture replay warmup failed: " + why + ".";
+                return out;
+            }
+        }
+
+        const std::map<std::string, PanelLinkDeps> panel_deps = collect_panel_link_deps(bp_replay, workspace_);
+
+        bool has_ptr = false;
+        float ptr_x = 0.0f;
+        float ptr_y = 0.0f;
+
+        auto lookup_target_rect = [&](const std::string& id, ImRect* out_rect) -> bool {
+            if (id.empty()) return false;
+            const auto& links = rt->last_draw_links();
+            if (const auto it = links.panel_content_rects.find(id);
+                it != links.panel_content_rects.end() && it->second.GetWidth() >= 1.0f && it->second.GetHeight() >= 1.0f) {
+                *out_rect = it->second;
+                return true;
+            }
+            if (const auto it = links.panel_rects.find(id);
+                it != links.panel_rects.end() && it->second.GetWidth() >= 1.0f && it->second.GetHeight() >= 1.0f) {
+                *out_rect = it->second;
+                return true;
+            }
+            if (const auto it = links.control_rects.find(id);
+                it != links.control_rects.end() && it->second.GetWidth() >= 1.0f && it->second.GetHeight() >= 1.0f) {
+                *out_rect = it->second;
+                return true;
+            }
+            return false;
+        };
+
+        auto resolve_point = [&](const caliper_builder::BlueprintGestureStep& st, bool second, float* ox, float* oy) {
+            ImRect r;
+            const bool has_rect = lookup_target_rect(st.panel, &r);
+            if (second) {
+                if (st.x2 && st.y2) {
+                    *ox = static_cast<float>(*st.x2);
+                    *oy = static_cast<float>(*st.y2);
+                    return;
+                }
+                if (has_rect && (st.fx2 || st.fy2)) {
+                    const float fx = std::clamp(static_cast<float>(st.fx2.value_or(st.fx.value_or(0.5))), 0.0f, 1.0f);
+                    const float fy = std::clamp(static_cast<float>(st.fy2.value_or(st.fy.value_or(0.5))), 0.0f, 1.0f);
+                    *ox = r.Min.x + fx * r.GetWidth();
+                    *oy = r.Min.y + fy * r.GetHeight();
+                    return;
+                }
+            }
+            if (st.x && st.y) {
+                *ox = static_cast<float>(*st.x);
+                *oy = static_cast<float>(*st.y);
+                return;
+            }
+            if (has_rect) {
+                const float fx = std::clamp(static_cast<float>(st.fx.value_or(0.5)), 0.0f, 1.0f);
+                const float fy = std::clamp(static_cast<float>(st.fy.value_or(0.5)), 0.0f, 1.0f);
+                *ox = r.Min.x + fx * r.GetWidth();
+                *oy = r.Min.y + fy * r.GetHeight();
+                return;
+            }
+            if (has_ptr) {
+                *ox = ptr_x;
+                *oy = ptr_y;
+                return;
+            }
+            *ox = static_cast<float>(target_w) * 0.5f;
+            *oy = static_cast<float>(target_h) * 0.5f;
+        };
+
+        const std::size_t step_count = std::min(options.gestures.size(), caliper_builder::kBlueprintCheckGesturesMax);
+        out.replay.reserve(step_count);
+        for (std::size_t si = 0; si < step_count; ++si) {
+            const caliper_builder::BlueprintGestureStep& st = options.gestures[si];
+            const float step_dt = std::clamp(static_cast<float>(st.dt), 0.001f, 1.0f);
+            const int btn = std::clamp(st.button, 0, 2);
+            const std::vector<uint8_t> step_start_rgba = curr_rgba;
+
+            bool step_mutated_links = false;
+            bool saw_first_expected_link_frame = false;
+            bool first_expected_link_updated = true;
+            bool any_expected_link_frame = false;
+            bool any_expected_link_updated = false;
+            bool any_sibling_changed_on_mutated_frame = false;
+            bool broken_on_single_frame = false;
+            std::set<caliper_builder::InputKey> step_mutated_keys;
+            std::set<std::string> last_broken_siblings;
+            std::set<caliper_builder::InputKey> last_broken_keys;
+
+            auto run_frame = [&](float dt, const std::function<void(ImGuiIO&)>& input) -> bool {
+                const auto before_ver = rv->version_snapshot();
+                const caliper_builder::CursorState before_cur = rh->cursor();
+                std::vector<uint8_t> prev_rgba = curr_rgba;
+                if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
+                    return false;
+                }
+                const auto after_ver = rv->version_snapshot();
+                const caliper_builder::CursorState after_cur = rh->cursor();
+                const auto mutated = diff_mutated_inputs(before_ver, after_ver, before_cur, after_cur);
+                if (!mutated.empty()) {
+                    step_mutated_links = true;
+                    step_mutated_keys.insert(mutated.begin(), mutated.end());
+                    const auto& links = rt->last_draw_links();
+
+                    std::set<std::string> frame_writers;
+                    for (const std::string& w : links.ui_writers) frame_writers.insert(w);
+                    for (const std::string& w : links.control_writers) frame_writers.insert(w);
+                    for (const caliper_builder::InputKey& k : mutated) {
+                        if (k.kind == caliper_builder::InputKey::Kind::selection && !k.id.empty()) {
+                            frame_writers.insert(k.id);
+                        }
+                    }
+
+                    std::set<std::string> frame_changed;
+                    for (const auto& [pid, prect] : links.panel_rects) {
+                        if (rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h, prect)) {
+                            frame_changed.insert(pid);
+                            if (!frame_writers.count(pid)) any_sibling_changed_on_mutated_frame = true;
+                        }
+                    }
+
+                    std::set<std::string> expected_siblings;
+                    for (const auto& [pid, prect] : links.panel_rects) {
+                        if (frame_writers.count(pid)) continue;
+                        const auto dep_it = panel_deps.find(pid);
+                        if (dep_it != panel_deps.end() && panel_depends_on_mutated(dep_it->second, mutated)) {
+                            expected_siblings.insert(pid);
+                        }
+                    }
+
+                    if (!expected_siblings.empty()) {
+                        any_expected_link_frame = true;
+                        bool updated = false;
+                        for (const std::string& sib : expected_siblings) {
+                            if (frame_changed.count(sib)) {
+                                updated = true;
+                                break;
+                            }
+                        }
+                        if (!saw_first_expected_link_frame) {
+                            saw_first_expected_link_frame = true;
+                            first_expected_link_updated = updated;
+                        }
+                        if (updated) {
+                            any_expected_link_updated = true;
+                        } else {
+                            last_broken_siblings = expected_siblings;
+                            last_broken_keys = mutated;
+                            if (st.op != "drag") broken_on_single_frame = true;
+                        }
+                    }
+                }
+                return true;
+            };
+
+            auto ensure_hover = [&](float tx, float ty) -> bool {
+                if (!has_ptr || std::fabs(tx - ptr_x) > 0.5f || std::fabs(ty - ptr_y) > 0.5f) {
+                    if (!run_frame(step_dt, [tx, ty](ImGuiIO& io) { io.AddMousePosEvent(tx, ty); })) return false;
+                    has_ptr = true;
+                    ptr_x = tx;
+                    ptr_y = ty;
+                }
+                return true;
+            };
+
+            auto drain_scene_picks = [&]() -> bool {
+                for (int extra = 0; extra < 3 && rt->has_pending_scene_pick(); ++extra) {
+                    if (!run_frame(step_dt, nullptr)) return false;
+                }
+                return true;
+            };
+
+            bool ok_step = true;
+            if (st.op == "move") {
+                float tx = 0.0f, ty = 0.0f;
+                resolve_point(st, false, &tx, &ty);
+                ok_step = run_frame(step_dt, [tx, ty](ImGuiIO& io) { io.AddMousePosEvent(tx, ty); });
+                has_ptr = true;
+                ptr_x = tx;
+                ptr_y = ty;
+            } else if (st.op == "down") {
+                float tx = 0.0f, ty = 0.0f;
+                resolve_point(st, false, &tx, &ty);
+                ok_step = ensure_hover(tx, ty) &&
+                          run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, true); });
+            } else if (st.op == "up") {
+                if ((st.x && st.y) || !st.panel.empty()) {
+                    float tx = 0.0f, ty = 0.0f;
+                    resolve_point(st, false, &tx, &ty);
+                    ok_step = ensure_hover(tx, ty);
+                }
+                if (ok_step) {
+                    ok_step = run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, false); }) &&
+                              drain_scene_picks();
+                }
+            } else if (st.op == "click") {
+                float tx = 0.0f, ty = 0.0f;
+                resolve_point(st, false, &tx, &ty);
+                ok_step = ensure_hover(tx, ty) &&
+                          run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, true); }) &&
+                          run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, false); }) &&
+                          drain_scene_picks();
+            } else if (st.op == "drag") {
+                float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+                resolve_point(st, false, &x0, &y0);
+                resolve_point(st, true, &x1, &y1);
+                const int nframes = st.frames > 0
+                                        ? std::clamp(st.frames, 1, caliper_builder::kBlueprintCheckGestureDragFramesMax)
+                                        : 4;
+                ok_step = ensure_hover(x0, y0) &&
+                          run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, true); });
+                for (int f = 1; ok_step && f <= nframes; ++f) {
+                    const float t = static_cast<float>(f) / static_cast<float>(nframes);
+                    const float cx = x0 + (x1 - x0) * t;
+                    const float cy = y0 + (y1 - y0) * t;
+                    ok_step = run_frame(step_dt, [cx, cy](ImGuiIO& io) { io.AddMousePosEvent(cx, cy); });
+                    has_ptr = true;
+                    ptr_x = cx;
+                    ptr_y = cy;
+                }
+                if (ok_step) {
+                    ok_step = run_frame(step_dt, [btn](ImGuiIO& io) { io.AddMouseButtonEvent(btn, false); }) &&
+                              drain_scene_picks();
+                }
+            } else if (st.op == "wheel") {
+                float tx = 0.0f, ty = 0.0f;
+                resolve_point(st, false, &tx, &ty);
+                const float wx = static_cast<float>(st.wheel_x);
+                const float wy = static_cast<float>(st.wheel_y);
+                ok_step = ensure_hover(tx, ty) &&
+                          run_frame(step_dt, [wx, wy](ImGuiIO& io) { io.AddMouseWheelEvent(wx, wy); });
+            } else if (st.op == "key") {
+                const ImGuiKey key_code = parse_gesture_key(st.key);
+                if (key_code != ImGuiKey_None) {
+                    ok_step = run_frame(step_dt, [key_code](ImGuiIO& io) { io.AddKeyEvent(key_code, true); }) &&
+                              run_frame(step_dt, [key_code](ImGuiIO& io) { io.AddKeyEvent(key_code, false); });
+                } else {
+                    ok_step = run_frame(step_dt, nullptr);
+                }
+            } else {
+                // "wait" (or unknown fallback)
+                const int nframes = st.frames > 0
+                                        ? std::clamp(st.frames, 1, caliper_builder::kBlueprintCheckGestureDragFramesMax)
+                                        : 1;
+                for (int f = 0; ok_step && f < nframes; ++f) {
+                    ok_step = run_frame(step_dt, nullptr);
+                }
+            }
+
+            if (!ok_step) {
+                teardown_rt();
+                out.error = "Gesture replay step " + std::to_string(si) + " (" + st.op + ") failed: " + why + ".";
+                return out;
+            }
+
+            GestureReplayStepResult step_res;
+            step_res.step = static_cast<int>(si);
+            step_res.op = st.op;
+            step_res.mutated_links = step_mutated_links;
+
+            const auto& final_links = rt->last_draw_links();
+            for (const blueprint::Panel& p : bp_replay.panels) {
+                const auto it = final_links.panel_rects.find(p.id);
+                if (it != final_links.panel_rects.end() &&
+                    rect_pixels_changed(step_start_rgba, curr_rgba, target_w, target_h, it->second)) {
+                    step_res.changed_panels.push_back(p.id);
+                }
+            }
+
+            bool linked_ok = true;
+            std::string broken_reason;
+            if (any_expected_link_frame &&
+                (!first_expected_link_updated || !any_expected_link_updated || broken_on_single_frame)) {
+                linked_ok = false;
+                std::string sibs;
+                for (const std::string& sid : last_broken_siblings) {
+                    if (!sibs.empty()) sibs += ", ";
+                    sibs += sid;
+                }
+                broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
+                                format_mutated_keys(last_broken_keys) + ", but linked sibling panel(s) [" + sibs +
+                                "] did not change rendered pixels on the same frame.";
+            } else if (st.expect_linked_change) {
+                if (!step_mutated_links) {
+                    linked_ok = false;
+                    broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op +
+                                    ") expected a linked update, but no state, pick, or cursor write occurred.";
+                } else if (!any_sibling_changed_on_mutated_frame) {
+                    linked_ok = false;
+                    broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
+                                    format_mutated_keys(step_mutated_keys) +
+                                    ", but no sibling panel changed rendered pixels on the same frame.";
+                }
+            }
+            step_res.linked_changed = linked_ok;
+            if (!linked_ok) {
+                out.lint.push_back(BlueprintCheckLint{
+                    caliper_codes::kBlueprintLintBrokenLink,
+                    broken_reason,
+                    "replay[" + std::to_string(si) + "]",
+                    0,
+                    0,
+                });
+            }
+
+            if (!export_encode_png(curr_rgba.data(), static_cast<uint32_t>(target_w), static_cast<uint32_t>(target_h),
+                                   &step_res.png)) {
+                teardown_rt();
+                out.error = "Gesture replay step " + std::to_string(si) + " PNG encoding failed.";
+                return out;
+            }
+            out.replay.push_back(std::move(step_res));
+        }
+
+        teardown_rt();
+    }
+
     return out;
 }
 
@@ -921,6 +1667,17 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
             {"overlapping_text", p.overlapping_text},
         });
     }
+    nlohmann::json replay = nlohmann::json::array();
+    for (const GestureReplayStepResult& r : result.replay) {
+        replay.push_back({
+            {"step", r.step},
+            {"op", r.op},
+            {"png_base64", blueprint_base64(r.png)},
+            {"changed_panels", r.changed_panels},
+            {"mutated_links", r.mutated_links},
+            {"linked_changed", r.linked_changed},
+        });
+    }
     nlohmann::json lint = nlohmann::json::array();
     for (const BlueprintCheckLint& l : result.lint) {
         lint.push_back({
@@ -934,6 +1691,7 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
     return caliper_builder::CommandOutput::ok({
         {"total_frame_ms", result.total_frame_ms},
         {"panels", std::move(panels)},
+        {"replay", std::move(replay)},
         {"runtime_errors", result.runtime_errors},
         {"missing_sources", result.missing_sources},
         {"empty_sources", result.empty_sources},

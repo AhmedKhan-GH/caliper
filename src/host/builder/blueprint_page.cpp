@@ -139,10 +139,14 @@ public:
     }
     cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
                                       int width, int height) override {
+        return check_blueprint(blueprint, panels, width, height, cb::BlueprintCheckOptions{});
+    }
+    cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
+                                      int width, int height, const cb::BlueprintCheckOptions& options) override {
         cb::Session* s = session_ ? session_() : nullptr;
         renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr);
         renderer_.set_workspace(s ? s->workspace() : std::string());
-        return blueprint_check_output(renderer_.check_blueprint(blueprint, panels, width, height));
+        return blueprint_check_output(renderer_.check_blueprint(blueprint, panels, width, height, options));
     }
 
 private:

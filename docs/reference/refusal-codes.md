@@ -159,6 +159,7 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.history_not_allowed` | `src/builder/blueprint/validate_history.cpp` | A blueprint source declares `history` even though the root source is not a live tensor. |
 | `blueprint.internal` | `src/builder/blueprint/validate.cpp` | The blueprint parser, patcher, or validator catches an unexpected internal exception. |
 | `blueprint.invalid_id` | `src/builder/session/session_blueprint.cpp` | The target workspace instrument ID fails blueprint identifier validation rules. |
+| `blueprint.lint_broken_link` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A replayed gesture mutated linked state, pick, or cursor data, or expected a linked update, without any linked sibling panel updating its pixels in the same frame. |
 | `blueprint.lint_empty_render` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast. |
 | `blueprint.lint_no_continuous_link` | `src/builder/session/ui_lint.cpp` | A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame. |
 | `blueprint.lint_panel_wall` | `src/builder/session/ui_lint.cpp` | A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view. |
