@@ -30,7 +30,7 @@ img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="site.css?v=202612022100">
-<link rel="stylesheet" href="landing.css?v=202612022100">
+<link rel="stylesheet" href="landing.css?v=202612022300">
 <link rel="stylesheet" href="finetune.css?v=202611301925">
 <link rel="stylesheet" href="player.css?v=202612022100">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
@@ -42,8 +42,8 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script type="module" src="ocean.js?v=202612021900"></script>
 <script src="vendor/gsap-3.15.1/gsap.min.js" defer></script>
 <script src="editor.js?v=202612022100" defer></script>
-<script type="module" src="unet.js?v=202612022100"></script>
-<script type="module" src="notebook.js?v=202612022100"></script>
+<script type="module" src="unet.js?v=202612022300"></script>
+<script type="module" src="notebook.js?v=202612022300"></script>
 <script type="module" src="attribution.js?v=202612022100"></script>
 <script type="module" src="player.js?v=202612022100"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
@@ -196,7 +196,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <p class="demo-index">01</p>
           <p class="demo-title">Python Integration</p>
         </div>
-        <div class="nb-panel" data-nb-panel role="img" aria-label="A notebook named reef.ipynb runs the same Stable Diffusion 1.5 workflow with caliper.watch(pipe.unet), caliper.controls(), two heatmap widgets for conv_in.act and up_blocks.2.upsamplers.0.conv.act, and an image widget for x0, then pauses mid-run at step 24 of 50.">
+        <div class="nb-panel" data-nb-panel role="img" aria-label="A notebook named reef.ipynb runs the same Stable Diffusion 1.5 workflow with caliper.watch(pipe.unet), caliper.controls(), two heatmap widgets for conv_in.act and up_blocks.2.upsamplers.0.conv.act, an image widget for x0, pauses mid-run at step 24 of 50, and plots the 3D latent denoising trajectory with caliper.points and caliper.widget.">
           <div class="nb-bar">
             <div class="nb-tabs"><div class="nb-tab"><span>reef.ipynb</span></div></div>
             <div class="nb-toolbar" aria-hidden="true">
@@ -298,6 +298,25 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
                   <div class="nb-out nb-out-stream" data-nb-out="4">
                     <span class="t-probe" data-nb-probe></span>
                     <div class="nb-tqdm" data-nb-tqdm><span> 48%|</span><span class="t-b">████▊     </span><span>| 24/50 [00:04&lt;00:05,  4.81it/s]</span></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="nb-cell" data-nb-cell="5" data-nb-new-cell>
+                <div class="nb-prompt" data-nb-prompt="5">[5]:</div>
+                <div class="nb-cell-main">
+                  <div class="nb-input" data-nb-code="5">
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">points</span><span class="p">(</span>latent_pca<span class="p">,</span> <span class="a">labels</span><span class="p">=</span>steps<span class="p">,</span> <span class="a">name</span><span class="p">=</span><span class="s">"latent_path"</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">widget</span><span class="p">(</span><span class="s">"latent_path"</span><span class="p">,</span> <span class="s">"points"</span><span class="p">,</span> <span class="a">height</span><span class="p">=</span><span class="n">180</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                  </div>
+                  <div class="nb-out" data-nb-out="5">
+                    <div class="nb-wplate nb-wplate-3d" data-nb-3d-plate>
+                      <div class="nb-whead"><span class="nb-wname">latent_path</span><span class="nb-winfo" data-nb-info="latent_path">51 evals · PC1–3 · Drag to orbit</span><span class="nb-wdot" data-nb-dot="latent_path" data-state="connected"></span></div>
+                      <div class="nb-wbody nb-wbody-3d" data-nb-3d-wrap>
+                        <canvas class="nb-3d-canvas" data-nb-3d aria-label="Interactive 3D latent denoising trajectory across 51 Stable Diffusion evaluations projected onto PC1, PC2, and PC3. Drag to orbit."></canvas>
+                        <div class="nb-3d-legend" aria-hidden="true"><span>t = 981</span><span class="nb-3d-bar"></span><span>t = 1</span></div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
