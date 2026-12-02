@@ -15,10 +15,10 @@ const SURF_H0 = 4, PITCH0 = THREE.MathUtils.degToRad(30), PITCH_END = 4, FADE_A 
 
 // Section presets. Values blend between section anchors while scrolling.
 const PRESETS = {
-  hero:  { density: 1.0,  twinkle: 0.8, curX: 0.035, curY: 0.004, swell: 1.0, light: 1.0, patch: 0.2, sens: 1.0 },
-  stir:  { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006, swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3 },
-  start: { density: 0.3,  twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
-  floor: { density: 0.22, twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9 },
+  hero:  { density: 1.0,  twinkle: 0.8, curX: 0.035, curY: 0.004, swell: 1.0, light: 1.0, patch: 0.2, sens: 1.0, glow: 0.0 },
+  stir:  { density: 0.9,  twinkle: 1.0, curX: 0.025, curY: 0.006, swell: 0.4, light: 0.3, patch: 0.2, sens: 1.3, glow: 0.0 },
+  start: { density: 0.3,  twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9, glow: 1.0 },
+  floor: { density: 0.22, twinkle: 0.4, curX: 0.01,  curY: 0.0,   swell: 0.0, light: 0.0, patch: 0.3, sens: 0.9, glow: 0.8 },
 };
 const PRESET_KEYS = Object.keys(PRESETS.hero);
 
@@ -47,7 +47,7 @@ function start() {
     uTanHalf: { value: Math.tan(THREE.MathUtils.degToRad(FOV / 2)) },
     uTrail: { value: Array.from({ length: TRAIL_SIZE }, () => new THREE.Vector4(0, 0, -100, 0)) },
     uTrailCount: { value: 0 },
-    uPitch: { value: 0 }, uSurfH: { value: SURF_H0 }, uSurface: { value: 1 },
+    uPitch: { value: 0 }, uSurfH: { value: SURF_H0 }, uSurface: { value: 1 }, uGlow: { value: 0 },
   };
 
   const scene = new THREE.Scene();
@@ -169,7 +169,7 @@ function start() {
     U.uSurfH.value = SURF_H0 + sink;
     U.uSurface.value = 1 - smooth(FADE_A, FADE_B, sink);
     U.uDensity.value = p.density; U.uTwinkle.value = p.twinkle; U.uSwell.value = p.swell;
-    U.uLight.value = p.light; U.uPatch.value = p.patch; U.uSens.value = p.sens;
+    U.uGlow.value = p.glow; U.uLight.value = p.light; U.uPatch.value = p.patch; U.uSens.value = p.sens;
     if (jump) drift.set(p.curX * oceanTime, p.curY * oceanTime);
     else { drift.x += p.curX * dt; drift.y += p.curY * dt; }
     U.uTime.value = oceanTime;
@@ -369,7 +369,7 @@ void main() {
 const BG_FRAG = /* glsl */`
 in vec2 vUv;
 layout(location = 0) out highp vec4 fragColor;
-uniform float uTime, uSink, uWater, uLight, uAspect, uTanHalf, uPitch, uSurfH, uSurface;
+uniform float uTime, uSink, uWater, uLight, uAspect, uTanHalf, uPitch, uSurfH, uSurface, uGlow;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -423,6 +423,14 @@ void main() {
   // Slow water variation, shifted a little with the descent.
   vec2 q = vec2(vUv.x * uAspect, vUv.y) * 1.6 + vec2(uTime * 0.008, uSink * 0.03);
   col *= 1.0 + 0.07 * (fbm(q) - 0.5);
+
+  // Deep glow: at the download depth a faint teal light fills the water behind the content, so the
+  // cards and buttons stand out from the dark. It drifts a little and is strongest left of centre.
+  if (uGlow > 0.0) {
+    vec2 g = vec2((vUv.x - 0.45) * uAspect, vUv.y - 0.5 + 0.03 * sin(uTime * 0.11));
+    float body = exp(-dot(g, g * vec2(0.55, 2.2)) * 2.2);
+    col += vec3(0.045, 0.30, 0.33) * (0.35 + 0.65 * body) * 0.55 * uGlow;
+  }
 
   // The sea surface seen from below: one plane above the camera, a rippled normal, no reflections.
   // Inside the critical angle (48.6 degrees) it transmits sky light, Snell's window; beyond it the
