@@ -667,6 +667,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             "site/templates/interfaces.html",
             "site/templates/offerings.html",
             "site/templates/examples.html",
+            "site/templates/contact.html",
         ):
             tpl_text = (REPO_ROOT / tpl_rel).read_text(encoding="utf-8")
             self._assert_clean_public_text(tpl_text, tpl_rel)
@@ -744,6 +745,14 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertIn('<ul class="entry-facts">', off_html)
         self.assertIn("<li>Apple Silicon with macOS 14 Sonoma or later</li>", off_html)
         self.assertIn("<li>Apache 2.0 license</li>", off_html)
+
+        contact_html = (REPO_ROOT / build_lists_mod.DEFAULT_CONTACT_OUTPUT_REL).read_text(encoding="utf-8")
+        self._assert_clean_public_text(contact_html, "generated site/contact/index.html")
+        self.assertNotIn(build_lists_mod.NAV_MENUS_PLACEHOLDER, contact_html)
+        self.assertIn('href="../site.css?', contact_html)
+        self.assertIn('src="../site.js?', contact_html)
+        self.assertIn('property="og:title" content="Caliper Contact Sales"', contact_html)
+        self.assertIn('href="./" data-style="outline" aria-current="page">Contact Sales</a>', contact_html)
 
     def test_build_examples_substitutes_nav_menus_from_synthetic_root_and_allows_absent_placeholder(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
