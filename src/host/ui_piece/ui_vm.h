@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +55,8 @@ struct UiPieceAnalysis {
     std::vector<std::string> state_keys_read_for_geometry;
     // All state keys read by this piece.
     std::vector<std::string> state_keys_read;
+    // All blueprint source slots read via sources.* or source-bound view calls.
+    std::vector<std::string> sources_read;
 };
 
 struct UiCheckResult {
@@ -104,6 +107,41 @@ struct UiResourceData {
     nlohmann::json values = nlohmann::json::array();
     bool truncated = false;
 };
+
+enum class UiRawDType : std::uint8_t {
+    u8,
+    i8,
+    u16,
+    i16,
+    u32,
+    i32,
+    u64,
+    i64,
+    f16,
+    f32,
+    f64,
+    boolean,
+};
+
+// Zero-Luau-copy source view passed straight from host tensor/resource/table storage
+// to C++ GPU view bindings without entering the Luau VM heap.
+struct UiRawSource {
+    std::string source_id;
+    std::int64_t step = 0;
+    std::uint64_t serial = 0;
+    UiRawDType dtype = UiRawDType::f32;
+    std::vector<std::int64_t> shape;
+    const std::uint8_t* data = nullptr;
+    std::size_t byte_len = 0;
+    std::uint32_t row_stride = 0;
+    std::vector<std::string> column_names;
+    std::vector<std::uint32_t> field_offsets;
+    std::vector<UiRawDType> field_dtypes;
+    const nlohmann::json* table_rows = nullptr;
+    std::shared_ptr<const void> owner;
+};
+
+using UiSourceResolver = std::function<bool(std::string_view slot, UiRawSource* out)>;
 
 struct UiStateWrite {
     std::string id;
@@ -172,6 +210,8 @@ struct UiFrameInput {
     std::map<std::string, UiTensorData> tensors;
     std::map<std::string, UiTableData> tables;
     std::map<std::string, UiResourceData> resources;
+    std::map<std::string, UiRawSource> raw_sources;
+    UiSourceResolver source_resolver;
     nlohmann::json selections = nlohmann::json::object();
     nlohmann::json hovered = nullptr;
     UiCursorInfo cursor;
@@ -310,6 +350,24 @@ struct UiCanvasLocalPointer {
     bool double_clicked = false;
 };
 
+struct UiPickData {
+    std::optional<std::string> entity;
+    std::optional<std::string> space;
+    std::optional<std::int64_t> index;
+    std::optional<std::int64_t> row_id;
+    std::optional<std::int64_t> row;
+    std::optional<std::int64_t> column;
+    std::optional<double> x;
+    std::optional<double> y;
+    std::optional<double> z;
+    std::optional<double> value;
+    std::optional<std::int64_t> step;
+    std::optional<std::string> annotation;
+    std::optional<std::string> program;
+    std::optional<std::int64_t> item;
+    std::map<std::string, double> fields;
+};
+
 struct UiCanvasInput {
     bool hovered = false;
     bool active = false;
@@ -333,6 +391,10 @@ struct UiCanvasInput {
     std::string hit;
     std::optional<int> tex_x;
     std::optional<int> tex_y;
+    std::optional<std::int64_t> texel_index;
+    std::optional<std::string> space;
+    std::optional<UiPickData> pick;
+    std::optional<UiPickData> hover_pick;
 };
 
 struct UiImageOptions {
@@ -344,10 +406,21 @@ struct UiImageOptions {
     bool border = true;
 };
 
+struct UiSourceImageRequest {
+    UiRawSource source;
+    std::string colormap = "viridis";
+    std::optional<double> min_val;
+    std::optional<double> max_val;
+    bool col_major = false;
+    bool border = true;
+};
+
 struct UiHeatmapOptions {
     std::string colormap = "viridis";
     double scale_min = 0.0;
     double scale_max = 0.0;
+    std::optional<double> min_val;
+    std::optional<double> max_val;
     std::string label_format;   // validated safe numeric printf specifier (or empty for no labels)
     std::optional<double> x_min;
     std::optional<double> x_max;
@@ -372,23 +445,6 @@ struct UiPlotLimits {
     double y_max = 1.0;
 };
 
-struct UiPickData {
-    std::optional<std::string> entity;
-    std::optional<std::int64_t> index;
-    std::optional<std::int64_t> row_id;
-    std::optional<std::int64_t> row;
-    std::optional<std::int64_t> column;
-    std::optional<double> x;
-    std::optional<double> y;
-    std::optional<double> z;
-    std::optional<double> value;
-    std::optional<std::int64_t> step;
-    std::optional<std::string> annotation;
-    std::optional<std::string> program;
-    std::optional<std::int64_t> item;
-    std::map<std::string, double> fields;
-};
-
 struct UiSceneOpts {
     std::string camera;                         // "", "pan_zoom", "orbit"
     std::optional<bool> interactive;
@@ -410,6 +466,12 @@ struct UiSceneOpts {
     std::string live_scene;
 };
 
+struct UiColumnRef {
+    std::optional<int> index_1based;
+    std::string name;
+    bool present() const { return index_1based.has_value() || !name.empty(); }
+};
+
 struct UiScenePoints {
     const float* xs = nullptr;
     const float* ys = nullptr;
@@ -421,6 +483,20 @@ struct UiScenePoints {
     std::optional<float> size;                  // screen pixels
 };
 
+struct UiSceneSourcePoints {
+    UiRawSource source;
+    UiColumnRef x;
+    UiColumnRef y;
+    UiColumnRef z;
+    UiColumnRef color_col;
+    UiColumnRef size_col;
+    std::optional<std::uint32_t> color;
+    std::string colormap;
+    std::optional<float> vmin;
+    std::optional<float> vmax;
+    std::optional<float> size;
+};
+
 struct UiSceneLines {
     const float* xs = nullptr;
     const float* ys = nullptr;
@@ -429,6 +505,20 @@ struct UiSceneLines {
     const std::uint32_t* colors = nullptr;      // nullptr -> uniform color
     std::optional<std::uint32_t> color;         // packed IM_COL32 (r | g<<8 | b<<16 | a<<24)
     std::optional<float> width;                 // screen pixels
+    bool strip = false;
+};
+
+struct UiSceneSourceLines {
+    UiRawSource source;
+    UiColumnRef x;
+    UiColumnRef y;
+    UiColumnRef z;
+    UiColumnRef color_col;
+    std::optional<std::uint32_t> color;
+    std::string colormap;
+    std::optional<float> vmin;
+    std::optional<float> vmax;
+    std::optional<float> width;
     bool strip = false;
 };
 
@@ -610,6 +700,13 @@ public:
         bool /*border*/) {
         return UiCanvasInput{};
     }
+    virtual UiCanvasInput image_source(
+        std::string_view /*id*/,
+        const UiSourceImageRequest& /*req*/,
+        float /*disp_w*/,
+        float /*disp_h*/) {
+        return UiCanvasInput{};
+    }
 
     // Phase 2 ImPlot series & queries.
     virtual void plot_line_ex(
@@ -651,6 +748,10 @@ public:
         const double* /*values*/,
         int /*rows*/,
         int /*cols*/,
+        const UiHeatmapOptions& /*opts*/) {}
+    virtual void plot_heatmap_source(
+        std::string_view /*label*/,
+        const UiSourceImageRequest& /*req*/,
         const UiHeatmapOptions& /*opts*/) {}
     virtual bool plot_hovered() { return false; }
     virtual std::pair<double, double> plot_mouse_pos() { return {0.0, 0.0}; }
@@ -1009,6 +1110,12 @@ public:
         int /*img_h*/,
         const std::uint32_t* /*rgba_pixels*/,
         bool /*border*/) {}
+    virtual void canvas_image_source(
+        float /*x*/,
+        float /*y*/,
+        float /*w*/,
+        float /*h*/,
+        const UiSourceImageRequest& /*req*/) {}
 
     // Embedded GPU scene viewports.
     virtual bool scene_begin(
@@ -1019,7 +1126,9 @@ public:
         return true;
     }
     virtual void scene_points(std::string_view /*id*/, const UiScenePoints& /*pts*/) {}
+    virtual void scene_points_source(std::string_view /*id*/, const UiSceneSourcePoints& /*pts*/) {}
     virtual void scene_lines(std::string_view /*id*/, const UiSceneLines& /*lines*/) {}
+    virtual void scene_lines_source(std::string_view /*id*/, const UiSceneSourceLines& /*lines*/) {}
     virtual UiCanvasRect scene_rect() const { return UiCanvasRect{}; }
     virtual UiSceneInput scene_input() const { return UiSceneInput{}; }
     virtual std::pair<float, float> scene_world_to_pixels(double x, double y, double /*z*/) const {
@@ -1085,9 +1194,28 @@ std::uint32_t evaluate_ui_series_color(std::size_t index_1based);
 // or nullptr when `name` is unknown.
 const std::uint32_t* lookup_ui_colormap_lut(std::string_view name);
 
+// Returns the built-in colormap id (0..15) matching caliper_gfx::cmap::builtin_lut,
+// or -1 when `name` is unknown.
+int lookup_ui_colormap_id(std::string_view name);
+
 // Evaluates any of the 16 built-in colormaps by name at t in [0, 1] without
 // requiring Dear ImGui. Returns false when `name` is not one of the 16 names.
 bool evaluate_ui_colormap(std::string_view name, double t, std::uint32_t* out_rgba);
+
+// Resolves a zero-Luau-copy raw source slot from UiFrameInput.
+bool resolve_ui_raw_source(const UiFrameInput& input, std::string_view slot, UiRawSource* out);
+std::size_t ui_raw_dtype_size(UiRawDType dtype);
+bool ui_raw_dtype_is_float(UiRawDType dtype);
+bool ui_raw_dtype_is_signed(UiRawDType dtype);
+double ui_raw_read_scalar(const std::uint8_t* ptr, UiRawDType dtype);
+bool parse_ui_source_image_dims(
+    const UiRawSource& src,
+    bool scalar_only,
+    int* out_w,
+    int* out_h,
+    int* out_channels,
+    bool* out_chw,
+    std::string* out_err = nullptr);
 
 struct UiFrameResult {
     UiDiagnostic error;

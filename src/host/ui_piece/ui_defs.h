@@ -48,6 +48,7 @@ export type ResourceData = {
 
 export type PickData = {
     entity: string?,
+    space: string?,
     index: number?,
     row_id: number?,
     row: number?,
@@ -66,6 +67,7 @@ export type PickData = {
 export type PickTarget = number | {
     clear: boolean?,
     entity: string?,
+    space: string?,
     index: number?,
     row_id: number?,
     row: number?,
@@ -245,6 +247,10 @@ export type ImageInput = {
     mods: ModKeys,
     tex_x: number?,
     tex_y: number?,
+    index: number?,
+    space: string?,
+    pick: PickData?,
+    hover_pick: PickData?,
 }
 
 export type ImageOpts = {
@@ -260,6 +266,8 @@ export type HeatmapOpts = {
     colormap: string?,
     scale_min: number?,
     scale_max: number?,
+    min: number?,
+    max: number?,
     label_format: string?,
     x_min: number?,
     x_max: number?,
@@ -332,24 +340,43 @@ export type SceneOpts = {
     live_scene: string?,
 }
 
+export type ColumnRef = string | number
+
 export type ScenePointsOpts = {
-    xs: { number },
-    ys: { number },
+    xs: { number }?,
+    ys: { number }?,
     zs: { number }?,
     colors: { number }?,
     color: number?,
     radii: { number }?,
     size: number?,
+    source: string?,
+    x: ColumnRef?,
+    y: ColumnRef?,
+    z: ColumnRef?,
+    color_col: ColumnRef?,
+    size_col: ColumnRef?,
+    colormap: string?,
+    vmin: number?,
+    vmax: number?,
 }
 
 export type SceneLinesOpts = {
-    xs: { number },
-    ys: { number },
+    xs: { number }?,
+    ys: { number }?,
     zs: { number }?,
     colors: { number }?,
     color: number?,
     width: number?,
     strip: boolean?,
+    source: string?,
+    x: ColumnRef?,
+    y: ColumnRef?,
+    z: ColumnRef?,
+    color_col: ColumnRef?,
+    colormap: string?,
+    vmin: number?,
+    vmax: number?,
 }
 
 export type SceneInput = {
@@ -426,7 +453,7 @@ declare ui: {
     selectable: (label: string, selected: boolean) -> boolean,
     progress_bar: (fraction: number, label: string?) -> (),
     tooltip: (text: string) -> (),
-    image: ((id: string, tensor: TensorData, opts: ImageOpts?) -> ImageInput)
+    image: ((id: string, source: string | TensorData, opts: ImageOpts?) -> ImageInput)
         & ((id: string, values: { number }, width: number, height: number, opts: ImageOpts?) -> ImageInput),
 }
 
@@ -441,7 +468,7 @@ declare plot: {
         & ((label: string, xs: { number }, y1: { number }, y2: { number } | number, style: PlotSpec?) -> ()),
     vline: (label: string, xs: { number } | number, style: PlotSpec?) -> (),
     hline: (label: string, ys: { number } | number, style: PlotSpec?) -> (),
-    heatmap: ((label: string, tensor: TensorData, opts: HeatmapOpts?) -> ())
+    heatmap: ((label: string, source: string | TensorData, opts: HeatmapOpts?) -> ())
         & ((label: string, values: { number }, rows: number, cols: number, opts: HeatmapOpts?) -> ()),
     hovered: () -> boolean,
     mouse_pos: () -> (number, number),
@@ -505,7 +532,7 @@ declare canvas: {
     ellipse_filled: (cx: number, cy: number, rx: number, ry: number, color: number, opts: FillOpts?) -> (),
     text: (x: number, y: number, text: string, color: number, mono_or_opts: (boolean | CanvasTextOpts)?) -> (),
     text_size: (text: string, mono_or_opts: (boolean | CanvasTextOpts)?) -> (number, number),
-    image: ((x: number, y: number, w: number, h: number, tensor: TensorData, opts: ImageOpts?) -> ())
+    image: ((x: number, y: number, w: number, h: number, source: string | TensorData, opts: ImageOpts?) -> ())
         & ((x: number, y: number, w: number, h: number, values: { number }, img_w: number, img_h: number, opts: ImageOpts?) -> ()),
 }
 

@@ -895,6 +895,23 @@ int l_picks_select(lua_State* state) {
     }
     lua_pop(state, 1);
 
+    lua_pushstring(state, "space");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'space' must be a string");
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > limits::kInputTextBytesMax) {
+            lua_pop(state, 1);
+            luaL_error(state, "picks.select field 'space' exceeds maximum byte length");
+        }
+        fields["space"] = std::string(s, slen);
+    }
+    lua_pop(state, 1);
+
     auto read_opt_int = [&](const char* key) {
         lua_pushstring(state, key);
         lua_rawget(state, tbl);
@@ -1423,6 +1440,227 @@ const std::uint32_t* lookup_ui_colormap_lut(std::string_view name) {
     return lookup_colormap_lut(name);
 }
 
+int lookup_ui_colormap_id(std::string_view name) {
+    static constexpr std::string_view kNames[16] = {
+        "viridis", "magma", "rdbu", "greys",
+        "cividis", "inferno", "plasma", "turbo",
+        "twilight", "coolwarm", "batlow", "vik",
+        "roma", "oslo", "lajolla", "berlin",
+    };
+    for (int i = 0; i < 16; ++i) {
+        if (kNames[i] == name)
+            return i;
+    }
+    return -1;
+}
+
+bool resolve_ui_raw_source(const UiFrameInput& input, std::string_view slot, UiRawSource* out) {
+    if (!out || slot.empty())
+        return false;
+    if (input.source_resolver && input.source_resolver(slot, out))
+        return true;
+    const auto it = input.raw_sources.find(std::string(slot));
+    if (it != input.raw_sources.end()) {
+        *out = it->second;
+        return true;
+    }
+    return false;
+}
+
+std::size_t ui_raw_dtype_size(UiRawDType dtype) {
+    switch (dtype) {
+        case UiRawDType::u8:
+        case UiRawDType::i8:
+        case UiRawDType::boolean: return 1;
+        case UiRawDType::u16:
+        case UiRawDType::i16:
+        case UiRawDType::f16: return 2;
+        case UiRawDType::u32:
+        case UiRawDType::i32:
+        case UiRawDType::f32: return 4;
+        case UiRawDType::u64:
+        case UiRawDType::i64:
+        case UiRawDType::f64: return 8;
+    }
+    return 4;
+}
+
+bool ui_raw_dtype_is_float(UiRawDType dtype) {
+    return dtype == UiRawDType::f16 || dtype == UiRawDType::f32 || dtype == UiRawDType::f64;
+}
+
+bool ui_raw_dtype_is_signed(UiRawDType dtype) {
+    return dtype == UiRawDType::i8 || dtype == UiRawDType::i16 ||
+           dtype == UiRawDType::i32 || dtype == UiRawDType::i64 ||
+           ui_raw_dtype_is_float(dtype);
+}
+
+double ui_raw_read_scalar(const std::uint8_t* ptr, UiRawDType dtype) {
+    switch (dtype) {
+        case UiRawDType::u8: return static_cast<double>(ptr[0]);
+        case UiRawDType::i8: return static_cast<double>(static_cast<std::int8_t>(ptr[0]));
+        case UiRawDType::boolean: return ptr[0] != 0 ? 1.0 : 0.0;
+        case UiRawDType::u16: {
+            std::uint16_t v = 0;
+            std::memcpy(&v, ptr, 2);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::i16: {
+            std::int16_t v = 0;
+            std::memcpy(&v, ptr, 2);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::f16: {
+            std::uint16_t h = 0;
+            std::memcpy(&h, ptr, 2);
+            const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000u) << 16;
+            const std::uint32_t exp = (h >> 10) & 0x1fu;
+            const std::uint32_t mant = h & 0x03ffu;
+            std::uint32_t bits = 0;
+            if (exp == 0) {
+                if (mant == 0) {
+                    bits = sign;
+                } else {
+                    std::uint32_t m = mant;
+                    std::uint32_t e = 127 - 14;
+                    while ((m & 0x0400u) == 0) {
+                        m <<= 1;
+                        --e;
+                    }
+                    m &= 0x03ffu;
+                    bits = sign | (e << 23) | (m << 13);
+                }
+            } else if (exp == 31) {
+                bits = sign | 0x7f800000u | (mant << 13);
+            } else {
+                bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+            }
+            float f = 0.0f;
+            std::memcpy(&f, &bits, 4);
+            return static_cast<double>(f);
+        }
+        case UiRawDType::u32: {
+            std::uint32_t v = 0;
+            std::memcpy(&v, ptr, 4);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::i32: {
+            std::int32_t v = 0;
+            std::memcpy(&v, ptr, 4);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::f32: {
+            float v = 0.0f;
+            std::memcpy(&v, ptr, 4);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::u64: {
+            std::uint64_t v = 0;
+            std::memcpy(&v, ptr, 8);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::i64: {
+            std::int64_t v = 0;
+            std::memcpy(&v, ptr, 8);
+            return static_cast<double>(v);
+        }
+        case UiRawDType::f64: {
+            double v = 0.0;
+            std::memcpy(&v, ptr, 8);
+            return v;
+        }
+    }
+    return 0.0;
+}
+
+bool parse_ui_source_image_dims(
+    const UiRawSource& src,
+    bool scalar_only,
+    int* out_w,
+    int* out_h,
+    int* out_channels,
+    bool* out_chw,
+    std::string* out_err) {
+    auto fail = [&](std::string msg) -> bool {
+        if (out_err)
+            *out_err = std::move(msg);
+        return false;
+    };
+    const std::size_t ndim = src.shape.size();
+    if (ndim != 2 && ndim != 3)
+        return fail("source tensor shape must be 2-D or 3-D");
+    for (std::size_t i = 0; i < ndim; ++i) {
+        if (src.shape[i] <= 0)
+            return fail("source tensor shape dimensions must be positive");
+    }
+
+    std::int64_t h = 0;
+    std::int64_t w = 0;
+    int channels = 1;
+    bool chw = false;
+
+    if (ndim == 2) {
+        h = src.shape[0];
+        w = src.shape[1];
+        channels = 1;
+        chw = false;
+    } else {
+        const std::int64_t d0 = src.shape[0];
+        const std::int64_t d1 = src.shape[1];
+        const std::int64_t d2 = src.shape[2];
+        if (d2 == 1) {
+            h = d0;
+            w = d1;
+            channels = 1;
+            chw = false;
+        } else if (d0 == 1) {
+            h = d1;
+            w = d2;
+            channels = 1;
+            chw = false;
+        } else if (!scalar_only && (d2 == 3 || d2 == 4)) {
+            h = d0;
+            w = d1;
+            channels = static_cast<int>(d2);
+            chw = false;
+        } else if (!scalar_only && (d0 == 3 || d0 == 4)) {
+            channels = static_cast<int>(d0);
+            h = d1;
+            w = d2;
+            chw = true;
+        } else {
+            return fail(
+                scalar_only
+                    ? "source tensor 3-D shape must be {1, rows, cols} or {rows, cols, 1}"
+                    : "source tensor 3-D shape must be {H,W,1}, {1,H,W}, {H,W,3|4}, or {3|4,H,W}");
+        }
+    }
+
+    if (w > static_cast<std::int64_t>(limits::kSourceTextureSideMax) ||
+        h > static_cast<std::int64_t>(limits::kSourceTextureSideMax)) {
+        return fail(
+            "source texture dimensions (" + std::to_string(w) + "x" + std::to_string(h) +
+            ") exceed maximum side " + std::to_string(limits::kSourceTextureSideMax));
+    }
+    const std::uint64_t texels = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h);
+    if (texels > limits::kSourceTextureTexelsMax) {
+        return fail(
+            "source texture texels (" + std::to_string(texels) + ") exceed maximum " +
+            std::to_string(limits::kSourceTextureTexelsMax));
+    }
+    const std::size_t elem_bytes = ui_raw_dtype_size(src.dtype);
+    const std::uint64_t need_bytes = texels * static_cast<std::uint64_t>(channels) * elem_bytes;
+    if (!src.data || src.byte_len < need_bytes) {
+        return fail("source tensor byte buffer is shorter than its declared shape");
+    }
+
+    if (out_w) *out_w = static_cast<int>(w);
+    if (out_h) *out_h = static_cast<int>(h);
+    if (out_channels) *out_channels = channels;
+    if (out_chw) *out_chw = chw;
+    return true;
+}
+
 bool evaluate_ui_colormap(std::string_view name, double t, std::uint32_t* out_rgba) {
     const std::uint32_t* lut = lookup_colormap_lut(name);
     if (!lut || !out_rgba)
@@ -1739,10 +1977,14 @@ void push_canvas_input_fields(
 }
 
 void push_pick_data_table(lua_State* state, const UiPickData& p) {
-    lua_createtable(state, 0, 14);
+    lua_createtable(state, 0, 15);
     if (p.entity.has_value()) {
         lua_pushlstring(state, p.entity->data(), p.entity->size());
         lua_setfield(state, -2, "entity");
+    }
+    if (p.space.has_value()) {
+        lua_pushlstring(state, p.space->data(), p.space->size());
+        lua_setfield(state, -2, "space");
     }
     if (p.index.has_value()) {
         lua_pushnumber(state, static_cast<double>(*p.index));
@@ -1806,7 +2048,7 @@ void push_pick_data_table(lua_State* state, const UiPickData& p) {
 }
 
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex) {
-    lua_createtable(state, 0, include_tex ? 21 : 25);
+    lua_createtable(state, 0, include_tex ? 25 : 25);
     push_canvas_input_fields(state, inp, /*include_canvas_extras=*/!include_tex);
 
     if (!include_tex) {
@@ -1829,6 +2071,30 @@ void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool in
         else
             lua_pushnil(state);
         lua_setfield(state, -2, "tex_y");
+
+        if (inp.texel_index.has_value())
+            lua_pushnumber(state, static_cast<double>(*inp.texel_index));
+        else
+            lua_pushnil(state);
+        lua_setfield(state, -2, "index");
+
+        if (inp.space.has_value())
+            lua_pushlstring(state, inp.space->data(), inp.space->size());
+        else
+            lua_pushnil(state);
+        lua_setfield(state, -2, "space");
+
+        if (inp.pick.has_value())
+            push_pick_data_table(state, *inp.pick);
+        else
+            lua_pushnil(state);
+        lua_setfield(state, -2, "pick");
+
+        if (inp.hover_pick.has_value())
+            push_pick_data_table(state, *inp.hover_pick);
+        else
+            lua_pushnil(state);
+        lua_setfield(state, -2, "hover_pick");
     }
 
     lua_setreadonly(state, -1, 1);
@@ -1888,6 +2154,85 @@ void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointe
     lua_pushboolean(state, lp.double_clicked ? 1 : 0);
     lua_setfield(state, -2, "double_clicked");
     lua_setreadonly(state, -1, 1);
+}
+
+UiImageOptions parse_ui_image_opts(
+    lua_State* state,
+    int opts_idx,
+    const char* fn_name,
+    const char* default_colormap) {
+    UiImageOptions opts;
+    opts.colormap = default_colormap ? std::string(default_colormap) : std::string("greys");
+    if (!lua_isnoneornil(state, opts_idx)) {
+        luaL_checktype(state, opts_idx, LUA_TTABLE);
+        const int oidx = lua_absindex(state, opts_idx);
+
+        auto read_opt_nonneg_float = [&](const char* key, float& target) {
+            lua_pushstring(state, key);
+            lua_rawget(state, oidx);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                lua_pop(state, 1);
+                if (!isnum || !std::isfinite(v) || v < 0.0 ||
+                    std::fabs(v) > static_cast<double>(std::numeric_limits<float>::max()) ||
+                    !std::isfinite(static_cast<float>(v)))
+                    luaL_error(state, "%s option '%s' must be a finite non-negative number", fn_name, key);
+                target = static_cast<float>(v);
+                return;
+            }
+            lua_pop(state, 1);
+        };
+
+        auto read_opt_double = [&](const char* key, std::optional<double>& target) {
+            lua_pushstring(state, key);
+            lua_rawget(state, oidx);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                lua_pop(state, 1);
+                if (!isnum || !std::isfinite(v))
+                    luaL_error(state, "%s option '%s' must be a finite number", fn_name, key);
+                target = v;
+                return;
+            }
+            lua_pop(state, 1);
+        };
+
+        read_opt_nonneg_float("width", opts.width);
+        read_opt_nonneg_float("height", opts.height);
+        read_opt_double("min", opts.min_val);
+        read_opt_double("max", opts.max_val);
+
+        lua_pushstring(state, "colormap");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'colormap' must be a string", fn_name);
+            }
+            std::size_t clen = 0;
+            const char* cs = lua_tolstring(state, -1, &clen);
+            opts.colormap.assign(cs, clen);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "border");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'border' must be a boolean", fn_name);
+            }
+            opts.border = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
+    }
+
+    if (!lookup_colormap_lut(opts.colormap))
+        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+
+    return opts;
 }
 
 DecodedUiImage parse_and_rasterize_ui_image(

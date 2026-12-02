@@ -792,7 +792,9 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
     if (lookup_ui_colormap_lut(opts.colormap) == nullptr)
         luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
 
-    auto read_double = [&](const char* key, double& target) {
+    bool has_scale_min = false;
+    bool has_scale_max = false;
+    auto read_double = [&](const char* key, double& target, bool& flag) {
         lua_pushstring(state, key);
         lua_rawget(state, abs_idx);
         if (!lua_isnil(state, -1)) {
@@ -802,6 +804,7 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
             if (!isnum || !std::isfinite(v))
                 luaL_error(state, "plot.heatmap option '%s' must be a finite number", key);
             target = v;
+            flag = true;
             return;
         }
         lua_pop(state, 1);
@@ -822,8 +825,21 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
         lua_pop(state, 1);
     };
 
-    read_double("scale_min", opts.scale_min);
-    read_double("scale_max", opts.scale_max);
+    read_double("scale_min", opts.scale_min, has_scale_min);
+    read_double("scale_max", opts.scale_max, has_scale_max);
+    read_opt_double("min", opts.min_val);
+    read_opt_double("max", opts.max_val);
+    if (!opts.min_val.has_value() && !opts.max_val.has_value() &&
+        (has_scale_min || has_scale_max) &&
+        !(opts.scale_min == 0.0 && opts.scale_max == 0.0)) {
+        if (has_scale_min)
+            opts.min_val = opts.scale_min;
+        if (has_scale_max)
+            opts.max_val = opts.scale_max;
+    } else if (opts.min_val.has_value() && !has_scale_min && opts.max_val.has_value() && !has_scale_max) {
+        opts.scale_min = *opts.min_val;
+        opts.scale_max = *opts.max_val;
+    }
     read_opt_double("x_min", opts.x_min);
     read_opt_double("x_max", opts.x_max);
     read_opt_double("y_min", opts.y_min);
@@ -868,6 +884,51 @@ int l_plot_heatmap(lua_State* state) {
 
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
+
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slot_len = 0;
+        const char* slot_raw = lua_tolstring(state, 2, &slot_len);
+        const std::string_view slot(slot_raw, slot_len);
+        UiHeatmapOptions opts = parse_heatmap_opts(state, 3);
+
+        UiRawSource raw;
+        if (!resolve_ui_raw_source(*self->active_input, slot, &raw)) {
+            self->record_missing_source(std::string(slot));
+            return 0;
+        }
+        bool has_zero = raw.shape.empty() || raw.byte_len == 0;
+        for (std::int64_t d : raw.shape) {
+            if (d <= 0)
+                has_zero = true;
+        }
+        if (has_zero) {
+            self->record_empty_source(std::string(slot));
+            return 0;
+        }
+
+        int img_w = 0;
+        int img_h = 0;
+        int channels = 1;
+        bool chw = false;
+        std::string dim_err;
+        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/true, &img_w, &img_h, &channels, &chw, &dim_err))
+            luaL_error(state, "plot.heatmap source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+
+        if (raw.source_id.empty())
+            raw.source_id = std::string(slot);
+
+        UiSourceImageRequest req;
+        req.source = std::move(raw);
+        req.colormap = opts.colormap;
+        req.min_val = opts.min_val;
+        req.max_val = opts.max_val;
+        req.col_major = opts.col_major;
+        req.border = false;
+
+        self->active_backend->plot_heatmap_source(std::string_view(label, len), req, opts);
+        return 0;
+    }
+
     luaL_checktype(state, 2, LUA_TTABLE);
 
     int rows = 0;
@@ -2415,6 +2476,49 @@ int l_canvas_image(lua_State* state) {
     const float w = check_finite_float(state, 3, "canvas image w");
     const float h = check_finite_float(state, 4, "canvas image h");
 
+    if (lua_type(state, 5) == LUA_TSTRING) {
+        std::size_t slot_len = 0;
+        const char* slot_raw = lua_tolstring(state, 5, &slot_len);
+        const std::string_view slot(slot_raw, slot_len);
+        const UiImageOptions opts = parse_ui_image_opts(state, 6, "canvas.image", "greys");
+
+        UiRawSource raw;
+        if (!resolve_ui_raw_source(*self->active_input, slot, &raw)) {
+            self->record_missing_source(std::string(slot));
+            return 0;
+        }
+        bool has_zero = raw.shape.empty() || raw.byte_len == 0;
+        for (std::int64_t d : raw.shape) {
+            if (d <= 0)
+                has_zero = true;
+        }
+        if (has_zero) {
+            self->record_empty_source(std::string(slot));
+            return 0;
+        }
+
+        int img_w = 0;
+        int img_h = 0;
+        int channels = 1;
+        bool chw = false;
+        std::string dim_err;
+        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/false, &img_w, &img_h, &channels, &chw, &dim_err))
+            luaL_error(state, "canvas.image source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+
+        if (raw.source_id.empty())
+            raw.source_id = std::string(slot);
+
+        UiSourceImageRequest req;
+        req.source = std::move(raw);
+        req.colormap = opts.colormap;
+        req.min_val = opts.min_val;
+        req.max_val = opts.max_val;
+        req.border = opts.border;
+
+        self->active_backend->canvas_image_source(x, y, w, h, req);
+        return 0;
+    }
+
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 5, "canvas.image");
     self->active_backend->canvas_image(
         x,
@@ -2646,6 +2750,123 @@ int l_scene_begin(lua_State* state) {
     return 1;
 }
 
+UiColumnRef parse_optional_column_ref(
+    lua_State* state,
+    int tbl,
+    const char* key,
+    const char* fn_name) {
+    UiColumnRef out;
+    lua_pushstring(state, key);
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        const int t = lua_type(state, -1);
+        if (t == LUA_TNUMBER) {
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d) || std::floor(d) != d || d < 1.0 || d > static_cast<double>(limits::kTableColumnsMax))
+                luaL_error(state, "%s '%s' column index must be an integer in 1..%zu", fn_name, key, limits::kTableColumnsMax);
+            out.index_1based = static_cast<int>(d);
+            return out;
+        }
+        if (t == LUA_TSTRING) {
+            std::size_t slen = 0;
+            const char* s = lua_tolstring(state, -1, &slen);
+            if (slen == 0 || slen > 256) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s '%s' column name must be 1..256 bytes", fn_name, key);
+            }
+            out.name.assign(s, slen);
+            lua_pop(state, 1);
+            return out;
+        }
+        lua_pop(state, 1);
+        luaL_error(state, "%s '%s' must be a column name or 1-based column index", fn_name, key);
+    }
+    lua_pop(state, 1);
+    return out;
+}
+
+std::int64_t validate_scene_source_rows_and_cols(
+    lua_State* state,
+    const UiRawSource& raw,
+    const UiColumnRef& x,
+    const UiColumnRef& y,
+    const UiColumnRef& z,
+    const UiColumnRef& color_col,
+    const UiColumnRef& size_col,
+    const char* fn_name) {
+    std::int64_t rows = 0;
+    std::int64_t cols = 0;
+    if (raw.table_rows != nullptr) {
+        rows = static_cast<std::int64_t>(raw.table_rows->size());
+        cols = static_cast<std::int64_t>(raw.column_names.size());
+        if (cols == 0 && rows > 0 && (*raw.table_rows)[0].is_array())
+            cols = static_cast<std::int64_t>((*raw.table_rows)[0].size());
+    } else if (raw.row_stride > 0) {
+        rows = raw.shape.empty() ? 0 : raw.shape[0];
+        cols = !raw.field_offsets.empty()
+            ? static_cast<std::int64_t>(raw.field_offsets.size())
+            : static_cast<std::int64_t>(raw.row_stride / 4u);
+    } else {
+        if (raw.shape.size() != 2)
+            luaL_error(state, "%s source tensor must be 2-D (N, C)", fn_name);
+        rows = raw.shape[0];
+        cols = raw.shape[1];
+        if (rows < 0 || cols < 2)
+            luaL_error(state, "%s source tensor must have shape (N, C) with C >= 2", fn_name);
+        const std::uint64_t need =
+            static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(cols) * ui_raw_dtype_size(raw.dtype);
+        if (rows > 0 && (!raw.data || raw.byte_len < need))
+            luaL_error(state, "%s source tensor buffer is shorter than its declared shape", fn_name);
+    }
+
+    if (rows > static_cast<std::int64_t>(limits::kSourceScenePointsMax)) {
+        luaL_error(
+            state,
+            "%s source has %lld rows, exceeding maximum %zu",
+            fn_name,
+            static_cast<long long>(rows),
+            limits::kSourceScenePointsMax);
+    }
+    if (rows == 0)
+        return 0;
+
+    auto check_col = [&](const UiColumnRef& ref, const char* field_label) {
+        if (!ref.present())
+            return;
+        if (ref.index_1based.has_value()) {
+            if (*ref.index_1based < 1 || *ref.index_1based > cols) {
+                luaL_error(
+                    state,
+                    "%s '%s' column index %d is out of range 1..%lld",
+                    fn_name,
+                    field_label,
+                    *ref.index_1based,
+                    static_cast<long long>(cols));
+            }
+            return;
+        }
+        for (const std::string& nm : raw.column_names) {
+            if (nm == ref.name)
+                return;
+        }
+        if (raw.column_names.empty()) {
+            if ((ref.name == "x" && cols >= 1) ||
+                (ref.name == "y" && cols >= 2) ||
+                (ref.name == "z" && cols >= 3))
+                return;
+        }
+        luaL_error(state, "%s '%s' column '%s' not found in source", fn_name, field_label, ref.name.c_str());
+    };
+
+    check_col(x, "x");
+    check_col(y, "y");
+    check_col(z, "z");
+    check_col(color_col, "color_col");
+    check_col(size_col, "size_col");
+    return rows;
+}
+
 int l_scene_points(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_scene_open(state, self, "points");
@@ -2656,6 +2877,112 @@ int l_scene_points(lua_State* state) {
         luaL_error(state, "scene.points id must be 1..256 bytes");
     luaL_checktype(state, 2, LUA_TTABLE);
     const int tbl = lua_absindex(state, 2);
+
+    lua_pushstring(state, "source");
+    lua_rawget(state, tbl);
+    const bool has_source = !lua_isnil(state, -1);
+    if (has_source) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "scene.points 'source' must be a string");
+        }
+        std::size_t src_len = 0;
+        const char* src_raw = lua_tolstring(state, -1, &src_len);
+        const std::string slot(src_raw, src_len);
+        lua_pop(state, 1);
+        if (slot.empty() || slot.size() > 256)
+            luaL_error(state, "scene.points 'source' must be 1..256 bytes");
+
+        lua_pushstring(state, "xs");
+        lua_rawget(state, tbl);
+        const bool has_xs = !lua_isnil(state, -1);
+        lua_pop(state, 1);
+        lua_pushstring(state, "ys");
+        lua_rawget(state, tbl);
+        const bool has_ys = !lua_isnil(state, -1);
+        lua_pop(state, 1);
+        if (has_xs || has_ys)
+            luaL_error(state, "scene.points cannot specify both 'source' and 'xs'/'ys'");
+
+        UiSceneSourcePoints pts;
+        pts.x = parse_optional_column_ref(state, tbl, "x", "scene.points");
+        pts.y = parse_optional_column_ref(state, tbl, "y", "scene.points");
+        pts.z = parse_optional_column_ref(state, tbl, "z", "scene.points");
+        pts.color_col = parse_optional_column_ref(state, tbl, "color_col", "scene.points");
+        pts.size_col = parse_optional_column_ref(state, tbl, "size_col", "scene.points");
+
+        lua_pushstring(state, "color");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum || !std::isfinite(v))
+                luaL_error(state, "scene.points 'color' must be a finite number");
+            pts.color = double_to_color_u32(v);
+        } else {
+            lua_pop(state, 1);
+        }
+
+        lua_pushstring(state, "colormap");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "scene.points 'colormap' must be a string");
+            }
+            std::size_t clen = 0;
+            const char* cs = lua_tolstring(state, -1, &clen);
+            pts.colormap.assign(cs, clen);
+            lua_pop(state, 1);
+            if (lookup_ui_colormap_id(pts.colormap) < 0)
+                luaL_error(state, "unknown colormap '%s'", pts.colormap.c_str());
+        } else {
+            lua_pop(state, 1);
+        }
+
+        auto read_opt_float = [&](const char* key, std::optional<float>& target, bool require_positive) {
+            lua_pushstring(state, key);
+            lua_rawget(state, tbl);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                lua_pop(state, 1);
+                if (!isnum || !std::isfinite(v) || (require_positive && v <= 0.0)) {
+                    luaL_error(
+                        state,
+                        require_positive
+                            ? "scene.points '%s' must be a finite positive number"
+                            : "scene.points '%s' must be a finite number",
+                        key);
+                }
+                target = static_cast<float>(v);
+                return;
+            }
+            lua_pop(state, 1);
+        };
+        read_opt_float("vmin", pts.vmin, false);
+        read_opt_float("vmax", pts.vmax, false);
+        read_opt_float("size", pts.size, true);
+
+        if (!resolve_ui_raw_source(*self->active_input, slot, &pts.source)) {
+            self->record_missing_source(slot);
+            return 0;
+        }
+        if (pts.source.source_id.empty())
+            pts.source.source_id = slot;
+
+        const std::int64_t rows = validate_scene_source_rows_and_cols(
+            state, pts.source, pts.x, pts.y, pts.z, pts.color_col, pts.size_col, "scene.points");
+        if (rows == 0) {
+            self->record_empty_source(slot);
+            return 0;
+        }
+
+        self->active_backend->scene_points_source(std::string_view(id_raw, id_len), pts);
+        return 0;
+    }
+    lua_pop(state, 1);
 
     lua_pushstring(state, "xs");
     lua_rawget(state, tbl);
@@ -2795,6 +3122,122 @@ int l_scene_lines(lua_State* state) {
         luaL_error(state, "scene.lines id must be 1..256 bytes");
     luaL_checktype(state, 2, LUA_TTABLE);
     const int tbl = lua_absindex(state, 2);
+
+    lua_pushstring(state, "source");
+    lua_rawget(state, tbl);
+    const bool has_source = !lua_isnil(state, -1);
+    if (has_source) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "scene.lines 'source' must be a string");
+        }
+        std::size_t src_len = 0;
+        const char* src_raw = lua_tolstring(state, -1, &src_len);
+        const std::string slot(src_raw, src_len);
+        lua_pop(state, 1);
+        if (slot.empty() || slot.size() > 256)
+            luaL_error(state, "scene.lines 'source' must be 1..256 bytes");
+
+        lua_pushstring(state, "xs");
+        lua_rawget(state, tbl);
+        const bool has_xs = !lua_isnil(state, -1);
+        lua_pop(state, 1);
+        lua_pushstring(state, "ys");
+        lua_rawget(state, tbl);
+        const bool has_ys = !lua_isnil(state, -1);
+        lua_pop(state, 1);
+        if (has_xs || has_ys)
+            luaL_error(state, "scene.lines cannot specify both 'source' and 'xs'/'ys'");
+
+        UiSceneSourceLines lines;
+        lines.x = parse_optional_column_ref(state, tbl, "x", "scene.lines");
+        lines.y = parse_optional_column_ref(state, tbl, "y", "scene.lines");
+        lines.z = parse_optional_column_ref(state, tbl, "z", "scene.lines");
+        lines.color_col = parse_optional_column_ref(state, tbl, "color_col", "scene.lines");
+
+        lua_pushstring(state, "color");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            lua_pop(state, 1);
+            if (!isnum || !std::isfinite(v))
+                luaL_error(state, "scene.lines 'color' must be a finite number");
+            lines.color = double_to_color_u32(v);
+        } else {
+            lua_pop(state, 1);
+        }
+
+        lua_pushstring(state, "colormap");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "scene.lines 'colormap' must be a string");
+            }
+            std::size_t clen = 0;
+            const char* cs = lua_tolstring(state, -1, &clen);
+            lines.colormap.assign(cs, clen);
+            lua_pop(state, 1);
+            if (lookup_ui_colormap_id(lines.colormap) < 0)
+                luaL_error(state, "unknown colormap '%s'", lines.colormap.c_str());
+        } else {
+            lua_pop(state, 1);
+        }
+
+        auto read_opt_float = [&](const char* key, std::optional<float>& target, bool require_positive) {
+            lua_pushstring(state, key);
+            lua_rawget(state, tbl);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                lua_pop(state, 1);
+                if (!isnum || !std::isfinite(v) || (require_positive && v <= 0.0)) {
+                    luaL_error(
+                        state,
+                        require_positive
+                            ? "scene.lines '%s' must be a finite positive number"
+                            : "scene.lines '%s' must be a finite number",
+                        key);
+                }
+                target = static_cast<float>(v);
+                return;
+            }
+            lua_pop(state, 1);
+        };
+        read_opt_float("vmin", lines.vmin, false);
+        read_opt_float("vmax", lines.vmax, false);
+        read_opt_float("width", lines.width, true);
+
+        lua_pushstring(state, "strip");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "scene.lines 'strip' must be a boolean");
+            }
+            lines.strip = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
+
+        if (!resolve_ui_raw_source(*self->active_input, slot, &lines.source)) {
+            self->record_missing_source(slot);
+            return 0;
+        }
+        if (lines.source.source_id.empty())
+            lines.source.source_id = slot;
+
+        const std::int64_t rows = validate_scene_source_rows_and_cols(
+            state, lines.source, lines.x, lines.y, lines.z, lines.color_col, UiColumnRef{}, "scene.lines");
+        if (rows == 0) {
+            self->record_empty_source(slot);
+            return 0;
+        }
+
+        self->active_backend->scene_lines_source(std::string_view(id_raw, id_len), lines);
+        return 0;
+    }
+    lua_pop(state, 1);
 
     lua_pushstring(state, "xs");
     lua_rawget(state, tbl);

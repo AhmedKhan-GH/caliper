@@ -128,6 +128,11 @@ bool validate_ui_int_format(std::string_view fmt);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
 void push_scene_input_table(lua_State* state, const UiSceneInput& inp);
 void push_canvas_local_pointer_table(lua_State* state, const UiCanvasLocalPointer& lp);
+UiImageOptions parse_ui_image_opts(
+    lua_State* state,
+    int opts_idx,
+    const char* fn_name,
+    const char* default_colormap = "greys");
 DecodedUiImage parse_and_rasterize_ui_image(
     lua_State* state,
     UiVm::Impl* self,
