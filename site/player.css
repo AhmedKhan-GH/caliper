@@ -41,12 +41,12 @@ html { overflow-x: clip; }
 /* The language packages share one row: Python, and C++ while it is in preparation. */
 .dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 /* Platforms not out yet are greyed. */
-.dl-card.is-soon { opacity: .5; }
-.dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(24, 23, 21, .9); border: 1px solid var(--rule-faint); }
+.dl-card.is-soon { opacity: .62; }
+.dl-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 24px; background: rgba(27, 31, 30, .88); border: 1px solid rgba(150, 205, 205, .22); box-shadow: 0 0 36px rgba(60, 200, 210, .07); }
 .dl-card h3 { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
 .dl-card p { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
-.dl-card .dl-file { font: 12.5px/1.45 "Plex Mono", ui-monospace, monospace; color: var(--faint); overflow-wrap: anywhere; }
-.dl-card .dl-note { font-size: 13.5px; color: var(--faint); }
+.dl-card .dl-file { font: 12.5px/1.45 "Plex Mono", ui-monospace, monospace; color: var(--secondary); overflow-wrap: anywhere; }
+.dl-card .dl-note { font-size: 13.5px; color: var(--secondary); }
 .dl-card .dl-note a, .dl-more a { color: var(--bronze); border-bottom: 1px solid rgba(179, 139, 89, .4); transition: color .15s, border-color .15s; }
 .dl-card .dl-note a:hover, .dl-more a:hover { color: var(--bronze-hover); border-color: var(--bronze-hover); }
 .dl-card .btn { align-self: flex-start; margin-top: auto; }
