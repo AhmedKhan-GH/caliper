@@ -525,6 +525,49 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
     session->set_run_control(nullptr);
 }
 
+TEST_CASE("interpretation: source slots use the caller panel and reject ambiguity") {
+    auto opened = Session::open(fresh_dir("eval_panel_slots") + "/workspace");
+    REQUIRE(opened.error.ok());
+    auto& session = *opened.session;
+    FakeRun run = training();
+    run.run.control = true;
+    session.set_run_control(&run);
+    struct Source final : CatalogDataSource {
+        std::uint64_t generation(const std::string&) override { return 1; }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            ServedData data;
+            const int n = id == "live:first" ? 2 : 3;
+            auto result = TensorData::from_bytes(DType::f32, {n}, std::vector<std::uint8_t>(n * 4));
+            data.tensor = std::move(result.tensor);
+            return data;
+        }
+    };
+    session.data_sources().set(CatalogKind::live, std::make_shared<Source>());
+    ok(session, "blueprint.new");
+    for (const char* id : {"first", "second"}) {
+        ok(session, "source.add", {{"id", id}, {"catalog", std::string("live:") + id}});
+        ok(session, "panel.create", {{"id", id}, {"primitive", "heatmap"}, {"bind", {{"values", id}}}});
+    }
+    CommandInvocation request;
+    request.name = "run.eval";
+    request.args = {{"source", "values"}};
+    request.origin = CommandOrigin::ui;
+    request.source_panel = "second";
+    auto result = session.registry().invoke(request);
+    REQUIRE_MESSAGE(result.ok, result.error.message);
+    CHECK(run.interpretations.back()["shape"] == json::array({3}));
+    request.source_panel = "first";
+    REQUIRE(session.registry().invoke(request).ok);
+    CHECK(run.interpretations.back()["shape"] == json::array({2}));
+    request.source_panel.clear();
+    CHECK(session.registry().invoke(request).error.code == "resolve.unknown_source");
+    CHECK(run.interpretations.size() == 2);
+    request.args = {{"source", "second"}};
+    REQUIRE(session.registry().invoke(request).ok);
+    CHECK(run.interpretations.back()["shape"] == json::array({3}));
+    session.set_run_control(nullptr);
+}
+
 TEST_CASE("interpretation: run.eval and intervene.set accept 3x512x512 buffer or source slot with tiny CommandJournal cost") {
     const std::string dir = fresh_dir("run_eval_large_journal");
     SessionOptions opts;

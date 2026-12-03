@@ -227,7 +227,8 @@ PanelData resolve_panel(const blueprint::Blueprint& blueprint, std::string_view 
 // or direct catalog ID (such as "live:eval.input" or "tensor:sample").
 TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::string_view slot_or_source,
                                    LoaderStore* store, const ResolveLimits& limits = {},
-                                   DataSources* sources = nullptr, const ChainContext* chain = nullptr);
+                                   DataSources* sources = nullptr, const ChainContext* chain = nullptr,
+                                   std::string_view panel_id = {});
 
 // The generation that resolve_panel() would give panel `panel_id` now, from
 // the sources' generation() alone: a few map lookups and one cheap call per

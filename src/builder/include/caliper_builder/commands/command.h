@@ -110,6 +110,8 @@ struct CommandInvocation {
     // An agent's mode and rules (permissions.h) govern the origin agent with
     // the client "chat", and the origin mcp. 0 to 32 characters of a-z.
     std::string client;
+    // The UI panel that issued cmd.run. Internal context, never a JSON argument.
+    std::string source_panel;
     // Out-of-band binary payloads (for example, a Luau buffer passed via cmd.run)
     // keyed by argument field name so JSON schema checks and CommandJournal stay tiny.
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;

@@ -1112,7 +1112,7 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
 
 TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::string_view slot_or_source,
                                    LoaderStore* store, const ResolveLimits& limits, DataSources* sources,
-                                   const ChainContext* chain) {
+                                   const ChainContext* chain, std::string_view panel_id) {
     TensorResult out;
     if (slot_or_source.empty()) {
         out.error = Error(caliper_codes::kResolveUnknownSource, "Supply a non-empty source slot name.");
@@ -1122,23 +1122,38 @@ TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::s
         // 1. Resolve via open blueprint source ID or panel slot binding when a blueprint and store exist.
         if (blueprint && store) {
             std::string source_id;
+            // A caller's slot takes precedence over a same-named blueprint source.
+            if (!panel_id.empty() && !blueprint->find_panel(panel_id)) {
+                out.error = Error(caliper_codes::kPanelNotFound, "Unknown command panel.", std::string(panel_id));
+                return out;
+            }
+            std::string binding;
+            for (const blueprint::Panel& p : blueprint->panels) {
+                if (!panel_id.empty() && p.id != panel_id) continue;
+                for (const BoundSlot& bs : panel_bindings(p, chain, nullptr)) {
+                    if (bs.slot != slot_or_source || bs.binding.empty()) continue;
+                    if (!binding.empty() && binding != bs.binding) {
+                        out.error = Error(caliper_codes::kResolveUnknownSource,
+                            "Ambiguous source slot. Supply the caller panel or a source ID.", std::string(slot_or_source));
+                        return out;
+                    }
+                    binding = bs.binding;
+                }
+            }
+            if (!binding.empty()) {
+                const auto parts = split_binding(binding);
+                if (!parts.column.empty()) {
+                    out.error = Error(caliper_codes::kResolveNotATensor,
+                        "The source slot binds a column, not a tensor.", std::string(slot_or_source));
+                    return out;
+                }
+                source_id = parts.source;
+            }
             for (const blueprint::Source& s : blueprint->sources) {
+                if (!source_id.empty()) break;
                 if (s.id == slot_or_source) {
                     source_id = s.id;
                     break;
-                }
-            }
-            if (source_id.empty()) {
-                for (const blueprint::Panel& p : blueprint->panels) {
-                    const std::vector<BoundSlot> bindings = panel_bindings(p, chain, nullptr);
-                    for (const BoundSlot& bs : bindings) {
-                        if (bs.slot == slot_or_source && !bs.binding.empty()) {
-                            const std::size_t dot = bs.binding.find('.');
-                            source_id = (dot == std::string::npos) ? bs.binding : bs.binding.substr(0, dot);
-                            break;
-                        }
-                    }
-                    if (!source_id.empty()) break;
                 }
             }
             if (!source_id.empty()) {

@@ -292,7 +292,8 @@ CommandOutput set(const CommandContext& context, RunControl& control, const Comm
         }
         const std::string slot = ref["source"].get<std::string>();
         TensorResult tr = resolve_source_tensor(
-            source_ctx->blueprint, slot, source_ctx->store, source_ctx->limits, source_ctx->sources, source_ctx->chain);
+            source_ctx->blueprint, slot, source_ctx->store, source_ctx->limits, source_ctx->sources, source_ctx->chain,
+            context.invocation.source_panel);
         if (tr.error) return CommandOutput::fail(std::move(tr.error));
         std::vector<std::uint8_t> raw;
         if (Error e = tensor_to_f32_bytes(tr.tensor, 16384, "args.vector", &raw, nullptr))
@@ -611,7 +612,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             }
             TensorResult tr = resolve_source_tensor(
                 source_ctx->blueprint, source_slot, source_ctx->store, source_ctx->limits, source_ctx->sources,
-                source_ctx->chain);
+                source_ctx->chain, context.invocation.source_panel);
             if (tr.error) return fail_with_recorded(std::move(tr.error), recorded_args);
             if (Error e = tensor_to_f32_bytes(tr.tensor, kEvalInputElementsMax, "args.source", raw.get(), &inferred_shape)) {
                 return fail_with_recorded(std::move(e), recorded_args);
