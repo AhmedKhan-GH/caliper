@@ -1444,6 +1444,8 @@ return {
         REQUIRE_MESSAGE(out->error.ok(), out->error.code << ": " << out->error.message);
     };
     frame();
+    frame();
+    REQUIRE_FALSE(rt->ui_panel_output("main")->loading);
     const float x = static_cast<float>(read_state_num(values, "click_x"));
     const float y = static_cast<float>(read_state_num(values, "click_y"));
     c->with_context([&] { ImGui::GetIO().AddMousePosEvent(x, y); });

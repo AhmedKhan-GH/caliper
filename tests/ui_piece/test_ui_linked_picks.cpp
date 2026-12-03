@@ -34,6 +34,7 @@ struct HeadlessImGui {
         io.ConfigErrorRecoveryEnableAssert = false;
         io.ConfigErrorRecoveryEnableTooltip = false;
         io.ConfigErrorRecoveryEnableDebugLog = false;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
         unsigned char* pixels = nullptr;
         int w = 0;
@@ -51,7 +52,15 @@ struct HeadlessImGui {
     }
 
     void new_frame() { ImGui::NewFrame(); }
-    void end_frame() { ImGui::EndFrame(); }
+    void end_frame() {
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+    }
 };
 
 class NullBackend : public caliper_ui::UiBackend {
@@ -619,17 +628,19 @@ return {
 
     caliper_ui::UiFrameInput in3 = in1;
     in3.panel_id = "img_panel";
-    // Warmup 1 frame to register host_img's child window.
+    // Upload the image, then promote its complete frame before input arrives.
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-    gui.new_frame();
-    in3.frame = 3;
-    draw_host_frame(host_img, in3, ImVec2(0.0f, 0.0f), ImVec2(300.0f, 240.0f));
-    gui.end_frame();
+    for (int warm = 0; warm < 2; ++warm) {
+        gui.new_frame();
+        in3.frame = 3 + warm;
+        draw_host_frame(host_img, in3, ImVec2(0.0f, 0.0f), ImVec2(300.0f, 240.0f));
+        gui.end_frame();
+    }
 
     // Image sits at (0..160, 0..80): each texel is 40x40; texel (2, 1) center is (100, 60).
     io.AddMousePosEvent(100.0f, 60.0f);
     gui.new_frame();
-    in3.frame = 4;
+    in3.frame = 5;
     const caliper_ui::UiPanelDrawOutput out3_hov =
         draw_host_frame(host_img, in3, ImVec2(0.0f, 0.0f), ImVec2(300.0f, 240.0f));
     gui.end_frame();
@@ -643,12 +654,12 @@ return {
     // Press + release clicks texel 6.
     io.AddMouseButtonEvent(0, true);
     gui.new_frame();
-    in3.frame = 5;
+    in3.frame = 6;
     draw_host_frame(host_img, in3, ImVec2(0.0f, 0.0f), ImVec2(300.0f, 240.0f));
     gui.end_frame();
     io.AddMouseButtonEvent(0, false);
     gui.new_frame();
-    in3.frame = 6;
+    in3.frame = 7;
     const caliper_ui::UiPanelDrawOutput out3_clk =
         draw_host_frame(host_img, in3, ImVec2(0.0f, 0.0f), ImVec2(300.0f, 240.0f));
     gui.end_frame();
@@ -1078,14 +1089,16 @@ return {
 
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-    gui.new_frame();
-    in.frame = 0;
-    draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(160.0f, 160.0f));
-    gui.end_frame();
+    for (int warm = 0; warm < 2; ++warm) {
+        gui.new_frame();
+        in.frame = warm;
+        draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(160.0f, 160.0f));
+        gui.end_frame();
+    }
 
     io.AddMousePosEvent(20.0f, 20.0f);
     gui.new_frame();
-    in.frame = 1;
+    in.frame = 2;
     const auto out = draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(160.0f, 160.0f));
     gui.end_frame();
     REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);

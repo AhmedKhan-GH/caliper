@@ -9218,27 +9218,34 @@
             "description": "Source readiness for one complete panel frame.",
             "properties": {
               "complete": {
+                "description": "All bound sources are ready at one step.",
                 "type": "boolean"
               },
               "detail": {
+                "description": "The shared readiness count or absent source instruction.",
                 "type": "string"
               },
               "ready": {
+                "description": "The number of unique sources ready at the selected step.",
                 "type": "integer"
               },
               "step": {
+                "description": "The selected snapshot step, or null for static sources.",
                 "type": [
                   "integer",
                   "null"
                 ]
               },
               "title": {
+                "description": "The shared title for the loading or empty state.",
                 "type": "string"
               },
               "total": {
+                "description": "The number of unique bound sources.",
                 "type": "integer"
               },
               "unavailable": {
+                "description": "At least one bound source has a confirmed absence.",
                 "type": "boolean"
               }
             },

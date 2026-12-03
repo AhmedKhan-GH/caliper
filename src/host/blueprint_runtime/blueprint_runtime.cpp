@@ -3365,6 +3365,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ui_states_->last_draw_links.shortcuts_changed = shortcuts_changed;
     ui_states_->last_draw_links.transport_keys_changed = transport_keys_changed;
     tick_transport(instruments, ImGui::GetIO().DeltaTime);
+    give_program_cursor(ui_states_->active_program_host(), history_);
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
         dl->AddRectFilled(area.Min, area.Max, L.ground);

@@ -4,6 +4,7 @@
 #include "export_service.h"
 #include <caliper_builder/programs/pieces.h>
 #include <doctest/doctest.h>
+#include <imgui.h>
 #include <stb_image.h>
 #include <filesystem>
 #include <fstream>
@@ -83,6 +84,11 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
         runtime = std::make_unique<BlueprintRuntime>(c->textures());
         runtime->set_source(&source);
         runtime->set_blueprint(blueprint);
+        ImGui::GetIO().AddFocusEvent(true);
+        ImGui::GetIO().AddMousePosEvent(-100, -100);
+        ImGui::GetIO().AddMouseButtonEvent(0, false);
+        ImGui::GetIO().AddMouseButtonEvent(1, false);
+        ImGui::GetIO().AddMouseButtonEvent(2, false);
         runtime->set_scene_layer([c](std::unique_ptr<caliper_gfx::Backend>* owned,
             caliper_gfx::Backend** gfx, const caliper_gfx::ProgramDesc** programs, std::string*) {
             *owned = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
