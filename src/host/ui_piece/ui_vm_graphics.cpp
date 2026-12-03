@@ -5448,6 +5448,10 @@ void read_scene_mark_fields(
         key_space_out = self ? self->resolve_key_space(key_space_out, "default")
                              : (key_space_out.empty() ? std::string("default") : key_space_out);
     }
+    if (self && self->active_backend && auto_highlight_out && !key_space_out.empty()) {
+        self->active_backend->area_link_read(UiLinkReadKind::hover, key_space_out);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, key_space_out);
+    }
 }
 
 std::int64_t validate_scene_source_rows_and_cols(

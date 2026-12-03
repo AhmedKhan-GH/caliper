@@ -5,7 +5,7 @@ import { f32, mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '.
 import { REPO } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
-test('GPU lasso updates both views and its versioned browser copy converges', async ({ page }, info) => {
+test('GPU lasso updates both views and its versioned browser copy converges @nightly', async ({ page }, info) => {
   test.skip(info.project.name === 'canvas2d', 'GPU selection needs WebGPU');
   test.skip(!VIEWS_FILES.every(f => fs.existsSync(path.join(WASM, f))), 'needs the WebAssembly build');
   // Hang guards allow slow software adapters without a frame-rate requirement.

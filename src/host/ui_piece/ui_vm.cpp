@@ -1485,8 +1485,10 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> read_mask(lua_State* state, in
         const char* raw = lua_tolstring(state, argument, &size);
         space = self->resolve_key_space(std::string_view(raw, size), std::string_view(raw, size));
     }
-    if (self->active_backend)
+    if (self->active_backend) {
+        self->active_backend->area_link_read(UiLinkReadKind::selection, space);
         if (auto snapshot = self->active_backend->key_mask_snapshot(space)) return snapshot;
+    }
     const UiKeySpaceSnapshot* selected = nullptr;
     if (!space.empty()) {
         const auto it = self->working_key_spaces.find(space);

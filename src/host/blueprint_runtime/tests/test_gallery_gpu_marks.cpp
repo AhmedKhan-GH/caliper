@@ -65,7 +65,7 @@ void save_gallery(const fs::path& path, const std::vector<std::uint8_t>& image) 
 }
 }
 
-TEST_CASE("GPU mark gallery selects occluded million-point rows in both views on the gesture frame" * doctest::test_suite("gpu")) {
+TEST_CASE("GPU mark gallery selects occluded million-point rows in both views on the gesture frame" * doctest::test_suite("gpu_nightly")) {
     Pool pool;
     auto* offscreen = canvas();
     REQUIRE(offscreen);
@@ -530,6 +530,7 @@ TEST_CASE("GPU sparse keys reach UI picks and versioned mask reads" * doctest::t
     piece.ui = blueprint::Ui{16.0};
     piece.files["ui.luau"] = R"luau(
 return { draw = function(_ctx)
+    ui.area("gpu_view", 0, 0, 1, 1, function()
     if scene.begin("view", 256, 200, {center_x = 0, center_y = 0, half_height = 1,
         lock_view = true, axes = false, labels = false}) then
         scene.points("cloud", {xs = {-0.5, 0.5}, ys = {0, 0}, keys = {10, 20},
@@ -548,6 +549,7 @@ return { draw = function(_ctx)
             state.set("hit_index", input.pick.index or -1)
         end
     end
+    end)
     local h = picks.hovered("sparse")
     if h then state.set("hover_key", h.key or -1) end
     local count, version = picks.count("sparse")
@@ -610,6 +612,11 @@ end }
         const auto output = runtime->ui_panel_output("p");
         REQUIRE(output);
         REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        const auto area = std::find_if(output->area_links.begin(), output->area_links.end(),
+            [](const auto& item) { return item.name == "gpu_view"; });
+        REQUIRE(area != output->area_links.end());
+        CHECK(area->reads.count({caliper_ui::UiLinkReadKind::hover, "sparse"}) == 1);
+        CHECK(area->reads.count({caliper_ui::UiLinkReadKind::selection, "sparse"}) == 1);
     };
     frame([](ImGuiIO& io) { io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false); });
     for (int item = 0; item < 2; ++item) {
@@ -656,7 +663,7 @@ end }
     offscreen->with_context([&] { runtime.reset(); ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
 }
 
-TEST_CASE("GPU custom position opt-in preserves hover and click without a position function" * doctest::test_suite("gpu")) {
+TEST_CASE("GPU custom position opt-in preserves hover and click without a position function" * doctest::test_suite("gpu_nightly")) {
     Pool pool;
     auto* offscreen = canvas();
     REQUIRE(offscreen);
