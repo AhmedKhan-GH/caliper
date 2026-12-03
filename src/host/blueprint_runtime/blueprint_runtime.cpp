@@ -532,6 +532,30 @@ void read_resource_scalar(const std::uint8_t* p, char kind, nlohmann::json& out)
     }
 }
 
+caliper_draw::DrawHost::ResourceHistory draw_resource_history(caliper_builder::StepHistory* history) {
+    if (!history) return {};
+    return [history](const std::string& program, const std::string& resource) {
+        std::vector<caliper_draw::ResourceVersion> out;
+        for (const auto& v : history->resource_versions(program + "/" + resource)) {
+            if (!v.bytes) continue;
+            caliper_draw::ResourceVersion r;
+            r.resource = resource;
+            r.step = v.step;
+            r.serial = v.serial;
+            r.count = v.count;
+            r.width = v.width;
+            r.height = v.height;
+            r.format = v.format;
+            r.elements = v.elements;
+            r.owner = v.bytes;
+            r.bytes = v.bytes->data();
+            r.size = v.bytes->size();
+            out.push_back(std::move(r));
+        }
+        return out;
+    };
+}
+
 caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResource& kr,
                                               const caliper_builder::ResourceVersion& rv) {
     caliper_ui::UiResourceData rd;
@@ -956,7 +980,7 @@ caliper_ui::UiFrameInput build_ui_frame_input(
                 out->shape = rs.tensor.shape();
                 out->data = rs.tensor.data();
                 out->byte_len = rs.tensor.nbytes();
-                out->owner = std::make_shared<caliper_builder::TensorData>(rs.tensor);
+                out->owner = rs.tensor.storage_owner();
                 return true;
             }
             if (rs.table_rows.is_array()) {
@@ -2707,6 +2731,7 @@ void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values,
                           return true;
                       })
                 : nullptr);
+    programs.set_resource_history(draw_resource_history(history));
 }
 
 caliper_builder::ChainContext BlueprintRuntime::chain_context() const {
@@ -4067,6 +4092,7 @@ struct OffscreenUiSession::Impl {
                     if (epoch) *epoch = 0;
                     return true;
                 });
+            draw_host->set_resource_history(draw_resource_history(history));
             const caliper_builder::CursorState c = history->cursor();
             draw_host->set_cursor({c.step, c.latest, c.live, 0});
         }

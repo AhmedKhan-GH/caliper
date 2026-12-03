@@ -124,6 +124,9 @@ public:
         std::string_view panel_id,
         std::string_view widget_id,
         const caliper_ui::UiSourceImageRequest& req) override;
+    void set_source_texture_budget(std::size_t bytes) override;
+    std::size_t source_texture_memory(std::string_view panel) const override;
+    bool source_texture_guard_exceeded() const override;
 
     std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;

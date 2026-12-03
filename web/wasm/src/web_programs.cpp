@@ -364,6 +364,23 @@ public:
             const auto vit = src.from->versions.find(src.resource);
             if (vit == src.from->versions.end() || vit->second.empty()) continue;
             const std::vector<Version>& ring = vit->second;
+            auto resource_version = [&](const Version& v) {
+                cd::ResourceVersion r;
+                r.resource = src.as;
+                r.step = v.step;
+                r.serial = v.serial;
+                r.count = v.count;
+                r.width = v.width;
+                r.height = v.height;
+                r.format = v.format;
+                r.elements = v.elements;
+                r.owner = v.bytes;
+                r.bytes = v.bytes->data();
+                r.size = v.bytes->size();
+                return r;
+            };
+            for (const auto& retained : ring)
+                if (!rt.prefetch_resource(resource_version(retained)).ok()) break;
             const auto up = std::upper_bound(ring.begin(), ring.end(), cursor_step,
                                              [](std::int64_t s, const Version& v) { return s < v.step; });
             const Version& chosen = (up == ring.begin()) ? ring.front() : *std::prev(up);
@@ -371,17 +388,7 @@ public:
             const auto key = p.id + "/" + src.as;
             if (rt.resource_step(src.as) == chosen.step && given_[key] == version &&
                 given_revisions_[key] == rt.resource_revision(src.as)) continue;
-            cd::ResourceVersion r;
-            r.resource = src.as;
-            r.step = chosen.step;
-            r.serial = chosen.serial;
-            r.count = chosen.count;
-            r.width = chosen.width;
-            r.height = chosen.height;
-            r.format = chosen.format;
-            r.elements = chosen.elements;
-            r.bytes = chosen.bytes->data();
-            r.size = chosen.bytes->size();
+            const cd::ResourceVersion r = resource_version(chosen);
             if (rt.set_resource(r).ok()) {
                 given_[key] = version;
                 given_revisions_[key] = rt.resource_revision(src.as);

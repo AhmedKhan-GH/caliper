@@ -68,6 +68,8 @@ public:
 
     // The bytes; nullptr when the tensor has no elements.
     const uint8_t* data() const { return data_; }
+    // Stable identity and lifetime of the immutable bytes, shared by history copies.
+    std::shared_ptr<const void> storage_owner() const { return storage_; }
     // The bytes of an owned tensor, for its maker to fill; nullptr for a mapped one.
     // Copies share storage, so fill a tensor before handing out copies of it.
     uint8_t* mutable_data();

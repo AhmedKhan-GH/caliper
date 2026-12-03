@@ -300,6 +300,7 @@ public:
     bool fitted() const { return fitted_; }
     SceneCounts counts() const;
     const SceneCost& cost() const { return cost_; }
+    std::uint64_t resource_uploads() const { return resource_uploads_; }
     const std::vector<std::string>& notes() const { return notes_; }
     // The header's info line: entities, items, the route and bytes copied, the GPU time.
     std::string info() const;
@@ -469,6 +470,7 @@ private:
 
     SceneCounts counts_;
     SceneCost cost_;
+    std::uint64_t resource_uploads_ = 0;
 };
 
 }  // namespace caliper_live_views

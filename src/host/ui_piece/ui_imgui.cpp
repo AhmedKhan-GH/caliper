@@ -933,7 +933,7 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     if (scene_provider_) {
         // A tentative frame uses the other GPU cache bank until its draw succeeds.
         // Thus a source update cannot alter textures in the last good frame.
-        const std::string gpu_key = image_pool_
+        const std::string gpu_key = image_pool_ && !req.source.owner
             ? std::string(widget_key) + ":bank:" + std::to_string(image_pool_->source_texture_bank())
             : std::string(widget_key);
         const UiSceneProvider::ResolvedTexture gpu =
@@ -946,6 +946,7 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
             *out_h = gpu.height;
             return true;
         }
+        if (scene_provider_->source_texture_guard_exceeded()) return false;
     }
     if (image_pool_) {
         int w = 0;
@@ -2404,11 +2405,15 @@ UiPanelDrawOutput UiPanelHost::draw(
             draw_ui_loading_state(content_min, content_max, out.source_gate, look);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
-    if (impl_->pending_frame.valid && out.source_gate.unavailable) {
+    if (impl_->pending_frame.valid && (out.source_gate.unavailable ||
+        (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
+        // A cursor move to a retained step must not wait for another step's upload.
         impl_->pending_frame.clear();
         impl_->image_pool.discard_pending();
         impl_->pending_input.reset();
         impl_->pending_scene_sources.reset();
+        impl_->pending_output = {};
+        impl_->uploads_done = {};
     }
     if (impl_->pending_frame.valid) {
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready()) {
@@ -2495,7 +2500,21 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (active_input->scene_delegate_hook)
             backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
         backend_out->plot3d_store = &impl_->plots3d;
+        if (impl_->scene_provider) {
+            const auto heap = impl_->vm.current_memory_bytes();
+            impl_->scene_provider->set_source_texture_budget(
+                impl_->limits.max_memory_bytes - std::min(heap, impl_->limits.max_memory_bytes));
+        }
         res_out = impl_->vm.frame(*active_input, *backend_out);
+        if (impl_->scene_provider) {
+            res_out.memory_bytes += impl_->scene_provider->source_texture_memory(active_input->panel_id);
+            res_out.peak_memory_bytes = std::max(res_out.peak_memory_bytes, res_out.memory_bytes);
+            if (res_out.ok() && (res_out.memory_bytes > impl_->limits.max_memory_bytes ||
+                impl_->scene_provider->source_texture_guard_exceeded())) {
+                res_out.error.code = caliper_codes::kProgramUiOverMemory;
+                res_out.error.message = "The UI heap and resident source textures exceed the UI memory guard.";
+            }
+        }
         for (const auto& [key, value] : res_out.guard_usage) {
             auto& peak = attempt_usage[key];
             if (value.used >= peak.used)

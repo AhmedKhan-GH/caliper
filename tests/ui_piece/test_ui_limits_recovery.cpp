@@ -1468,9 +1468,9 @@ TEST_CASE("ui_piece: upload completion precedes whole-frame publication") {
 --!strict
 return { draw = function(ctx: UiContext): ()
     canvas.begin("candidate", 200, 120)
-    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.rect_filled(10, 10, 80, 40, if ctx.step == 5 then 0xFF2266CC else 0xFF228844)
     canvas.finish()
-    state.set("ready", true)
+    state.set("visible_step", ctx.step or 0)
 end }
 )luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
@@ -1498,6 +1498,19 @@ end }
     CHECK(out.state_writes.size() == 1);
     CHECK(host.frames_drawn() == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    provider.complete = false;
+    input.bound_sources.front().step = 5;
+    CHECK(draw().loading);
+    // The live upload stays incomplete while the cursor returns to the resident step.
+    input.bound_sources.front().step = 4;
+    const auto scrub = draw();
+    CHECK_FALSE(scrub.loading);
+    CHECK_FALSE(scrub.kept_last_good_frame);
+    CHECK(scrub.shown_step == 4);
+    REQUIRE(scrub.state_writes.size() == 1);
+    CHECK(scrub.state_writes.front().value == 4);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
 }
 
 TEST_CASE("ui_piece: upload promotion releases previous texture pins") {

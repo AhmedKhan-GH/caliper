@@ -133,6 +133,7 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     source.value.sources[1] = {"right", "right", caliper::SourceState::ready, 1};
     ++source.rev;
     const Image before = complete_frame();
+    const auto first_step = source.value;
     // Each complete reference contains the fixture's source color; the PNG comparison checks its full extent.
     CHECK(before.count(near(0xffbe9628u)).n > 0);
     source.value.slots[0] = color_source("left", 2, true);
@@ -149,6 +150,28 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     CHECK(swapped.count(near(0xff2864dcu)).n > 0);
     CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     check_reference(dir / "live_swap.png", swapped, update);
+    std::vector<caliper_builder::PanelData> retained{first_step, source.value};
+    // The installed Stable Diffusion demo uses 51 PNDM evaluations.
+    for (std::int64_t step = 3; step <= 51; ++step) {
+        source.value.slots = {color_source("left", step, step % 2 == 0), color_source("right", step, step % 2 == 0)};
+        for (auto& binding : source.value.sources) binding.step = step;
+        ++source.rev;
+        complete_frame();
+        retained.push_back(source.value);
+    }
+    auto scrub = [&](std::int64_t step) {
+        CAPTURE(step);
+        source.value = retained.at(static_cast<std::size_t>(step - 1));
+        ++source.rev;
+        const auto image = frame();
+        const auto output = runtime->ui_panel_output("main");
+        CHECK_FALSE(output->loading);
+        CHECK_FALSE(output->kept_last_good_frame);
+        CHECK(output->shown_step == step);
+        CHECK(image.count(near(step % 2 == 0 ? 0xff2864dcu : 0xffbe9628u)).n > 0);
+    };
+    for (std::int64_t step = 51; step >= 1; --step) scrub(step);
+    for (std::int64_t step = 1; step <= 51; ++step) scrub(step);
     source.value.slots.pop_back();
     source.value.sources[1].state = caliper::SourceState::unavailable;
     ++source.rev;

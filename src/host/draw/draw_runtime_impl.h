@@ -74,7 +74,8 @@ struct DrawRuntime::Impl {
         ResourceVersion source_version;
         std::weak_ptr<const void> source_owner;
         std::vector<Resident> resident;
-        std::uint32_t keep = caliper_builder::blueprint::piece_limits::kKeepDefault;
+        // Buffer inputs follow their producer's history, up to the manifest's existing keep cap.
+        std::uint32_t keep = caliper_builder::blueprint::piece_limits::kKeepMax;
     };
     std::vector<Slot> slots;                         // published resources in order, then buffer inputs
     std::uint64_t versions = 0;                      // the versions set_resource() took, for Slot::serial

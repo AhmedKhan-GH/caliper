@@ -51,7 +51,10 @@ constexpr double kHoverPickIntervalMs = 33.0;  // ~30 Hz hover picking
 constexpr int kViewportIdleEvictFrames = 2;
 constexpr std::size_t kMaxCachedViewports = 32;
 constexpr int kSourceTextureIdleEvictFrames = 120;
-constexpr std::size_t kMaxCachedSourceTextures = 32;
+// The existing 32 widget slots each retain the default 64 source-history steps.
+constexpr std::size_t kMaxCachedSourceTextures = 2048;
+// Source texture residency uses the existing 64 MiB UI memory guard.
+constexpr std::size_t kSourceTextureCacheBytes = 67108864;
 
 std::uint32_t float_bits(float v) {
     std::uint32_t bits = 0;
@@ -580,6 +583,8 @@ struct UiSceneHost::Impl {
     const caliper_gfx::ProgramDesc* programs = nullptr;
     std::vector<caliper::BoundSource> frame_sources;
     bool panel_gpu_work = false;
+    std::size_t source_texture_budget = kSourceTextureCacheBytes;
+    bool source_texture_guard = false;
     struct Sources final : SourceSnapshot {
         std::vector<caliper::BoundSource> states;
         std::map<caliper_draw::DrawFeed*, std::shared_ptr<caliper_draw::DrawFeed>> feeds;
@@ -602,9 +607,11 @@ struct UiSceneHost::Impl {
     struct SourceTextureKey {
         std::string panel_id;
         std::string widget_id;
+        std::uint64_t version = 0;
         bool operator<(const SourceTextureKey& o) const {
             if (panel_id != o.panel_id) return panel_id < o.panel_id;
-            return widget_id < o.widget_id;
+            if (widget_id != o.widget_id) return widget_id < o.widget_id;
+            return version < o.version;
         }
     };
 
@@ -623,9 +630,15 @@ struct UiSceneHost::Impl {
         caliper_gfx::BindGroup group0;
         int last_used_frame = 0;
         std::uint64_t last_used_seq = 0;
+        std::weak_ptr<const void> source_owner;
+        bool retained = false;
+        std::string panel;
+        std::size_t bytes() const { return (rgba_tex ? std::size_t(width) * height * 4 : 0) + values_buf_bytes; }
     };
 
     struct DyingSourceTexture {
+        std::string panel;
+        std::size_t bytes = 0;
         std::shared_ptr<const void> cache_lease;
         int retired_frame = 0;
         caliper_gfx::BindGroup group0;
@@ -725,18 +738,20 @@ struct UiSceneHost::Impl {
         caliper_gfx::BindGroup& group0,
         caliper_gfx::Texture& rgba_tex,
         caliper_gfx::Buffer& values_buf,
-        std::shared_ptr<const void> cache_lease = {}) {
+        std::shared_ptr<const void> cache_lease = {},
+        std::string panel = {}, std::size_t bytes = 0) {
         if (!group0 && !rgba_tex && !values_buf)
             return;
         dying_source_textures.push_back(DyingSourceTexture{
-            std::move(cache_lease), cur_frame, group0, rgba_tex, values_buf});
+            std::move(panel), bytes, std::move(cache_lease), cur_frame, group0, rgba_tex, values_buf});
         group0 = {};
         rgba_tex = {};
         values_buf = {};
     }
 
     void retire_source_texture_entry(int cur_frame, SourceTextureEntry& e) {
-        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf, std::move(e.cache_lease));
+        const auto bytes = e.bytes();
+        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf, std::move(e.cache_lease), e.panel, bytes);
         e.values_buf_bytes = 0;
         e.data_digest = 0;
         e.render_digest = 0;
@@ -801,12 +816,12 @@ struct UiSceneHost::Impl {
     void evict_stale_source_textures(int cur_frame, const SourceTextureKey& keep_key) {
         collect_dying_source_textures(cur_frame);
         for (auto it = source_textures.begin(); it != source_textures.end();) {
-            const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
-                                  it->first.widget_id == keep_key.widget_id);
+            const bool is_keep = !(it->first < keep_key) && !(keep_key < it->first);
             if (!is_keep && it->second.cache_lease.use_count() == 1 &&
                 it->second.last_used_frame != cur_frame) {
                 const int last = it->second.last_used_frame;
-                if (cur_frame < last || (cur_frame - last) > kSourceTextureIdleEvictFrames) {
+                if ((it->second.retained && it->second.source_owner.expired()) ||
+                    (!it->second.retained && (cur_frame < last || (cur_frame - last) > kSourceTextureIdleEvictFrames))) {
                     retire_source_texture_entry(cur_frame, it->second);
                     it = source_textures.erase(it);
                     continue;
@@ -817,8 +832,7 @@ struct UiSceneHost::Impl {
         while (source_textures.size() > kMaxCachedSourceTextures) {
             auto victim = source_textures.end();
             for (auto it = source_textures.begin(); it != source_textures.end(); ++it) {
-                const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
-                                      it->first.widget_id == keep_key.widget_id);
+                const bool is_keep = !(it->first < keep_key) && !(keep_key < it->first);
                 if (is_keep || it->second.cache_lease.use_count() > 1 ||
                     it->second.last_used_frame == cur_frame)
                     continue;
@@ -2157,11 +2171,23 @@ void UiSceneHost::use_source_snapshot(std::shared_ptr<const SourceSnapshot> snap
 
 void UiSceneHost::begin_panel_frame() {
     impl_->panel_gpu_work = false;
+    impl_->source_texture_guard = false;
     impl_->frame_sources.clear();
     impl_->frame_feeds.clear();
     impl_->frame_panels.clear();
     impl_->retained_sources.reset();
     impl_->borrowed_entities = false;
+}
+
+void UiSceneHost::set_source_texture_budget(std::size_t bytes) { impl_->source_texture_budget = bytes; }
+bool UiSceneHost::source_texture_guard_exceeded() const { return impl_->source_texture_guard; }
+std::size_t UiSceneHost::source_texture_memory(std::string_view panel) const {
+    std::size_t bytes = 0;
+    for (const auto& [key, entry] : impl_->source_textures)
+        if (key.panel_id == panel) bytes += entry.bytes();
+    for (const auto& entry : impl_->dying_source_textures)
+        if (entry.panel == panel) bytes += entry.bytes;
+    return bytes;
 }
 
 std::function<bool()> UiSceneHost::end_panel_frame() {
@@ -2179,7 +2205,6 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     const caliper_ui::UiSceneOpts& opts,
     const caliper_ui::UiCanvasInput& canvas_input,
     const caliper_ui::UiLookColors& look) {
-    impl_->panel_gpu_work = true;
     BeginResult res;
     res.ok = false;
     res.input.canvas = canvas_input;
@@ -3488,7 +3513,6 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     std::string_view panel_id,
     std::string_view widget_id,
     const caliper_ui::UiSourceImageRequest& req) {
-    impl_->panel_gpu_work = true;
     ResolvedTexture empty;
     if (!impl_->ensure_backend())
         return empty;
@@ -3511,15 +3535,11 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     }
 
     const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
-    const Impl::SourceTextureKey key{std::string(panel_id), std::string(widget_id)};
-    Impl::SourceTextureEntry& e = impl_->source_textures[key];
-    e.last_used_frame = cur_frame;
-    e.last_used_seq = ++impl_->use_seq;
-    impl_->evict_stale_source_textures(cur_frame, key);
-
     std::uint64_t data_digest = fnv1a_init();
     fnv1a_mix_bytes(data_digest, req.source.source_id.data(), req.source.source_id.size());
-    fnv1a_mix(data_digest, req.source.serial);
+    // Preparation can assign a new serial to the same immutable history bytes.
+    // Owned versions use their storage identity and step instead.
+    if (!req.source.owner) fnv1a_mix(data_digest, req.source.serial);
     fnv1a_mix(data_digest, req.source.step);
     const std::uintptr_t bytes_ptr = reinterpret_cast<std::uintptr_t>(req.source.data);
     fnv1a_mix(data_digest, bytes_ptr);
@@ -3532,10 +3552,51 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     fnv1a_mix(data_digest, chw);
     fnv1a_mix(data_digest, req.col_major);
 
+    std::uint64_t version = data_digest;
+    fnv1a_mix_bytes(version, req.colormap.data(), req.colormap.size());
+    fnv1a_mix(version, req.min_val.has_value());
+    fnv1a_mix(version, req.min_val.value_or(0));
+    fnv1a_mix(version, req.max_val.has_value());
+    fnv1a_mix(version, req.max_val.value_or(0));
+    const Impl::SourceTextureKey key{std::string(panel_id), std::string(widget_id), req.source.owner ? version : 0};
+    impl_->evict_stale_source_textures(cur_frame, key);
+    auto found = impl_->source_textures.find(key);
+    if (found != impl_->source_textures.end() && found->second.retained && found->second.source_owner.expired()) {
+        impl_->retire_source_texture_entry(cur_frame, found->second);
+        impl_->source_textures.erase(found);
+        found = impl_->source_textures.end();
+    }
+    // Replaced allocations stay alive until their draw lists release them.
+    // Count the allocation peak, including those retired textures and buffers.
+    const auto* previous = found == impl_->source_textures.end() ? nullptr : &found->second;
+    std::size_t wanted = (!previous || !previous->rgba_tex || previous->width != width || previous->height != height)
+        ? npix * 4u : 0;
+    if (channels == 1 && (!previous || !previous->values_buf || previous->values_buf_bytes != npix * sizeof(float)))
+        wanted += npix * sizeof(float);
+    std::size_t resident_bytes = 0;
+    for (const auto& [unused, cached] : impl_->source_textures) resident_bytes += cached.bytes();
+    for (const auto& cached : impl_->dying_source_textures) resident_bytes += cached.bytes;
+    const auto panel_bytes = source_texture_memory(panel_id);
+    if ((!previous && impl_->source_textures.size() >= kMaxCachedSourceTextures) ||
+        wanted > kSourceTextureCacheBytes || resident_bytes > kSourceTextureCacheBytes - wanted ||
+        wanted > impl_->source_texture_budget || panel_bytes > impl_->source_texture_budget - wanted) {
+        impl_->source_texture_guard = true;
+        return empty;
+    }
+    Impl::SourceTextureEntry& e = impl_->source_textures[key];
+    e.panel = panel_id;
+    e.source_owner = req.source.owner;
+    e.retained = bool(req.source.owner);
+    e.last_used_frame = cur_frame;
+    e.last_used_seq = ++impl_->use_seq;
+    impl_->evict_stale_source_textures(cur_frame, key);
+
     const bool tex_size_changed = (!e.rgba_tex || e.width != width || e.height != height);
+    const auto previous_render_digest = e.render_digest;
     if (tex_size_changed) {
         caliper_gfx::Buffer keep_buf;
-        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf, std::move(e.cache_lease));
+        const auto bytes = e.rgba_tex ? std::size_t(e.width) * e.height * 4 : 0;
+        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf, std::move(e.cache_lease), e.panel, bytes);
         e.cache_lease = std::make_shared<int>(0);
         e.rgba_tex = impl_->gfx->create_texture({
             static_cast<std::uint32_t>(width),
@@ -3559,7 +3620,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
         bool buf_recreated = false;
         if (!e.values_buf || e.values_buf_bytes != need_bytes) {
             caliper_gfx::Texture keep_tex;
-            impl_->retire_source_texture_resources(cur_frame, e.group0, keep_tex, e.values_buf);
+            impl_->retire_source_texture_resources(cur_frame, e.group0, keep_tex, e.values_buf, {}, e.panel, e.values_buf_bytes);
             e.values_buf = impl_->gfx->create_buffer({
                 need_bytes,
                 caliper_gfx::kStorage | caliper_gfx::kCopyDst,
@@ -3723,6 +3784,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     }
 
     const std::uint64_t tid = impl_->gfx->imgui_texture_id(e.rgba_tex);
+    impl_->panel_gpu_work |= tex_size_changed || e.render_digest != previous_render_digest;
     if (tid == 0)
         return empty;
     return ResolvedTexture{static_cast<ImTextureID>(tid), width, height, e.cache_lease};
@@ -3949,8 +4011,10 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             (impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep) | 0xff000000u;
         const float scale = impl_->pixel_scale > 0.0f ? impl_->pixel_scale : 1.0f;
         std::string why;
+        const auto uploads_before = view->resource_uploads();
         if (!view->render(pw, ph, scale, clear, &why) && !why.empty())
             view->note(why);
+        impl_->panel_gpu_work |= view->resource_uploads() != uploads_before;
 
         impl_->viewport_texture_lease = view->retain_color_target();
 

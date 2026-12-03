@@ -472,6 +472,10 @@ Before the first complete frame, the view shows a bar with the count of ready so
 
 During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes. Scene previews use private values and cursor history until the complete frame appears.
 
+Retained draw resources stay on the GPU in Caliper App and Caliper Web. Caliper uploads retained versions before the first complete frame. A cursor change selects an existing allocation and does not wait for an upload. Immutable source textures also stay resident while their history owns the source bytes. Ordinary scene draws do not create an upload barrier.
+
+Resident allocations count against `draw.memory_mb` or the UI memory guard. History eviction releases unused versions. Source textures also use the registered cache limits for entries and bytes. A guard breach follows the existing program refusal or recovery path.
+
 Controls remain active when Caliper can retain the complete source input. They read the displayed snapshot while newer data waits. Caliper retains external program resources and uniforms for this frame. Borrowed entity scenes and source buffers without ownership use pixel replay until a complete replacement arrives.
 
 A declared live source or program resource without its first payload has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
@@ -480,7 +484,7 @@ A script can choose a source during its draw call. If that source is missing, Ca
 
 Borrowed scenes contribute their entity sources to the enclosing gate. Caliper App checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
 
-`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers a partial source set, a held live step, a complete replacement, and an unavailable source at 960 by 600 pixels.
+`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
 
 ### Host Gestures
 

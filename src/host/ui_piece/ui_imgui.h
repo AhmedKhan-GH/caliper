@@ -205,6 +205,9 @@ public:
         const UiSourceImageRequest& /*req*/) {
         return {};
     }
+    virtual void set_source_texture_budget(std::size_t) {}
+    virtual std::size_t source_texture_memory(std::string_view) const { return 0; }
+    virtual bool source_texture_guard_exceeded() const { return false; }
 
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
