@@ -1,3 +1,30 @@
+# Reference suites also keep their refusal and format checks in the merge lane.
+function(caliper_match_behavior name)
+    add_test(NAME ${name}_behavior COMMAND ${name}_tests --test-suite=behavior)
+    foreach(prop LABELS ENVIRONMENT SKIP_RETURN_CODE RESOURCE_LOCK TIMEOUT)
+        get_test_property(${name} ${prop} value)
+        if(NOT value STREQUAL "NOTFOUND")
+            if(prop STREQUAL "LABELS")
+                list(REMOVE_ITEM value nightly)
+            endif()
+            set_tests_properties(${name}_behavior PROPERTIES ${prop} "${value}")
+        endif()
+    endforeach()
+endfunction()
+
+# A mixed binary keeps its behavior cases in the merge lane.
+# Its nightly entry runs only cases marked with doctest::test_suite("nightly").
+function(caliper_nightly_cases name)
+    add_test(NAME ${name}_nightly COMMAND ${name} --test-suite=nightly)
+    foreach(prop LABELS ENVIRONMENT SKIP_RETURN_CODE RESOURCE_LOCK RUN_SERIAL TIMEOUT)
+        get_test_property(${name} ${prop} value)
+        if(NOT value STREQUAL "NOTFOUND")
+            set_tests_properties(${name}_nightly PROPERTIES ${prop} "${value}")
+        endif()
+    endforeach()
+    set_property(TEST ${name}_nightly APPEND PROPERTY LABELS nightly)
+endfunction()
+
 # doctest is declared and fetched in cmake/Dependencies.cmake.
 caliper_fetch_doctest()
 
@@ -129,7 +156,7 @@ if(CALIPER_WITH_BUILDER AND NOT WIN32)
     add_dependencies(caliper_api_commands_tests caliper-mcp)
     target_compile_definitions(caliper_api_commands_tests PRIVATE CALIPER_MCP_EXE="$<TARGET_FILE:caliper-mcp>")
     add_test(NAME caliper_api_commands COMMAND caliper_api_commands_tests)
-    set_tests_properties(caliper_api_commands PROPERTIES ENVIRONMENT
+    set_tests_properties(caliper_api_commands PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_api_commands")
 endif()
 # The manifest parser and the loader compiled as a build without
@@ -188,9 +215,9 @@ target_compile_definitions(caliper_tests PRIVATE
     CALIPER_TEST_DATA_ROOT="${CMAKE_BINARY_DIR}/test-data"
     CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 
-add_test(NAME caliper_tests COMMAND caliper_tests)
+add_test(NAME caliper_tests COMMAND caliper_tests --test-suite-exclude=nightly)
 # The stores this binary opens go to a work folder, never the user's app-data.
-set_tests_properties(caliper_tests PROPERTIES COST 44 ENVIRONMENT
+set_tests_properties(caliper_tests PROPERTIES RUN_SERIAL TRUE COST 44 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_tests")
 
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
@@ -230,7 +257,7 @@ target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
-add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests)
+add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
 
 # 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
@@ -239,7 +266,7 @@ add_executable(caliper_ui_soak_tests test_main.cpp ui_piece/test_ui_soak.cpp)
 target_link_libraries(caliper_ui_soak_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
 target_compile_definitions(caliper_ui_soak_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 set_target_properties(caliper_ui_soak_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-add_test(NAME caliper_ui_soak_tests COMMAND caliper_ui_soak_tests)
+add_test(NAME caliper_ui_soak_tests COMMAND caliper_ui_soak_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_ui_soak_tests PROPERTIES LABELS "ui;soak" TIMEOUT 120)
 
 # Standalone C++17 2-D vector surface core tests (src/host/ui_piece/ui_vector.*):
@@ -261,8 +288,12 @@ add_executable(caliper_login_shell_tests test_main.cpp test_login_shell_env.cpp 
 target_include_directories(caliper_login_shell_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_login_shell_tests PRIVATE doctest::doctest caliper_test_run_marker)
 set_target_properties(caliper_login_shell_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests)
+add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_login_shell PROPERTIES LABELS "cli;packaging" TIMEOUT 60)
+if(APPLE)
+    add_test(NAME caliper_login_shell_nightly COMMAND caliper_login_shell_tests --test-suite=nightly)
+    set_tests_properties(caliper_login_shell_nightly PROPERTIES LABELS "cli;packaging;nightly" TIMEOUT 60)
+endif()
 
 if(APPLE)
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -666,7 +697,7 @@ if(WIN32)
     target_link_libraries(caliper_gfx_tests PRIVATE caliper_vulkan_backend)
 endif()
 
-add_test(NAME caliper_gfx_tests COMMAND caliper_gfx_tests)
+add_test(NAME caliper_gfx_tests COMMAND caliper_gfx_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_gfx_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 24 RESOURCE_LOCK gpu
     ENVIRONMENT "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 
@@ -701,7 +732,7 @@ if(APPLE)
     set_target_properties(caliper_gfx_texture_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     add_test(NAME caliper_gfx_texture_tests COMMAND caliper_gfx_texture_tests)
-    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
+    set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx;nightly" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_texture_tests")
 endif()
 
@@ -883,7 +914,7 @@ target_compile_definitions(caliper_gfx_views_tests PRIVATE CALIPER_TEST_SOURCE_R
     CALIPER_MATCH_SUITE="points_view")
 set_target_properties(caliper_gfx_views_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 set_source_files_properties(gfx/gfx_points_view.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests)
+add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 RESOURCE_LOCK gpu ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_views_tests;CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
 endif()  # APPLE (live tests)
@@ -1136,3 +1167,11 @@ set_tests_properties(caliper_cpp_install PROPERTIES LABELS "cpp;install" TIMEOUT
     SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
 unset(_cpp_probe_with_embed)
 unset(_cpp_probe_extra)
+
+foreach(_mixed_test caliper_tests caliper_ui_tests caliper_ui_soak_tests)
+    caliper_nightly_cases(${_mixed_test})
+endforeach()
+if(APPLE)
+    caliper_nightly_cases(caliper_gfx_tests)
+    caliper_nightly_cases(caliper_gfx_views_tests)
+endif()

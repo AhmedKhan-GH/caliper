@@ -323,7 +323,7 @@ function compare(app: Uint8Array, web: Uint8Array, mask: Uint8Array, region: Uin
   return c;
 }
 
-test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', async ({ page }, info) => {
+test('the MNIST dashboard draws in the browser as in the app, on the same recorded data', { tag: '@nightly' }, async ({ page }, info) => {
   test.setTimeout(240_000);
   const { app, blueprint, step } = recording();
   metrics = {};

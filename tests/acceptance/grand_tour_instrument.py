@@ -37,6 +37,8 @@ import time
 import zlib
 from pathlib import Path
 
+from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 if str(ROOT / "python") not in sys.path:
@@ -70,7 +72,7 @@ META = {
     "io.modelcontextprotocol/clientInfo": {"name": "grand-tour-acceptance", "version": "1"},
 }
 MCP_CARDS = {
-    "blueprint_new", "blueprint_open", "instrument_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
+    "blueprint_new", "blueprint_open", "instrument_open", "source_patch", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
     "piece_update", "state_create", "state_set", "panel_create", "panel_patch",
     "program_create", "source_add", "layout_place", "layout_set", "control_create",
     "control_patch", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
@@ -423,14 +425,16 @@ def drive(args) -> dict:
         if opened.get("id") != "grand_tour":
             raise Fail(f"unexpected opened instrument: {opened}")
 
-        # 2. Launch workspace mnist.py (caliper.examples.mnist.main) with --mode app (matching demo.toml) and 120 steps.
+        s.call("source_patch", {"id": "probe_logits", "patch": {"history": HISTORY_STEPS}})
+
+        # 2. Launch the canonical MNIST run in app mode until the fixture history fills.
+        # Stop through run_stop below. A fixed step limit can end before eight snapshots arrive.
         started = s.call("run_start", {
             "script": "mnist.py",
             "args": [
                 "--mode", "app",
                 "--lr", "0.1",
                 "--probe-every", "2",
-                "--steps", "120",
                 "--seed", "1",
                 "--pace", "0.025",
                 "--data-dir", str(data_dir),
@@ -472,9 +476,9 @@ def drive(args) -> dict:
             cur, p_steps = probe_history(cg)
             rstate = (s.runs().get(run_id) or {}).get("state")
             latest = int(cur.get("latest") or 0)
-            if p_steps >= 6 and latest >= 40 and panels_ready_now():
+            if p_steps >= HISTORY_STEPS and latest >= 40 and panels_ready_now():
                 return (cur, p_steps)
-            if rstate in ("exited", "stopped") and p_steps >= 3 and panels_ready_now():
+            if rstate in ("exited", "stopped") and p_steps >= HISTORY_STEPS and panels_ready_now():
                 return (cur, p_steps)
             return None
 
@@ -489,6 +493,9 @@ def drive(args) -> dict:
                 45.0,
             )
 
+        check_ui_data(s, {"class_projection": ("logits", "labels"),
+                          "digit_inspector": ("logits", "labels", "image_top", "image_bot")}, Fail)
+        history_result = check_kept_steps(s, "probe_logits", Fail)
         cg_paused = s.call("cursor_get", {})
         cur_paused, paused_kept_steps = probe_history(cg_paused)
         first_step = int(cur_paused.get("first") or 0)
@@ -595,6 +602,7 @@ def drive(args) -> dict:
 
         return {
             "run_id": run_id,
+            "history": history_result,
             "initial_kept_steps": initial_kept_steps,
             "paused_kept_steps": paused_kept_steps,
             "first_step": first_step,
@@ -664,7 +672,7 @@ def main() -> int:
         summary["elapsed_s"] = round(elapsed, 2)
     except Skip as exc:
         print(f"caliper_grand_tour_acceptance skipped: {exc}", flush=True)
-        return 77 if args.ctest else 2
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if args.ctest else 2)
     except Fail as exc:
         print(f"caliper_grand_tour_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1

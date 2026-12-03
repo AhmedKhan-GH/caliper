@@ -165,7 +165,7 @@ Path knot(std::int64_t rows, std::int64_t cols, std::uint32_t seed) {
 
 }  // namespace
 
-TEST_CASE("path_match: path@1 passes piece.check, and the pixel comparison carries it as the library has it") {
+TEST_CASE("path_match: path@1 passes piece.check, and the pixel comparison carries it as the library has it" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("path", &piece, &why), why);

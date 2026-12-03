@@ -671,7 +671,7 @@ bool same_float(float a, float b, float rel) {
 
 }  // namespace
 
-TEST_CASE("surface_match: surface@1 passes piece.check, its manifest and web limits, and both composers") {
+TEST_CASE("surface_match: surface@1 passes piece.check, its manifest and web limits, and both composers" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_surface_piece(&piece, &why), why);
@@ -705,7 +705,7 @@ TEST_CASE("surface_match: surface@1 passes piece.check, its manifest and web lim
     CHECK(parity.hash == piece.hash);
 }
 
-TEST_CASE("surface_match: the derive half pools a tensor as the surface operator's CPU reference does") {
+TEST_CASE("surface_match: the derive half pools a tensor as the surface operator's CPU reference does" * doctest::test_suite("behavior")) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (device == nil) CALIPER_SKIP_NO_GPU("no Metal device");
     cs::Piece piece;
@@ -887,7 +887,7 @@ TEST_CASE("surface_match: surface@1 draws and picks as the built-in surface draw
     }
 }
 
-TEST_CASE("surface_match: an empty grid publishes no cells and draws nothing") {
+TEST_CASE("surface_match: an empty grid publishes no cells and draws nothing" * doctest::test_suite("behavior")) {
     Metal m;
     if (!m.backend) CALIPER_SKIP_NO_GPU(m.why);
     gfx::Backend& g = *m.backend;

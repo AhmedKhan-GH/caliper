@@ -101,7 +101,7 @@ struct Fixture {
 
 }  // namespace
 
-TEST_CASE("segmentation_match: segmentation@1 passes piece.check, and each of its passes composes and compiles") {
+TEST_CASE("segmentation_match: segmentation@1 passes piece.check, and each of its passes composes and compiles" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("segmentation", &piece, &why), why);
@@ -300,7 +300,7 @@ TEST_CASE("segmentation_match: segmentation@1 draws each mask as the built-in se
     }
 }
 
-TEST_CASE("segmentation_match: the palette holds the class colors of the input and the built-in palette") {
+TEST_CASE("segmentation_match: the palette holds the class colors of the input and the built-in palette" * doctest::test_suite("behavior")) {
     Fixture fx;
     if (!fx.ready) CALIPER_SKIP_NO_GPU(fx.m.why);
     Classes classes;
@@ -340,7 +340,7 @@ TEST_CASE("segmentation_match: the palette holds the class colors of the input a
     CHECK(got[2] == 65535);
 }
 
-TEST_CASE("segmentation_match: segmentation@1 draws nothing for a mask above its limit or an empty one") {
+TEST_CASE("segmentation_match: segmentation@1 draws nothing for a mask above its limit or an empty one" * doctest::test_suite("behavior")) {
     Fixture fx;
     if (!fx.ready) CALIPER_SKIP_NO_GPU(fx.m.why);
     const std::vector<std::int32_t> large(8193, 1);   // one side above the image limit

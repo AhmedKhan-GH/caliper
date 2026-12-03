@@ -88,7 +88,7 @@ struct Fixture {
 
 }  // namespace
 
-TEST_CASE("image_match: image@1 passes piece.check, and each of its passes composes and compiles") {
+TEST_CASE("image_match: image@1 passes piece.check, and each of its passes composes and compiles" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("image", &piece, &why), why);
@@ -294,7 +294,7 @@ TEST_CASE("image_match: image@1 draws each color image as the built-in image dra
     }
 }
 
-TEST_CASE("image_match: image@1 draws nothing for an image above its limit or an empty one") {
+TEST_CASE("image_match: image@1 draws nothing for an image above its limit or an empty one" * doctest::test_suite("behavior")) {
     Fixture fx;
     if (!fx.ready) CALIPER_SKIP_NO_GPU(fx.m.why);
     // A side of 8,193, one above the largest side of the texture.

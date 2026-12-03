@@ -238,7 +238,7 @@ return {
     CHECK(an.reads_picks == false);
 }
 
-TEST_CASE("source views: large 1024x1024 and 1,000,000-point raw tensors bypass Luau heap") {
+TEST_CASE("source views: large 1024x1024 and 1,000,000-point raw tensors bypass Luau heap" * doctest::test_suite("nightly")) {
     std::vector<float> act_map(1024u * 1024u, 0.5f);
     act_map[0] = 0.0f;
     act_map.back() = 1.0f;
@@ -1087,7 +1087,8 @@ TEST_CASE("source views: texture and scene guards report attempted sizes and lat
     CHECK(backend.points.empty());
 }
 
-TEST_CASE("source views: native series lines preserve capacity and expose finite bounds and nearest samples") {
+namespace {
+std::size_t check_native_series_lines() {
     const std::string source = R"luau(
 --!strict
 return { draw = function(_ctx: UiContext): ()
@@ -1125,7 +1126,17 @@ end }
         CHECK(backend.line_counts[i] == 8192);
         CHECK(backend.line_xs[i] == line.x.data());
     }
-    CHECK(result.peak_memory_bytes < 2u * 1024u * 1024u);
+    return result.peak_memory_bytes;
+}
+}  // namespace
+
+TEST_CASE("source views: native series lines preserve capacity and expose finite bounds and nearest samples") {
+    check_native_series_lines();
+}
+
+TEST_CASE("source views: native series lines keep the Luau heap bounded" * doctest::test_suite("nightly")) {
+    // Preserve the existing 2 MiB estimate for this 64-line fixture in the nightly lane.
+    CHECK(check_native_series_lines() < 2u * 1024u * 1024u);
 }
 
 TEST_CASE("source views: scatter3d forwards raw columns and data refits") {

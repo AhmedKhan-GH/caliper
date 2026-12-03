@@ -110,7 +110,7 @@ float at_level(float vmin, float vmax, int level) { return vmin + (vmax - vmin) 
 
 }  // namespace
 
-TEST_CASE("depth_match: depth@1 passes piece.check, and each of its passes composes and compiles") {
+TEST_CASE("depth_match: depth@1 passes piece.check, and each of its passes composes and compiles" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("depth", &piece, &why), why);
@@ -326,7 +326,7 @@ TEST_CASE("depth_match: depth@1 draws each depth map as the built-in depth image
     }
 }
 
-TEST_CASE("depth_match: depth@1 draws nothing for a map above its limit or an empty one") {
+TEST_CASE("depth_match: depth@1 draws nothing for a map above its limit or an empty one" * doctest::test_suite("behavior")) {
     Fixture fx;
     if (!fx.ready) CALIPER_SKIP_NO_GPU(fx.m.why);
     const std::vector<float> large(8193, 1.5f);   // one side above the image limit

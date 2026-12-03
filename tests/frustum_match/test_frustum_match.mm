@@ -124,7 +124,7 @@ Outcome run_case(Metal& m, const cs::Piece& piece, const std::string& name, cons
 
 }  // namespace
 
-TEST_CASE("frustum match: piece.check accepts frustum@1") {
+TEST_CASE("frustum match: piece.check accepts frustum@1" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("frustum", &piece, &why), why);

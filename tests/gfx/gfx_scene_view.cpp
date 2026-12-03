@@ -1108,7 +1108,7 @@ void compare_fixture(const std::string& name, ViewRig& pieces, int S, int interi
 }  // namespace
 
 // Library pieces preserve the saved pictures and selected item IDs of each primitive fixture.
-TEST_CASE("gfx/Metal scene view: library pieces match the saved scene pictures and preserve their item IDs") {
+TEST_CASE("gfx/Metal scene view: library pieces match the saved scene pictures and preserve their item IDs" * doctest::test_suite("nightly")) {
     ViewRig probe;
     if (!probe.init()) CALIPER_SKIP_NO_GPU("no Metal device");
     std::vector<primitive_fixtures::Fixture> fixtures = primitive_fixtures::all();
@@ -1166,7 +1166,7 @@ TEST_CASE("gfx/Metal scene view: library pieces match the saved scene pictures a
 // highlight, under the rules of the comparison above; the selection over the whole picture holds
 // every box, the points of radii in scene units of "edges" and the points flat over the picture
 // of "through". The highlight writes no ID and no depth, thus the picks are those of the shapes.
-TEST_CASE("gfx/Metal scene view: the selection highlight matches the saved scene pictures") {
+TEST_CASE("gfx/Metal scene view: the selection highlight matches the saved scene pictures" * doctest::test_suite("nightly")) {
     ViewRig probe;
     if (!probe.init()) CALIPER_SKIP_NO_GPU("no Metal device");
     for (const primitive_fixtures::Fixture& f :

@@ -24,7 +24,7 @@ function(caliper_points_match_targets)
     set_property(TEST caliper_points_match APPEND PROPERTY ENVIRONMENT
         "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_points_match PROPERTIES LABELS "gfx;points_match" SKIP_RETURN_CODE 77 TIMEOUT 120
+    set_tests_properties(caliper_points_match PROPERTIES LABELS "gfx;points_match;nightly" SKIP_RETURN_CODE 77 TIMEOUT 120
         RESOURCE_LOCK gpu)
 endfunction()
 

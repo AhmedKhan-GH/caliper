@@ -1108,7 +1108,7 @@ def main():
         res = run(a)
     except Skip as e:
         print(f"caliper_instrument_building_acceptance skipped: {e}")
-        return SKIP
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
     except Fail as e:
         print(f"instrument building acceptance FAILED: {e}")
         print(f"result so far: {Path(a.work) / 'result.json'}")

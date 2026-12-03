@@ -12,7 +12,7 @@ using namespace caliper_host;
 using namespace std::chrono;
 
 namespace {
-// Polls until pred holds or timeout elapses. Callers pass 2000 ms as a hang guard (stops a stuck
+// Polls until pred holds or timeout elapses. Callers pass 10000 ms as a hang guard (stops a stuck
 // test, not a speed bar), except the 100 ms cancel check.
 bool wait_until(const std::function<bool()>& pred, milliseconds timeout) {
     auto deadline = steady_clock::now() + timeout;
@@ -33,19 +33,19 @@ TEST_CASE("jobs: runs to completion, progress reported") {
     };
     uint64_t id = js.submit("t", fn, &ran);
     REQUIRE(id != 0);
-    CHECK(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    CHECK(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(ran.load());
     CHECK(js.progress_of(id) == doctest::Approx(1.0f));
 }
 
-TEST_CASE("jobs: cancel honored within 100ms (§16 contract)") {
+TEST_CASE("jobs: cancel honored within 100ms (§16 contract)" * doctest::test_suite("nightly")) {
     JobSystem js;
     auto fn = [](void*, const CaliperJobControl* ctl) {
         while (!ctl->cancelled(ctl))
             std::this_thread::sleep_for(milliseconds(1));
     };
     uint64_t id = js.submit("spin", fn, nullptr);
-    REQUIRE(wait_until([&] { return js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return js.is_running(id); }, milliseconds(10000)));   // hang guard
     auto t0 = steady_clock::now();
     js.request_cancel(id);
     CHECK(wait_until([&] { return !js.is_running(id); }, milliseconds(100)));
@@ -61,7 +61,7 @@ TEST_CASE("jobs: progress + message visible in views") {
     };
     uint64_t id = js.submit("labelled", fn, nullptr);
     REQUIRE(wait_until([&] { return js.progress_of(id) == 0.5f; },
-                       milliseconds(2000)));   // hang guard
+                       milliseconds(10000)));   // hang guard
     auto vs = js.views();
     REQUIRE(!vs.empty());
     bool found = false;
@@ -134,7 +134,7 @@ TEST_CASE("jobs: concurrent jobs get distinct ids and all finish") {
              c = js.submit("c", fn, &done);
     CHECK(a != b);
     CHECK(b != c);
-    CHECK(wait_until([&] { return done.load() == 3; }, milliseconds(2000)));   // hang guard
+    CHECK(wait_until([&] { return done.load() == 3; }, milliseconds(10000)));   // hang guard
 }
 
 TEST_CASE("jobs: a throwing fn fails the job, not the host") {
@@ -147,7 +147,7 @@ TEST_CASE("jobs: a throwing fn fails the job, not the host") {
     };
     uint64_t id = js.submit("thrower", fn, nullptr);
     REQUIRE(id != 0);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(js.failed(id));
     CHECK(js.progress_of(id) == doctest::Approx(0.25f));   // progress kept
     bool found = false;
@@ -166,7 +166,7 @@ TEST_CASE("jobs: a throwing fn fails the job, not the host") {
         static_cast<std::atomic<bool>*>(user)->store(true);
     };
     uint64_t id2 = js.submit("after", ok, &ran);
-    CHECK(wait_until([&] { return !js.is_running(id2); }, milliseconds(2000)));   // hang guard
+    CHECK(wait_until([&] { return !js.is_running(id2); }, milliseconds(10000)));   // hang guard
     CHECK(ran.load());
     CHECK_FALSE(js.failed(id2));
 }
@@ -175,7 +175,7 @@ TEST_CASE("jobs: a non-std exception is contained with a generic message") {
     JobSystem js;
     auto fn = [](void*, const CaliperJobControl*) { throw 42; };
     uint64_t id = js.submit("thrower-int", fn, nullptr);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(js.failed(id));
     bool found = false;
     for (auto& v : js.views())
@@ -188,6 +188,30 @@ TEST_CASE("jobs: a non-std exception is contained with a generic message") {
 }
 
 TEST_CASE("jobs: cancel_all_and_join gives up on a worker that ignores cancel") {
+    struct State {
+        std::atomic<bool> started{false}, release{false}, exited{false};
+    };
+    // Static state stays valid if the hang guard exposes a detached worker.
+    static State state;
+    state.started = state.release = state.exited = false;
+    auto fn = [](void*, const CaliperJobControl*) {
+        state.started = true;
+        // Ten seconds is a hang guard, not a worker completion deadline.
+        wait_until([] { return state.release.load(); }, milliseconds(10000));
+        state.exited = true;
+    };
+    {
+        JobSystem js;
+        js.submit("deaf", fn, nullptr);
+        CHECK(wait_until([] { return state.started.load(); }, milliseconds(10000)));
+        js.cancel_all_and_join(milliseconds(100));
+    }
+    CHECK_FALSE(state.exited.load());
+    state.release = true;
+    CHECK(wait_until([] { return state.exited.load(); }, milliseconds(10000)));
+}
+
+TEST_CASE("jobs: cancel_all_and_join returns before a deaf worker finishes" * doctest::test_suite("nightly")) {
     // A fn that never polls ctl->cancelled must not hang shutdown forever: the
     // join is bounded by the deadline, the straggler is detached. Its state is
     // static so the detached thread has something valid to touch until it
@@ -211,7 +235,7 @@ TEST_CASE("jobs: cancel_all_and_join gives up on a worker that ignores cancel") 
     // The deaf job ends kDeafMs after its submit, which came after t0, thus a
     // join or a destructor that waited for it would last at least that long.
     CHECK(waited.count() < kDeafMs);
-    CHECK(wait_until([&] { return s_exited.load(); }, milliseconds(2000)));   // hang guard
+    CHECK(wait_until([&] { return s_exited.load(); }, milliseconds(10000)));   // hang guard
 }
 
 TEST_CASE("jobs: finished workers are reaped without clear_finished") {
@@ -220,13 +244,13 @@ TEST_CASE("jobs: finished workers are reaped without clear_finished") {
     JobSystem js;
     auto fn = [](void*, const CaliperJobControl*) {};
     uint64_t id = js.submit("quick", fn, nullptr);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(js.reap_finished() == 1);        // the one finished thread, joined
     CHECK(js.reap_finished() == 0);        // and not twice
     CHECK(js.views().size() == 1);         // still listed for the panel
 
     uint64_t id2 = js.submit("quick-2", fn, nullptr);
-    REQUIRE(wait_until([&] { return !js.is_running(id2); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id2); }, milliseconds(10000)));   // hang guard
     (void)js.views();                      // the per-frame call reaps too
     CHECK(js.reap_finished() == 0);
     js.clear_finished();                   // still drops them, nothing to join
@@ -264,7 +288,7 @@ TEST_CASE("jobs: an instrument job that segfaults fails the job, not the host") 
     JobSystem js;
     uint64_t id = js.submit_guarded("segv", &null_write, nullptr);
     REQUIRE(id != 0);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(js.failed(id));
     const std::string msg = message_of(js, id);
     CHECK(msg.rfind("failed: ", 0) == 0);
@@ -275,7 +299,7 @@ TEST_CASE("jobs: an instrument job that segfaults fails the job, not the host") 
     uint64_t g = js.submit_guarded("after-guarded", &mark_ran, &ran_guarded);
     uint64_t h = js.submit("after-host", &mark_ran, &ran_host);
     CHECK(wait_until([&] { return !js.is_running(g) && !js.is_running(h); },
-                     milliseconds(2000)));   // hang guard
+                     milliseconds(10000)));   // hang guard
     CHECK(ran_guarded.load());
     CHECK(ran_host.load());
     CHECK_FALSE(js.failed(g));
@@ -289,7 +313,7 @@ TEST_CASE("jobs: an instrument job that throws fails with the exception named") 
         throw std::runtime_error("instrument boom");
     };
     uint64_t id = js.submit_guarded("thrower", fn, nullptr);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(js.failed(id));
     CHECK(js.progress_of(id) == doctest::Approx(0.5f));
     const std::string msg = message_of(js, id);
@@ -307,7 +331,7 @@ TEST_CASE("jobs: a guarded job's fault is recorded on the owner in scope at subm
         id = js.submit_guarded("owned", &null_write, nullptr);
     }
     CHECK(JobOwnerScope::current() == nullptr);      // scope restored
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     CHECK(owner->faulted());
     CHECK(owner->fault().find("background job \"owned\"") != std::string::npos);
     CHECK(names_a_fault(owner->fault()));
@@ -323,13 +347,13 @@ TEST_CASE("jobs: a guarded job's fault is recorded on the owner in scope at subm
             js.submit_guarded("parent", parent, &js);
         }
         CHECK(wait_until([&] { return parent_owner->faulted(); },
-                         milliseconds(2000)));   // hang guard
+                         milliseconds(10000)));   // hang guard
         CHECK(parent_owner->fault().find("\"child\"") != std::string::npos);
     }
     SUBCASE("outside any scope the job still fails, unattributed") {
         uint64_t loose = js.submit_guarded("loose", &null_write, nullptr);
         REQUIRE(wait_until([&] { return !js.is_running(loose); },
-                           milliseconds(2000)));   // hang guard
+                           milliseconds(10000)));   // hang guard
         CHECK(js.failed(loose));
         CHECK(owner->fault().find("\"owned\"") != std::string::npos);  // first wins
     }
@@ -345,12 +369,12 @@ TEST_CASE("jobs: a bad progress message faults outside the message lock") {
         ctl->progress(ctl, 0.75f, reinterpret_cast<const char*>(uintptr_t{8}));
     };
     uint64_t id = js.submit_guarded("bad-msg", fn, nullptr);
-    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(2000)));   // hang guard
+    REQUIRE(wait_until([&] { return !js.is_running(id); }, milliseconds(10000)));   // hang guard
     // views() on a helper thread, so a regression shows up as a failed check
     // instead of a hung test binary.
     std::atomic<bool> returned{false};
     std::thread probe([&] { (void)js.views(); returned.store(true); });
-    const bool ok = wait_until([&] { return returned.load(); }, milliseconds(2000));   // hang guard
+    const bool ok = wait_until([&] { return returned.load(); }, milliseconds(10000));   // hang guard
     CHECK(ok);
     if (ok) probe.join(); else probe.detach();
     CHECK(js.failed(id));

@@ -234,7 +234,7 @@ function figures(c: Comparison): Record<string, unknown> {
     bloom: c.bloom.summary() };
 }
 
-test('the browser module draws the fixture of pieces as the app does, within the tolerances', async ({ page }, info) => {
+test('the browser module draws the fixture of pieces as the app does, within the tolerances', { tag: '@nightly' }, async ({ page }, info) => {
   test.setTimeout(240_000);
   const plan = JSON.parse(fs.readFileSync(path.join(FIXTURE, 'plan.json'), 'utf8')) as Plan;
   const frames = fs.readFileSync(path.join(FIXTURE, 'frames.bin'));
@@ -385,7 +385,7 @@ test('the browser module draws the fixture of pieces as the app does, within the
   }
 });
 
-test('the module draws the draw halves that PROGRAM and RESOURCE bring over its connection, and refuses the bad ones', async ({ page }, info) => {
+test('the module draws the draw halves that PROGRAM and RESOURCE bring over its connection, and refuses the bad ones', { tag: '@nightly' }, async ({ page }, info) => {
   test.skip(!fs.existsSync(PYTHON), 'needs a Python with numpy and websockets (CALIPER_PYTHON)');
   test.setTimeout(240_000);
   // The live path draws the same programs of the same fixture as the test above, with the same runtime, thus the
@@ -614,7 +614,7 @@ async function sceneRuns(page: import('@playwright/test').Page, origin: string, 
   }, { base: `${origin}/`, configs, moduleConfig });
 }
 
-test('the browser module draws the scene fixtures with the library pieces as the app does, with the same counts and picks', async ({ page }, info) => {
+test('the browser module draws the scene fixtures with the library pieces as the app does, with the same counts and picks', { tag: '@nightly' }, async ({ page }, info) => {
   if (!fs.existsSync(path.join(SCENE, 'report.txt'))) {
     appSideMissing(info, !fs.existsSync(SCENE) ? 'needs the scene side of caliper_scene_parity_app in CALIPER_DRAW_PARITY_DIR/scene'
       : fs.existsSync(path.join(SCENE, 'skipped.txt'))

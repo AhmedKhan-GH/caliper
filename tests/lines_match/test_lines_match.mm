@@ -221,7 +221,7 @@ std::uint32_t level_value(std::uint32_t i) {
 
 }  // namespace
 
-TEST_CASE("lines_match: lines@1 passes piece.check, and the pixel comparison carries it as the library has it") {
+TEST_CASE("lines_match: lines@1 passes piece.check, and the pixel comparison carries it as the library has it" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("lines", &piece, &why), why);

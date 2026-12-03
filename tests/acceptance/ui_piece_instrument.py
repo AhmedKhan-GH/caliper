@@ -48,6 +48,8 @@ import time
 import zlib
 from pathlib import Path
 
+from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data, history_ready
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 if str(ROOT / "python") not in sys.path:
@@ -1622,7 +1624,7 @@ def drive(args) -> dict:
                 90.0,
             )
 
-        s.call("source_add", {"id": "loss_raw", "catalog": "live:loss", "history": 2048})
+        s.call("source_add", {"id": "loss_raw", "catalog": "live:loss", "history": HISTORY_STEPS})
         s.call("source_add", {"id": "loss_win", "from": "loss_raw", "transform": [{"op": "window", "steps": 2048}]})
         s.call("source_add", {"id": "lr_series", "catalog": "live:lr", "history": 2048})
         s.call("source_add", {"id": "confusion", "catalog": "live:program.probe_confusion"})
@@ -1676,7 +1678,11 @@ def drive(args) -> dict:
         })
 
         # Wait for ~35 training steps so the CNN has strong diagonal + confusion structure and populated probe bank.
-        s.until("training reaches step 35", lambda: s.run_step(run_id) >= 35, 120.0)
+        s.until(
+            "training reaches step 35 and fills loss history",
+            lambda: s.run_step(run_id) >= 35 and history_ready(s, "loss_raw"),
+            120.0,
+        )
         s.call("instrument_save", {"id": "mnist_ui_control", "overwrite": True})
 
         # 2. Release BlueprintUiDriver in hidden Caliper App to test Pause, Step, LR, Confusion Cell Click + Hover, Bar Click, and Resume!
@@ -1848,6 +1854,9 @@ def drive(args) -> dict:
                 }
             summary["web"] = web_results
 
+        check_ui_data(s, {"mnist_ctrl": ("confusion",),
+                          "digit_samples": ("confusion", "digit_bank", "digit_meta")}, Fail)
+        summary["history"] = check_kept_steps(s, "loss_raw", Fail)
         s.call("run_stop", {"run": run_id})
         s.until("MNIST run stopped", lambda: s.runs()[run_id]["state"] in ("stopped", "exited"), 60.0)
         return summary
@@ -1892,7 +1901,7 @@ def main() -> int:
         summary["elapsed_s"] = round(elapsed, 2)
     except Skip as exc:
         print(f"caliper_mnist_ui_piece_acceptance skipped: {exc}", flush=True)
-        return 77 if args.ctest else 2
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if args.ctest else 2)
     except Fail as exc:
         print(f"caliper_mnist_ui_piece_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
