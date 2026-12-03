@@ -454,3 +454,19 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     ok(*f.s, "panel.create", {{"id", "cold_heat"}, {"primitive", "heatmap"}, {"bind", {{"values", "eval_input"}}}});
     CHECK(f.s->resolve("cold_heat").error.code == "resolve.unavailable");
 }
+
+TEST_CASE("served source gate keeps step stamps through transforms and cache hits") {
+    Fixture f("source-gate-stamps");
+    f.live->items.at("live:attn.weights").data.step = 7;
+    REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
+    const auto first = f.s->resolve("heat");
+    REQUIRE(first.error.ok());
+    REQUIRE(first.slots.size() == 1);
+    CHECK(first.slots.front().step == 7);
+    CHECK(caliper::source_gate(first.sources).complete());
+    const auto cached = f.s->resolve("heat");
+    REQUIRE(cached.error.ok());
+    CHECK(cached.slots.front().step == 7);
+    CHECK(caliper::source_gate(cached.sources).step == 7);
+    CHECK(f.s->data_sources().cache_stats().reused > 0);
+}

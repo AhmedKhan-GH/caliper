@@ -326,13 +326,13 @@ public:
             if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
             return out;
         }
-        // A ui panel reads slots as nullable values in Luau, so an unavailable
-        // served source is omitted instead of failing the whole panel.
+        // The host gates UI panels with the state of every bound source.
         const bool optional_unavailable = panel->primitive == blueprint::Primitive::ui;
         // First, what each tabular root must give, so that each is read once.
         for (const BoundSlot& b : bound)
             if (Error err = note_binding(*panel, b.slot, b.binding)) {
-                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) continue;
+                if (optional_unavailable && (err.code == caliper_codes::kResolveUnavailable ||
+                                             err.code == caliper_codes::kResolveWaiting)) continue;
                 out.error = err;
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
@@ -349,8 +349,13 @@ public:
             data.source = parts.source;
             data.column = parts.column;
             bool slot_served = false;
-            if (Error err = fill(*panel, data, &slot_served)) {
-                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) {
+            Error err = fill(*panel, data, &slot_served);
+            out.sources.push_back({data.source, data.slot,
+                !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.step});
+            if (err) {
+                if (optional_unavailable && (err.code == caliper_codes::kResolveUnavailable ||
+                                             err.code == caliper_codes::kResolveWaiting)) {
                     const Chain c = chain_of(data.source);
                     if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
                     if (slot_served) {
@@ -445,7 +450,12 @@ private:
         for (std::size_t i = 0; i < panel.entities.size(); ++i) out.entities[i].path = panel.entities[i].path;
         for (const auto& [i, b] : bound) {
             EntityData& e = out.entities[i];
-            if (errors.count(i)) continue;
+            if (errors.count(i)) {
+                out.sources.push_back({split_binding(b.binding).source, b.slot,
+                    errors[i].code == caliper_codes::kResolveWaiting ? caliper::SourceState::pending
+                                                                  : caliper::SourceState::unavailable, {}});
+                continue;
+            }
             SlotData data;
             data.slot = b.slot;
             data.binding = b.binding;
@@ -453,7 +463,11 @@ private:
             data.source = parts.source;
             data.column = parts.column;
             bool slot_served = false;
-            if (Error err = fill(panel, data, &slot_served)) {
+            Error err = fill(panel, data, &slot_served);
+            out.sources.push_back({data.source, data.slot,
+                !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.step});
+            if (err) {
                 errors[i] = err;
                 continue;
             }
@@ -655,7 +669,7 @@ private:
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
         const std::uint64_t now = source->generation(chain.catalog);
-        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor)) {
+        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->step)) {
             *generation = now;
             return {};
         }
@@ -678,8 +692,9 @@ private:
                              " bytes, past the limit of " + std::to_string(limits_.max_tensor_bytes) + ".",
                          root.id);
         out->tensor = std::move(data.tensor);
+        out->step = data.step;
         if (Error err = run_steps(steps, 0, *out)) return err;
-        if (cached_form) sources_->store_cached(key, data.generation, out->tensor);
+        if (cached_form) sources_->store_cached(key, data.generation, out->tensor, out->step);
         *generation = data.generation;
         return {};
     }
@@ -997,17 +1012,20 @@ DataSources::CacheStats DataSources::cache_stats() const {
     return out;
 }
 
-bool DataSources::find_cached(const std::string& key, std::uint64_t generation, TensorData* out) {
+bool DataSources::find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
+                              std::optional<std::int64_t>* step) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = cache_.find(key);
     if (it == cache_.end() || it->second.generation != generation) return false;
     uses_.splice(uses_.begin(), uses_, it->second.use);
     *out = it->second.tensor;
+    if (step) *step = it->second.step;
     ++reused_;
     return true;
 }
 
-void DataSources::store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor) {
+void DataSources::store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
+                               std::optional<std::int64_t> step) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++computed_;
     const auto old = cache_.find(key);
@@ -1025,7 +1043,7 @@ void DataSources::store_cached(const std::string& key, std::uint64_t generation,
         uses_.pop_back();
     }
     uses_.push_front(key);
-    cache_[key] = Cached{generation, tensor, uses_.begin()};
+    cache_[key] = Cached{step, generation, tensor, uses_.begin()};
     cache_bytes_ += tensor.nbytes();
 }
 

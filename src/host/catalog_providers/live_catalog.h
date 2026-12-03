@@ -169,6 +169,7 @@ private:
         std::uint64_t bytes = 0;
         std::optional<double> rate_hz;
         std::optional<std::string> updated_at;
+        std::optional<std::int64_t> copy_step;
         caliper_builder::TensorData copy;   // the newest copy; invalid before the first
         std::uint64_t generation = 0;       // of the copy
         bool copy_too_large = false;

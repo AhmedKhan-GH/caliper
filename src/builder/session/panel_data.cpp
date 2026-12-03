@@ -755,6 +755,14 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                         {"where", ""}};
         return out;
     }
+    if (e.data.is_object()) {
+        e.data["bound_sources"] = json::array();
+        for (const auto& source : data.sources)
+            e.data["bound_sources"].push_back({{"source", source.source}, {"slot", source.slot},
+                {"state", source.state == caliper::SourceState::ready ? "ready" :
+                          source.state == caliper::SourceState::pending ? "pending" : "unavailable"},
+                {"step", source.step ? json(*source.step) : json(nullptr)}});
+    }
     out["state"] = std::move(e.state);
     out["bounds"] = std::move(e.bounds);
     if (out["state"].is_null()) {
