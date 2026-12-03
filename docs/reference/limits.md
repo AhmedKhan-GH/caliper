@@ -143,7 +143,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `web_docs_embed_ready_deadline_ms` | `30 s` | None | Visible deadline in milliseconds before `caliper-replay` falls back to a static screenshot. | Hang guard in `web/src/docs-embed.ts` set to 75 times the measured 0.4 s SwiftShader mount time. |
 | `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper JS. | Overlay clear timer in `web/src/element.ts`. |
 | `demo_git_probe_timeout_ms` | `10000` | None | Maximum wait in milliseconds for local git revision probes in Demo Manager. | Matches the 10 s subprocess probe ceiling in `src/host/cli_setup.cpp` (`kProbeTimeoutMs`). |
-| `piece_pick_version_convergence_frames_max` | `5` | None | Maximum replay frames for a GPU selection snapshot to converge. | The GPU mark replay on 2026-12-02 measured zero frames on Metal, two on hardware WebGPU with 1,000,000 rows, and five on SwiftShader with 10,000 rows. See tests/gallery/gpu_mark_selection and web/test/gpu_marks.spec.ts. |
+| `piece_pick_version_convergence_frames_max` | `5` | None | Maximum replay frames for a GPU selection snapshot to converge. | Final snapshot convergence measured zero frames on Metal, two on hardware WebGPU with 1,000,000 rows, and three on SwiftShader with 10,000 rows on 2026-12-02. Five frames is a conservative replay allowance from these measurements, not a measured maximum. Intermediate copies reached six frames. See tests/gallery/gpu_mark_selection and web/test/gpu_marks.spec.ts. |
 
 ## Input Safety Limits
 
