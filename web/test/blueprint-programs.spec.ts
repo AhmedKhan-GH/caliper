@@ -1526,8 +1526,10 @@ return { draw = draw }
   await clickUiWidget(page, 'combo', 'Step 10');
   await page.waitForFunction(() => {
     const s = (window as any).caliperBlueprint?.debugState();
-    return s?.uiPieces?.combo?.stats?.cursorState?.step === 10 &&
-      s?.uiPieces?.combo?.stats?.cursorState?.live === false &&
+    const ui = s?.uiPieces?.combo?.stats;
+    // The program can reach step 10 while its candidate still awaits GPU uploads.
+    return ui?.state === 'ready' && ui?.shownStep === 10 &&
+      ui?.cursorState?.step === 10 && ui?.cursorState?.live === false &&
       s?.uiPieces?.combo?.programs?.[0]?.step === 10;
   }, null, { timeout: 10_000, polling: 50 });
 

@@ -590,6 +590,8 @@ test.describe('standalone browser UI pieces', () => {
           probe_method: name === 'spatial_invariance' ? 'shift' : 'occlusion', probe_digit: 511,
         }, false);
         const tensors: Json = {
+          // The probe blueprint binds the loss snapshot from its initialized MNIST run.
+          loss: { shape: [], dtype: 'f32', values: [0.12], generation: 100, truncated: false },
           labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
         };
         for (let p = 0; p < 8; p++) {
@@ -605,7 +607,10 @@ test.describe('standalone browser UI pieces', () => {
       await mockApp(page, mock, WASM);
       await page.setViewportSize({ width: 1440, height: 900 });
       await openBlueprint(page, name);
-      const stats = await waitUiStats(page, 'probe_stage', { minFrames: 3, expectErrorCard: false }, errors);
+      const stats = await waitUiStats(page, 'probe_stage', {
+        minFrames: 3, expectErrorCard: false, expectStates: { probe_count: 512 },
+      }, errors);
+      expect(stats.state).toBe('ready');
       expect(stats.stateValues.probe_count).toBe(512);
       expect(stats.stateValues.probe_digit).toBe(511);
       expect(stats.widgets.some((w) => w.label === 'Probe Digit')).toBe(true);
