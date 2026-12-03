@@ -98,6 +98,10 @@ int serve(char** argv) {
 
     id<MTLTexture> slots[2]{};
     Request r;
+#ifdef CALIPER_SURFACE_PROBE
+    const char* mode = getenv("CALIPER_S1_PROBE");
+    const bool trace_input = mode && !strcmp(mode, "events");
+#endif
     for (;;) @autoreleasepool {
         const auto bytes = recv(STDIN_FILENO, &r, sizeof(r), 0);
         if (bytes < 0 && errno == EINTR) continue;
@@ -131,6 +135,16 @@ int serve(char** argv) {
         if (r.frame.delta_sec > 0) io.DeltaTime = r.frame.delta_sec;
         ImGui_ImplMetal_NewFrame(pass);
         ImGui::NewFrame();
+#ifdef CALIPER_SURFACE_PROBE
+        if (trace_input) {
+            for (const auto& event : ImGui::GetCurrentContext()->InputEventsTrail) {
+                if (event.Type == ImGuiInputEventType_Text)
+                    fprintf(stderr, "[input] text U+%04X\n", event.Text.Char);
+                if (event.Type == ImGuiInputEventType_Focus)
+                    fprintf(stderr, "[input] focus %d\n", event.AppFocused.Focused);
+            }
+        }
+#endif
         layout.apply(dock_space_over_work_area(0, ImGuiDockNodeFlags_PassthruCentralNode));
         layout.begin_instrument_frame();
         if (!loader.frame(index, r.frame)) return 9;

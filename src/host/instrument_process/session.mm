@@ -192,6 +192,9 @@ void Session::open(const InstrumentEntry& entry, HostRenderer& renderer) {
     s.spec.args = {std::to_string(getpid()), s.receiver.name(), entry.folder, entry.manifest.id,
                    std::filesystem::path(entry.data_dir).parent_path().string()};
     s.spec.env = caliper_runner::current_environment();
+#ifdef CALIPER_SURFACE_PROBE
+    if (const char* log = getenv("CALIPER_S1_CHILD_LOG")) s.spec.output = log;
+#endif
     s.start();
 }
 

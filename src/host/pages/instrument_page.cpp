@@ -66,9 +66,13 @@ void InstrumentPage::close_surface() {
 }
 
 InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instrument,
-                                            const CaliperFrameInfo& fi,
+                                            const CaliperFrameInfo& supplied,
                                             const char* renderer_name, bool chromeless,
                                             JobsTray* tray) {
+    auto fi = supplied;
+#ifdef CALIPER_SURFACE_PROBE
+    if (std::getenv("CALIPER_S1_STILL")) fi.delta_sec = 0;  // match the sine phase in the two captures
+#endif
     Result r;
     // The page bar and the status bar, then the jobs tray's strip above the
     // status bar while it is open, unless the page is chromeless

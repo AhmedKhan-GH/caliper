@@ -27,6 +27,9 @@
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_metal.h>
+#ifdef CALIPER_SURFACE_PROBE
+#include "../instrument_process/probe.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -339,6 +342,10 @@ public:
         layer_.device = device_;
         layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer_.framebufferOnly = YES;
+#ifdef CALIPER_SURFACE_PROBE
+        surface_probe_on_ = surface_probe_.open();
+        if (surface_probe_on_) layer_.framebufferOnly = NO;
+#endif
         nswin.contentView.layer = layer_;
         nswin.contentView.wantsLayer = YES;
 
@@ -392,6 +399,9 @@ public:
             ImGui_ImplMetal_NewFrame(pass_desc_);
             if (input) input();
             ImGui_ImplGlfw_NewFrame();
+#ifdef CALIPER_SURFACE_PROBE
+            if (surface_probe_on_) surface_probe_.input(window_);
+#endif
             ImGui::NewFrame();
         }
     }
@@ -403,6 +413,9 @@ public:
                 ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),
                                                frame_cmd_, frame_enc_);
                 [frame_enc_ endEncoding];
+#ifdef CALIPER_SURFACE_PROBE
+                if (surface_probe_on_) surface_probe_.sample(frame_cmd_, drawable_.texture);
+#endif
                 copy_for_capture();                // before present, in the same command buffer
                 [frame_cmd_ presentDrawable:drawable_];
                 stats_gpu_time(frame_cmd_, kGpuFrame);
@@ -976,6 +989,11 @@ private:
     CAMetalLayer*               layer_  = nil;
     MTLRenderPassDescriptor*    pass_desc_ = nil;
     id<MTLComputePipelineState> cmap_pipeline_ = nil;
+
+#ifdef CALIPER_SURFACE_PROBE
+    caliper_surface::Probe surface_probe_;
+    bool surface_probe_on_ = false;
+#endif
 
     // Window capture (window_capture_*). The state is shared with the copy's
     // completion handler, which may run after a frame and on another thread:
