@@ -1,6 +1,7 @@
 #include "demo_workspace.h"
 
 #include <toml++/toml.hpp>
+#include "net/json.h"
 
 #include <algorithm>
 #include <cctype>
@@ -372,7 +373,165 @@ bool copy_tree_regular(const fs::path& src_root,
     return true;
 }
 
+// The registry names every script and instrument required for launch.
+bool launch_files_present(const fs::path& repo, const DemoSpec& spec) {
+    for (const auto& run : spec.runs) {
+        if (!is_safe_relative_path(run.script) ||
+            !verify_source_file_no_symlinks(repo, run.script, UINT64_MAX, nullptr)) return false;
+        for (const auto& instrument : run.instruments) {
+            if (!is_safe_segment(instrument)) return false;
+            const fs::path folder = fs::path("instruments") / instrument;
+            std::error_code ec;
+            bool found = false;
+            for (fs::directory_iterator it(repo / folder, ec), end; !ec && it != end; it.increment(ec)) {
+                if (!ends_with(it->path().filename().string(), kInstrumentManifestSuffix)) continue;
+                const auto manifest = folder / it->path().filename();
+                toml::table table;
+                if (!verify_source_file_no_symlinks(repo, manifest, kMaxManifestBytes, nullptr) ||
+                    !parse_toml_file(repo / manifest, &table)) return false;
+                const auto blueprint = table["instrument"]["blueprint"].value<std::string>();
+                if (!blueprint || !is_safe_relative_path(*blueprint) ||
+                    !verify_source_file_no_symlinks(repo, folder / *blueprint, UINT64_MAX, nullptr)) return false;
+                toml::table view;
+                if (!parse_toml_file(repo / folder / *blueprint, &view)) return false;
+                if (const auto* programs = view["program"].as_array()) {
+                    for (const auto& program : *programs) {
+                        const auto* item = program.as_table();
+                        if (!item) return false;
+                        const auto piece = (*item)["piece"];
+                        if (piece["from"].value_or<std::string>("") != "workspace") continue;
+                        const auto name = piece["name"].value_or<std::string>("");
+                        const auto version = piece["version"].value_or<int64_t>(0);
+                        if (!is_safe_segment(name) || version <= 0) return false;
+                        const auto path = fs::path("pieces") / name / std::to_string(version);
+                        toml::table definition;
+                        if (!verify_source_file_no_symlinks(repo, path / "piece.toml", kMaxManifestBytes, nullptr) ||
+                            !parse_toml_file(repo / path / "piece.toml", &definition)) return false;
+                        for (const char* phase : {"derive", "draw", "ui"}) {
+                            if (!definition.contains(phase)) continue;
+                            const auto file = std::string(phase) + (std::string(phase) == "ui" ? ".luau" : ".wgsl");
+                            if (!verify_source_file_no_symlinks(repo, path / file, UINT64_MAX, nullptr)) return false;
+                        }
+                    }
+                }
+                found = true;
+            }
+            if (ec || !found) return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
+
+std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
+                                                const std::vector<DemoSpec>& catalog) {
+    std::vector<BuiltInDemo> demos;
+    for (const DemoSpec& spec : catalog) {
+        if (spec.kind != "external" || !is_valid_demo_id(spec.id)) continue;
+        BuiltInDemo demo;
+        demo.id = spec.id;
+        demo.title = spec.title;
+        demo.summary = spec.summary;
+        demo.default_instrument = spec.default_instrument;
+        demo.runs = spec.runs;
+        demo.demo_dir = (fs::path(demos_root) / spec.id).string();
+        demo.source_dir = (fs::path(demo.demo_dir) / "repo").string();
+#ifdef _WIN32
+        demo.python = (fs::path(demo.demo_dir) / "venv/Scripts/python.exe").string();
+#else
+        demo.python = (fs::path(demo.demo_dir) / "venv/bin/python").string();
+#endif
+        demo.status = "Not installed";
+        demo.launchable = false;
+        demo.launch_note = "Install with caliper demo install " + spec.id + ".";
+        const fs::path receipt_path = fs::path(demo.demo_dir) / "demo.json";
+        if (!is_regular_non_symlink(receipt_path, kMaxManifestBytes)) {
+            demos.push_back(std::move(demo));
+            continue;
+        }
+        caliper_net::Json receipt;
+        std::ifstream input(receipt_path);
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        std::error_code ec;
+        if (text.size() <= kMaxManifestBytes && caliper_net::Json::parse(text.data(), text.size(), &receipt, nullptr) &&
+            receipt.is_object() && receipt.find("id") && receipt.find("id")->as_string() == spec.id) {
+            if (!fs::is_directory(demo.source_dir, ec) || !fs::is_regular_file(demo.python, ec)) {
+                demo.status = "Update required";
+                demo.update_required = true;
+                demo.launch_note = "Update this demo before launch.";
+                demos.push_back(std::move(demo));
+                continue;
+            }
+            const auto* downloaded = receipt.find("models_downloaded");
+            demo.status = downloaded && downloaded->as_bool() ? "Ready" : "Needs model download";
+            demo.launchable = !spec.runs.empty();
+            demo.launch_note = spec.launch_unavailable;
+            const auto* accepted = receipt.find("accepted_licenses");
+            std::set<std::string> licenses;
+            if (accepted && accepted->is_array())
+                for (const auto& license : accepted->items()) if (license.is_string()) licenses.insert(license.as_string());
+            for (const auto& download : spec.downloads) {
+                if (!download.license.empty() && !licenses.count(download.license)) {
+                    demo.launchable = false;
+                    demo.launch_note = "Accept the model license in Settings > Demos before launch.";
+                }
+            }
+            // env.sh contains literal paths from Demo Manager. Read only its
+            // cache variables. Never execute the file or expand shell code.
+            std::ifstream env(fs::path(demo.demo_dir) / "env.sh");
+            std::string line;
+            while (std::getline(env, line)) {
+                for (const char* key : {"HF_HOME", "TORCH_HOME"}) {
+                    const std::string prefix = std::string("export ") + key + "=";
+                    if (line.rfind(prefix, 0) != 0) continue;
+                    std::string value;
+                    bool quoted = false, valid = true;
+                    for (std::size_t i = prefix.size(); i < line.size(); ++i) {
+                        const char c = line[i];
+                        if (c == '\'') quoted = !quoted;
+                        else if (!quoted && c == '\\' && i + 1 < line.size()) value += line[++i];
+                        else if (!quoted && (c == '$' || c == '`' || c == ';' || c == '"' || std::isspace(static_cast<unsigned char>(c)))) valid = false;
+                        else value += c;
+                    }
+                    if (valid && !quoted && !value.empty()) demo.environment.emplace_back(key, value);
+                }
+            }
+            if (demo.environment.size() != 2) {
+                demo.update_required = true;
+                demo.launchable = false;
+                demo.launch_note = "The demo environment is incomplete. Run caliper demo update " + spec.id + ".";
+            }
+            const auto hf = std::find_if(demo.environment.begin(), demo.environment.end(),
+                [](const auto& item) { return item.first == "HF_HOME"; });
+            if (hf != demo.environment.end()) {
+                const auto home = fs::path(hf->second);
+                demo.environment.emplace_back("HF_HUB_CACHE", (home / "hub").string());
+                demo.environment.emplace_back("HF_XET_CACHE", (home / "xet").string());
+            }
+            demo.environment.emplace_back("VIRTUAL_ENV", (fs::path(demo.demo_dir) / "venv").string());
+            demo.part_names = discover_part_names(demo.source_dir, demo.default_instrument);
+            const auto* installed = receipt.find("installed_commit");
+            if (demo.update_required || !installed || installed->as_string() != spec.commit ||
+                !launch_files_present(demo.source_dir, spec)) {
+                demo.status = "Update required";
+                demo.launchable = false;
+                demo.update_required = true;
+                demo.launch_note = "Update this demo before launch.";
+            }
+        }
+        demos.push_back(std::move(demo));
+    }
+    return demos;
+}
+
+std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltInDemo>& demos) {
+    std::vector<std::string> dirs;
+    for (const auto& demo : demos)
+        if (!demo.demo_dir.empty() && demo.status != "Not installed")
+            dirs.push_back((fs::path(demo.source_dir) / "instruments").string());
+    return dirs;
+}
 
 bool is_valid_demo_id(const std::string& id) {
     if (id.empty() || id.size() > 64) return false;
@@ -537,10 +696,15 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     if (!ensure_dir_no_symlinks(demos_root_path, fs::path(demo.id) / "workspace", err)) return false;
     const fs::path target = (demos_root_path / demo.id / "workspace").lexically_normal();
 
-    if (!verify_source_file_no_symlinks(src_dir, fs::path("demo.toml"), kMaxManifestBytes, err)) {
-        return false;
+    if (demo.demo_dir.empty()) {
+        if (!verify_source_file_no_symlinks(src_dir, fs::path("demo.toml"), kMaxManifestBytes, err)) return false;
+        if (!copy_regular_file(src_dir / "demo.toml", target, fs::path("demo.toml"), err)) return false;
     }
-    if (!copy_regular_file(src_dir / "demo.toml", target, fs::path("demo.toml"), err)) return false;
+
+    for (const auto& run : demo.runs) {
+        if (!is_safe_relative_path(run.script) || !verify_source_file_no_symlinks(src_dir, run.script, 0, err)) return false;
+        if (!copy_regular_file(src_dir / run.script, target, run.script, err)) return false;
+    }
 
     if (!demo.run_script.empty()) {
         if (!is_safe_relative_path(demo.run_script)) {

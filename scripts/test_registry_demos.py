@@ -188,6 +188,27 @@ media = {{ poster = "site/assets/examples/legacy-probe.jpg", video = "" }}
 
 
 class DemosRegistryTest(unittest.TestCase):
+    def test_instrument_runs_validate_bindings_and_fork_schedule(self):
+        entry = _sample_external()
+        entry["default_instrument"] = "model"
+        entry["runs"] = [{
+            "id": "capture", "script": "scripts/capture.py", "instruments": ["model", "words"],
+            "args": ["--with-daam"], "params": {}, "fork_id": "fork", "fork_step": 100,
+            "fork_params": {"lr": 0.001},
+        }]
+        data = {"schema_version": 1, "entries": {"demo": entry}}
+        registry_demos.validate_demos(data)
+        payload = json.loads(registry_demos.render_demos_json(data))["demos"][0]
+        self.assertEqual(payload["default_instrument"], "model")
+        self.assertEqual(payload["runs"][0]["fork_params"], {"lr": 0.001})
+        entry["default_instrument"] = "missing"
+        with self.assertRaisesRegex(ValueError, "default_instrument"):
+            registry_demos.validate_demos(data)
+        entry["default_instrument"] = "model"
+        entry["runs"][0]["script"] = "../capture.py"
+        with self.assertRaises(ValueError):
+            registry_demos.validate_demos(data)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

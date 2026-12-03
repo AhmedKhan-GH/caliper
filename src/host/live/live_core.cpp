@@ -550,7 +550,7 @@ int attach_url_impl(CaliperCore* core, const std::string& url) {
     }
     std::string err;
     std::unique_ptr<caliper_live::NetSource> net =
-        caliper_live::open_net_source(url, core->renderer->native_device(), &err);
+        caliper_live::open_net_source(url, core->renderer->native_device(), &err, core->live_retention);
     if (!net) {
         core->fail("live_attach_url: " + err);
         return 0;

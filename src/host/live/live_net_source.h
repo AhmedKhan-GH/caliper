@@ -134,6 +134,7 @@ public:
 };
 
 // Starts the network thread. NULL with *err for a bad URL or a missing device.
-std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err);
+std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err,
+                                            std::shared_ptr<Retention> retention = {});
 
 }  // namespace caliper_live

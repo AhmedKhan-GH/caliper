@@ -128,6 +128,8 @@ struct RunForkRequest {
     // object as intervene.set takes it (point, op ablate, from_step and
     // until_step), in the order given.
     nlohmann::json interventions = nlohmann::json::array();
+    // A scheduled demo fork waits for this exact step instead of an earlier checkpoint.
+    bool require_exact_step = false;
 };
 
 class ModelRunner {

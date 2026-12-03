@@ -173,6 +173,7 @@ public:
     bool attach_url(caliper_host::HostRenderer* renderer, const std::string& url,
                     std::string* err);
     bool attached() const { return core_ != nullptr; }
+    void set_retention(std::shared_ptr<Retention> retention) { retention_ = std::move(retention); }
 
     // Once per host frame, OUTSIDE the ImGui frame (like caliper_core_live_poll
     // before caliper_core_frame): claims and applies the newest completed
@@ -203,6 +204,7 @@ private:
     bool attach_with(caliper_host::HostRenderer* renderer, int (*go)(CaliperCore*, const char*),
                      const std::string& what, const char* prefix, std::string* err);
 
+    std::shared_ptr<Retention> retention_;
     CaliperCore*       core_ = nullptr;
     void*              activity_ = nullptr;   // live_activity.h, while attached
     Status             status_;

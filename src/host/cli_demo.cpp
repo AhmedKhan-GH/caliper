@@ -294,6 +294,43 @@ bool parse_json_string_array_opt(const caliper_net::Json& obj,
     return true;
 }
 
+bool parse_demo_runs(const caliper_net::Json& runs, DemoSpec* spec, std::string* error) {
+    auto bad = [&] {
+        if (error) *error = "invalid launch metadata for demo '" + spec->id + "'";
+        return false;
+    };
+    if (!runs.is_array()) return bad();
+    std::set<std::string> ids, instruments;
+    for (const auto& item : runs.items()) {
+        DemoRunSpec run;
+        if (!item.is_object() ||
+            !parse_json_string_opt(item, "id", &run.id, error) ||
+            !parse_json_string_opt(item, "script", &run.script, error) ||
+            !parse_json_string_opt(item, "fork_id", &run.fork_id, error) ||
+            !parse_json_string_array_opt(item, "instruments", &run.instruments, error) ||
+            !parse_json_string_array_opt(item, "args", &run.args, error)) return bad();
+        if (!is_safe_demo_id(run.id) || !ids.insert(run.id).second ||
+            !is_safe_relative_subpath(run.script) || run.instruments.empty()) return bad();
+        for (const auto& id : run.instruments)
+            if (!is_safe_demo_id(id) || !instruments.insert(id).second) return bad();
+        for (const auto& field : {std::make_pair("params", &run.params_json),
+                                  std::make_pair("fork_params", &run.fork_params_json)}) {
+            if (const auto* params = item.find(field.first)) {
+                if (!params->is_object()) return bad();
+                *field.second = params->dump();
+            }
+        }
+        if (const auto* step = item.find("fork_step"))
+            if (!step->get_u64(&run.fork_step) || run.fork_step == 0) return bad();
+        if (!run.fork_id.empty() && (!is_safe_demo_id(run.fork_id) || !ids.insert(run.fork_id).second || !run.fork_step))
+            return bad();
+        if (run.fork_step && run.fork_id.empty()) return bad();
+        spec->runs.push_back(std::move(run));
+    }
+    if (!spec->runs.empty() && (!instruments.count(spec->default_instrument) || !spec->launch_unavailable.empty())) return bad();
+    return true;
+}
+
 bool parse_catalog_json(const std::string& text,
                         const std::string& source_name,
                         std::vector<DemoSpec>* out,
@@ -341,6 +378,8 @@ bool parse_catalog_json(const std::string& text,
             !parse_json_string_opt(item, "caliper_min", &spec.caliper_min, &field_err) ||
             !parse_json_string_opt(item, "python_version", &spec.python_version, &field_err) ||
             !parse_json_string_opt(item, "license", &spec.license, &field_err) ||
+            !parse_json_string_opt(item, "default_instrument", &spec.default_instrument, &field_err) ||
+            !parse_json_string_opt(item, "launch_unavailable", &spec.launch_unavailable, &field_err) ||
             !parse_json_string_array_opt(item, "install_args", &spec.install_args, &field_err) ||
             !parse_json_string_array_opt(item, "python_features", &spec.python_features, &field_err)) {
             if (error) *error = "demo catalog (" + source_name + "): " + field_err;
@@ -410,6 +449,8 @@ bool parse_catalog_json(const std::string& text,
                 spec.downloads.push_back(std::move(d));
             }
         }
+        if (const auto* runs = item.find("runs"))
+            if (!parse_demo_runs(*runs, &spec, error)) return false;
         parsed.push_back(std::move(spec));
     }
 
@@ -434,6 +475,11 @@ std::vector<DemoSpec> load_builtin_demos() {
         spec.caliper_min = safe_str(src.caliper_min);
         spec.python_version = safe_str(src.python_version);
         spec.license = safe_str(src.license);
+        spec.default_instrument = safe_str(src.default_instrument);
+        spec.launch_unavailable = safe_str(src.launch_unavailable);
+        caliper_net::Json runs;
+        const std::string raw_runs = safe_str(src.runs_json);
+        if (caliper_net::Json::parse(raw_runs.data(), raw_runs.size(), &runs, nullptr)) parse_demo_runs(runs, &spec, nullptr);
         if (src.install_args) {
             for (std::size_t j = 0; j < src.install_args_count; ++j) {
                 if (src.install_args[j]) spec.install_args.emplace_back(src.install_args[j]);
@@ -1403,6 +1449,26 @@ bool update_single_demo(const DemoStatus& st,
         err << "caliper: commit pin mismatch for demo '" << demo.id << "': expected " << demo.commit
             << ", got " << (actual_commit.empty() ? "<unknown>" : actual_commit) << "\n";
         return false;
+    }
+
+    // A checkout at the same pin leaves deleted worktree files absent.
+    // Restore only those files, without overwriting edits to existing files.
+    std::string deleted;
+    if (!run_capture_stdout({git_exe, "-C", repo_dir.string(), "ls-files", "--deleted", "-z"}, git_unset_env(), &deleted)) {
+        err << "caliper: cannot inspect missing demo files\n";
+        return false;
+    }
+    std::vector<std::string> missing;
+    for (std::size_t begin = 0, end; (end = deleted.find('\0', begin)) != std::string::npos; begin = end + 1)
+        missing.push_back(deleted.substr(begin, end - begin));
+    for (std::size_t begin = 0; begin < missing.size(); begin += 128) {
+        std::vector<std::string> args = {git_exe, "--literal-pathspecs", "-C", repo_dir.string(),
+                                         "restore", "--source", demo.commit, "--worktree", "--"};
+        args.insert(args.end(), missing.begin() + begin, missing.begin() + std::min(begin + 128, missing.size()));
+        if (run_process_ex(args, "", {}, git_unset_env(), opts, out, err, nullptr) != 0) {
+            err << "caliper: cannot restore missing demo files\n";
+            return false;
+        }
     }
 
     if (!fs::is_regular_file(demo_python, ec)) {

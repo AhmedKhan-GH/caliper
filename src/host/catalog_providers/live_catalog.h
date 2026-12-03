@@ -45,7 +45,10 @@
 // resolve.unavailable. A session that ended keeps its views and their last
 // copies, as the live page keeps its last frames.
 //
-// Thread-safe (update() from one thread at a time); no function throws.
+// Network snapshots enter StepHistory on receipt through retain_snapshot().
+// The frame thread updates the catalog without appending those steps twice.
+// Restored runs keep their catalog data after the live attachment ends.
+// Thread-safe (update() from one thread at a time).
 #pragma once
 
 #include <caliper_builder/catalog/catalog.h>
@@ -66,7 +69,7 @@ namespace caliper_builder {
 class EventSink;
 class StepHistory;
 }  // namespace caliper_builder
-namespace caliper_live { class Attachment; }
+namespace caliper_live { class Attachment; struct Snapshot; }
 
 namespace caliper_host {
 
@@ -78,9 +81,9 @@ public:
         std::uint64_t idle_copy_ns = 1000000000ull;                  // an unwanted view is copied this often
         std::uint64_t rate_window_ns = 5000000000ull;                // rate_hz is measured over this window
         std::function<std::uint64_t()> clock;                        // monotonic ns; empty: the steady clock
-        // The kept steps of the open blueprint (design/instrument-interface.md,
-        // Step History): each snapshot of a view whose steps the history
-        // keeps is copied and appended at its step. Null: nothing is kept.
+        // Every stamped snapshot of the attached run enters the bounded
+        // history, including views that no blueprint has bound yet.
+        // Null: nothing is kept.
         caliper_builder::StepHistory* history = nullptr;
         // The run's step now, for a snapshot that carries no step stamp;
         // empty or nullopt: such a snapshot is not kept.
@@ -95,6 +98,10 @@ public:
     // Frame thread, once per frame after the live poll: the views of the
     // attachment, or none when it is not attached.
     void update(const caliper_live::Attachment& attachment);
+    // Receive thread: retain a stamped payload before the next arrival replaces it.
+    void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // Frame thread: restore the active run from its bounded raw history.
+    void restore();
     // The same for any core whose live views to read (null: detached), with
     // the session's label for the origin.
     void update(CaliperCore* core, const std::string& session);
@@ -125,6 +132,7 @@ public:
     // What update() learned of one view: for tests, a stand-in producer
     // hands the same to apply() without a core.
     struct ViewFrame {
+        bool retained = false;
         std::string name;
         std::uint32_t kind = 0;             // CaliperLiveKind
         std::uint64_t updates = 0;          // snapshots applied so far

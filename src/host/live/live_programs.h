@@ -30,6 +30,7 @@
 #include "names_gen.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -344,6 +345,9 @@ inline void ProgramSync::poll(ProgramLink& link) {
                 e.rec.host = "none";
                 e.rec.state = "waiting";
                 e.rec.item = caliper_net::Json();
+                e.rec.error_code.clear();
+                e.rec.error_message.clear();
+                e.rec.line = e.rec.column = 0;
                 e.rec.warning_code.clear();
                 e.rec.warning_message.clear();
                 e.rec.warning_line = e.rec.warning_column = 0;
@@ -527,7 +531,18 @@ public:
     // (design/instrument-interface.md, Operator Programs); the next pump()
     // sends what differs. Frame thread.
     void reconcile(const caliper_builder::blueprint::Blueprint& blueprint) override {
+        active_blueprint_ = blueprint;
         blueprint_ = blueprint;
+        for (const auto& program : capture_blueprint_.programs)
+            if (std::none_of(blueprint_.programs.begin(), blueprint_.programs.end(),
+                             [&](const auto& active) { return active.id == program.id; }))
+                blueprint_.programs.push_back(program);
+        for (const auto& panel : capture_blueprint_.panels)
+            if (!blueprint_.find_panel(panel.id)) blueprint_.panels.push_back(panel);
+        for (const auto& piece : capture_blueprint_.pieces)
+            if (std::none_of(blueprint_.pieces.begin(), blueprint_.pieces.end(),
+                             [&](const auto& active) { return active.name == piece.name && active.version == piece.version; }))
+                blueprint_.pieces.push_back(piece);
         operators_.clear();
         for (const auto& source : blueprint_.sources)
             if (caliper_builder::operator_runs_in_script(blueprint_, source, 0)) {
@@ -537,6 +552,14 @@ public:
                 operators_.push_back(std::move(op));
             }
         rebuild();
+    }
+
+    // Companion instruments share one live capture. Their compute programs
+    // stay installed before and after the person opens each view.
+    void set_capture_blueprint(const caliper_builder::blueprint::Blueprint& blueprint) {
+        capture_blueprint_ = blueprint;
+        const auto active = active_blueprint_;
+        reconcile(active);
     }
 
     // How many values of a reference the declared range of their param refused.
@@ -553,26 +576,25 @@ public:
         rebuild();
     }
 
-    // Moves each RESOURCE version that `link` received into `history`, with
+    // Retains each RESOURCE version in `history`, with
     // the `keep` and the element's fields of its resource in the piece of its
     // program. Only a resource that the pinned piece publishes is kept, with
     // the declared stride (4 for a texel) and size, at most the declared
     // count, and count * stride bytes; another version is refused and
     // counted, thus a producer cannot make the history keep names or bytes
     // that no piece declared. The history keeps only the versions of the
-    // open blueprint's instances. Frame thread.
-    void deliver_resources(ProgramLink& link, caliper_builder::StepHistory& history) {
-        for (ReceivedResource& r : link.take_resources()) {
+    // open blueprint's instances.
+    // The declarations are immutable on the receive thread. A new blueprint
+    // replaces this callback before the host sends its program updates.
+    std::function<void(const ReceivedResource&)> resource_retainer(caliper_builder::StepHistory& history) const {
+        return [this, info = resource_info_, &history](const ReceivedResource& r) {
             ++resources_received_;
-            const ResourceInfo* info = nullptr;
-            if (auto p = resource_info_.find(r.program); p != resource_info_.end())
-                if (auto q = p->second.find(r.resource); q != p->second.end()) info = &q->second;
-            if (!info || !declared(*info, r)) {
+            const auto p = info.find(r.program);
+            if (p == info.end() || !p->second.count(r.resource) || !declared(p->second.at(r.resource), r)) {
                 ++resources_refused_;
-                continue;
+                return;
             }
-            const std::uint32_t keep = info->keep;
-            std::vector<caliper_builder::ResourceField> fields = info->fields;
+            const auto q = p->second.find(r.resource);
             caliper_builder::ResourceVersion v;
             v.step = r.step;
             v.count = r.count;
@@ -581,9 +603,14 @@ public:
             v.height = r.height;
             v.format = r.format;
             v.elements = r.elements;
-            v.bytes = std::move(r.bytes);
-            history.append_resource(r.program, r.resource, keep, std::move(fields), std::move(v));
-        }
+            v.bytes = r.bytes;
+            history.append_resource(r.program, r.resource, q->second.keep, q->second.fields, std::move(v));
+        };
+    }
+
+    void deliver_resources(ProgramLink& link, caliper_builder::StepHistory& history) {
+        const auto retain = resource_retainer(history);
+        for (const ReceivedResource& r : link.take_resources()) retain(r);
     }
     // The RESOURCE versions received so far, and those of them that no
     // published resource of the program's piece declares.
@@ -1088,14 +1115,15 @@ private:
 
     ProgramSync sync_;
     caliper_builder::blueprint::Blueprint blueprint_;
+    caliper_builder::blueprint::Blueprint active_blueprint_, capture_blueprint_;
     std::vector<Operator> operators_;
     std::map<std::string, std::map<std::string, ParamSlot>> params_;   // by program id, then name
     std::uint64_t frames_ = 0;
     std::uint64_t refused_params_ = 0;   // values refused for the declared range of their field
     PieceLookup pieces_;                 // the library's and the workspace's pieces
     std::map<std::string, std::map<std::string, ResourceInfo>> resource_info_;   // by program id, then resource id
-    std::uint64_t resources_received_ = 0;
-    std::uint64_t resources_refused_ = 0;
+    mutable std::atomic<std::uint64_t> resources_received_ = 0;
+    mutable std::atomic<std::uint64_t> resources_refused_ = 0;
 };
 
 }  // namespace caliper_live

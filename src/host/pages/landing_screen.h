@@ -150,6 +150,7 @@ public:
         // Launch a ready built-in demo by demo.id (materializes its workspace,
         // switches workspace, opens its default instrument, and starts [run]).
         std::function<void(const std::string& demo_id)> launch_demo;
+        std::function<void(const std::string& demo_id)> update_demo;
         // Install a missing Python feature (e.g. "examples") in the background.
         std::function<void(const std::string& feature_id)> install_feature;
     };
@@ -263,6 +264,7 @@ private:
     const char* focus_pane_ = nullptr;  // ⌘1–⌘4: pane to focus after the frame
     int pending_launch_ = -1;        // activation, run after the frame is drawn
     int pending_restart_ = -1;       // Restart, run after the frame like a launch
+    std::string pending_demo_update_;
     std::string pending_demo_launch_;      // ready built-in demo id to launch after frame
     std::string pending_install_feature_;  // missing Python feature id to install after frame
     bool pending_new_ = false;       // F3 / "new <title>": a new blueprint after the frame

@@ -21,6 +21,7 @@
 
 namespace caliper_live {
 class Attachment;
+class AppProgramHost;
 }
 
 namespace caliper_host {
@@ -36,6 +37,10 @@ public:
 
     void frame(AppSession& session, const caliper_live::Attachment& live);
     void close(AppSession& session);
+    void connect(AppSession& session, caliper_live::Attachment& live,
+                 caliper_live::AppProgramHost& programs, const std::string& run);
+    void refresh_retention(caliper_live::AppProgramHost& programs);
+    void restore(const std::string& run);
     // The names of a live view's dims ("live:attn": layer, query, key), one
     // per dim of its catalog shape, as the stream's payload axes give them;
     // empty for any other source and for a view whose axes carry none.

@@ -12,7 +12,7 @@ namespace runs_panel_test {
 
 namespace cb = caliper_builder;
 
-struct FakeRunner final : cb::ModelRunner {
+struct FakeRunner : cb::ModelRunner {
     std::vector<cb::RunEntry> runs;
     std::vector<cb::RunStartRequest> starts;
     std::vector<cb::RunForkRequest> forks;

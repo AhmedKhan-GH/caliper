@@ -159,6 +159,7 @@ std::vector<std::string> split_filter_terms(const std::string& command) {
 }
 
 std::string demo_status_text(const LandingScreen::DemoEntry& entry) {
+    if (!entry.demo.status.empty()) return entry.demo.status;
     if (!entry.installing_feature.empty()) return "Installing " + entry.installing_feature + "...";
     if (entry.checking) return "Checking...";
     if (!entry.missing_features.empty()) return "Needs " + join_strings(entry.missing_features, ", ");
@@ -245,7 +246,8 @@ bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus:
 // workspace, listed under Projects; every other entry is an installed
 // instrument.
 bool dashboard(const InstrumentLoader& loader, int i) {
-    return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i);
+    return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i) &&
+           loader.at(i).manifest.tag != "Demo";
 }
 
 bool any_popup_open() {
@@ -460,6 +462,10 @@ void LandingScreen::apply_selection_step(int step) {
 void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
     selected_demo_ = entry.demo.id;
     selected_ = -1;
+    if (!entry.demo.launchable) {
+        log("demo", entry.demo.title, entry.demo.launch_note);
+        return;
+    }
     if (!entry.missing_features.empty()) {
         log("demo", entry.demo.title,
             demo_missing_feature_message(entry.demo.title, entry.missing_features));
@@ -641,6 +647,11 @@ void LandingScreen::draw(const Context& ctx) {
         const std::string feat = std::move(pending_install_feature_);
         pending_install_feature_.clear();
         if (ctx.install_feature) ctx.install_feature(feat);
+    }
+    if (!pending_demo_update_.empty()) {
+        const std::string id = std::move(pending_demo_update_);
+        pending_demo_update_.clear();
+        if (ctx.update_demo) ctx.update_demo(id);
     }
     if (!pending_demo_launch_.empty()) {
         const std::string demo_id = std::move(pending_demo_launch_);
@@ -923,6 +934,7 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     rows_.clear();
     for (int i = 0; i < loader.count(); ++i) {
         const auto& m = loader.at(i).manifest;
+        if (m.tag == "Demo" && loader.at(i).status == InstrumentStatus::Shadowed) continue;
         if (!terms.empty()) {
             const std::string hay =
                 lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag);
@@ -1919,7 +1931,7 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
         field("Name");
         cell_wrapped(d.title.c_str(), ui, font_size::ui, col::parchment);
         field("Kind");
-        cell_text("built-in demo", mono, font_size::mono, col::parchment);
+        cell_text(d.demo_dir.empty() ? "built-in demo" : "installed demo", mono, font_size::mono, col::parchment);
         field("Parts");
         if (d.part_names.empty()) {
             cell_text("none", ui, font_size::ui, col::faint);
@@ -2012,8 +2024,14 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
         } else {
             draw_footer_note("Run: caliper setup " + primary_missing, col::secondary);
         }
+    } else if (d.update_required) {
+        ImGui::BeginDisabled(!ctx.update_demo);
+        if (sternbild::primary_button("Update", ImVec2(0.0f, kPlate))) pending_demo_update_ = d.id;
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        ImGui::EndDisabled();
     } else {
-        const bool ready = static_cast<bool>(ctx.launch_demo);
+        const bool ready = d.launchable && static_cast<bool>(ctx.launch_demo);
         ImGui::BeginDisabled(!ready);
         if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter))) {
             pending_demo_launch_ = d.id;

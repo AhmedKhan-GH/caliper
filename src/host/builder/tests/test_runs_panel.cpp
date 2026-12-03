@@ -8,6 +8,7 @@
 // state, never on a fixed sleep, and every child ends by its process id, also
 // when a check fails.
 #include "builder/runs_panel.h"
+#include "builder/demo_launch.h"
 #include "runner/model_runner.h"
 #include "runs_panel_fake_runner.h"
 
@@ -59,6 +60,91 @@ void tick(cb::Session& s, RunsPanel& panel, cb::ModelRunner* runner) {
 float measure(const std::string& t) { return 6.0f * static_cast<float>(t.size()); }
 
 }  // namespace
+
+TEST_CASE("demo launch: shared instruments review one run and execute its approved fork") {
+    const auto ws = fresh_dir("demo-launch");
+    write_text(fs::path(ws) / "capture.py", "print('capture')\n");
+    auto session = open_session(ws);
+    struct ScheduledRunner : FakeRunner {
+        bool checkpoint_ready = false;
+        cb::Error fork(const cb::RunForkRequest& r, cb::RunEntry* out) override {
+            if (!checkpoint_ready) return cb::Error(cb::kRunNotReady, "The exact checkpoint is not ready.");
+            return FakeRunner::fork(r, out);
+        }
+    } runner;
+    session->set_model_runner(&runner);
+    RunsPanel panel;
+    panel.frame(session.get(), &runner);
+    caliper_host::BuiltInDemo demo;
+    demo.demo_dir = ws;
+    caliper_host::DemoRunSpec run;
+    run.id = "capture-1";
+    run.script = "capture.py";
+    run.instruments = {"model", "words"};
+    run.args = {"--prompt", "two words"};
+    run.fork_id = "capture-2";
+    run.fork_step = 100;
+    run.fork_params_json = R"({"lr":0.001})";
+    demo.runs = {run};
+    REQUIRE(caliper_host::review_demo_run(demo, "model", panel, runner));
+    tick(*session, panel, &runner);
+    CHECK(runner.starts.empty());
+    CHECK(panel.card().find("fork_step=100") != std::string::npos);
+    CHECK(panel.card().find("fork_lr=0.001") != std::string::npos);
+    REQUIRE(panel.approve());
+    tick(*session, panel, &runner);
+    REQUIRE(runner.starts.size() == 1);
+    CHECK(runner.starts[0].args == run.args);
+    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner));
+    CHECK(runner.starts.size() == 1);
+    std::set<std::string> attempted;
+    runner.runs[0].state = "running";
+    runner.runs[0].step = 99;
+    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    CHECK(runner.forks.empty());
+    runner.runs[0].step = 100;
+    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    CHECK(runner.forks.empty());
+    CHECK(attempted.empty());
+    runner.checkpoint_ready = true;
+    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    REQUIRE(runner.forks.size() == 1);
+    CHECK(runner.forks[0].step == 100);
+    CHECK(runner.forks[0].require_exact_step);
+    CHECK(runner.forks[0].params["lr"] == 0.001);
+    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    CHECK(runner.forks.size() == 1);
+    runner.runs[0].state = "exited";
+    std::string restored;
+    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner,
+        [&](const std::string& id) { restored = id; }));
+    CHECK(restored == "capture-1");
+    CHECK(runner.starts.size() == 1);
+}
+
+TEST_CASE("demo launch: saved run folders do not collide with the next session") {
+    const auto ws = fresh_dir("demo-run-bindings");
+    fs::create_directories(fs::path(ws) / "runs/finetune-1");
+    fs::create_directories(fs::path(ws) / "runs/finetune-2");
+    const auto file = fs::path(ws) / "instruments/finetune/finetune.blueprint.toml";
+    write_text(file, "caliper_blueprint = 4\n[[source]]\nid = 'parent'\ncatalog = 'run:finetune-1/loss'\n"
+                     "[[source]]\nid = 'fork'\ncatalog = 'run:finetune-2/loss'\n");
+    caliper_host::BuiltInDemo demo;
+    caliper_host::DemoRunSpec spec;
+    spec.id = "finetune-1";
+    spec.fork_id = "finetune-2";
+    spec.instruments = {"finetune"};
+    demo.runs = {spec};
+    cb::blueprint::Blueprint capture;
+    std::string error;
+    REQUIRE_MESSAGE(caliper_host::prepare_demo_launch(demo, ws, &capture, &error), error);
+    CHECK(demo.runs[0].id == "finetune-1-1");
+    CHECK(demo.runs[0].fork_id == "finetune-2-1");
+    std::ifstream input(file);
+    const std::string text((std::istreambuf_iterator<char>(input)), {});
+    CHECK(text.find("run:finetune-1-1/loss") != std::string::npos);
+    CHECK(text.find("run:finetune-2-1/loss") != std::string::npos);
+}
 
 TEST_CASE("runs panel: the Parameters and Arguments fields") {
     json pairs;

@@ -1519,6 +1519,7 @@ TEST_CASE("agent settings: Demos layout, all 4 statuses, inline license prompt, 
     run_git_checked({"init", repo.string()});
     run_git_checked({"-C", repo.string(), "config", "commit.gpgsign", "false"});
     std::ofstream(repo / "weights" / "model.bin") << "weights-v1\n";
+    std::ofstream(repo / "local.txt") << "shipped\n";
     run_git_checked({"-C", repo.string(), "add", "-A"});
     run_git_checked({"-C", repo.string(), "commit", "-m", "Commit A"});
     const std::string commit_a = run_git_checked({"-C", repo.string(), "rev-parse", "HEAD"});
@@ -1716,6 +1717,17 @@ TEST_CASE("agent settings: Demos layout, all 4 statuses, inline license prompt, 
     CHECK(read_text((rt / "demos" / "fixture-ext" / "models" / "weights").string()) == "weights-v2\n");
     CHECK(logs.back() == std::make_tuple(std::string("demo"), std::string("Fixture External"),
                                          std::string("updated")));
+
+    // Projects can request repair at the current pin when a launch file is absent.
+    const auto installed_repo = rt / "demos" / "fixture-ext" / "repo";
+    fs::remove(installed_repo / "weights/model.bin");
+    std::ofstream(installed_repo / "local.txt") << "local edit\n";
+    REQUIRE(s.update_demo("fixture-ext"));
+    REQUIRE(wait_until([&] { return !s.demos_busy(); }, std::chrono::seconds(15)));
+    s.frame();
+    CHECK(s.demo_note().empty());
+    CHECK(read_text((installed_repo / "weights/model.bin").string()) == "weights-v2\n");
+    CHECK(read_text((installed_repo / "local.txt").string()) == "local edit\n");
 
     // Remove external demo -> deletes folder and returns status to Not installed.
     REQUIRE(s.remove_demo("fixture-ext"));

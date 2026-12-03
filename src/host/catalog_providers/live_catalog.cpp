@@ -155,6 +155,9 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
     f.kind = static_cast<std::uint32_t>(v.kind);
     f.updates = v.updates;
     if (v.updates == 0) return f;
+    CaliperLiveViewInfo stamp{};
+    stamp.struct_size = sizeof stamp;
+    if (caliper_core_live_view_info(core, v.name.c_str(), &stamp) && stamp.step != INT64_MIN) f.step = stamp.step;
     switch (v.kind) {
         case CALIPER_LIVE_KIND_HEATMAP:
         case CALIPER_LIVE_KIND_IMAGE: {
@@ -224,12 +227,65 @@ std::uint64_t LiveCatalog::now() const {
                                           .count());
 }
 
+void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
+    if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+    ViewFrame f;
+    f.name = name;
+    f.kind = snapshot.kind;
+    f.dtype = snapshot.dtype == CALIPER_DT_U8 ? DType::u8 : DType::f32;
+    f.shape.assign(snapshot.shape, snapshot.shape + snapshot.ndim);
+    f.data = static_cast<const std::uint8_t*>(snapshot.host_base) + snapshot.byte_offset;
+    f.payload_bytes = snapshot.copied_bytes;
+    if (snapshot.kind == CALIPER_LIVE_KIND_HEATMAP && snapshot.map && snapshot.map->axes.size() == 3 &&
+        snapshot.map->tile_rows > 0 && snapshot.map->tile_cols > 0) {
+        const auto& map = *snapshot.map;
+        f.cells = map.axes[0].size;
+        f.cell_h = map.axes[1].size;
+        f.cell_w = map.axes[2].size;
+        f.tile_rows = map.tile_rows;
+        f.tile_cols = map.tile_cols;
+        f.shape = {f.cells, f.cell_h, f.cell_w};
+    }
+    if (snapshot.map && snapshot.map->axes.size() == f.shape.size()) {
+        for (std::size_t i = 0; i < f.shape.size(); ++i) {
+            if (snapshot.map->axes[i].size != f.shape[i]) { f.dims.clear(); break; }
+            f.dims.push_back(snapshot.map->axes[i].dim);
+        }
+    }
+    if (shape_bytes(f.dtype, f.shape) > options_.max_view_bytes) return;
+    auto copied = copy_payload(f);
+    if (!copied.error) options_.history->append_view(make_catalog_id(CatalogKind::live, name), snapshot.step, copied.tensor, false, f.kind, f.dims);
+}
+
+void LiveCatalog::restore() {
+    if (!options_.history) return;
+    const auto values = options_.history->latest_views();
+    std::vector<ViewFrame> frames;
+    for (const auto& [id, value] : values) {
+        ViewFrame f;
+        f.name = view_name(id).value_or(id);
+        f.retained = true;
+        f.kind = value.kind;
+        f.dims = value.dims;
+        f.has_payload = true;
+        f.dtype = value.value.dtype();
+        f.shape = value.value.shape();
+        f.data = value.value.data();
+        f.payload_bytes = value.value.nbytes();
+        f.updates = 1;
+        f.step = value.step;
+        frames.push_back(std::move(f));
+    }
+    apply(true, options_.history->run(), frames);
+}
+
 void LiveCatalog::update(const caliper_live::Attachment& attachment) {
     update(attachment.attached() ? attachment.core() : nullptr, attachment.status().session);
 }
 
 void LiveCatalog::update(CaliperCore* core, const std::string& session) {
     if (!core) {
+        if (options_.history && !options_.history->run().empty()) return;
         apply(false, {}, {});
         return;
     }
@@ -254,6 +310,8 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session) {
         frames.push_back(std::move(f));
     }
     if (caliper_live::Source* src = caliper_live_stream(core)) {   // 3.2 draft: the views' cadence
+        if (src->retains_history())
+            for (auto& f : frames) f.retained = f.step.has_value();
         const std::map<std::string, std::string> cadences = src->view_cadences();
         if (!cadences.empty())
             for (ViewFrame& f : frames)
@@ -265,18 +323,13 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session) {
 void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views) {
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
-    // The views whose steps the history keeps (resolve.h, kept_catalog_ids).
-    std::set<std::string> kept;
-    if (options_.history)
-        for (const std::string& id : caliper_builder::kept_catalog_ids(*options_.history))
-            if (const std::optional<std::string> name = view_name(id)) kept.insert(*name);
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!attached) {
             if (attached_ || !views_.empty()) ++revision_;
-            if (attached_ && options_.history) options_.history->clear();
+            if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
             attached_ = false;
             session_.clear();
@@ -284,6 +337,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
+        if (new_attachment) views_.clear();
         if (!attached_) ++revision_;
         attached_ = true;
         session_ = session;
@@ -337,8 +391,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (!f.has_payload || !f.data || v.copied_updates == f.updates) continue;
             // A view whose steps the history keeps is copied at each snapshot
             // that has a step; of a series, the history keeps the newest value.
-            const bool keeps = kept.count(f.name) > 0 && v.step.has_value();
-            if (keeps) steps[f.name] = *v.step;
+            const bool keeps = options_.history && v.step.has_value();
+            if (keeps && !f.retained) steps[f.name] = *v.step;
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
             v.copy_too_large = v.bytes > options_.max_view_bytes;
@@ -346,7 +400,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             to_copy.push_back(&f);
         }
     }
-    if (new_attachment && options_.history) options_.history->clear();
+    if (new_attachment && options_.history && options_.history->run().empty()) options_.history->clear();
     // The copies, outside the lock: the payloads stay claimed until the next poll.
     std::vector<std::pair<const ViewFrame*, TensorData>> made;
     for (const ViewFrame* f : to_copy) {
@@ -512,11 +566,7 @@ void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, Tenso
         const auto step = steps.find(f->name);
         if (step == steps.end()) continue;
         const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
-        if (f->kind == CALIPER_LIVE_KIND_SERIES) {
-            if (tensor.numel() > 0) options_.history->append_series(id, step->second, tensor.element(tensor.numel() - 1));
-            continue;
-        }
-        options_.history->append(id, step->second, tensor);
+        options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
     }
     // A held cursor that fell out of every source moved to the first kept
     // step: one `cursor` event says so (design/instrument-interface.md,

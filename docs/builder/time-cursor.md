@@ -6,6 +6,16 @@ The time cursor moves over the recent steps that Caliper keeps. Every panel that
 
 Caliper App keeps the recent values of a source in its own memory. The script keeps nothing for it. The key `history` of a source sets how many steps the app keeps.
 
+While a run is attached, Caliper also retains snapshots of live views that no instrument uses yet.
+Each view retains up to 64 steps by default, within the same memory budget as source history.
+An active source can request more steps through `history`.
+When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
+An ended run retains this history until detachment or a workspace change.
+
+The Stable Diffusion capture retains source snapshots and GPU resources for all 51 evaluations.
+Model 3D and Word Attribution can select each evaluation after the capture ends.
+Fine-Tune retains samples at its configured interval and selects the nearest sample for each run.
+
 ```toml
 [[source]]
 id = "act"
@@ -17,15 +27,21 @@ transform = [
 ]
 ```
 
-The app keeps the value after the longest run of steps from the start that read no reference. A source without references thus keeps its final value. It keeps one value for each step, and a later value of a step replaces an earlier one. The step comes from the stamp of the snapshot. A run that is faster than the app reads it keeps steps with gaps between them.
+The app keeps the value after the longest run of steps from the start that read no reference. A source without references thus keeps its final value. It keeps one value for each step, and a later value of a step replaces an earlier one. The step comes from the stamp of the snapshot. The network transport retains stamped snapshots and published resources before the next display frame.
+Thus arrivals between frames remain available within the history limits.
 
 While the script calls `caliper.step()` in Caliper Py, a live source updates only on the pass steps of the shared cadence, a few times a second on a fast run. The gaps between kept steps are thus as wide as the steps between two passes. A watched series still delivers every value. See [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence).
 
 | Rule | Value |
 |---|---|
 | Depth | `history` is from 0 to 65,536 steps. A source whose root is a live tensor and that has no `from` keeps 64 steps by default. Other sources keep none by default. |
-| Budget | All kept steps of the open blueprint share 2 percent of physical RAM with a 768 MiB floor (`CALIPER_HISTORY_BUDGET` overrides it). Published resource versions use at most 512 MiB of that budget across at most 128 resources. Sources share at least the other 256 MiB, and one source keeps at most 128 MiB. Memory-pressure warnings from the OS also shrink kept rings. [Resources and Step History](../agents/pieces.md#resources-and-step-history) gives resource limits. |
-| Reset | A new attachment, a changed chain and the opening of a blueprint clear the kept steps of the source. |
+| Budget | All retained runs share 2 percent of physical RAM with a 768 MiB floor (`CALIPER_HISTORY_BUDGET` overrides it). Published resource versions use at most 512 MiB of that budget with at most 128 resources per run. Sources share at least the other 256 MiB, and one source keeps at most 128 MiB. Memory-pressure warnings from the OS also shrink kept rings. [Resources and Step History](../agents/pieces.md#resources-and-step-history) gives resource limits. |
+| Reset | A managed run has separate history. A new blueprint or changed chain reads retained live snapshots to fill its source history. |
+
+When a finished demo instrument reopens, Caliper restores its run history and published resources.
+Inactive runs share the same total budget and resource limit with the active run.
+When that data exceeds either limit, Caliper evicts the oldest inactive run.
+Caliper retains at most 16 inactive runs and releases them when the system reports memory pressure.
 
 When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 

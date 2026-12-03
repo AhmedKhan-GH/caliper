@@ -128,6 +128,7 @@ bool Attachment::attach_with(caliper_host::HostRenderer* renderer, int (*go)(Cal
                         : "no renderer";
         return false;
     }
+    core_->live_retention = retention_;
     if (!go(core_, what.c_str())) {
         // "live_attach: <why>": the reason without the call's prefix.
         std::string why = caliper_core_last_error(core_);

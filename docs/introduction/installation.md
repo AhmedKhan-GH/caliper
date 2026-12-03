@@ -101,7 +101,26 @@ Removal uninstalls the packages of each named feature and keeps any package that
 
 Caliper separates built-in demos from optional external demos, and thus the base install stays small. Built-in MNIST (`mnist`) ships inside Caliper App and needs only the `examples` Python feature (`caliper setup examples`). Optional external demos such as `circuit-trace` and `stable-diffusion` live in separate repositories and install on demand through `caliper demo`.
 
-List, install, update, and remove demos from Caliper CLI:
+Open **Settings > Demos** to install an external demo and accept its model license.
+Then return to Home and open the demo under **Projects**.
+The row shows **Ready**, **Not installed**, **Needs model download**, **Installing**, or **Update required**.
+If an installation differs from the registry pin or lacks launch files, click **Update** before launch.
+Caliper opens the demo workspace, installs its pieces, and opens its default instrument.
+Approve the run review card to start its Python program.
+
+**Stable Diffusion** opens **Model 3D** and captures all 51 U-Net evaluations with DAAM maps.
+Open **Word Attribution** from **Instruments** during or after that capture to inspect the retained steps.
+Both instruments share one capture in the workspace session.
+**Fine-Tune** starts 200 steps, with a sample every 50 steps and a fork at step 100.
+Its review card includes the fork learning rate of `1e-3`.
+The parent retains checkpoint 100, and the scheduled fork waits for that exact checkpoint.
+
+Installed instruments have the **Demo** tag in the Instruments list.
+Their runs use the demo's virtual environment, cache paths from `env.sh`, and license receipt from `demo.json`.
+The first run downloads missing model files after license acceptance.
+Circuit Trace still requires its repository CLI because its pinned revision has no instrument manifests or managed producer script.
+
+The terminal provides a second way to list, install, update, and remove demos:
 
 ```sh
 caliper demo list

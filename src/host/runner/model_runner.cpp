@@ -818,6 +818,10 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
     for (auto& kv : current_environment())
+        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            std::none_of(o.environment.begin(), o.environment.end(), [&](const auto& item) { return item.first == kv.first; }))
+            spec.env.push_back(kv);
+    for (const auto& kv : o.environment)
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED") spec.env.push_back(kv);
     spec.env.emplace_back(caliper_env::kRunId, r.entry.id);
     spec.env.emplace_back(caliper_env::kRunDir, r.dir);
@@ -903,6 +907,13 @@ void ModelRunner::set_event_sink(cb::EventSink* sink) {
 std::shared_ptr<cb::CatalogProvider> ModelRunner::catalog_provider() { return std::make_shared<RunSources>(state_); }
 
 std::shared_ptr<cb::CatalogDataSource> ModelRunner::data_source() { return std::make_shared<RunSources>(state_); }
+
+std::string ModelRunner::run_for_stream(const std::string& link) const {
+    std::lock_guard<std::mutex> lock(state_->m);
+    for (const auto& [id, run] : state_->runs)
+        if (run->link == link) return id;
+    return {};
+}
 
 std::string ModelRunner::frame(bool attached, const std::string& attached_link) {
     std::lock_guard<std::mutex> lock(state_->m);
@@ -1058,6 +1069,9 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
                                 (oldest ? "; its oldest kept checkpoint is at step " + std::to_string(*oldest) + "."
                                         : "; it keeps checkpoints from its first training step on."),
                             "args.step");
+            if (request.require_exact_step && kept_step != *request.step)
+                return fail(cb::kRunNotReady, "The run " + request.parent + " has not kept checkpoint " +
+                            std::to_string(*request.step) + ".", "args.step");
             for (std::size_t i = 0; i < request.interventions.size(); ++i) {
                 const json& iv = request.interventions[i];
                 const auto u = iv.find("until_step");
@@ -1099,7 +1113,8 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
                 break;
             }
             std::optional<std::uint64_t> oldest;
-            if (attempt >= 2 || !newest_kept_checkpoint(parent->dir, *request.step, &kept, &kept_step, &kept_ext, &oldest)) {
+            if (attempt >= 2 || !newest_kept_checkpoint(parent->dir, *request.step, &kept, &kept_step, &kept_ext, &oldest) ||
+                (request.require_exact_step && kept_step != *request.step)) {
                 fs::remove_all(dir, ec);
                 return fail(cb::kRunStartFailed, "The kept checkpoint " + kept.filename().u8string() + " of " +
                                                      request.parent + " could not be read: " + lec.message() + ".");

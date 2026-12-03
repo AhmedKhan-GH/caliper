@@ -49,6 +49,8 @@ public:
         // The interpreter: an absolute path, or a name on the PATH. "" uses
         // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else python3.
         std::string python;
+        // Workspace-specific values, such as an installed demo's model caches.
+        std::vector<std::pair<std::string, std::string>> environment;
         double start_limit_s = 120.0;          // the wait for a link file, and for a fork's checkpoint
         double kill_grace_s = 2.0;             // from the request to end to the forced end
         std::size_t max_series_values = 262144;   // the newest values kept for each series
@@ -82,6 +84,7 @@ public:
     // stream). Returns the link of a managed run that the app should attach
     // to now, or "".
     std::string frame(bool attached, const std::string& attached_link);
+    std::string run_for_stream(const std::string& link) const;
     // The app's own run control, which acts on the attached script (null to
     // take it back). Frame thread.
     void set_app_control(caliper_builder::RunControl* control);

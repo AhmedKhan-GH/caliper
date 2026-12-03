@@ -28,7 +28,8 @@ struct Link final : caliper_live::ProgramLink {
     uint32_t next = 1;
     std::vector<caliper_net::wire::Program> sent;
     std::vector<caliper_live::ProgramAnswer> answers;
-    bool ready() override { return true; }
+    bool attached = true;
+    bool ready() override { return attached; }
     uint64_t epoch() override { return 1; }
     uint32_t send(caliper_net::wire::Program m) override {
         m.request_id = next++;
@@ -98,6 +99,33 @@ caliper_live::ProgramAnswer answer(std::vector<caliper_net::Json> items) {
 }
 
 }  // namespace
+
+TEST_CASE("live/programs: a detached run cannot leave a derive error on restored capture") {
+    cb::blueprint::Blueprint blueprint;
+    blueprint.programs = {pixels("words")};
+    const auto wanted = caliper_live::AppProgramHost::wanted_program(blueprint, blueprint.programs[0]);
+    caliper_live::AppProgramHost host;
+    cb::EventRing ring;
+    Link link;
+    host.reconcile(blueprint);
+    host.pump(link, &ring);
+    link.answers.push_back(answer({script_item(wanted, "refused", "program.unknown_input")}));
+    host.pump(link, &ring);
+    REQUIRE(host.status().size() == 1);
+    REQUIRE(host.status()[0].error.has_value());
+    CHECK(host.status()[0].error->code == "program.unknown_input");
+
+    // Fine-Tune lacks the capture's inputs. Its error ends with that stream.
+    link.attached = false;
+    host.pump(link, &ring);
+    host.reconcile(blueprint);
+    const auto status = host.status();
+    REQUIRE(status.size() == 1);
+    CHECK(status[0].host == "none");
+    CHECK(status[0].state == "waiting");
+    CHECK_FALSE(status[0].error.has_value());
+    CHECK(cb::program_status_json(status[0])["error"].is_null());
+}
 
 TEST_CASE("live/programs: program.status carries the script's cadence, and over_budget warns without stopping") {
     cb::blueprint::Blueprint blueprint;
@@ -312,6 +340,24 @@ TEST_CASE("live/programs: only a resource that the pinned piece publishes, in it
     CHECK(keys == std::vector<std::string>{"tower/arcs", "tower/heads"});
     CHECK(history.resource_at("tower/heads", 100)->step == 10);
     CHECK(history.resource_at("tower/arcs", 100)->count == 100);
+
+    // A companion instrument captures before its page opens. Its declared
+    // resources survive page changes, and still share the history budget.
+    history.retain_programs(blueprint.programs);
+    host.set_capture_blueprint(blueprint);
+    host.reconcile({});
+    history.configure({});
+    for (int step = 11; step <= 51; ++step) {
+        link.incoming = {resource("tower", "heads", 8, 4, step)};
+        host.deliver_resources(link, history);
+    }
+    CHECK(host.resources_refused() == 6);
+    REQUIRE(history.resource_at("tower/heads", 11));
+    CHECK(history.resource_at("tower/heads", 51)->step == 51);
+    history.configure(blueprint);
+    CHECK(history.resource_at("tower/heads", 10)->step == 10);
+    history.clear();
+    CHECK_FALSE(history.resource_at("tower/heads", 51));
 }
 
 TEST_CASE("live/programs: a texture's version reaches the history with its format and a size within its largest, a "

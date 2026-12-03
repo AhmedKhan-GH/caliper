@@ -17,6 +17,8 @@
 #include "net/wire.h"       // the scene messages of wire protocol 3.2
 
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <map>
 #include <memory>
 #include <optional>
@@ -173,6 +175,19 @@ struct ReceivedResource {
     std::shared_ptr<const std::vector<uint8_t>> bytes;   // count * stride bytes
 };
 
+// The host retains arrivals before display slots replace them. Calls run on
+// the receive thread. The host clears callbacks under this lock before teardown.
+struct Retention {
+    std::mutex mutex;
+    std::function<void(const std::string&, const Snapshot&)> snapshot;
+    std::function<void(const ReceivedResource&)> resource;
+    void close() {
+        std::lock_guard<std::mutex> lock(mutex);
+        snapshot = {};
+        resource = {};
+    }
+};
+
 // Claims (what a producer may rely on): a view has at most two claimed
 // snapshots. take() moves the current claim to "previous" and claims the
 // newest completed snapshot; the previous one stays claimed until
@@ -184,6 +199,7 @@ struct ReceivedResource {
 class Source {
 public:
     virtual ~Source() = default;
+    virtual bool retains_history() const { return false; }
     virtual std::string label() const = 0;          // the session token (status display)
     virtual std::string script() const = 0;         // producer's script name ("" unknown)
     virtual uint64_t start_unix_ms() const = 0;
@@ -309,7 +325,7 @@ public:
     // Whether the attached script takes instances of pieces: it and the server
     // announced `programs` and `resources`, and programs may go out now.
     virtual bool takes_pieces() { return false; }
-    // The RESOURCE versions since the last call, the newest of each resource,
+    // Without a Retention sink: the newest RESOURCE version of each resource,
     // in the order each began to wait.
     virtual std::vector<ReceivedResource> take_resources() { return {}; }
 };

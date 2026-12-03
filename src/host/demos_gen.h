@@ -35,6 +35,9 @@ struct DemoDef {
     std::size_t python_features_count;
     const DemoDownloadDef* downloads;
     std::size_t downloads_count;
+    const char* default_instrument;
+    const char* launch_unavailable;
+    const char* runs_json;
 };
 
 namespace detail {
@@ -135,6 +138,9 @@ inline constexpr DemoDef kDemos[] = {
         1,
         detail::kDemo0Downloads,
         1,
+        "",
+        "",
+        "[]",
     },
     {
         "circuit-trace",
@@ -154,6 +160,9 @@ inline constexpr DemoDef kDemos[] = {
         1,
         detail::kDemo1Downloads,
         2,
+        "",
+        "The pinned repository creates its view through its command client. It has no instrument manifests or managed producer script. Use the repository CLI.",
+        "[]",
     },
     {
         "stable-diffusion",
@@ -163,8 +172,8 @@ inline constexpr DemoDef kDemos[] = {
         "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning.",
         "",
         "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
-        "463453998edb6615523e2845ad0c35d74ff18c19",
-        "c21ed085",
+        "424f29915e6b0a110e955c1e0fafe5385097c63b",
+        "b8f42403b",
         "3.12",
         "Apache-2.0",
         detail::kDemo2InstallArgs,
@@ -173,6 +182,9 @@ inline constexpr DemoDef kDemos[] = {
         1,
         detail::kDemo2Downloads,
         1,
+        "unet",
+        "",
+        "[{\"id\":\"sd-capture\",\"instruments\":[\"unet\",\"word_attribution\"],\"script\":\"scripts/capture.py\",\"args\":[\"--with-daam\",\"--no-export\"],\"params\":{}},{\"id\":\"finetune-1\",\"instruments\":[\"finetune\"],\"script\":\"src/caliper_diffusion/finetune.py\",\"args\":[\"--steps\",\"200\",\"--sample-every\",\"50\"],\"params\":{},\"fork_id\":\"finetune-2\",\"fork_step\":100,\"fork_params\":{\"lr\":0.001}}]",
     },
 };
 

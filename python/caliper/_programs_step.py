@@ -19,14 +19,14 @@ def _is_builtin_library_piece(p: _Program) -> bool:
     return p.kind == "piece" and isinstance(p.piece, dict) and p.piece.get("from") == "library"
 
 
-def at_step(step: int, *, control_work: bool = False) -> None:
-    """Run the programs that are due at ``step`` and publish their outputs."""
+def at_step(step: int, *, control_work: bool = False, capture: bool = False) -> None:
+    """Publish program outputs at ``step``. Capture bypasses warmup and cadence for each new step."""
     from . import _programs as _mod
 
     if not _mod.ACTIVE:
         return
     try:
-        _at_step(int(step), control_work=control_work)
+        _at_step(int(step), control_work=control_work, capture=capture)
     except Exception as e:  # a program never stops the training loop
         _mod._warn_once(("step",), f"caliper: the GPU programs failed at step {step}: {e!r}")
 
@@ -95,7 +95,7 @@ def inference_blocked() -> bool:
     return pending and not ready
 
 
-def _at_step(step: int, *, control_work: bool = False) -> None:
+def _at_step(step: int, *, control_work: bool = False, capture: bool = False) -> None:
     from . import _programs as _mod
 
     _mod._pump()
@@ -104,7 +104,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
     with _mod._LOCK:
         cad = _mod._CAD
         state = _mod._STATE
-        interp = _is_interpretability_run()
+        interp = capture or _is_interpretability_run()
         inference = getattr(_controls.CONTROLS.interpretation_service, "owner", None) is not None
         if state["interp"] != interp:
             state["interp"] = interp
@@ -129,7 +129,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
         elif state["pass"] is not None and step > state["pass"]:
             cad.repass(state["pass"], step)
             state["pass"] = step
-        is_pass = state["pass"] == step              # decided at the checkpoint before
+        is_pass = capture or state["pass"] == step   # capture retains every evaluation
         if control_work and not interp:
             # Pauses, actions and interpretation requests inside c.step() are not program work:
             # drop the open cadence cycle so their wall time is not attributed to pass cost D.
@@ -137,9 +137,10 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
             if marks is not None:
                 marks.clear()
         cad.target = _mod.VIEWS_SHARE if ring is not None else _mod.SHARE
-        budget = state.get("pass_budget", True)
+        budget = capture or state.get("pass_budget", True)
         live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
-        due = [p for p in live if p.warm <= 0 and _mod._every_ok(p, step)] if is_pass and budget else []
+        due = ([p for p in live if p.last_step != step] if capture else
+               [p for p in live if p.warm <= 0 and _mod._every_ok(p, step)] if is_pass and budget else [])
         links = [(ctl, ln) for ctl in _mod._controls_ports() for ln in _mod._resource_links(ctl)] if inference else []
         if inference:
             due = [p for p in due if p.kind != "piece" or _inference_work(p, links, ready=True)]
@@ -177,7 +178,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
                         continue
                     if before != p.state:
                         changed.append(p)
-                    every = cad.period(p.every_min)
+                    every = 1 if capture else cad.period(p.every_min)
                     res = state["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
                     if res.get("ran"):
                         p.runs += 1                  # a compile again starts a new native count
@@ -192,7 +193,7 @@ def _at_step(step: int, *, control_work: bool = False) -> None:
                 st = rt.status(p.handle)
                 p.last_step = int(step)
                 p.last_pass_ms = st.get("last_pass_ms")
-                p.every = cad.period(p.every_min)
+                p.every = 1 if capture else cad.period(p.every_min)
                 if st.get("state") == "stopped":
                     code = st.get("stop_code") or PROGRAM_OVER_TIME
                     p.state = "stopped"

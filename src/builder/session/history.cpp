@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -211,6 +212,10 @@ std::vector<std::string> kept_catalog_ids(const StepHistory& history) {
 
 struct StepHistory::Impl {
     struct Ring {
+        bool raw_view = false;
+        bool series = false;
+        std::uint32_t kind = 0;
+        std::vector<std::string> dims;
         RingPlan plan;
         std::vector<TensorTransform> steps;   // the prefix, parsed
         std::int64_t depth = 0;               // after the budget
@@ -240,6 +245,7 @@ struct StepHistory::Impl {
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
+    std::map<std::string, std::string> retained_pins;
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
@@ -248,6 +254,39 @@ struct StepHistory::Impl {
     // The newest step of each live view in this epoch, by catalog id.
     std::map<std::string, std::int64_t> newest;
     std::shared_ptr<CatalogIds> ids = std::make_shared<CatalogIds>();
+
+    std::string run;
+    blueprint::Blueprint blueprint;
+    std::deque<std::pair<std::string, std::unique_ptr<Impl>>> inactive;
+
+    std::uint64_t bytes() const {
+        std::uint64_t total = resource_bytes;
+        for (const auto& [_, ring] : rings) total += ring.bytes;
+        return total;
+    }
+
+    void swap_run(Impl& other) {
+        rings.swap(other.rings);
+        resources.swap(other.resources);
+        pins.swap(other.pins);
+        newest.swap(other.newest);
+        std::swap(resource_bytes, other.resource_bytes);
+        std::swap(cursor, other.cursor);
+        std::swap(play, other.play);
+    }
+
+    void fit_inactive() {
+        std::uint64_t total = bytes(), published = resource_bytes;
+        for (const auto& [_, saved] : inactive) {
+            total += saved->bytes();
+            published += saved->resource_bytes;
+        }
+        while (!inactive.empty() && (total > budget_bytes || published > kHistoryResourceBytes || inactive.size() > 16)) {
+            total -= inactive.front().second->bytes();
+            published -= inactive.front().second->resource_bytes;
+            inactive.pop_front();
+        }
+    }
 
     void publish_ids() {
         std::set<std::string> set;
@@ -291,6 +330,7 @@ struct StepHistory::Impl {
     std::vector<std::int64_t> steps_locked() const {
         std::set<std::int64_t> all;
         for (const auto& [id, r] : rings)
+            if (!r.raw_view)
             for (const auto& [step, v] : r.values) all.insert(step);
         for (const auto& [key, r] : resources)
             for (const auto& [step, v] : r.versions) all.insert(step);
@@ -403,7 +443,7 @@ struct StepHistory::Impl {
     void bounds() {
         std::optional<std::int64_t> first;
         for (const auto& [id, r] : rings)
-            if (!r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
+            if (!r.raw_view && !r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
         for (const auto& [key, r] : resources)
             if (!r.versions.empty())
                 first = first ? std::min(*first, r.versions.begin()->first) : r.versions.begin()->first;
@@ -499,6 +539,7 @@ std::uint64_t StepHistory::budget_bytes() const {
 
 void StepHistory::shrink_for_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->inactive.clear();
     const bool held = !impl_->cursor.live;
     const std::int64_t held_step = impl_->cursor.step;
 
@@ -547,7 +588,10 @@ void StepHistory::shrink_for_pressure() {
 
 void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->blueprint = blueprint;
     std::map<std::string, Impl::Ring> next;
+    for (const auto& [id, ring] : impl_->rings)
+        if (ring.raw_view) next[id] = ring;
     for (const blueprint::Source& source : blueprint.sources) {
         std::optional<RingPlan> plan = plan_of(blueprint, source);
         if (!plan) continue;
@@ -562,6 +606,22 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
                 if (transform_from_json(record, &t)) break;
                 ring.steps.push_back(t);
             }
+            const auto raw = next.find(plan->catalog);
+            if (raw != next.end() && (!raw->second.series || plan->declared)) {
+                for (const auto& [step, value] : raw->second.values) {
+                    TensorData kept = value;
+                    if (!ring.steps.empty()) {
+                        TensorResult transformed = apply_transforms(value, ring.steps);
+                        if (transformed.error) continue;
+                        kept = std::move(transformed.tensor);
+                    }
+                    ring.shape = kept.shape();
+                    ring.dtype = kept.dtype();
+                    ring.step_bytes = kept.nbytes();
+                    ring.bytes += kept.nbytes();
+                    ring.values[step] = std::move(kept);
+                }
+            }
         }
         ring.plan = std::move(*plan);
         next[source.id] = std::move(ring);
@@ -569,7 +629,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     impl_->rings = std::move(next);
     // The open blueprint's instances of pieces, and the resource rings that still
     // belong to them: a removed program or another pinned piece drops a ring.
-    impl_->pins.clear();
+    impl_->pins = impl_->retained_pins;
     for (const blueprint::Program& program : blueprint.programs)
         if (program.piece) impl_->pins[program.id] = program.piece->hash;
     for (auto it = impl_->resources.begin(); it != impl_->resources.end();) {
@@ -597,11 +657,69 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     }
     impl_->bounds();
     impl_->publish_ids();
+    impl_->fit_inactive();
+}
+
+void StepHistory::select_run(const std::string& run) {
+    blueprint::Blueprint blueprint;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (run == impl_->run) return;
+        auto previous = std::make_unique<Impl>();
+        impl_->swap_run(*previous);
+        for (auto it = impl_->inactive.begin(); it != impl_->inactive.end(); ++it) {
+            if (it->first != run) continue;
+            impl_->swap_run(*it->second);
+            impl_->inactive.erase(it);
+            break;
+        }
+        if (!impl_->run.empty()) impl_->inactive.emplace_back(impl_->run, std::move(previous));
+        impl_->run = run;
+        impl_->fit_inactive();
+        blueprint = impl_->blueprint;
+    }
+    configure(blueprint);
+}
+
+std::string StepHistory::run() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->run;
+}
+
+std::uint64_t StepHistory::retained_bytes() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    auto total = impl_->bytes();
+    for (const auto& [_, saved] : impl_->inactive) total += saved->bytes();
+    return total;
+}
+
+std::map<std::string, StepHistory::RetainedView> StepHistory::latest_views() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::map<std::string, RetainedView> out;
+    for (const auto& [id, ring] : impl_->rings)
+        if (ring.raw_view && !ring.values.empty())
+            out.emplace(id, RetainedView{ring.values.rbegin()->first, ring.values.rbegin()->second, ring.kind, ring.dims});
+    return out;
 }
 
 void StepHistory::clear() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->reset();
+    impl_->inactive.clear();
+    for (auto it = impl_->rings.begin(); it != impl_->rings.end();)
+        if (it->second.raw_view) it = impl_->rings.erase(it);
+        else ++it;
+    impl_->publish_ids();
+}
+
+void StepHistory::retain_programs(const std::vector<blueprint::Program>& programs) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->retained_pins.clear();
+    for (const auto& program : programs)
+        if (program.piece) {
+            impl_->retained_pins[program.id] = program.piece->hash;
+            impl_->pins[program.id] = program.piece->hash;
+        }
 }
 
 void StepHistory::append(const std::string& catalog_id, std::int64_t step, const TensorData& value) {
@@ -615,10 +733,47 @@ void StepHistory::append_series(const std::string& catalog_id, std::int64_t step
     append_to(catalog_id, step, one.tensor, true);
 }
 
+void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
+                              const TensorData& value, bool series, std::uint32_t kind, std::vector<std::string> dims) {
+    if (!series) return append_to(catalog_id, step, value, false, true, kind, std::move(dims));
+    if (value.numel() == 0) return;
+    TensorResult one = TensorData::allocate(DType::f32, {});
+    if (one.error) return;
+    *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(value.numel() - 1));
+    append_to(catalog_id, step, one.tensor, true, true, kind, {});
+}
+
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
-                            bool declared_only) {
+                            bool declared_only, bool retain_view, std::uint32_t kind, std::vector<std::string> dims) {
     if (!value.valid()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool resized = false;
+    if (retain_view && catalog_id.rfind("live:", 0) == 0) {
+        auto raw = impl_->rings.find(catalog_id);
+        // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
+        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                             [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == impl_->rings.end() && raw_count < 256) {
+            Impl::Ring ring;
+            ring.raw_view = true;
+            ring.series = declared_only;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = kDefaultLiveDepth;
+            ring.depth = kDefaultLiveDepth;
+            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw != impl_->rings.end()) {
+            raw->second.series = declared_only;
+            raw->second.kind = kind;
+            raw->second.dims = std::move(dims);
+            for (const auto& [id, ring] : impl_->rings)
+                if (!ring.raw_view && ring.plan.catalog == catalog_id && ring.plan.requested > raw->second.plan.requested) {
+                    raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
+                    resized = true;
+                }
+        }
+    }
     bool wanted = false;
     for (const auto& [id, r] : impl_->rings)
         wanted = wanted || (r.plan.catalog == catalog_id && (!declared_only || r.plan.declared));
@@ -630,7 +785,6 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     const auto seen = impl_->newest.find(catalog_id);
     if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
     impl_->newest[catalog_id] = step;
-    bool resized = false;
     for (auto& [id, r] : impl_->rings) {
         if (r.plan.catalog != catalog_id || (declared_only && !r.plan.declared)) continue;
         TensorData kept = value;
@@ -657,6 +811,7 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
         impl_->trim(r);
     }
     if (resized) impl_->apply_budget();
+    impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();
 }
@@ -697,6 +852,7 @@ void StepHistory::append_resource(const std::string& program, const std::string&
     std::uint64_t source_bytes = 0;
     for (const auto& [id, ring] : impl_->rings) source_bytes += ring.bytes;
     if (source_bytes + impl_->resource_bytes > impl_->budget_bytes) impl_->apply_budget();
+    impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();
 }
@@ -758,6 +914,7 @@ std::vector<KeptSource> StepHistory::kept() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptSource> out;
     for (const auto& [id, r] : impl_->rings) {
+        if (r.raw_view) continue;
         KeptSource k;
         k.id = id;
         if (!r.values.empty()) {
@@ -852,6 +1009,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.rings = src.rings;
     dst.resources = src.resources;
     dst.pins = src.pins;
+    dst.retained_pins = src.retained_pins;
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;

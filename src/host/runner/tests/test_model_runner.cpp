@@ -451,6 +451,32 @@ TEST_CASE("runner: a page link or a stream link of this computer becomes the str
     CHECK(cr::stream_url_of("http://127.0.0.1:x/?token=" + token, &err).empty());
 }
 
+TEST_CASE("runner: demo environment overrides inherited caches and preserves the run contract") {
+    Workspace w("runner_demo_environment");
+    std::ofstream(w.ws + "/scripts/environment.py") <<
+        "import json, os\n"
+        "print(json.dumps({key: os.environ[key] for key in "
+        "['HF_HOME', 'TORCH_HOME', 'CALIPER_RUN_ID', 'PYTHONUNBUFFERED']}), flush=True)\n";
+    cr::ModelRunner::Options o;
+    o.workspace = w.ws;
+    o.python = w.python.empty() ? "python3" : w.python;
+    o.environment = {{"HF_HOME", w.ws + "/models/huggingface"}, {"TORCH_HOME", w.ws + "/models/torch"},
+                     {"CALIPER_RUN_ID", "ignored"}, {"PYTHONUNBUFFERED", "0"}};
+    cr::ModelRunner runner(o);
+    cb::RunStartRequest request;
+    request.id = "environment";
+    request.script = "scripts/environment.py";
+    request.script_path = w.ws + "/" + request.script;
+    cb::RunEntry entry;
+    REQUIRE(!runner.start(request, &entry));
+    REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
+    const auto output = json::parse(read_file(w.ws + "/runs/environment/output.log"));
+    CHECK(output["HF_HOME"] == w.ws + "/models/huggingface");
+    CHECK(output["TORCH_HOME"] == w.ws + "/models/torch");
+    CHECK(output["CALIPER_RUN_ID"] == "environment");
+    CHECK(output["PYTHONUNBUFFERED"] == "1");
+}
+
 TEST_CASE("runner: a start that writes no link fails at the start limit, and its process ends") {
     Workspace w("runner_no_link");
     std::ofstream(w.ws + "/scripts/silent.py") << "import time\nprint('silent', flush=True)\ntime.sleep(120)\n";
@@ -969,6 +995,12 @@ TEST_CASE("runner: a fork with a step starts at once from the newest kept checkp
     fr.step = 17;
     fr.interventions = one_ablate();
     cb::RunEntry fork;
+    // A scheduled fork must wait, even though checkpoint 15 can serve a normal fork at 17.
+    fr.require_exact_step = true;
+    CHECK(runner.fork(fr, &fork).code == cb::kRunNotReady);
+    CHECK(runner.list().size() == 1);
+    SUBCASE("ordinary fork uses the previous checkpoint") { fr.require_exact_step = false; }
+    SUBCASE("exact fork resumes the checkpoint at its real step") { fr.step = 15; }
     REQUIRE(!runner.fork(fr, &fork));
     CHECK(fork.parent == std::optional<std::string>("base"));
     REQUIRE(runner.wait_for(state_is(fork.id, "running"), 60000));

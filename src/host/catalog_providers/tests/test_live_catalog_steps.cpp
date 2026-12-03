@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include "catalog_providers/live_catalog.h"
+#include "live/live_source.h"
 
 #include <caliper/live_views.h>
 #include <caliper_builder/session/events.h>
@@ -121,4 +122,121 @@ TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls 
     CHECK(f.history.kept_steps() == std::vector<std::int64_t>{1});
     f.catalog->apply(false, "", {});
     CHECK(f.history.kept_steps().empty());
+}
+
+TEST_CASE("a view bound after capture receives all retained steps") {
+    Fixture f;
+    const std::vector<float> v{1, 2};
+    for (int step = 1; step <= 51; ++step)
+        f.catalog->apply(true, "capture", {frame("daam_words", step, v, step)});
+    const auto parsed = blueprint::parse_toml(
+        "caliper_blueprint = 4\n[[source]]\nid = 'words'\ncatalog = 'live:daam_words'\nhistory = 64\n");
+    REQUIRE(parsed.ok());
+    f.history.configure(parsed.blueprint);
+    CHECK(f.history.window("words", 1, 51).size() == 51);
+    f.history.configure({});
+    f.history.configure(parsed.blueprint);
+    CHECK(f.history.window("words", 1, 51).size() == 51);
+    // The raw cache has the same depth bound before a reader opens.
+    for (int step = 52; step <= 100; ++step)
+        f.catalog->apply(true, "capture", {frame("daam_words", step, v, step)});
+    CHECK(f.history.window("live:daam_words", 0, 100).size() == 64);
+    CHECK(f.history.window("words", 0, 100).front().first == 37);
+    // A different run with the same snapshot counter cannot reuse old data.
+    f.catalog->apply(true, "next", {frame("daam_words", 100, v, 1)});
+    CHECK(f.history.window("words", 0, 100).size() == 1);
+    f.catalog->apply(false, "", {});
+    CHECK(f.history.window("live:daam_words", 0, 100).empty());
+}
+
+TEST_CASE("unbound view history shares the total byte budget") {
+    StepHistory history(64);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    const std::vector<float> values{1, 2, 3, 4};
+    for (int step = 1; step <= 20; ++step)
+        catalog.apply(true, "capture", {frame("a", step, values, step), frame("b", step, values, step)});
+    auto bytes = [&] {
+        std::uint64_t total = 0;
+        for (const auto* id : {"live:a", "live:b", "bound"})
+            for (const auto& item : history.window(id, 0, 20)) total += item.second.nbytes();
+        return total;
+    };
+    CHECK(bytes() <= 64);
+    const auto parsed = blueprint::parse_toml(
+        "caliper_blueprint = 4\n[[source]]\nid = 'bound'\ncatalog = 'live:a'\nhistory = 64\n");
+    REQUIRE(parsed.ok());
+    history.configure(parsed.blueprint);
+    CHECK(bytes() <= 64);
+    CHECK_FALSE(history.window("bound", 0, 20).empty());
+}
+
+TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens it") {
+    StepHistory history(512);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    blueprint::Program program;
+    program.id = "words";
+    program.piece = blueprint::PieceRef{};
+    program.piece->hash = "capture-pin";
+    history.retain_programs({program});
+    history.select_run("capture");
+    for (int step = 1; step <= 3; ++step) {
+        float values[] = {float(step), 2, 3, 4};
+        caliper_live::Snapshot snapshot;
+        snapshot.host_base = values;
+        snapshot.kind = CALIPER_LIVE_KIND_HEATMAP;
+        snapshot.dtype = CALIPER_DT_F32;
+        snapshot.ndim = 2;
+        snapshot.shape[0] = snapshot.shape[1] = 2;
+        snapshot.step = step;
+        snapshot.copied_bytes = sizeof values;
+        caliper_live::PayloadMap map;
+        map.axes = {{"word", 0, 1, 2, 2}, {"pixel", 0, 1, 2, 2}};
+        snapshot.map = &map;
+        catalog.retain_snapshot("attention", snapshot);
+        ResourceVersion resource;
+        resource.step = step;
+        resource.count = 1;
+        resource.stride = 4;
+        resource.bytes = std::make_shared<const std::vector<uint8_t>>(4, uint8_t(step));
+        history.append_resource("words", "maps", 64, {}, resource);
+    }
+    // A new run attaches after capture exits. Its step counter starts again.
+    history.select_run("finetune");
+    catalog.apply(true, "finetune-session", {frame("loss", 1, {42}, 0)});
+    CHECK_FALSE(history.resource_at("words/maps", 1));
+    // Word Attribution binds the captured view after Fine-Tune finishes.
+    const auto words = blueprint::parse_toml(
+        "caliper_blueprint = 4\n[[source]]\nid = 'attention'\ncatalog = 'live:attention'\nhistory = 64\n");
+    REQUIRE(words.ok());
+    history.configure(words.blueprint);
+    history.select_run("capture");
+    catalog.restore();
+    CHECK(history.window("attention", 1, 3).size() == 3);
+    for (int step = 1; step <= 3; ++step) {
+        const auto value = history.at("attention", step);
+        REQUIRE(value);
+        CHECK(value->first == step);
+        CHECK(value->second.element(0) == step);
+        const auto resource = history.resource_at("words/maps", step);
+        REQUIRE(resource);
+        CHECK(resource->step == step);
+        CHECK(resource->bytes->at(0) == step);
+    }
+    CHECK(catalog.step("live:attention") == 3);
+    CHECK(catalog.dim_names("live:attention") == std::vector<std::string>{"word", "pixel"});
+    CHECK(history.retained_bytes() <= history.budget_bytes());
+    // Every subsequent run shares that budget, including inactive captures.
+    for (int run = 0; run < 40; ++run) {
+        history.select_run("run-" + std::to_string(run));
+        for (int step = 1; step <= 20; ++step)
+            catalog.apply(true, history.run(), {frame("attention", step, {1, 2, 3, 4}, step)});
+        CHECK(history.retained_bytes() <= history.budget_bytes());
+    }
+    history.select_run("capture");
+    CHECK(history.latest_views().empty());
+    CHECK_FALSE(history.resource_at("words/maps", 1));
 }

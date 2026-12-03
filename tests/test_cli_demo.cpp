@@ -380,6 +380,27 @@ const caliper_net::Json* find_demo_json(const caliper_net::Json& root, const std
 
 }  // namespace
 
+TEST_CASE("cli demo: installed instrument launch metadata comes from the registry") {
+    std::vector<caliper_host::DemoSpec> catalog;
+    std::string error;
+    REQUIRE_MESSAGE(caliper_host::load_demo_catalog(&catalog, nullptr, &error), error);
+    const auto* sd = caliper_host::find_demo_by_id(catalog, "stable-diffusion");
+    REQUIRE(sd);
+    CHECK(sd->default_instrument == "unet");
+    REQUIRE(sd->runs.size() == 2);
+    CHECK(sd->runs[0].instruments == std::vector<std::string>{"unet", "word_attribution"});
+    CHECK(sd->runs[0].script == "scripts/capture.py");
+    CHECK(sd->runs[0].args == std::vector<std::string>{"--with-daam", "--no-export"});
+    CHECK(sd->runs[1].args == std::vector<std::string>{"--steps", "200", "--sample-every", "50"});
+    CHECK(sd->runs[1].fork_id == "finetune-2");
+    CHECK(sd->runs[1].fork_step == 100);
+    CHECK(sd->runs[1].fork_params_json == "{\"lr\":0.001}");
+    const auto* circuit = caliper_host::find_demo_by_id(catalog, "circuit-trace");
+    REQUIRE(circuit);
+    CHECK(circuit->runs.empty());
+    CHECK_FALSE(circuit->launch_unavailable.empty());
+}
+
 TEST_CASE("cli demo: parses demo subcommands, flags, errors, usage, and Windows refusal") {
     const auto bare = parse({"demo"});
     CHECK(bare.error.empty());
