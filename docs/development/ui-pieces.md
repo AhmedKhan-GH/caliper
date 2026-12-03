@@ -452,9 +452,9 @@ The C++ runtime owns pointer capture, drag constraints, region selection, and `E
 
 ### Linked Key Spaces
 
-Any mark in `canvas`, `plot`, `ui.image`, or `scene` can carry a `key` inside a named key space. A key is a finite number or a non-empty string (`PickKey`). When a view binds a blueprint source slot, its key space defaults to the root blueprint source ID. Its key defaults to the zero-based row or texel index. Two panels that read one source thus share hover and selection with zero script code.
+Any mark in `canvas`, `plot`, `ui.image`, or `scene` can carry a `key` inside a named key space. A key is a finite number or a non-empty string (`PickKey`). When a view binds a blueprint source slot, its key space defaults to the root source ID. Its key defaults to the zero-based row or texel index. Two panels that read one source thus share hover and selection with zero script code.
 
-Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`, and `selectable` fields on their option tables. When `key_space` matches a bound source slot, the runtime maps it to that root blueprint source ID. When no source binds, `key_space` defaults to `"default"`. `canvas.mark(x, y, w, h, opts)` places an invisible keyed hit region over custom drawings.
+Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`, and `selectable` fields on their option tables. When `key_space` matches a bound source slot, the runtime maps it to that root source ID. When no source binds, `key_space` defaults to `"default"`. `canvas.mark(x, y, w, h, opts)` places an invisible keyed hit region over custom drawings.
 
 `BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A clear call on hover or selection also increments `version`, thus scripts detect every state change without stale caches. Hover and click hit tests run directly during `VectorSurface`, `plot`, `image`, and `scene` draws on the same frame. Because `BlueprintRuntime::draw` draws the pointer-hovered panel first, sibling panels highlight the active key in that exact frame.
 

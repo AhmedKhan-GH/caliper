@@ -615,7 +615,10 @@ std::string format_mutated_keys(const std::set<caliper_builder::InputKey>& keys,
 
 struct PanelLinkDeps {
     std::set<caliper_builder::InputKey> inputs;
-    std::set<std::string> key_spaces;
+    std::set<std::string> hover_key_spaces;
+    std::set<std::string> selection_key_spaces;
+    std::set<std::string> hover_panels;
+    bool reads_any_hover = false;
     bool reads_any_selection = false;
     bool reads_cursor = false;
 };
@@ -711,7 +714,9 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
         for (const blueprint::Entity& ent : panel.entities) {
             if (ent.source) {
                 add_source_deps(deps, bp, *ent.source);
-                deps.key_spaces.insert(blueprint_root_source_id(bp, *ent.source));
+                const std::string rsrc = blueprint_root_source_id(bp, *ent.source);
+                deps.hover_key_spaces.insert(rsrc);
+                deps.selection_key_spaces.insert(rsrc);
             }
             for (const auto& [slot, val] : ent.slots) {
                 if (const auto* r = std::get_if<blueprint::Reference>(&val)) {
@@ -719,7 +724,11 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
                 } else if (const auto* b = std::get_if<std::string>(&val)) {
                     const std::string root_src = binding_root_source(*b);
                     add_source_deps(deps, bp, root_src);
-                    if (!root_src.empty()) deps.key_spaces.insert(blueprint_root_source_id(bp, root_src));
+                    if (!root_src.empty()) {
+                        const std::string rsrc = blueprint_root_source_id(bp, root_src);
+                        deps.hover_key_spaces.insert(rsrc);
+                        deps.selection_key_spaces.insert(rsrc);
+                    }
                 }
             }
             walk_json_refs(deps, ent.options, bp);
@@ -783,15 +792,33 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
                             add_source_deps(deps, bp, slot);
                         }
                     }
-                    for (const std::string& ks : an.key_spaces_used) {
+                    for (const std::string& ks : an.highlight_key_spaces) {
                         const std::string resolved = resolve_ui_space(ks);
-                        if (!resolved.empty()) deps.key_spaces.insert(resolved);
+                        if (!resolved.empty()) {
+                            deps.hover_key_spaces.insert(resolved);
+                            deps.selection_key_spaces.insert(resolved);
+                        }
+                    }
+                    for (const std::string& hs : an.hover_spaces_read) {
+                        if (bp.find_panel(hs) != nullptr) {
+                            deps.hover_panels.insert(hs);
+                        }
+                        const std::string resolved = resolve_ui_space(hs);
+                        if (!resolved.empty()) deps.hover_key_spaces.insert(resolved);
+                    }
+                    for (const std::string& ss : an.selection_spaces_read) {
+                        if (bp.find_panel(ss) != nullptr) {
+                            deps.inputs.insert({K::selection, ss});
+                        }
+                        const std::string resolved = resolve_ui_space(ss);
+                        if (!resolved.empty()) deps.selection_key_spaces.insert(resolved);
                     }
                     if (an.reads_cursor) {
                         deps.reads_cursor = true;
                         deps.inputs.insert({K::cursor, ""});
                     }
-                    if (an.reads_picks) deps.reads_any_selection = true;
+                    if (an.reads_any_hover) deps.reads_any_hover = true;
+                    if (an.reads_any_selection) deps.reads_any_selection = true;
                 }
             }
         }
@@ -801,17 +828,28 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
 
 bool panel_depends_on_mutated(const PanelLinkDeps& deps,
                               const std::set<caliper_builder::InputKey>& mutated,
-                              const std::set<std::string>& mutated_spaces) {
+                              const std::set<std::string>& mutated_hover_spaces,
+                              const std::set<std::string>& mutated_selection_spaces,
+                              const std::set<std::string>& frame_writers) {
     using K = caliper_builder::InputKey::Kind;
     for (const caliper_builder::InputKey& k : mutated) {
         if (deps.inputs.count(k)) return true;
         if (deps.reads_cursor && k.kind == K::cursor) return true;
         if (deps.reads_any_selection && k.kind == K::selection) return true;
     }
-    if (!mutated_spaces.empty()) {
+    if (!mutated_selection_spaces.empty()) {
         if (deps.reads_any_selection) return true;
-        for (const std::string& sp : mutated_spaces) {
-            if (deps.key_spaces.count(sp)) return true;
+        for (const std::string& sp : mutated_selection_spaces) {
+            if (deps.selection_key_spaces.count(sp)) return true;
+        }
+    }
+    if (!mutated_hover_spaces.empty()) {
+        if (deps.reads_any_hover) return true;
+        for (const std::string& sp : mutated_hover_spaces) {
+            if (deps.hover_key_spaces.count(sp)) return true;
+        }
+        for (const std::string& w : frame_writers) {
+            if (deps.hover_panels.count(w)) return true;
         }
     }
     return false;
@@ -1572,7 +1610,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             auto run_frame = [&](float dt, const std::function<void(ImGuiIO&)>& input) -> bool {
                 const auto before_ver = rv->version_snapshot();
                 const caliper_builder::CursorState before_cur = rh->cursor();
-                const auto before_ks = rt->key_space_versions();
+                const auto before_ks = rt->key_space_channel_versions();
                 std::vector<uint8_t> prev_rgba = curr_rgba;
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
@@ -1591,16 +1629,35 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 }
                 const auto after_ver = rv->version_snapshot();
                 const caliper_builder::CursorState after_cur = rh->cursor();
-                const auto after_ks = rt->key_space_versions();
+                const auto after_ks = rt->key_space_channel_versions();
                 const auto mutated = diff_mutated_inputs(before_ver, after_ver, before_cur, after_cur);
+                std::set<std::string> mutated_hover_spaces;
+                std::set<std::string> mutated_selection_spaces;
                 std::set<std::string> mutated_spaces;
                 for (const auto& [sp, v] : after_ks) {
                     const auto it = before_ks.find(sp);
-                    if (it == before_ks.end() || it->second != v) mutated_spaces.insert(sp);
+                    const std::uint64_t prev_hov = (it != before_ks.end()) ? it->second.hover_version : 0;
+                    const std::uint64_t prev_sel = (it != before_ks.end()) ? it->second.selection_version : 0;
+                    if (v.hover_version != prev_hov) {
+                        mutated_hover_spaces.insert(sp);
+                        mutated_spaces.insert(sp);
+                    }
+                    if (v.selection_version != prev_sel) {
+                        mutated_selection_spaces.insert(sp);
+                        mutated_spaces.insert(sp);
+                    }
                 }
                 for (const auto& [sp, v] : before_ks) {
-                    (void)v;
-                    if (after_ks.find(sp) == after_ks.end()) mutated_spaces.insert(sp);
+                    if (after_ks.find(sp) == after_ks.end()) {
+                        if (v.hover_version > 0) {
+                            mutated_hover_spaces.insert(sp);
+                            mutated_spaces.insert(sp);
+                        }
+                        if (v.selection_version > 0) {
+                            mutated_selection_spaces.insert(sp);
+                            mutated_spaces.insert(sp);
+                        }
+                    }
                 }
                 if (!mutated.empty() || !mutated_spaces.empty()) {
                     step_mutated_links = true;
@@ -1630,7 +1687,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                         if (frame_writers.count(pid)) continue;
                         const auto dep_it = panel_deps.find(pid);
                         if (dep_it != panel_deps.end() &&
-                            panel_depends_on_mutated(dep_it->second, mutated, mutated_spaces)) {
+                            panel_depends_on_mutated(
+                                dep_it->second, mutated, mutated_hover_spaces, mutated_selection_spaces,
+                                frame_writers)) {
                             expected_siblings.insert(pid);
                         }
                     }

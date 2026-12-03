@@ -654,6 +654,8 @@ struct LintVisitor : Luau::AstVisitor {
     bool has_run_eval = false;
     bool reads_cursor = false;
     bool reads_picks = false;
+    bool reads_any_hover = false;
+    bool reads_any_selection = false;
 
     std::unordered_set<const Luau::AstLocal*> canvas_input_locals;
     std::unordered_set<const Luau::AstLocal*> scene_input_locals;
@@ -662,6 +664,9 @@ struct LintVisitor : Luau::AstVisitor {
     std::set<std::string> state_keys_read;
     std::set<std::string> sources_read;
     std::set<std::string> key_spaces_used;
+    std::set<std::string> highlight_key_spaces;
+    std::set<std::string> hover_spaces_read;
+    std::set<std::string> selection_spaces_read;
 
     void record_mark_opts_table(Luau::AstExpr* expr, std::string_view implicit_source = {}) {
         Luau::AstExpr* e = unwrap_group(expr);
@@ -680,18 +685,22 @@ struct LintVisitor : Luau::AstVisitor {
         if (tbl) {
             if (auto ks = find_table_string_field(tbl, "key_space"); ks && !ks->empty()) {
                 key_spaces_used.emplace(*ks);
+                highlight_key_spaces.emplace(*ks);
                 return;
             }
             if (!src.empty()) {
                 key_spaces_used.emplace(src);
+                highlight_key_spaces.emplace(src);
                 return;
             }
             if (table_has_field(tbl, "key") || table_has_field(tbl, "keys")) {
                 key_spaces_used.emplace("default");
+                highlight_key_spaces.emplace("default");
                 return;
             }
         } else if (!src.empty()) {
             key_spaces_used.emplace(src);
+            highlight_key_spaces.emplace(src);
         }
     }
 
@@ -1019,14 +1028,41 @@ struct LintVisitor : Luau::AstVisitor {
                 has_discrete_selection = true;
                 reads_picks = true;
                 if (call->args.size >= 1) {
-                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty())
+                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty()) {
                         key_spaces_used.emplace(*ks);
+                        selection_spaces_read.emplace(*ks);
+                    } else {
+                        reads_any_selection = true;
+                    }
+                } else {
+                    reads_any_selection = true;
                 }
-            } else if (api->method == "hovered" || api->method == "version") {
+            } else if (api->method == "hovered") {
                 reads_picks = true;
                 if (call->args.size >= 1) {
-                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty())
+                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty()) {
                         key_spaces_used.emplace(*ks);
+                        hover_spaces_read.emplace(*ks);
+                    } else {
+                        reads_any_hover = true;
+                    }
+                } else {
+                    reads_any_hover = true;
+                }
+            } else if (api->method == "version") {
+                reads_picks = true;
+                if (call->args.size >= 1) {
+                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty()) {
+                        key_spaces_used.emplace(*ks);
+                        hover_spaces_read.emplace(*ks);
+                        selection_spaces_read.emplace(*ks);
+                    } else {
+                        reads_any_hover = true;
+                        reads_any_selection = true;
+                    }
+                } else {
+                    reads_any_hover = true;
+                    reads_any_selection = true;
                 }
             }
         } else if (api->table == "cursor") {
@@ -1683,6 +1719,8 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
     out.has_slider_control = visitor.fader_count > 0;
     out.reads_cursor = visitor.reads_cursor;
     out.reads_picks = visitor.reads_picks;
+    out.reads_any_hover = visitor.reads_any_hover;
+    out.reads_any_selection = visitor.reads_any_selection;
     out.max_simultaneous_plots = max_plots;
 
     const bool interactive_scene =
@@ -1698,6 +1736,9 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
     out.state_keys_read.assign(visitor.state_keys_read.begin(), visitor.state_keys_read.end());
     out.sources_read.assign(visitor.sources_read.begin(), visitor.sources_read.end());
     out.key_spaces_used.assign(visitor.key_spaces_used.begin(), visitor.key_spaces_used.end());
+    out.highlight_key_spaces.assign(visitor.highlight_key_spaces.begin(), visitor.highlight_key_spaces.end());
+    out.hover_spaces_read.assign(visitor.hover_spaces_read.begin(), visitor.hover_spaces_read.end());
+    out.selection_spaces_read.assign(visitor.selection_spaces_read.begin(), visitor.selection_spaces_read.end());
     if (out.has_geometric_view) {
         for (const std::string& key : visitor.state_keys_read) {
             if (!slider_drives_local_geometry && slider_states.count(key) > 0) continue;
