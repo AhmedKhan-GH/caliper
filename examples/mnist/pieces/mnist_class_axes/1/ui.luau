@@ -1178,7 +1178,24 @@ return {
 				local pill_h = 18.0
 				local lx = spx + dir_x * 22.0 - (if dir_x < 0.0 then pill_w else 0.0)
 				local ly = spy + dir_y * 22.0 - pill_h * 0.5
-				canvas.line(spx + dir_x * 12.5, spy + dir_y * 12.5, spx + dir_x * 21.0, spy + dir_y * 21.0, theme.accent, 1.2)
+				local axis_clearance = 13.0 + theme.space_1 -- Largest handle radius and the theme gap.
+				local overlaps_axis = false
+				for c = 1, 10 do
+					if lx < handle_px[c] + axis_clearance and lx + pill_w > handle_px[c] - axis_clearance
+						and ly < handle_py[c] + axis_clearance and ly + pill_h > handle_py[c] - axis_clearance then
+						overlaps_axis = true
+					end
+				end
+				if overlaps_axis then
+					for c = 1, 10 do
+						if lx < handle_px[c] + axis_clearance and lx + pill_w > handle_px[c] - axis_clearance then
+							ly = math.min(ly, handle_py[c] - axis_clearance - pill_h)
+						end
+					end
+				end
+				local leader_x = if overlaps_axis then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
+				local leader_y = if overlaps_axis then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0
+				canvas.line(spx + dir_x * 12.5, spy + dir_y * 12.5, leader_x, leader_y, theme.accent, 1.2)
 				canvas.rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
 				canvas.rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)
 				canvas.text(lx + 6.0, ly + 2.5, tag, theme.text, true)

@@ -104,6 +104,17 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 s.call("state_set", {"id": "probe_digit", "value": 511})
                 s.pace(1)
                 s.until("last probe digit", scan_complete, 120)
+            if name == "morph":
+                def morph_ready():
+                    data = s.call("panel_data", {"panel": panel}).get("data") or {}
+                    tensor = data.get("tensors", {}).get("eval_probs")
+                    return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                            and tensor is not None and tensor_values(tensor).size == 10)
+                try:
+                    s.until("Morph sweep and live scores", morph_ready, 90)
+                except Fail as error:
+                    ready_error = str(error)
+                s.pace(1)
             gestures = [{"op": "drag", "panel": panel, "fx": x, "fy": y,
                          "fx2": x2, "fy2": y2, "frames": 4, "expect_linked_change": True}]
             if name == "grand_tour":
@@ -130,17 +141,6 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 (s.capture_dir / f"fix-pr9-{name}{suffix}-check.json").write_text(json.dumps(check, indent=2))
             if name == "grand_tour":
                 s.call("cursor_set", {"live": True})
-                s.pace(1)
-            elif name == "morph":
-                def morph_ready():
-                    data = s.call("panel_data", {"panel": panel}).get("data") or {}
-                    tensor = data.get("tensors", {}).get("eval_probs")
-                    return (data.get("states", {}).get("flip_alpha", -1) >= -.25
-                            and tensor is not None and tensor_values(tensor).size == 10)
-                try:
-                    s.until("Morph sweep and live scores", morph_ready, 90)
-                except Fail as error:
-                    ready_error = str(error)
                 s.pace(1)
             elif panel == "probe_stage":
                 s.until("probe scores after replay", scan_complete, 120)
