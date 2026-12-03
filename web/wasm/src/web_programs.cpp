@@ -213,6 +213,39 @@ public:
         return out;
     }
 
+    std::vector<caliper::BoundSource> sources() const override {
+        std::vector<caliper::BoundSource> out;
+        auto add = [&](const std::string& id, const std::string& resource, const std::string& slot) {
+            caliper::BoundSource source{"program:" + id + "/" + resource, slot, caliper::SourceState::unavailable, {}};
+            const auto from = owner_.programs_.find(id);
+            if (from != owner_.programs_.end()) {
+                const auto it = from->second->versions.find(resource);
+                if (it != from->second->versions.end()) {
+                    for (const auto& value : it->second) {
+                        if (!owner_.cursor_live_ && value.step > owner_.cursor_step_) break;
+                        source.step = value.step;
+                        source.state = caliper::SourceState::ready;
+                    }
+                }
+            }
+            out.push_back(std::move(source));
+        };
+        for (const auto& [id, p] : owner_.programs_) {
+            if (p->panel != panel_ || !p->refused.ok()) continue;
+            for (const auto& resource : p->piece.resources)
+                if (resource.publish) add(id, resource.id, resource.id);
+            for (const auto& input : p->piece.inputs) {
+                if (input.kind != cs::InputKind::buffer) continue;
+                const auto binding = p->instance.bind.find(input.name);
+                if (binding == p->instance.bind.end() || binding->second.rfind("program:", 0) != 0) continue;
+                const auto slash = binding->second.find('/', 8);
+                if (slash != std::string::npos)
+                    add(binding->second.substr(8, slash - 8), binding->second.substr(slash + 1), input.name);
+            }
+        }
+        return out;
+    }
+
     void frame(cd::DrawRuntime& rt, cd::FrameInputs* in) override {
         auto it = owner_.programs_.find(rt.instance().program);
         if (it == owner_.programs_.end()) return;

@@ -617,6 +617,56 @@ test.describe('standalone browser UI pieces', () => {
     });
   }
 
+  test('source gate retains a complete step until all bound sources arrive', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    test.setTimeout(120_000);
+    const script = `--!strict
+return { draw = function(ctx: UiContext): ()
+    ui.text("Step " .. tostring(ctx.step or 0))
+    state.set("drawn_step", ctx.step or 0)
+end }`;
+    const mock = standaloneUiMock('loading_gate', 'pair', 'Source Pair', script, {}, false);
+    const panel = mock.data.loading_gate.pair;
+    panel.data.bound_sources = [
+      { source: 'left', slot: 'left', state: 'ready', step: 1 },
+      { source: 'right', slot: 'right', state: 'pending', step: null },
+    ];
+    await mockApp(page, mock, WASM);
+    await openBlueprint(page, 'loading_gate');
+    const waitGate = async (state: string, ready: number, shown: number | null) => {
+      await page.waitForFunction(([state, ready, shown]) => {
+        const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
+        return s?.state === state && s.sourcesReady === ready && s.shownStep === shown;
+      }, [state, ready, shown], { timeout: WAIT_MS });
+      return page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
+    };
+    const loading = await waitGate('loading', 1, null);
+    expect(loading.sourcesBound).toBe(2);
+    expect(loading.stateValues.drawn_step).toBeUndefined();
+    expect(loading.widgetsDrawn).toBe(0);
+    expect(loading.partialFrame).toBe(false);
+    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
+    panel.version = 'v2';
+    const first = await waitGate('ready', 2, 1);
+    expect(first.stateValues.drawn_step).toBe(1);
+    panel.data.bound_sources[0].step = 2;
+    panel.version = 'v3';
+    const held = await waitGate('loading', 1, 1);
+    expect(held.keptLastGoodFrame).toBe(true);
+    expect(held.stateValues.drawn_step).toBe(1);
+    expect(held.partialFrame).toBe(false);
+    panel.data.bound_sources[1].step = 2;
+    panel.version = 'v4';
+    const swapped = await waitGate('ready', 2, 2);
+    expect(swapped.stateValues.drawn_step).toBe(2);
+    expect(swapped.partialFrame).toBe(false);
+    panel.data.bound_sources[1].state = 'unavailable';
+    panel.version = 'v5';
+    const empty = await waitGate('empty', 1, 2);
+    expect(empty.keptLastGoodFrame).toBe(false);
+    expect(empty.partialFrame).toBe(false);
+  });
+
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
     test.skip(info.project.name !== 'canvas2d', 'Canvas 2D fallback test runs only on canvas2d');
     const errors: string[] = [];

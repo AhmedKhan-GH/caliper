@@ -507,6 +507,7 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
       const d = data as UiPiecePayload;
       p.uiPiece = {
         ui_piece: d.ui_piece ?? null,
+        bound_sources: d.bound_sources,
         states: d.states && typeof d.states === 'object' ? d.states : {},
         series: d.series && typeof d.series === 'object' ? d.series : {},
         step: typeof d.step === 'number' ? d.step : null,

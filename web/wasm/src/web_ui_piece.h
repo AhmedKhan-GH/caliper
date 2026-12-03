@@ -92,6 +92,8 @@ private:
     std::uint64_t source_serial_ = 0;
     std::map<std::string, caliper_ui::UiTableData> tables_;
     std::map<std::string, caliper_ui::UiResourceData> resources_;
+    std::vector<caliper::BoundSource> bound_sources_;
+    std::uint64_t source_revision_ = 0;
     std::optional<std::int64_t> step_;
     caliper_ui::UiCursorInfo cursor_;
     caliper_ui::UiPanelDrawOutput last_output_;

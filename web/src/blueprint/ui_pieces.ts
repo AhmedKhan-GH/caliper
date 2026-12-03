@@ -59,6 +59,7 @@ interface UiHandle {
   readonly stats: { ui?: string | ModuleUiStats; programs?: string | ModuleProgram[]; [k: string]: unknown };
   feedUiPiece(piece: UiPieceDescriptor | null): boolean;
   feedUiData(data: {
+    bound_sources?: UiPiecePayload['bound_sources'];
     series: Record<string, unknown>;
     tensors: Record<string, unknown>;
     raw_sources?: Record<string, unknown>;
@@ -442,6 +443,7 @@ export class UiPieceViews {
       : (payload.step ?? null);
 
     const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
+      bound_sources: payload.bound_sources ?? [],
       series: payload.series ?? {},
       tensors: payload.tensors ?? {},
       raw_sources: payload.raw_sources ?? {},

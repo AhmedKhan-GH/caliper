@@ -210,9 +210,18 @@ export interface UiPieceSeriesSlot {
   y: WireArray;
 }
 
-/** A UI panel: its UI piece descriptor, blueprint state values, bound sources, optional draw programs, and active step. */
+/** Readiness and snapshot step of one declared source. */
+export interface BoundSource {
+  source: string;
+  slot: string;
+  state: 'ready' | 'pending' | 'unavailable';
+  step: number | null;
+}
+
+/** A UI panel: its piece, state values, sources, draw programs, and active step. */
 export interface UiPiecePayload {
   raw_sources?: Record<string, unknown>;
+  bound_sources?: BoundSource[];
   ui_piece: UiPieceDescriptor | null;
   programs?: import('./programs.js').ViewerProgram[];
   states?: Record<string, unknown>;
