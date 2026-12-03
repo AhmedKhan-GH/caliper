@@ -156,8 +156,10 @@ void KeyMasks::readback(std::uint64_t frame) {
         if (!space.buffer || space.snapshot->version == space.version || space.pending) continue;
         if (blocking_) {
             const auto start = std::chrono::steady_clock::now();
-            const auto serial = gfx_.last_use(space.buffer);
-            if (serial && !gfx_.wait(serial)) continue;
+            // CPU writes can queue uploads without a new resource-use serial.
+            // A fence after those uploads covers both writes and draw passes.
+            const auto serial = gfx_.submit(gfx::Frame{});
+            if (!serial || !gfx_.wait(serial)) continue;
             if (const auto* bytes = static_cast<const std::uint8_t*>(gfx_.mapped(space.buffer))) {
                 decode(space, bytes, space.capacity, space.version);
                 if (space.region_serial) gfx_.submit_gpu_ms(space.region_serial, &space.region_gpu_ms);

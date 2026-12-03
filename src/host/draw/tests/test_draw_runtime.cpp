@@ -1719,6 +1719,28 @@ fn sample_fs() -> CaliperPicked {
     }
 }
 
+TEST_CASE("native mask snapshots fence CPU writes after the last GPU use") {
+    gfx::RecordingBackend backend;
+    backend.set_auto_complete(false);
+    cd::KeyMasks masks(backend, nullptr);
+    auto* space = masks.ensure("keys", 21);
+    REQUIRE(space);
+    const auto previous = backend.submit(gfx::Frame{});
+    caliper_pick::MaskSnapshot copy;
+    copy.capacity = 21;
+    copy.count = 1;
+    copy.bits = {1u << 20};
+    masks.mirror("keys", copy, 1, 1);
+    masks.readback(1);
+    REQUIRE_FALSE(backend.submitted().empty());
+    const auto fence = backend.submitted().back().serial;
+    CHECK(fence > previous);
+    CHECK(backend.completed(fence));
+    REQUIRE(masks.snapshot("keys"));
+    CHECK(masks.snapshot("keys")->selected(20));
+    CHECK(masks.snapshot("keys")->version == masks.version());
+}
+
 TEST_CASE("pick version two shares host masks and leaves their lifetime with the host") {
     for (bool webgpu : modes()) {
         CAPTURE(webgpu);
