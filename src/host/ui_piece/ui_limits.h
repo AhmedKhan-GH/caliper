@@ -33,12 +33,12 @@ inline constexpr std::size_t kCmdArrayValuesMax = 262144;
 inline constexpr std::size_t kCmdBufferBytesMax = 16777216;
 inline constexpr std::size_t kSceneViewsMax = 32;
 inline constexpr std::size_t kScenePointsMax = 1048576;
-inline constexpr std::size_t kAnimChannelsMax = 8192;
-inline constexpr std::size_t kAreaDepthMax = 8;
+inline constexpr std::size_t kAnimChannelsMax = 262144;
+inline constexpr std::size_t kAreaDepthMax = 32;
 inline constexpr std::size_t kSourceTextureSideMax = 8192;
 inline constexpr std::size_t kSourceTextureTexelsMax = 16777216;
 inline constexpr std::size_t kSourceScenePointsMax = 4194304;
-inline constexpr std::size_t kGestureLassoVerticesMax = 2048;
+inline constexpr std::size_t kGestureLassoVerticesMax = 32768;
 
 // Static UI lint thresholds (docs/agents/instrument-design.md).
 inline constexpr double kLintTextSizeMinPx = 9.0;

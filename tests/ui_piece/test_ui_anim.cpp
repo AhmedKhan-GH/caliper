@@ -440,7 +440,7 @@ return {
     CHECK(backend.texts.back() == "true|true");
 }
 
-TEST_CASE("ui_anim: full 8192-channel table updates within single-panel guard and evicts LRU") {
+TEST_CASE("ui_anim: full channel table updates within single-panel guard and evicts LRU") {
     constexpr std::size_t kCap = caliper_ui::limits::kAnimChannelsMax;
     caliper_ui::UiAnimTable tbl(kCap);
     caliper_ui::AnimOptions opts;
@@ -461,7 +461,7 @@ TEST_CASE("ui_anim: full 8192-channel table updates within single-panel guard an
     CHECK(tbl.size() == kCap);
     CHECK_FALSE(tbl.all_settled_current_frame());
 
-    // Measure one full-table active frame update across all 8,192 live channels.
+    // Measure one active frame update across all channels at the configured cap.
     const auto t0 = std::chrono::steady_clock::now();
     tbl.begin_frame(1.0 / 60.0);
     double checksum = 0.0;
@@ -470,7 +470,7 @@ TEST_CASE("ui_anim: full 8192-channel table updates within single-panel guard an
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    INFO("8192-channel active update elapsed_ms=" << elapsed_ms);
+    INFO("channel cap=" << kCap << " active update elapsed_ms=" << elapsed_ms);
     CHECK(checksum > 0.0);
     CHECK(elapsed_ms < 100.0);
 

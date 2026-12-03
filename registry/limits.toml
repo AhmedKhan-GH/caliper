@@ -3470,27 +3470,27 @@ copies = [
 
 [limit.piece_ui_anim_channels_max]
 summary = "Maximum live animation channels retained per UI piece VM before LRU eviction."
-source = "Estimate for the 100 ms single-panel budget. A native test in tests/ui_piece/test_ui_anim.cpp measured 8,192 channels at 0.26 ms and 1.36 MiB. Paired Mac and WebAssembly calibration remains pending."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp anim.value updates at 100 ms. Mac arm64: 737,280 at 98.39 ms, one-minute load 3.73-3.97. WASM wasm32: 491,520 at 99.32 ms, one-minute load 3.33-3.53. The guard takes 262,144 below the lower count."
 status = "active"
 class = "input_safety"
-value = 8192
+value = 262144
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAnimChannelsMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_area_depth_max]
 summary = "Maximum nested ui.area regions permitted during one UI panel frame."
-source = "Estimate at one quarter of kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp). This bounds ImGui BeginChild depth below LUAI_MAXCCALLS (200). Paired Mac and WebAssembly calibration remains pending."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp nested ui.area callbacks against the 100 ms budget. Mac arm64: 32 at 0.04 ms, one-minute load 3.73. WASM wasm32: 32 at 0.08 ms, one-minute load 3.33. Both builds reach kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp) before 100 ms. The guard takes that ceiling."
 status = "active"
 class = "input_safety"
-value = 8
+value = 32
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kAreaDepthMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_source_texture_side_max]
 summary = "Maximum width or height in texels for a source-bound GPU texture in ui.image, canvas.image, or plot.heatmap."
-source = "Estimate for the 100 ms single-panel budget, with an API ceiling of 8,192 from WebGPU maxTextureDimension2D and CALIPER_NET_RESOURCE_SIDE_MAX. Paired Mac and WebAssembly calibration remains pending."
+source = "Estimate for the 100 ms single-panel budget because the benchmark omits GPU transfer and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp CPU fallback for an 8,192 by 1 source texture. Mac arm64: 8,192 at 0.02 ms, one-minute load 3.53. WASM wasm32: 8,192 at 0.04 ms, one-minute load 3.04. Both builds reach the WebGPU maxTextureDimension2D and CALIPER_NET_RESOURCE_SIDE_MAX ceiling before 100 ms. The guard stays at 8,192."
 status = "active"
 class = "input_safety"
 value = 8192
@@ -3500,7 +3500,7 @@ copies = [
 
 [limit.piece_ui_source_texture_texels_max]
 summary = "Maximum total texels in one source-bound GPU texture for ui.image, canvas.image, or plot.heatmap."
-source = "Estimate for the 100 ms single-panel budget. The memory ceiling matches piece_limits::kPublishedTextureTexelsMax (16,777,216 texels, 64 MiB RGBA8). Paired Mac and WebAssembly calibration remains pending."
+source = "Estimate for the 100 ms single-panel budget because the benchmark omits GPU transfer and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp CPU fallback with a fresh source serial each frame. Mac arm64: 16,777,216 at 22.11 ms, one-minute load 3.53. WASM wasm32: 16,777,216 at 27.89 ms, one-minute load 3.04. Both builds reach piece_limits::kPublishedTextureTexelsMax before 100 ms. The guard stays at that 16,777,216-texel ceiling (64 MiB RGBA8)."
 status = "active"
 class = "input_safety"
 value = 16777216
@@ -3510,7 +3510,7 @@ copies = [
 
 [limit.piece_ui_source_scene_points_max]
 summary = "Maximum rows in one source-bound scene.points or scene.lines batch."
-source = "Estimate for the 100 ms single-panel budget. The capacity matches points@1 and lines@1 storage (4,194,304 items, 128 MiB). The CPU benchmark cannot measure GPU submission and draw cost on both backends."
+source = "Estimate for the 100 ms single-panel budget because the benchmark omits host conversion, GPU submission, and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp VM validation and dispatch for a fresh source serial each frame. Mac arm64: 4,194,304 at 0.01 ms, one-minute load 3.53. WASM wasm32: 4,194,304 at 0.02 ms, one-minute load 3.04. Neither measurement reaches 100 ms. The guard stays at the points@1 and lines@1 storage ceiling of 4,194,304 items (128 MiB)."
 status = "active"
 class = "input_safety"
 value = 4194304
@@ -3530,7 +3530,7 @@ copies = [
 
 [limit.piece_ui_vector_path_points_max]
 summary = "Maximum flattened vertices permitted in one 2-D vector surface path."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp wavy polygon fill+stroke at 100 ms (Mac arm64: 851,968 at 99.33 ms, load avg 3.59-4.82; WASM wasm32: 630,784 at 99.09 ms, load avg 3.28-3.51); guard takes 524,288 below lower count. Estimate for gesture paths, which add Lua table decode and host projection cost. Paired gesture-path calibration remains pending."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp polygon fill+stroke and gesture paths with Luau table decode and host polyline projection at 100 ms. Polygon Mac arm64: 851,968 at 99.33 ms, load avg 3.59-4.82. Polygon WASM wasm32: 630,784 at 99.09 ms, load avg 3.28-3.51. Gesture Mac arm64: 6,815,744 at 96.84 ms, one-minute load 3.73-3.75. Gesture WASM wasm32: 5,111,808 at 98.87 ms, one-minute load 3.22-3.33. The guard stays at 524,288 below the lower polygon count."
 status = "active"
 class = "input_safety"
 value = 524288
@@ -3573,10 +3573,10 @@ copies = [
 
 [limit.piece_ui_gesture_lasso_vertices_max]
 summary = "Maximum freehand polygon vertices retained by one canvas.lasso host gesture."
-source = "Estimate for the 100 ms single-panel budget. The 2,048 vec2<f32> vertices occupy 16 KiB. The prior native PIP measurement was below 0.12 ms, but cost also depends on mark count. Paired Mac and WebAssembly calibration remains pending."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp even-odd polygon selection at 100 ms for 1,024 marks on a 32 by 32 grid. Mac arm64: 67,584 at 99.28 ms, one-minute load 3.53-3.75. WASM wasm32: 50,688 at 99.27 ms, one-minute load 3.04-3.22. The guard takes 32,768 below the lower count. Estimate for complete panel frames because this kernel benchmark omits mark decode, polygon display, and GPU selection. Selection cost also scales with mark count."
 status = "active"
 class = "input_safety"
-value = 2048
+value = 32768
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kGestureLassoVerticesMax = (?P<value>\d+);' },
 ]

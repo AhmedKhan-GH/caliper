@@ -290,7 +290,7 @@ return {
 }
 )luau", "scene.begin");
 
-    // Depth cap: 8 nested areas succeed, 9th raises error.
+    // The configured depth succeeds, and one additional area raises an error.
     {
         const std::string depth_src = R"luau(
 --!strict
