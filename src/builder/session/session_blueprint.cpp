@@ -925,6 +925,8 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
             in.history = &history;
         }
     }
+    auto* run = run_control.load();
+    in.run_attached = in.history && run && run->state().attached;
     const std::uint64_t revision = catalog->revision();
     if (!s.find_panel(id)) {
         // A control of the layout: its state, which the page shows.

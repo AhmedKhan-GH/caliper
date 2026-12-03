@@ -1981,6 +1981,12 @@ std::int64_t DrawRuntime::resource_step(const std::string& resource) const {
     return -1;
 }
 
+std::uint64_t DrawRuntime::resource_revision(const std::string& resource) const {
+    for (const Impl::Slot& s : impl_->slots)
+        if (s.id == resource) return s.has_version ? s.serial : 0;
+    return 0;
+}
+
 caliper_builder::blueprint::CameraMode DrawRuntime::camera() const {
     return impl_->piece.draw ? impl_->piece.draw->camera : cs::CameraMode::none;
 }

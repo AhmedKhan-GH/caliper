@@ -33,6 +33,7 @@ public:
     struct BorrowedScene {
         SceneView* view = nullptr;
         caliper_draw::DrawFeed* feed = nullptr;
+        std::vector<caliper::BoundSource> sources;
     };
 
     using BackendOpener = std::function<bool(
@@ -62,6 +63,8 @@ public:
     std::vector<caliper::BoundSource> panel_sources(std::string_view panel) const override;
     std::vector<caliper::BoundSource> frame_sources() const override;
     void begin_panel_frame() override;
+    std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view panel) const override;
+    void use_source_snapshot(std::shared_ptr<const SourceSnapshot> snapshot) override;
     std::function<bool()> end_panel_frame() override;
 
     void set_backend(caliper_gfx::Backend* gfx, const caliper_gfx::ProgramDesc* programs);

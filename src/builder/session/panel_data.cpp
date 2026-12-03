@@ -724,6 +724,10 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                 {"state", nullptr},
                 {"bounds", json::array()},
                 {"data", nullptr}};
+    const auto gate = caliper::source_gate(data.sources);
+    out["source_gate"] = {{"ready", gate.ready}, {"total", gate.total}, {"complete", gate.complete()},
+                          {"unavailable", gate.unavailable}, {"step", gate.step ? json(*gate.step) : json(nullptr)},
+                          {"title", caliper::source_gate_title(gate)}, {"detail", caliper::source_gate_detail(gate)}};
     if (data.error || !panel) {
         const Error err =
             data.error ? data.error : Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + data.panel + ".", "");

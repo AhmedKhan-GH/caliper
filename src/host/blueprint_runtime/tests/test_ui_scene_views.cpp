@@ -644,10 +644,17 @@ TEST_CASE("ui scene: scene.begin with panel borrows an unplaced entity scene pan
     BlueprintOffscreen* c = canvas();
     if (!c) return;
 
+    bool gated = false;
+    bool unequal = false;
+    SUBCASE("static entities") {}
+    SUBCASE("pending entity source") { gated = true; }
+    SUBCASE("unequal entity steps") { gated = true; unequal = true; }
     const std::string src = R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
+        state.set("committed", 1)
+        cursor.set({ speed = 2 })
         if scene.begin("borrowed", 300, 300, { panel = "hidden_scene", interactive = false }) then
             scene.finish()
         end
@@ -658,6 +665,7 @@ return {
 
     blueprint::Blueprint bp;
     bp.version = blueprint::kFormatVersion;
+    bp.states.push_back(make_number_state("committed", 0));
 
     // Unplaced scene panel (omitted from bp.layout!).
     blueprint::Panel hidden;
@@ -688,14 +696,17 @@ return {
     bp.layout = blueprint::LayoutNode::of_panel("main");
 
     struct HiddenSceneSource final : BlueprintPanelSource {
+        std::vector<caliper::BoundSource> states;
+        std::uint64_t rev = 1;
         caliper_builder::PanelData resolve(const blueprint::Blueprint&, std::string_view panel_id) override {
             caliper_builder::PanelData d;
             d.panel = std::string(panel_id);
             if (panel_id == "hidden_scene") {
                 d.primitive = blueprint::Primitive::scene;
+                d.sources = states;
                 caliper_builder::EntityData ed;
                 ed.path = "cloud";
-                ed.generation = 1;
+                ed.generation = rev;
                 std::vector<float> pos = {
                     -0.3f, -0.3f, 0.0f,
                      0.0f,  0.0f, 0.0f,
@@ -706,19 +717,28 @@ return {
                 std::vector<float> vals = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
                 ed.slots = {f32("positions", "pts", {5, 3}, pos), f32("values", "vals", {5}, vals)};
                 d.entities.push_back(std::move(ed));
-                d.generation = 1;
+                d.generation = rev;
             }
             return d;
         }
-        uint64_t revision() const override { return 1; }
-        uint64_t generation(const blueprint::Blueprint&, std::string_view) override { return 1; }
+        uint64_t revision() const override { return rev; }
+        uint64_t generation(const blueprint::Blueprint&, std::string_view) override { return rev; }
     };
     HiddenSceneSource source;
+    if (gated) source.states = {{"pts", "positions", caliper::SourceState::ready, 2},
+        {"vals", "values", unequal ? caliper::SourceState::ready : caliper::SourceState::pending,
+         unequal ? std::optional<std::int64_t>(1) : std::nullopt}};
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+    caliper_builder::StepHistory history;
+    history.configure(bp);
+    const double original_speed = history.cursor().speed;
 
     std::unique_ptr<BlueprintRuntime> rt;
     c->with_context([&] {
         rt = std::make_unique<BlueprintRuntime>(c->textures());
         rt->set_source(&source);
+        rt->set_instrument_state(&values, &history);
         attach_metal_scene_layer(*rt, c);
         rt->set_blueprint(bp);
     });
@@ -733,7 +753,33 @@ return {
         const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
         return r > 200 && g > 190 && b < 80;
     });
-    CHECK(yellow.n > 150);
+    if (gated) {
+        CHECK(yellow.n == 0);
+        CHECK(out->loading);
+        CHECK(out->source_gate.total == 2);
+        CHECK(read_state_num(values, "committed") == 0);
+        CHECK(history.cursor().speed == original_speed);
+        OffscreenPanelRenderer renderer(c);
+        const auto check = renderer.check_blueprint(bp, {source.resolve(bp, "hidden_scene")}, 400, 400);
+        REQUIRE_MESSAGE(check.ok(), check.error);
+        REQUIRE_FALSE(check.panels.empty());
+        CHECK(check.panels.front().loading);
+        CHECK(check.panels.front().source_gate.ready == 1);
+        CHECK_FALSE(check.panels.front().partial_frame);
+        source.states.back() = {"vals", "values", caliper::SourceState::ready, 2};
+        ++source.rev;
+        render_runtime_frame(c, *rt, 400, 400);
+        CHECK(read_state_num(values, "committed") == (rt->ui_panel_output("main")->loading ? 0 : 1));
+        CHECK(history.cursor().speed == (rt->ui_panel_output("main")->loading ? original_speed : 2));
+        for (int i = 0; i < 4; ++i) render_runtime_frame(c, *rt, 400, 400);
+        CHECK_FALSE(rt->ui_panel_output("main")->loading);
+        CHECK(rt->ui_panel_output("main")->shown_step == 2);
+        CHECK(read_state_num(values, "committed") == 1);
+        CHECK(history.cursor().speed == 2);
+    } else {
+        CHECK(yellow.n > 150);
+        CHECK(read_state_num(values, "committed") == 1);
+    }
 
     c->with_context([&] { rt.reset(); });
 }

@@ -265,6 +265,7 @@ UiImageTexturePool::~UiImageTexturePool() {
 void UiImageTexturePool::clear() {
     used_source_textures_.clear();
     pinned_source_textures_.clear();
+    discard_pending();
     auto retire = [&](ImTextureData* texture) {
         if (!texture) return;
         if (retirement_ && retirement_->context) {
@@ -283,8 +284,22 @@ void UiImageTexturePool::clear() {
 
 void UiImageTexturePool::unpin_all() {
     pinned_source_textures_.clear();
+    discard_pending();
     for (Entry& e : live_)
         e.pinned_by_cache = false;
+}
+
+void UiImageTexturePool::promote_pending() {
+    pinned_source_textures_ = std::move(pending_source_textures_);
+    for (auto& entry : live_) {
+        entry.pinned_by_cache = entry.pinned_by_pending;
+        entry.pinned_by_pending = false;
+    }
+}
+
+void UiImageTexturePool::discard_pending() {
+    pending_source_textures_.clear();
+    for (auto& entry : live_) entry.pinned_by_pending = false;
 }
 
 void UiImageTexturePool::begin_frame() {
@@ -319,7 +334,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     // 2. Overwrite only an unpinned texture of matching dimensions so tentative
     //    attempts never mutate textures referenced by last_good_frame.
     for (Entry& e : live_) {
-        if (!e.used_this_frame && !e.pinned_by_cache && e.w == w && e.h == h && e.tex != nullptr) {
+        if (!e.used_this_frame && !e.pinned_by_cache && !e.pinned_by_pending && e.w == w && e.h == h && e.tex != nullptr) {
             e.used_this_frame = true;
             e.idle_frames = 0;
             e.source_key.clear();
@@ -346,7 +361,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     std::memcpy(t->GetPixels(), rgba_pixels, byte_count);
     t->UseColors = true;
     ImGui::RegisterUserTexture(t);
-    live_.push_back(Entry{t, w, h, true, false, 0});
+    live_.push_back(Entry{t, w, h, true, false, false, 0});
     return t;
 }
 
@@ -357,13 +372,13 @@ void UiImageTexturePool::retain_source_texture(std::shared_ptr<const void> lease
 
 bool UiImageTexturePool::uploads_ready() const {
     for (const auto& e : live_)
-        if ((e.pinned_by_cache || e.used_this_frame) && e.tex && e.tex->Status != ImTextureStatus_OK) return false;
+        if ((e.pinned_by_cache || e.pinned_by_pending || e.used_this_frame) && e.tex && e.tex->Status != ImTextureStatus_OK) return false;
     return true;
 }
 
 void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
     if (keep_existing_pins && pin_used)
-        pinned_source_textures_.insert(pinned_source_textures_.end(), used_source_textures_.begin(), used_source_textures_.end());
+        pending_source_textures_ = std::move(used_source_textures_);
     if (!keep_existing_pins)
         pinned_source_textures_ = pin_used ? std::move(used_source_textures_)
                                           : std::vector<std::shared_ptr<const void>>{};
@@ -375,8 +390,8 @@ void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
         Entry& e = live_[i];
         bool keep = false;
         if (keep_existing_pins) {
-            if (pin_used && e.used_this_frame) e.pinned_by_cache = true;
-            if (e.pinned_by_cache) {
+            if (pin_used && e.used_this_frame) e.pinned_by_pending = true;
+            if (e.pinned_by_cache || e.pinned_by_pending) {
                 e.idle_frames = 0;
                 keep = true;
             } else {
@@ -1415,14 +1430,10 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const char* title = gate.unavailable ? "Source Unavailable" : "View Loading";
+    const char* title = caliper::source_gate_title(gate);
     dl->AddText(font, size, ImVec2(x, y), text, title);
-    std::string detail;
-    if (gate.unavailable) {
-        detail = gate.missing + "\nStart The Run Or Publish This Source";
-    } else {
-        detail = std::to_string(gate.ready) + " Of " + std::to_string(gate.total) + " Sources Ready";
-        if (gate.complete()) detail += "\nGPU Upload";
+    const std::string detail = caliper::source_gate_detail(gate);
+    if (!gate.unavailable) {
         const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
         dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
                           look.rule ? look.rule : sternbild::col::rule);
@@ -2119,6 +2130,8 @@ struct UiPanelHost::Impl {
     CachedDrawList pending_frame;
     std::shared_ptr<UiFrameInput> shown_input;
     std::shared_ptr<UiFrameInput> pending_input;
+    std::shared_ptr<const UiSceneProvider::SourceSnapshot> shown_scene_sources;
+    std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
@@ -2170,7 +2183,9 @@ void UiPanelHost::set_piece(
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
     impl_->shown_input.reset();
+    impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
+    impl_->pending_scene_sources.reset();
     impl_->uploads_done = {};
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
@@ -2186,7 +2201,9 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
     impl_->shown_input.reset();
+    impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
+    impl_->pending_scene_sources.reset();
     impl_->uploads_done = {};
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
@@ -2203,7 +2220,9 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
     impl_->shown_input.reset();
+    impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
+    impl_->pending_scene_sources.reset();
     impl_->uploads_done = {};
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
@@ -2370,7 +2389,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();
+        out.pick_writes.clear();
         out.hover_pick.reset();
+        out.hover_writes.clear();
         out.cursor_writes.clear();
         out.commands.clear();
         out.commands_queued = 0;
@@ -2381,13 +2402,17 @@ UiPanelDrawOutput UiPanelHost::draw(
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && out.source_gate.unavailable) {
         impl_->pending_frame.clear();
+        impl_->image_pool.discard_pending();
         impl_->pending_input.reset();
+        impl_->pending_scene_sources.reset();
     }
     if (impl_->pending_frame.valid) {
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready()) {
+            impl_->image_pool.promote_pending();
             impl_->last_good_frame = std::move(impl_->pending_frame);
             impl_->pending_frame.clear();
             impl_->shown_input = std::move(impl_->pending_input);
+            impl_->shown_scene_sources = std::move(impl_->pending_scene_sources);
             out = std::move(impl_->pending_output);
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
@@ -2404,7 +2429,8 @@ UiPanelDrawOutput UiPanelHost::draw(
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
     if (!out.source_gate.complete()) {
-        if (out.source_gate.unavailable || !impl_->last_good_frame.valid || !impl_->shown_input || has_external_sources) {
+        if (out.source_gate.unavailable || !impl_->last_good_frame.valid || !impl_->shown_input ||
+            (has_external_sources && !impl_->shown_scene_sources)) {
             hold_frame();
             return out;
         }
@@ -2425,7 +2451,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     active_input = &*adjusted_input;
     if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
     std::map<std::string, UiRawSource> retained_sources;
-    bool retainable = !has_external_sources;
+    bool retainable = true;
     adjusted_input->source_read = [&](std::string_view slot) {
         UiRawSource raw;
         const bool has_raw = resolve_ui_raw_source(*source_input, slot, &raw);
@@ -2443,7 +2469,10 @@ UiPanelDrawOutput UiPanelHost::draw(
         bound_sources.push_back(std::move(source));
     };
     impl_->image_pool.begin_frame();
-    if (impl_->scene_provider) impl_->scene_provider->begin_panel_frame();
+    if (impl_->scene_provider) {
+        impl_->scene_provider->begin_panel_frame();
+        if (waiting_gate) impl_->scene_provider->use_source_snapshot(impl_->shown_scene_sources);
+    }
     const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
 
     std::map<std::string, UiGuardEntry> attempt_usage;
@@ -2564,6 +2593,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         finish_child_scope();
         impl_->last_good_frame.clear();
         impl_->shown_input.reset();
+        impl_->shown_scene_sources.reset();
         impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/false);
         impl_->holding_last_good_frame = false;
         out.error = std::move(res.error);
@@ -2597,6 +2627,9 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
+    const auto scene_snapshot = impl_->scene_provider
+        ? impl_->scene_provider->snapshot_sources(input.panel_id) : nullptr;
+    retainable &= !has_external_sources || bool(scene_snapshot);
     auto retain_input = [&]() -> std::shared_ptr<UiFrameInput> {
         if (!retainable || bound_sources.empty()) return {};
         auto retained = std::make_shared<UiFrameInput>(*active_input);
@@ -2617,10 +2650,13 @@ UiPanelDrawOutput UiPanelHost::draw(
                 impl_->image_pool.end_frame(true, true);
                 impl_->pending_revision = active_input->source_revision;
                 impl_->pending_input = retain_input();
+                impl_->pending_scene_sources = scene_snapshot;
                 impl_->uploads_done = std::move(done);
                 out.state_writes = std::move(res.state_writes);
                 out.pick_write = std::move(res.pick_write);
+                out.pick_writes = std::move(res.pick_writes);
                 out.hover_pick = std::move(res.hover_pick);
+                out.hover_writes = std::move(res.hover_writes);
                 out.cursor_writes = std::move(res.cursor_writes);
                 out.commands = std::move(res.commands);
                 out.commands_queued = res.commands_queued;
@@ -2642,6 +2678,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_step = out.source_gate.step;
     impl_->shown_revision = active_input->source_revision;
     impl_->shown_input = retain_input();
+    impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
     capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);

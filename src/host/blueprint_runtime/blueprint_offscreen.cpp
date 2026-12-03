@@ -294,6 +294,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
     key.reset(s);
     BlueprintPanelView view;
     view.data = prepare_panel(s, *panel, data, limits_);
+    view.source_gate = caliper::source_gate(data.sources);
     view.key = &key;
     // The annotations, the cursor line and the bound texts, as the page draws them.
     BlueprintLiveHost host;
@@ -316,7 +317,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
         3,
         [&](const ImRect& area) {
             const BlueprintPanelFrame f = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
-            draw_panel_overlays(*panel, f.content, canvas_->look(), host);
+            if (view.source_gate.complete()) draw_panel_overlays(*panel, f.content, canvas_->look(), host);
         },
         &rgba, &why);
     canvas_->with_context([&] {
@@ -1305,12 +1306,17 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             }
         }
 
+        pr.source_gate = caliper::source_gate(pd.sources);
+        pr.loading = !pr.source_gate.complete() && !pr.source_gate.unavailable;
+        pr.empty_state = pr.source_gate.unavailable;
+        pr.shown_step = pr.source_gate.complete() ? pr.source_gate.step : std::nullopt;
         std::vector<uint8_t> rgba;
         BlueprintPanelFrame last_frame;
         bool handled_entities = false;
 
 #if defined(__APPLE__)
-        if (panel.primitive == blueprint::Primitive::scene && !panel.entities.empty() && canvas_->native_device()) {
+        if (panel.primitive == blueprint::Primitive::scene && !panel.entities.empty() &&
+            pr.source_gate.complete() && canvas_->native_device()) {
             handled_entities = true;
             auto gfx = caliper_gfx::make_metal_backend(canvas_->native_device(), canvas_->native_queue());
             if (!gfx) {
@@ -1395,7 +1401,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     clear_last_drawn_component_output();
                     const auto t0 = caliper_ui::UiClock::now();
                     last_frame = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
-                    draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
+                    if (view.source_gate.complete())
+                        draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
                     const auto t1 = caliper_ui::UiClock::now();
                     last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                     if (ui_session && ui_session->has_program()) {

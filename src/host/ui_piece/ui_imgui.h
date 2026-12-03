@@ -162,6 +162,9 @@ public:
     virtual ~UiSceneProvider() = default;
     virtual std::vector<caliper::BoundSource> panel_sources(std::string_view) const { return {}; }
     virtual std::vector<caliper::BoundSource> frame_sources() const { return {}; }
+    struct SourceSnapshot { virtual ~SourceSnapshot() = default; };
+    virtual std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const { return {}; }
+    virtual void use_source_snapshot(std::shared_ptr<const SourceSnapshot>) {}
     virtual void begin_panel_frame() {}
     virtual std::function<bool()> end_panel_frame() { return {}; }
 

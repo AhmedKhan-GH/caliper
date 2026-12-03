@@ -9213,6 +9213,46 @@
             "description": "The panel's primitive, such as series or table.",
             "type": "string"
           },
+          "source_gate": {
+            "additionalProperties": false,
+            "description": "Source readiness for one complete panel frame.",
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "ready": {
+                "type": "integer"
+              },
+              "step": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "unavailable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ready",
+              "total",
+              "complete",
+              "unavailable",
+              "step",
+              "title",
+              "detail"
+            ],
+            "type": "object"
+          },
           "state": {
             "additionalProperties": false,
             "description": "A state of the data in place of the drawing; null when it draws.",

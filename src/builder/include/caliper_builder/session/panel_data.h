@@ -90,6 +90,7 @@ struct ViewerInputs {
     std::string workspace;
     const ValueStore* values = nullptr;
     const StepHistory* history = nullptr;
+    std::optional<bool> run_attached;
 };
 
 // At most this many programs of one panel, and this many bytes of resources

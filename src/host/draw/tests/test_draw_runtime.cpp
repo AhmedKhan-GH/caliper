@@ -1845,3 +1845,70 @@ TEST_CASE("mask buffers retire after their last view releases its token") {
     CHECK(masks.spaces().empty());
     CHECK_FALSE(backend.alive(buffer));
 }
+
+TEST_CASE("declared program resources wait for their first payload") {
+    cs::Blueprint blueprint;
+    blueprint.programs = {instance_of("field", "attention_field", "panel")};
+    cd::DrawHost host;
+    host.set_resolver([](const cs::Blueprint&, const cs::Program&, cs::Piece* out) {
+        *out = ex::attention_field();
+        return cp::Verdict{};
+    });
+    host.reconcile(blueprint);
+    auto gate = [&] { return caliper::source_gate(host.feed("panel")->sources()); };
+    CHECK(gate().unavailable);
+    host.set_resources([](const std::string&, const std::string&, std::int64_t,
+                          cd::ResourceVersion*, std::uint64_t*) { return false; });
+    CHECK_FALSE(gate().unavailable);
+    CHECK_FALSE(gate().complete());
+    host.set_attachment(false);
+    CHECK(gate().unavailable);
+    host.set_attachment(true);
+    CHECK_FALSE(gate().unavailable);
+}
+
+TEST_CASE("retained program inputs own the displayed resource versions") {
+    cs::Blueprint blueprint;
+    blueprint.programs = {instance_of("field", "attention_field", "panel")};
+    cd::DrawHost host;
+    host.set_resolver([](const cs::Blueprint&, const cs::Program&, cs::Piece* out) {
+        *out = ex::attention_field();
+        return cp::Verdict{};
+    });
+    host.reconcile(blueprint);
+    auto values = ex::field_pattern();
+    std::int64_t step = 1;
+    host.set_resources([&](const std::string&, const std::string&, std::int64_t,
+                          cd::ResourceVersion* out, std::uint64_t*) {
+        *out = version("pattern", values, step);
+        return true;
+    });
+    const auto retained = host.feed("panel")->snapshot();
+    REQUIRE(retained != nullptr);
+    step = 2;
+    std::fill(values.begin(), values.end(), 0.0f);
+    CHECK(caliper::source_gate(host.feed("panel")->sources()).step == 2);
+    CHECK(caliper::source_gate(retained->sources()).step == 1);
+    Host h;
+    cd::DrawRuntime runtime(h.gfx, true, checks());
+    const auto p = retained->programs().front();
+    REQUIRE(runtime.install(p.piece, p.instance, p.pick_id).ok());
+    cd::FrameInputs input;
+    retained->frame(runtime, &input);
+    CHECK(runtime.resource_step("pattern") == 1);
+    const auto* snapshot = dynamic_cast<const cd::RetainedDrawFeed*>(retained.get());
+    REQUIRE(snapshot != nullptr);
+    const auto original = ex::field_pattern();
+    REQUIRE(snapshot->captured.front().resources.front().bytes.size() == original.size() * sizeof(float));
+    CHECK(std::memcmp(snapshot->captured.front().resources.front().bytes.data(), original.data(), original.size() * sizeof(float)) == 0);
+    // The live feed must restore a replacement at the same step after a retained draw.
+    step = 1;
+    host.feed("panel")->frame(runtime, &input);
+    retained->frame(runtime, &input);
+    const auto retained_revision = runtime.resource_revision("pattern");
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_revision("pattern") > retained_revision);
+    const auto live_revision = runtime.resource_revision("pattern");
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_revision("pattern") == live_revision);
+}

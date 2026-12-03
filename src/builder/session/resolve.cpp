@@ -327,13 +327,12 @@ public:
             if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
             return out;
         }
-        // The host gates UI panels with the state of every bound source.
+        // Every panel supplies source states, including when resolution must wait.
         const bool optional_unavailable = panel->primitive == blueprint::Primitive::ui;
         // First, what each tabular root must give, so that each is read once.
         for (const BoundSlot& b : bound)
             if (Error err = note_binding(*panel, b.slot, b.binding)) {
-                if (optional_unavailable && (err.code == caliper_codes::kResolveUnavailable ||
-                                             err.code == caliper_codes::kResolveWaiting)) continue;
+                if (err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting) continue;
                 out.error = err;
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
@@ -355,8 +354,8 @@ public:
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
             if (err) {
-                if (optional_unavailable && (err.code == caliper_codes::kResolveUnavailable ||
-                                             err.code == caliper_codes::kResolveWaiting)) {
+                if (err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting) {
+                    if (!optional_unavailable && !out.error) out.error = err;
                     const Chain c = chain_of(data.source);
                     if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
                     if (slot_served) {
@@ -377,6 +376,7 @@ public:
             }
             out.slots.push_back(std::move(data));
         }
+        if (out.error) out.slots.clear();
         std::vector<std::string> bindings;
         for (const BoundSlot& b : bound) bindings.push_back(b.binding);
         out.generation = panel_mix(served, generation, history, ctx,

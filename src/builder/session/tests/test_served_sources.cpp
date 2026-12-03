@@ -452,7 +452,10 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
 
     // Non-ui primitives still report resolve.unavailable when a bound live source is not published.
     ok(*f.s, "panel.create", {{"id", "cold_heat"}, {"primitive", "heatmap"}, {"bind", {{"values", "eval_input"}}}});
-    CHECK(f.s->resolve("cold_heat").error.code == "resolve.unavailable");
+    const auto cold_heat = f.s->resolve("cold_heat");
+    CHECK(cold_heat.error.code == "resolve.unavailable");
+    CHECK(caliper::source_gate(cold_heat.sources).unavailable);
+    CHECK(caliper::source_gate(cold_heat.sources).total == 1);
 }
 
 TEST_CASE("served source gate keeps step stamps through transforms and cache hits") {
@@ -474,4 +477,8 @@ TEST_CASE("served source gate keeps step stamps through transforms and cache hit
     const auto encoded = ok(*f.s, "panel.data", {{"panel", "heat"}});
     CHECK_FALSE(encoded["data"].contains("cursor"));
     CHECK(encoded["data"]["bound_sources"][0]["step"] == 7);
+    CHECK(encoded["source_gate"]["complete"] == true);
+    CHECK(encoded["source_gate"]["step"] == 7);
+    CHECK(encoded["source_gate"]["ready"] == 1);
+    CHECK(encoded["source_gate"]["total"] == 1);
 }

@@ -123,7 +123,10 @@ public:
             std::uint64_t epoch = 0;
             const bool ready = host_.resources_ && host_.resources_(program, resource, host_.cursor_.step, &value, &epoch);
             out.push_back({"program:" + program + "/" + resource, slot,
-                ready ? caliper::SourceState::ready : caliper::SourceState::unavailable,
+                ready ? caliper::SourceState::ready :
+                    (host_.resources_ && (!host_.attached_ || *host_.attached_) &&
+                     host_.published_.count(program + "/" + resource))
+                        ? caliper::SourceState::pending : caliper::SourceState::unavailable,
                 ready ? std::optional<std::int64_t>(value.step) : std::nullopt});
         };
         for (const auto& record : host_.records_) {
@@ -137,6 +140,41 @@ public:
                 if (binding != record.draw.instance.bind.end() && program_binding(binding->second, &program, &resource))
                     add(program, resource, input.name);
             }
+        }
+        return out;
+    }
+
+    std::shared_ptr<DrawFeed> snapshot() const override {
+        auto out = std::make_shared<RetainedDrawFeed>();
+        out->revision_value = revision();
+        out->bound_sources = sources();
+        for (const auto& record : host_.records_) {
+            if (record.panel != id_) continue;
+            RetainedDrawFeed::Program p;
+            p.program = record.draw;
+            p.inputs.params = host_.pack_params(record);
+            p.inputs.selection = host_.selection_;
+            p.inputs.cursor_step = host_.cursor_.step;
+            p.inputs.latest_step = host_.cursor_.latest;
+            p.inputs.live = host_.cursor_.live;
+            auto add = [&](const std::string& program, const std::string& resource, const std::string& slot) {
+                ResourceVersion value;
+                std::uint64_t epoch = 0;
+                if (!host_.resources_ || !host_.resources_(program, resource, host_.cursor_.step, &value, &epoch)) return;
+                value.resource = slot;
+                p.resources.emplace_back(value);
+                p.inputs.epoch = std::max(p.inputs.epoch, epoch);
+            };
+            for (const auto& resource : record.draw.piece.resources)
+                if (resource.publish) add(record.program, resource.id, resource.id);
+            for (const auto& input : record.draw.piece.inputs) {
+                if (input.kind != cs::InputKind::buffer) continue;
+                const auto binding = record.draw.instance.bind.find(input.name);
+                std::string program, resource;
+                if (binding != record.draw.instance.bind.end() && program_binding(binding->second, &program, &resource))
+                    add(program, resource, input.name);
+            }
+            out->captured.push_back(std::move(p));
         }
         return out;
     }
@@ -158,9 +196,10 @@ public:
             // A runtime installed again, in this view or another, holds no version yet, and a
             // version that replaced another at the same step has another serial.
             Given::Version& last = given.versions[as];
-            if (rt.resource_step(as) == v.step && last.epoch == e && last.serial == v.serial) return;
+            if (rt.resource_step(as) == v.step && last.epoch == e && last.serial == v.serial &&
+                last.revision == rt.resource_revision(as)) return;
             v.resource = as;
-            if (rt.set_resource(v).ok()) last = {e, v.serial};
+            if (rt.set_resource(v).ok()) last = {e, v.serial, rt.resource_revision(as)};
         };
         for (const cs::Resource& res : r->draw.piece.resources)
             if (res.publish) give(r->program, res.id, res.id);
@@ -186,7 +225,7 @@ public:
 private:
     struct Given {
         struct Version {
-            std::uint64_t epoch = 0, serial = 0;
+            std::uint64_t epoch = 0, serial = 0, revision = 0;
         };
         std::map<std::string, Version> versions;   // resource: the epoch and serial of the version given
         std::uint64_t moves = 0;
@@ -203,6 +242,7 @@ DrawHost::~DrawHost() = default;
 
 void DrawHost::set_resolver(Resolver resolver) { resolver_ = std::move(resolver); }
 void DrawHost::set_resources(Resources resources) { resources_ = std::move(resources); }
+void DrawHost::set_attachment(std::optional<bool> attached) { attached_ = attached; }
 void DrawHost::set_evaluate(Evaluate evaluate) { evaluate_ = std::move(evaluate); }
 void DrawHost::set_events(caliper_builder::EventSink* sink) { events_ = sink; }
 void DrawHost::set_cursor(const Cursor& cursor) { cursor_ = cursor; }
@@ -213,6 +253,13 @@ void DrawHost::set_selection(std::vector<Selected> selection) {
 
 void DrawHost::reconcile(const cs::Blueprint& blueprint) {
     std::vector<Record> next;
+    published_.clear();
+    for (const auto& program : blueprint.programs) {
+        cs::Piece piece;
+        if (!program.piece || !resolver_ || !resolver_(blueprint, program, &piece).ok()) continue;
+        for (const auto& resource : piece.resources)
+            if (resource.publish) published_.insert(program.id + "/" + resource.id);
+    }
     std::map<std::string, cs::CameraMode> cameras;   // the first program's camera of each panel
     for (const cs::Program& p : blueprint.programs) {
         if (!p.piece || !p.panel || p.panel->empty()) continue;

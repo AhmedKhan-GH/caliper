@@ -1305,8 +1305,35 @@ end}
 }
 
 TEST_CASE("ui_piece: loading gate hides partial sources and swaps complete steps") {
+    struct ExternalSources final : caliper_ui::UiSceneProvider {
+        struct Snapshot : SourceSnapshot { std::vector<caliper::BoundSource> sources; };
+        std::vector<caliper::BoundSource> sources;
+        std::shared_ptr<const Snapshot> retained;
+        std::vector<caliper::BoundSource> panel_sources(std::string_view) const override { return sources; }
+        std::vector<caliper::BoundSource> frame_sources() const override { return retained ? retained->sources : sources; }
+        void begin_panel_frame() override { retained.reset(); }
+        std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const override {
+            auto out = std::make_shared<Snapshot>(); out->sources = frame_sources(); return out;
+        }
+        void use_source_snapshot(std::shared_ptr<const SourceSnapshot> value) override {
+            retained = std::static_pointer_cast<const Snapshot>(std::move(value));
+        }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    bool external = false;
+    SUBCASE("panel sources") {}
+    SUBCASE("external program sources") { external = true; }
     HeadlessImGui ui;
     caliper_ui::UiPanelHost host;
+    if (external) host.set_scene_provider(&provider);
     host.set_piece("loading", "loading", R"luau(
 --!strict
 return { draw = function(ctx: UiContext): ()
@@ -1323,6 +1350,7 @@ end }
     input.bound_sources = {{"left", "left", caliper::SourceState::ready, 1},
                            {"right", "right", caliper::SourceState::pending, {}}};
     auto draw = [&] {
+        provider.sources = input.bound_sources;
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(640, 480));
@@ -1457,4 +1485,61 @@ end }
     CHECK(out.state_writes.size() == 1);
     CHECK(host.frames_drawn() == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+}
+
+TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
+    HeadlessImGui ui(true);
+    caliper_ui::UiImageTexturePool pool;
+    auto shown = std::make_shared<int>(1);
+    std::weak_ptr<int> retired = shown;
+    pool.begin_frame();
+    pool.retain_source_texture(shown);
+    pool.end_frame(false, true);
+    shown.reset();
+    pool.begin_frame();
+    pool.retain_source_texture(std::make_shared<int>(2));
+    pool.end_frame(true, true);
+    CHECK_FALSE(retired.expired());
+    pool.promote_pending();
+    CHECK(retired.expired());
+    caliper_ui::UiPanelHost host;
+    host.set_piece("upload_pins", "upload_pins", R"luau(
+return {draw = function(ctx: UiContext)
+    ui.image("map", "map", {width = 128, height = 128, colormap = "greys", min = 0, max = 32})
+end}
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "pins";
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Upload Pins");
+        const auto out = host.draw(ImVec2(20, 30), ImVec2(400, 350), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    for (int step = 1; step <= 20; ++step) {
+        auto bytes = std::make_shared<std::vector<float>>(128 * 128, float(step));
+        caliper_ui::UiRawSource raw;
+        raw.source_id = "map";
+        raw.step = step;
+        raw.serial = step;
+        raw.shape = {128, 128};
+        raw.dtype = caliper_ui::UiRawDType::f32;
+        raw.data = reinterpret_cast<const std::uint8_t*>(bytes->data());
+        raw.byte_len = bytes->size() * sizeof(float);
+        raw.owner = bytes;
+        input.raw_sources["map"] = raw;
+        input.bound_sources = {{"map", "map", caliper::SourceState::ready, step}};
+        input.source_revision = step;
+        CHECK(draw().loading);
+        CHECK(draw().shown_step == step);
+        std::size_t live = 0;
+        for (auto* texture : ImGui::GetPlatformIO().Textures)
+            live += !texture->WantDestroyNextFrame && texture->Width == 128 && texture->Height == 128;
+        // One displayed image, one pending image, and one idle allocation.
+        CHECK(live <= 3);
+    }
 }

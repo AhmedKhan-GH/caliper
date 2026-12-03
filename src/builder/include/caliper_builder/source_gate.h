@@ -50,4 +50,15 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources) {
     return out;
 }
 
+inline const char* source_gate_title(const SourceGate& gate) {
+    return gate.unavailable ? "Source Unavailable" : "View Loading";
+}
+
+inline std::string source_gate_detail(const SourceGate& gate) {
+    if (gate.unavailable)
+        return "No data for the source " + gate.missing + ".\nStart the run, or publish this source.";
+    return std::to_string(gate.ready) + " of " + std::to_string(gate.total) + " sources are ready." +
+           (gate.complete() ? "\nWait for the GPU upload." : "");
+}
+
 }  // namespace caliper
