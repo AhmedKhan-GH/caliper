@@ -32,10 +32,13 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M23, Training Debugger | Training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
 | M24, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M25, Library Completion | Other shapes as library pieces | Planned | |
+| M26, Code Cleanup | Large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), an audit of check scripts and test code (`HYG-13`), fewer overlapping concepts (`HYG-14`), and one browser renderer (`HYG-15`) | Planned | |
 
 ## Order
 
 The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed, and M11 onward runs in numerical order. That sequence completes the full local app at M17, then expands Caliper to any logged data and world models through M21. Browser parity, training debugging, image sequences, and library completion then follow ([Direction](direction.md)).
+
+M26 (Code Cleanup) has no fixed place in this order. It can run between any two milestones. The best place is after M15 and before M17, because M17 adds code to `src/main.cpp`.
 
 Each milestone ends in a state that works. A milestone is done when the release build is clean, the suites and the browser checks pass, a demo script runs without a person, the docs are written, and a short check shows the result.
 
@@ -112,6 +115,10 @@ M18 (Time Axis) adds recordings and timelines for any logged data and model tens
 M20 (Compiled WebAssembly Modules) lets instruments include compiled Rust, C, or C++ WebAssembly modules for irregular CPU-heavy work that neither Luau nor WGSL handles well, such as force-directed graph layout, live t-SNE or UMAP, clustering, nearest-neighbour search, and computational geometry. Each module runs sandboxed near native speed in Caliper App and Caliper Web through an established WebAssembly runtime rather than a custom one. Agents get a managed toolchain through `caliper setup` with cached builds and clear errors, removing the edit-loop bottleneck described in [UI Pieces](../development/ui-pieces.md#guest-webassembly-and-live-c). One exemplar proves the milestone: live layout of an attribution graph with thousands of nodes, or live UMAP on activations, reacting in the same frame as a drag. M20 settles `SPC-21` for first-party use only, and third-party modules wait for the ecosystem phase.
 
 M21 (World-Model Playground) shows a world model's predicted frames beside the real frames with a control for the next action as the first demo beyond tensor diagrams, and it adds MSAA (`REN-29`) and thick lines and ribbons (`REN-30`) to the scene view. M22 (Browser Parity) brings M11 through M21 to Caliper Web with parity per component. M23 (Training Debugger) adds training debugging as parts of the MNIST demo, plus the checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`). M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview, and M25 (Library Completion) adds the other shapes as library pieces.
+
+M26 (Code Cleanup) is a structural pass over the codebase. A measurement on 2026-12-03 found 23 product files with more than 2,000 lines. The largest are `src/host/ui_piece/ui_vm_graphics.cpp` (5,697 lines), `src/host/ui_piece/ui_vm.cpp` (3,920), `src/host/blueprint_runtime/blueprint_runtime.cpp` (3,842), `src/host/builder/agent_settings.cpp` (3,750), and `src/main.cpp` (3,046). Parallel work conflicts most often in these files. The pass splits them along the boundaries that they already have (`HYG-10`), and it completes the top-level layout cleanup (`HYG-05`).
+
+The pass also audits the check scripts and the test code. The test code has about 209,000 lines, beside about 381,000 lines of product code. The audit removes checks that only police the process and keeps tests in proportion to the code that they cover (`HYG-13`). The pass reduces the overlapping terms panel, view, piece, program, entity, and primitive to fewer concepts (`HYG-14`). Before M22 starts, it decides whether Caliper Web keeps its TypeScript blueprint renderer or uses the C++ runtime compiled to WebAssembly (`HYG-15`).
 
 No items remain deferred outside the numbered sequence. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 
