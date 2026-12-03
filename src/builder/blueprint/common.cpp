@@ -116,16 +116,12 @@ const std::vector<std::string>& primitive_names(std::int64_t /*version*/) {
 }
 
 const std::vector<std::string>& control_kind_names() {
-    static const std::vector<std::string> v = {"slider",  "button",    "range",    "toggle",    "picker",
-                                               "text",    "segmented", "readout",  "transport"};
+    static const std::vector<std::string> v = {"slider", "button", "transport"};
     return v;
 }
 
 const std::vector<std::string>& control_option_names() {
-    static const std::vector<std::string> v = {"choices",     "choices_from", "fields",      "follow", "format",
-                                               "keys",        "log",          "max",         "max_length", "min",
-                                               "min_span",    "multiple",     "placeholder", "speed",  "step",
-                                               "value"};
+    static const std::vector<std::string> v = {"keys", "log", "max", "min", "speed", "step", "value"};
     return v;
 }
 

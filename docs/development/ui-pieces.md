@@ -293,6 +293,18 @@ return {
 }
 ```
 
+### Native Source Plots
+
+Source plots keep large arrays in native memory. `plot.line(label, slot, style)` reads the paired coordinates of a series source directly. Use a `PlotSpec` variable for the style argument. Source lines and scatter plots share the plot point guard with array plots. The measured guard permits all 64 series lines at 8,192 points each. Source table rows use the table row guard.
+
+`sources.series_bounds(slot, x_log?, y_log?)` returns the paired row count and finite bounds for each axis. A logarithmic axis excludes values at or below zero. The result has `count`, `x_min`, `x_max`, `y_min`, and `y_max` fields. An axis without valid values has no bounds. `sources.series_nearest(slot, x)` returns the coordinates of the nearest finite sample, or two nil values for an empty source.
+
+`plot.scatter3d(label, slot, opts)` draws a complete ImPlot3D plot through the Caliper renderer. It needs no GPU scene provider. Native and WebAssembly hosts use the same normalized box, orthographic projection, and square markers. Each axis has independent data limits, and `fit = true` resets these limits after a data change. The plot retains its rotation across refits.
+
+The options include `width`, `height`, `x_label`, `y_label`, `z_label`, and `fit`. The `x`, `y`, `z`, `color_col`, and `size_col` fields select source columns by name or one-based index. The `color` field supplies a uniform packed RGBA value. The `size` field supplies the marker diameter in pixels before the square-marker factor of `1 / sqrt(2)`. A size column multiplies this value for each point.
+
+Source scatter calls with `PlotSpec` retain linked picks. Stock panels use native square markers through `color_col`, `size_col`, and `size`. Both paths use the shared point guard. Source lines also register their explicit keys for brush and lasso selection.
+
 ### GPU Scene Views
 
 The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport renders Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel. In Caliper App, `state.set` and `cursor.*` update embedded `[draw]` shaders on the same frame, while Caliper Web applies `cursor.*` on the next frame.
@@ -883,34 +895,30 @@ The MIT License permits static use inside native Caliper App binaries and `calip
 
 ## Panel and Control Library Mapping
 
-Saved blueprints keep their active `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)). In M15 (Custom Interface Layer), stock Luau pieces with design tokens implement the active blueprint primitives and controls. Each stock piece uses `ui.luau`, and it adds `derive.wgsl` and `draw.wgsl` when GPU passes apply. Caliper removes six unused control kinds from the format and deletes their C++ runtime paths. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++.
+Saved blueprints keep their eight frozen declarative `[[panel]]` primitives ([Panel Primitive Addition](panel-primitive-addition.md)) and three active `[[control]]` kinds ([Control Kind Addition](control-kind-addition.md)). Built-in stock Luau pieces under `src/builder/programs/library/pieces/` implement every active primitive and control with Sternbild design tokens. Caliper deletes the six unused blueprint control kinds (`range`, `toggle`, `picker`, `text`, `segmented`, and `readout`) from the format and deletes all hard-coded C++ panel and control draw paths from `blueprint_runtime.cpp`, `blueprint_controls.cpp`, and `blueprint_transport.cpp`. Native Caliper App chrome (landing screen, docking, and panes) and C++ instruments over Instrument ABI stay native C++.
 
 ### Panel Primitives
 
-| `blueprint::Primitive` | Standard-Library Piece Files | Primary v1 Interface Surface |
+| `blueprint::Primitive` | Built-In Stock Piece | Primary v1 Interface Surface |
 |---|---|---|
-| `series` | `ui.luau` | `sources.series(slot)`, `plot.begin`, `plot.line`, `plot.shaded`, `plot.vline`, `picks.select` |
-| `heatmap` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | GPU integer-key colormap texture in `draw.wgsl` plus `ui.luau` axis readout, range controls, and hover tooltip |
-| `points` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | `points@1` GPU scene viewport paired with `ui.luau` legend, filter, and linked selection readout |
-| `histogram` | `ui.luau` (optional `derive.wgsl` binning) | `sources.tensor(slot)` or `sources.resource(name)`, `plot.begin`, `plot.bars`, `plot.vline` |
-| `table` | `ui.luau` | `sources.table(slot)`, `ui.begin_table`, `ui.table_next_row`, `ui.table_next_column`, `ui.selectable`, `picks.select` |
-| `image` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | `image@1` GPU viewport paired with `ui.luau` channel, zoom, and pixel inspection readout |
-| `text` | `ui.luau` | `params.get(name)`, `state.get(id)`, `ui.text`, `ui.text_muted`, `ui.text_mono`, `ui.scroll` |
-| `scene` | `derive.wgsl`, `draw.wgsl`, `ui.luau` | Scene `draw.wgsl` pieces paired with `ui.luau` overlay controls, camera triggers, and entity inspector |
+| `series` | `panel_series@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.line`, `plot.shaded`, `plot.plot_to_pixels`, `plot.draw_*`, `cmd.run` |
+| `heatmap` | `panel_heatmap@1` (`piece.toml`, `ui.luau`) | `canvas.begin`, `canvas.image`, `canvas.rect`, `canvas.text`, `ui.tooltip`, `theme.colormap` |
+| `points` | `panel_points@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.scatter`, `plot.scatter3d`, `canvas.begin`, `cmd.run` |
+| `histogram` | `panel_histogram@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.bars`, `plot.draw_text`, `ui.tooltip` |
+| `table` | `panel_table@1` (`piece.toml`, `ui.luau`) | `ui.begin_table`, `ui.table_setup_column`, `ui.table_headers_row`, `ui.table_source_rows` |
+| `image` | `panel_image@1` (`piece.toml`, `ui.luau`) | `canvas.begin`, `canvas.image`, `canvas.rect`, `canvas.text`, `ui.tooltip` |
+| `text` | `panel_text@1` (`piece.toml`, `ui.luau`) | `canvas.begin`, `canvas.text`, `ui.scroll`, `ui.text`, `ui.text_muted` |
+| `scene` | `panel_scene@1` (`piece.toml`, `ui.luau`) | `scene.begin` (`delegate = true`), `scene.finish`, `canvas.begin`, `canvas.text` |
 
 ### Control Kinds
 
-| `blueprint::ControlKind` | Standard-Library UI Piece Mapping | State and Command Binding |
+| `blueprint::ControlKind` | Built-In Stock Piece | State and Command Binding |
 |---|---|---|
-| `slider` | `ui.slider(label, value, min, max, opts?)` or `ui.slider_int(...)` | Updates `state.set(id, value)` or queues `cmd.run("run.set_param", ...)` |
-| `button` | `ui.button(label, w?, h?)` | Queues `cmd.run("run.action", ...)` or `cmd.run("run.pause", ...)` |
-| `range` | `ui.range(label, lo, hi, min, max, opts?)` | Writes two-element bounds to `state.set(id, { lo, hi })` |
-| `toggle` | `ui.toggle(label, value)` or `ui.checkbox(label, value)` | Updates `state.set(id, value)`, `run.set_param`, or intervention toggle commands |
-| `picker` | `ui.combo(label, current, items)` | Maps selected item string or index to `state.set(id, value)` or `run.set_param` |
-| `text` | `ui.input_text(label, value, opts?)` | Submits bounded UTF-8 text to `state.set(id, value)` or `run.set_param` |
-| `segmented` | `ui.segmented(label, current, items)` | Maps active segment choice to `state.set(id, value)` or `run.set_param` |
-| `readout` | `ui.text_muted(label)` and `ui.text_mono(formatted_value)` | Reads `state.get(id)`, `params.get(name)`, or `sources.*` with zero writes |
-| `transport` | `ui.row` with `ui.small_button` step controls and `ui.slider_int` cursor scrubber | Reads `cursor.get()` and scrubs through `cursor.set(target)`, `cursor.step(delta)`, and `cursor.follow()` |
+| `slider` | `control_slider@1` (`piece.toml`, `ui.luau`) | Renders `ui.slider` or `ui.slider_int` and writes `state.set` or `run.set_param` |
+| `button` | `control_button@1` (`piece.toml`, `ui.luau`) | Renders `ui.button` and triggers `action:<name>` or `run:pause` |
+| `transport` | `control_transport@1` (`piece.toml`, `ui.luau`) | Renders `ui.small_button` and `ui.slider_int` over `cursor` playback and step scrub |
+
+The six retired blueprint control kinds (`range`, `toggle`, `picker`, `text`, `segmented`, and `readout`) stay available inside `primitive = "ui"` panels through `ui.range`, `ui.toggle`, `ui.checkbox`, `ui.combo`, `ui.input_text`, `ui.segmented`, and `ui.text_mono` ([Controls](../builder/controls.md#custom-widgets-in-ui-pieces)).
 
 ## Delivery and Roadmap
 

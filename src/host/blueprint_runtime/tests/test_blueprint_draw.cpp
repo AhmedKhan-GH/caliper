@@ -445,6 +445,48 @@ TEST_CASE("draw: textures are released and freed once the backend has destroyed 
     render(320, 200, [&](const ImRect&) {}, 2);
 }
 
+TEST_CASE("draw: progress and error cards cover opaque stock child content") {
+    if (!canvas()) return;
+    auto* c = canvas();
+    for (const auto primitive : {blueprint::Primitive::series, blueprint::Primitive::heatmap,
+                                 blueprint::Primitive::image, blueprint::Primitive::table}) {
+        CAPTURE(static_cast<int>(primitive));
+        BlueprintPanelView view;
+        view.data.id = "overlay";
+        view.data.primitive = primitive;
+        SeriesLine line;
+        line.name = "line";
+        line.x = {0, 1, 2};
+        line.y = {0, 1, 2};
+        view.data.series.lines.push_back(line);
+        auto& grid = view.data.grid;
+        grid.rows = grid.cols = grid.source_rows = grid.source_cols = 2;
+        grid.values = {1, 2, 3, 4};
+        grid.vmin = 1;
+        grid.vmax = 4;
+        grid.rgba.assign(16, 255);
+        view.data.table.columns = {"value"};
+        view.data.table.numeric = {true};
+        view.data.table.cells.assign(20, {"42"});
+        for (const bool error : {false, true}) {
+            PanelProgress progress;
+            progress.active = progress.translucent = true;
+            progress.error = error;
+            progress.label = error ? "Update failed" : "Update progress";
+            progress.total = 10;
+            progress.done = 5;
+            view.progress = progress;
+            BlueprintPanelFrame frame;
+            const Image img = render(640, 400, [&](const ImRect& area) {
+                frame = draw_blueprint_panel(view, area, c->look(), c->textures());
+            });
+            const auto ink = error ? sternbild::col::status_error : c->look().accent;
+            CHECK(img.count(near(ink, 4), 220, 160, 420, 280).n > 200);
+        }
+        c->with_context([&] { c->textures().release(view.texture); });
+    }
+}
+
 TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
     if (!canvas()) return;
     BlueprintOffscreen* c = canvas();

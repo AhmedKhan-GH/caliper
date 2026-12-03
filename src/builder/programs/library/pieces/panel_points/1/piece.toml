@@ -1,0 +1,7 @@
+# Library piece panel_points@1: 2-D and 3-D point cloud panel in the Sternbild look.
+name = "panel_points"
+version = 1
+description = "2-D scatter and 3-D GPU orbit point cloud panel with flat, colormapped, or categorical class colors, colorbar or class legend, and 2-D rectangle selection"
+
+[ui]
+frame_ms = 8

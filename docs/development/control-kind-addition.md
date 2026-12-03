@@ -1,22 +1,18 @@
 # Control Kind Addition
 
-Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document. Track 2 covers live script parameters and control operations over the Caliper Net wire protocol (versions 3.1 and 3.2).
+Caliper separates interactive controls into two independent tracks. Track 1 covers declarative `[[control]]` layout widgets in a blueprint document, which are frozen at three kinds. Track 2 covers live script parameters and control operations over the Caliper Net wire protocol (versions 3.1 and 3.2).
 
 ## Track 1 Blueprint Controls
 
-Track 1 defines `blueprint::ControlKind` with nine built-in kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout`, and `transport`. These controls appear in `[[control]]` tables and share the layout ID namespace with panels. Each control binds to `param:<name>`, `action:<name>`, `run:pause`, `value`, `intervene:<point>`, `state:<id>`, or `cursor`.
+Track 1 (`blueprint::ControlKind` in `src/builder/include/caliper_builder/blueprint/control.h`) is frozen at three active kinds: `slider`, `button`, and `transport`. Caliper removes the six unused kinds (`range`, `toggle`, `picker`, `text`, `segmented`, and `readout`) from the blueprint format and adds no new blueprint control kind.
 
-Follow these steps to add a Track 1 `blueprint::ControlKind`:
+In `src/host/blueprint_runtime/blueprint_controls.cpp` and `src/host/blueprint_runtime/blueprint_transport.cpp`, each active control lowers to its built-in stock Luau piece under `src/builder/programs/library/pieces/`:
 
-1. Add the enum value and option fields in `src/builder/include/caliper_builder/blueprint/control.h`.
-2. Update `control_kind_name()`, `control_kind_from_name()`, `control_takes_target()`, and `ControlOptions::operator==` in `src/builder/blueprint/control.cpp`.
-3. Update `src/builder/blueprint/schema/caliper-blueprint-v4.schema.json` and blueprint codecs and validators under `src/builder/blueprint/`.
-4. Update `src/builder/commands/command_table.cpp`, then regenerate `src/builder/commands/command_table.json` and `docs/reference/mcp-commands.md`.
-5. Update `src/builder/session/control_edit.cpp`, `src/builder/session/values.cpp`, and `src/builder/session/panel_data_viewer.cpp`.
-6. Implement native ImGui controls in `src/host/blueprint_runtime/blueprint_controls.cpp` and canvas controls in `web/src/blueprint/types.ts` and `web/src/blueprint/controls.ts`.
-7. Run `python3 scripts/build_web.py` to rebuild `blueprint.html` and Caliper JS assets in `python/caliper/_web/`.
+- `slider` lowers to `control_slider@1`.
+- `button` lowers to `control_button@1`.
+- `transport` lowers to `control_transport@1`.
 
-Check two invariants on every Track 1 change. First, update both `ControlOptions::empty()` in `src/builder/include/caliper_builder/blueprint/control.h` and `ControlOptions::operator==` in `src/builder/blueprint/control.cpp` when you add an option field. That keeps blueprint diffs and undo equality exact. Second, keep default values synchronized across three places: `ValueStore::Impl::start_value()` (`src/builder/session/values.cpp`), `start_of()` (`src/host/blueprint_runtime/blueprint_controls.cpp`), and the fallback branch in `src/builder/session/panel_data_viewer.cpp`.
+To build new interactive controls, write a `primitive = "ui"` panel with `ui.luau` instead of extending `blueprint::ControlKind` ([UI Pieces](ui-pieces.md#layout-and-widgets)). All interactive widgets (`ui.slider`, `ui.slider_int`, `ui.range`, `ui.toggle`, `ui.checkbox`, `ui.button`, `ui.combo`, `ui.input_text`, `ui.segmented`, and `ui.text_mono`) stay available inside UI pieces.
 
 ## Track 2 Live Wire Controls
 

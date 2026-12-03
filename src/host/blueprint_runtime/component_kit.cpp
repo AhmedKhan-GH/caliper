@@ -35,12 +35,6 @@ std::string_view control_component_name(blueprint::ControlKind kind) {
     switch (kind) {
         case blueprint::ControlKind::slider: return "control_slider";
         case blueprint::ControlKind::button: return "control_button";
-        case blueprint::ControlKind::range: return "control_range";
-        case blueprint::ControlKind::toggle: return "control_toggle";
-        case blueprint::ControlKind::picker: return "control_picker";
-        case blueprint::ControlKind::text: return "control_text";
-        case blueprint::ControlKind::segmented: return "control_segmented";
-        case blueprint::ControlKind::readout: return "control_readout";
         case blueprint::ControlKind::transport: return "control_transport";
     }
     return "";
@@ -83,6 +77,9 @@ struct ComponentHostStore {
     std::unordered_map<ImGuiID, ComponentHostEntry> entries;
     int last_collect_frame = -1;
     std::optional<caliper_ui::UiPanelDrawOutput> last_drawn;
+    ImGuiID last_drawn_id = 0;
+    caliper_ui::UiSceneProvider* scene_provider = nullptr;
+    ComponentBackendOpener backend_opener;
 };
 
 void destroy_component_host_store(ImGuiContext*, ImGuiContextHook* hook) {
@@ -300,7 +297,8 @@ caliper_ui::UiLookColors component_ui_look(const BlueprintLook& look) {
 caliper_ui::UiPanelHost* acquire_component_host(
     ImGuiID host_id,
     const LibraryUiComponent& component,
-    std::string_view instance_id) {
+    std::string_view instance_id,
+    caliper_ui::UiSceneProvider* scene_provider) {
     ImGuiContext* ctx = ImGui::GetCurrentContext();
     ComponentHostStore* store = ensure_host_store(ctx);
     if (!store) return nullptr;
@@ -315,6 +313,7 @@ caliper_ui::UiPanelHost* acquire_component_host(
         entry.host = std::make_unique<caliper_ui::UiPanelHost>();
     }
     entry.last_frame = frame;
+    entry.host->set_scene_provider(scene_provider ? scene_provider : store->scene_provider);
 
     caliper_ui::UiFrameLimits lim;
     lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, component.frame_ms);
@@ -324,10 +323,40 @@ caliper_ui::UiPanelHost* acquire_component_host(
     return entry.host.get();
 }
 
+void set_component_scene_provider(caliper_ui::UiSceneProvider* provider) {
+    if (ComponentHostStore* store = ensure_host_store(ImGui::GetCurrentContext())) {
+        store->scene_provider = provider;
+        if (!provider) {
+            for (auto& [id, entry] : store->entries) {
+                (void)id;
+                if (entry.host) entry.host->set_scene_provider(nullptr);
+            }
+        }
+    }
+}
+
+caliper_ui::UiSceneProvider* component_scene_provider() {
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    return store ? store->scene_provider : nullptr;
+}
+
+void set_component_backend_opener(ComponentBackendOpener opener) {
+    if (ComponentHostStore* store = ensure_host_store(ImGui::GetCurrentContext())) {
+        store->backend_opener = std::move(opener);
+    }
+}
+
+const ComponentBackendOpener& component_backend_opener() {
+    static const ComponentBackendOpener kEmpty;
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    return store ? store->backend_opener : kEmpty;
+}
+
 void record_component_draw_output(ImGuiID host_id, const caliper_ui::UiPanelDrawOutput& output) {
     ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
     if (!store) return;
     store->last_drawn = output;
+    store->last_drawn_id = host_id;
     const auto it = store->entries.find(host_id);
     if (it != store->entries.end()) {
         it->second.last_output = output;
@@ -352,6 +381,13 @@ std::optional<caliper_ui::UiPanelDrawOutput> last_drawn_component_output() {
     ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
     if (!store) return std::nullopt;
     return store->last_drawn;
+}
+
+caliper_ui::UiPanelHost* last_drawn_component_host() {
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    if (!store || !store->last_drawn) return nullptr;
+    const auto it = store->entries.find(store->last_drawn_id);
+    return it == store->entries.end() ? nullptr : it->second.host.get();
 }
 
 std::size_t collect_component_hosts(int max_idle_frames) {

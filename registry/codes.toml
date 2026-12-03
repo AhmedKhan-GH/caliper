@@ -882,14 +882,6 @@ copies = [
     { file = "src/builder/blueprint/validate.cpp", pattern = '\bcaliper_codes::kBlueprintDuplicatePlacement\b' },
 ]
 
-[entries."blueprint.duplicate_shortcut"]
-summary = "Two controls in the blueprint declare the same keyboard shortcut."
-source = "src/builder/blueprint/validate_controls.cpp"
-status = "active"
-copies = [
-    { file = "src/builder/blueprint/validate_controls.cpp", pattern = '\bcaliper_codes::kBlueprintDuplicateShortcut\b' },
-]
-
 [entries."blueprint.history_not_allowed"]
 summary = "A blueprint source declares `history` even though the root source is not a live tensor."
 source = "src/builder/blueprint/validate_history.cpp"
@@ -1068,14 +1060,6 @@ source = "src/builder/blueprint/validate_references.cpp"
 status = "active"
 copies = [
     { file = "src/builder/blueprint/validate_references.cpp", pattern = '\bcaliper_codes::kBlueprintReferenceType\b' },
-]
-
-[entries."blueprint.reserved_shortcut"]
-summary = "A blueprint control declares a keyboard shortcut that Caliper App reserves."
-source = "src/builder/blueprint/validate_controls.cpp"
-status = "active"
-copies = [
-    { file = "src/builder/blueprint/validate_controls.cpp", pattern = '\bcaliper_codes::kBlueprintReservedShortcut\b' },
 ]
 
 [entries."blueprint.slot_mismatch"]
@@ -1853,7 +1837,7 @@ copies = [
 ]
 
 [entries."control.not_settable"]
-summary = "The target control cannot accept values through `control.set`, such as a readout."
+summary = "The target control cannot accept values through `control.set`, such as a button or transport."
 source = "src/builder/session/values.cpp"
 status = "active"
 copies = [

@@ -30,13 +30,12 @@ std::unique_ptr<Session> bench(const std::string& name) {
     return s;
 }
 
-void add_pick(Session& s) {
+void add_token_slider(Session& s) {
     ok(s, "control.create",
        {{"id", "pick"},
-        {"kind", "segmented"},
-        {"bind", "state:measure"},
-        {"options", {{"choices", {{{"value", "norm"}, {"label", "Norm"}, {"key", "n"}},
-                                  {{"value", "mean"}, {"label", "Mean"}, {"key", "m"}}}}}}});
+        {"kind", "slider"},
+        {"bind", "state:token"},
+        {"options", {{"min", 0}, {"max", 63}, {"step", 1}}}});
 }
 
 std::vector<Event> events_of(Session& s, EventKind kind) {
@@ -126,44 +125,41 @@ TEST_CASE("state: get") {
     CHECK(err(*s, "state.get", {{"ids", {"nope"}}}) == "state.not_found");
 }
 
-// control.set on a segmented group writes its state, with a control event and a state event.
-TEST_CASE("state: control.set of a segmented group") {
-    auto s = bench("state-control-segmented");
-    add_pick(*s);
-    json r = ok(*s, "control.set", {{"id", "pick"}, {"value", "mean"}});
-    CHECK(r["value"] == "mean");
+// control.set on a slider writes its state, with a control event and a state event.
+TEST_CASE("state: control.set of a state-bound slider") {
+    auto s = bench("state-control-slider");
+    add_token_slider(*s);
+    json r = ok(*s, "control.set", {{"id", "pick"}, {"value", 7}});
+    CHECK(r["value"] == 7);
 
     auto controls = events_of(*s, EventKind::control);
     REQUIRE(controls.size() == 1);
     CHECK(controls[0].fields["control"] == "pick");
-    CHECK(controls[0].fields["bind"] == "state:measure");
-    CHECK(controls[0].fields["value"] == "mean");
+    CHECK(controls[0].fields["bind"] == "state:token");
+    CHECK(controls[0].fields["value"] == 7);
     auto states = events_of(*s, EventKind::state);
     REQUIRE(states.size() == 1);
-    CHECK(states[0].fields["state"] == "measure");
+    CHECK(states[0].fields["state"] == "token");
     CHECK(states[0].fields["writer"] == "pick");
 
-    json measure = ok(*s, "state.get", {{"ids", {"measure"}}})["states"][0];
-    CHECK(measure["value"] == "mean");
-    CHECK(measure["writers"] == json::array({"control[0]"}));
+    json token = ok(*s, "state.get", {{"ids", {"token"}}})["states"][0];
+    CHECK(token["value"] == 7);
+    CHECK(token["writers"] == json::array({"control[0]"}));
 
     CHECK(err(*s, "control.set", {{"id", "pick"}, {"value", "other"}}) == "state.bad_value");
     CHECK(err(*s, "control.set", {{"id", "nope"}, {"value", 1}}) == "control.not_found");
 }
 
-// A range control widens to min_span and clamps to its bounds; a parameter control cannot be set.
-TEST_CASE("state: control.set of a range and a parameter slider") {
-    auto s = bench("state-control-range");
+// A value-bound slider snaps to step and clamps to bounds; a parameter slider cannot be set.
+TEST_CASE("state: control.set of a value slider and a parameter slider") {
+    auto s = bench("state-control-value-slider");
     ok(*s, "control.create",
-       {{"id", "win"}, {"kind", "range"}, {"bind", "value"},
-        {"options", {{"min", 0}, {"max", 100}, {"value", {0, 50}}, {"min_span", 10}}}});
-    json widened = ok(*s, "control.set", {{"id", "win"}, {"value", {40, 42}}})["value"];
-    CHECK(widened == json::array({40, 50}));
-    json clamped = ok(*s, "control.set", {{"id", "win"}, {"value", {90, 200}}})["value"];
-    REQUIRE(clamped.size() == 2);
-    CHECK(clamped[0].get<double>() >= 0);
-    CHECK(clamped[1].get<double>() <= 100);
-    CHECK(clamped[1].get<double>() - clamped[0].get<double>() >= 10);
+       {{"id", "gain"}, {"kind", "slider"}, {"bind", "value"},
+        {"options", {{"min", 0}, {"max", 100}, {"step", 5}, {"value", 10}}}});
+    json snapped = ok(*s, "control.set", {{"id", "gain"}, {"value", 42}})["value"];
+    CHECK(snapped == 40);
+    json clamped = ok(*s, "control.set", {{"id", "gain"}, {"value", 200}})["value"];
+    CHECK(clamped == 100);
 
     ok(*s, "control.create", {{"id", "lr"}, {"kind", "slider"}, {"bind", "param:lr"}, {"options", {{"min", 0}, {"max", 1}}}});
     CHECK(err(*s, "control.set", {{"id", "lr"}, {"value", 0.5}}) == "control.not_settable");
@@ -172,14 +168,14 @@ TEST_CASE("state: control.set of a range and a parameter slider") {
 // A state that a control writes cannot be removed until the control goes.
 TEST_CASE("state: remove while a control binds it") {
     auto s = bench("state-remove");
-    add_pick(*s);
-    CHECK(err(*s, "state.remove", {{"id", "measure"}}) == "state.in_use");
+    add_token_slider(*s);
+    CHECK(err(*s, "state.remove", {{"id", "token"}}) == "state.in_use");
     ok(*s, "control.remove", {{"id", "pick"}});
-    ok(*s, "state.remove", {{"id", "measure"}});
+    ok(*s, "state.remove", {{"id", "token"}});
 }
 
-// Each control kind fits a written value to its own rules, and a reference reads the result.
-TEST_CASE("state: control kinds write through the value store") {
+// A slider fits a written value to its rules, and a reference reads the result.
+TEST_CASE("state: slider writes through the value store") {
     const blueprint::Blueprint sp = parse(R"(
 [[control]]
 id = "slide"
@@ -188,33 +184,14 @@ bind = "value"
 options = { min = 0, max = 10, step = 2 }
 
 [[control]]
-id = "flag"
-kind = "toggle"
-bind = "value"
+id = "pause"
+kind = "button"
+bind = "run:pause"
 
 [[control]]
-id = "choose"
-kind = "picker"
-bind = "value"
-options = { choices = ["a", "b"] }
-
-[[control]]
-id = "name"
-kind = "text"
-bind = "value"
-options = { max_length = 5 }
-
-[[control]]
-id = "many"
-kind = "segmented"
-bind = "value"
-options = { multiple = true, choices = ["a", "b", "c"] }
-
-[[control]]
-id = "span"
-kind = "range"
-bind = "value"
-options = { min = 0, max = 10, value = [2, 4] }
+id = "tr"
+kind = "transport"
+bind = "cursor"
 )");
     ValueStore values;
     values.reset(sp);
@@ -225,28 +202,10 @@ options = { min = 0, max = 10, value = [2, 4] }
     CHECK(set("slide", 100).ok());
     CHECK(values.control_value("slide") == 10);
     CHECK(set("slide", "x").code == "state.bad_value");
-
-    CHECK(set("flag", 1).code == "state.bad_value");
-    CHECK(set("flag", true).ok());
-    CHECK(values.control_value("flag") == true);
-
-    CHECK(set("choose", "c").code == "state.bad_value");
-    CHECK(set("choose", "b").ok());
-    CHECK(values.control_value("choose") == "b");
-
-    CHECK(set("name", "abcdef").code == "state.bad_value");
-    CHECK(set("name", "abc").ok());
-    CHECK(values.control_value("name") == "abc");
-
-    CHECK(set("many", json::array({"c", "a"})).ok());
-    CHECK(values.control_value("many") == json::array({"a", "c"}));
-
-    CHECK(set("span", json::array({6, 8})).ok());
     CHECK(values.value(control_ref("slide")) == 10);
-    CHECK(values.value(control_ref("choose")) == "b");
-    CHECK(values.value(control_ref("many")) == json::array({"a", "c"}));
-    CHECK(values.value(control_ref("span", "lo")) == 6);
-    CHECK(values.value(control_ref("span", "hi")) == 8);
+
+    CHECK(set("pause", true).code == "control.not_settable");
+    CHECK(set("tr", 1).code == "control.not_settable");
 }
 
 // A pick on the entity of a select option writes the state, and a selection reference reads the pick.
@@ -397,39 +356,6 @@ TEST_CASE("state: selection.set refuses an index outside the entity's items") {
     CHECK(ok(*s, "selection.get", {{"panel", "world"}})["fields"]["entity"] == "land");
 }
 
-// A range with follow moves with its upper bound while its upper end stands on it.
-TEST_CASE("state: follow") {
-    const blueprint::Blueprint sp = parse(R"(
-[[control]]
-id = "window"
-kind = "range"
-bind = "value"
-options = { min = { state = "cursor", field = "first" }, max = { state = "cursor", field = "latest" }, value = [0, 2048], follow = true, min_span = 16 }
-)");
-    ValueStore values;
-    values.reset(sp);
-    auto cursor = [&](std::int64_t first, std::int64_t latest) {
-        CursorState c;
-        c.first = first;
-        c.latest = latest;
-        values.set_cursor(c);
-    };
-    cursor(0, 30);
-    CHECK(values.control_value("window") == json::array({0, 30}));
-    cursor(0, 3000);
-    CHECK(values.control_value("window") == json::array({952, 3000}));
-
-    // A window moved off the newest step stays.
-    REQUIRE(values.set_control("window", json::array({100, 200}), CommandOrigin::ui, nullptr).ok());
-    cursor(0, 3100);
-    CHECK(values.control_value("window") == json::array({100, 200}));
-
-    // A window put on the newest step follows again.
-    REQUIRE(values.set_control("window", json::array({3000, 3100}), CommandOrigin::ui, nullptr).ok());
-    cursor(0, 3200);
-    CHECK(values.control_value("window") == json::array({3100, 3200}));
-}
-
 // A reset for the same instrument keeps a state's value, and one for another instrument starts at the default.
 TEST_CASE("state: reset") {
     const std::string body = "[[state]]\nid = \"token\"\ntype = \"integer\"\nmin = 0\nmax = 63\n";
@@ -442,22 +368,21 @@ TEST_CASE("state: reset") {
     CHECK(values.value(state_ref("token")) == 0);
 }
 
-// A blueprint that did not pass the validator may hold a range whose bounds read
+// A blueprint that did not pass the validator may hold a slider whose bounds read
 // itself; the store then reads that bound as absent instead of recursing.
-TEST_CASE("state: a range whose bound reads itself reads as unbounded") {
+TEST_CASE("state: a slider whose bound reads itself reads as unbounded") {
     const blueprint::Blueprint sp = parse(R"(
 [[control]]
-id = "win"
-kind = "range"
+id = "gain"
+kind = "slider"
 bind = "value"
-options = { min = { control = "win", field = "lo" }, max = 10, value = [2, 8] }
+options = { min = { control = "gain" }, max = 10, value = 5 }
 )");
     ValueStore values;
     values.reset(sp);
-    const nlohmann::json v = values.control_value("win");
-    REQUIRE(v.is_array());
-    CHECK(v[1].get<double>() == 8.0);
-    CHECK(values.set_control("win", nlohmann::json::array({1, 9}), CommandOrigin::ui, nullptr).ok());
+    CHECK(values.control_value("gain").get<double>() == 5.0);
+    CHECK(values.set_control("gain", 7.0, CommandOrigin::ui, nullptr).ok());
+    CHECK(values.control_value("gain").get<double>() == 7.0);
 }
 
 // selection.set on a program's item: the item map's fields of the version at the cursor, the pick

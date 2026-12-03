@@ -896,6 +896,16 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     int* out_h) const {
     if (!out_ref || !out_w || !out_h)
         return false;
+    if (req.source.external_texture && req.source.shape.size() >= 2) {
+        const int ew = static_cast<int>(req.source.shape[1]);
+        const int eh = static_cast<int>(req.source.shape[0]);
+        if (ew > 0 && eh > 0) {
+            *out_ref = static_cast<ImTextureData*>(req.source.external_texture)->GetTexRef();
+            *out_w = ew;
+            *out_h = eh;
+            return true;
+        }
+    }
     if (scene_provider_) {
         // A tentative frame uses the other GPU cache bank until its draw succeeds.
         // Thus a source update cannot alter textures in the last good frame.
@@ -2014,6 +2024,7 @@ struct UiPanelHost::Impl {
     std::string source;
     UiFrameLimits limits;
     UiSceneProvider* scene_provider = nullptr;
+    UiPlot3DStore plots3d;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -2140,6 +2151,34 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
 
+    int control_colors_pushed = 0;
+    int control_vars_pushed = 0;
+    bool control_font_pushed = false;
+    if (active_input->control_chrome) {
+        if (look.ui_font) {
+            const float sz = look.ui_size > 0.0f ? look.ui_size : ImGui::GetFontSize();
+            ImGui::PushFont(look.ui_font, sz);
+            control_font_pushed = true;
+        }
+        auto push_col = [&](ImGuiCol idx, ImU32 fallback, ImU32 custom) {
+            ImGui::PushStyleColor(idx, custom ? custom : fallback);
+            ++control_colors_pushed;
+        };
+        push_col(ImGuiCol_Text, sternbild::col::parchment, look.text);
+        push_col(ImGuiCol_TextDisabled, sternbild::col::faint, look.faint);
+        push_col(ImGuiCol_FrameBg, sternbild::col::plate, look.plate);
+        push_col(ImGuiCol_FrameBgHovered, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_FrameBgActive, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_SliderGrab, sternbild::col::bronze, look.accent);
+        push_col(ImGuiCol_SliderGrabActive, sternbild::col::parchment, look.line);
+        push_col(ImGuiCol_Button, sternbild::col::plate, look.plate);
+        push_col(ImGuiCol_ButtonHovered, sternbild::col::plate_hover, look.plate_hover);
+        push_col(ImGuiCol_ButtonActive, sternbild::col::rule, look.rule);
+        push_col(ImGuiCol_Border, sternbild::col::rule_faint, look.rule_faint);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ++control_vars_pushed;
+    }
+
     ImGui::PushID(impl_->program_id.c_str());
     if (active_input->flush_padding) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -2185,6 +2224,12 @@ UiPanelDrawOutput UiPanelHost::draw(
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         ImGui::PopID();
+        if (control_vars_pushed > 0)
+            ImGui::PopStyleVar(control_vars_pushed);
+        if (control_colors_pushed > 0)
+            ImGui::PopStyleColor(control_colors_pushed);
+        if (control_font_pushed)
+            ImGui::PopFont();
     };
 
     impl_->image_pool.begin_frame();
@@ -2201,6 +2246,11 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->scene_provider,
             &impl_->image_pool,
             vlim);
+        if (active_input->plot_overlay_hook)
+            backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
+        if (active_input->scene_delegate_hook)
+            backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
+        backend_out->plot3d_store = &impl_->plots3d;
         res_out = impl_->vm.frame(*active_input, *backend_out);
         for (const auto& [key, value] : res_out.guard_usage) {
             auto& peak = attempt_usage[key];
@@ -2310,6 +2360,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    out.plots3d = std::move(backend->plots3d);
     backend->finalize_areas();
     impl_->holding_last_good_frame = false;
     capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);

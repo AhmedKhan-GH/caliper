@@ -378,19 +378,19 @@ The test `caliper_dashboard_viewer_acceptance` (`tests/programmable_graphics/vie
 
 ## Instrument Building Acceptance
 
-The ctest entry `caliper_instrument_building_acceptance` (`tests/instrument_building/driver.py`) is the acceptance test of instrument building. It starts the hidden app with no script and `caliper-mcp` as a child, and it runs `python/caliper/examples/mnist.py` with `--watch-activations` as a managed run started by `run_start`. The driver builds an instrument on that run with Caliper MCP tools only. It approves the cards through `CALIPER_TEST_APPROVALS` and moves the learning rate slider and the toggle through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes.
+The ctest entry `caliper_instrument_building_acceptance` (`tests/instrument_building/driver.py`) is the acceptance test of instrument building. It starts the hidden app with no script and `caliper-mcp` as a child, and it runs `python/caliper/examples/mnist.py` with `--watch-activations` as a managed run started by `run_start`. The driver builds an instrument on that run with Caliper MCP tools only. It approves the cards through `CALIPER_TEST_APPROVALS` and moves the learning rate slider through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes.
 
 The driver checks each part by state, events and panel data, not by eye:
 
 - A scene panel holds a terrain from the `surface` operator over `live:fc1.act`. Its row count in `panel_data` rises while the run trains, and the loss is a line entity in the same scene.
 - The entry of `live:fc1.act` in `catalog_list` has the warning of the shared cadence, which says how many steps apart the view updates and why.
 - A pick on the terrain through `selection_set` gives a `pick` event with fields and writes the state `sample`. The version and the values of the heatmap that reads the state through a reference change.
-- A narrower range window leaves terrain rows whose `x` values stay inside the window.
+- A narrower `window` range state leaves terrain rows whose `x` values stay inside the window.
 - The transport holds the cursor at an earlier kept step of the activation source, which the terrain's rows show. The heatmap and the terrain state that step, and the series panels hold no later step. One step back, the cursor can stand at a step that only the loss keeps, and the heatmap and the terrain then show their newest value at or before it. Then the cursor is live again.
-- The segmented group `measure` changes the values of the heatmap, and the group `palette` changes at least 500 pixels of a render of the terrain at a held step.
-- The bound text is a readout control and a text panel. A text panel gives the bound value and not the formatted string, thus the driver checks the three inputs: the step of the cursor, the sample and the value at that step.
+- Updating state `measure` changes the values of the heatmap, and updating state `palette` changes at least 500 pixels of a render of the terrain at a held step.
+- The bound text renders in a text panel. A text panel gives the bound value and not the formatted string, thus the driver checks the three inputs: the step of the cursor, the sample and the value at that step.
 - The blueprint holds a threshold line and a marker in a series panel, a band and a marker, and a layout that uses shares and a minimum. The data of a panel gives no rectangles of placed labels, so the driver checks that the annotations exist and that the threshold changes a render. It does not check that labels avoid each other.
-- A person's drag changes `lr` in the run, and the toggle ablates `fc1` and releases it.
+- A person's drag changes `lr` in the run, and `intervene_set` and `intervene_clear` ablate `fc1` and release it.
 - A source from `live:fc2.act` with a `surface` step runs as the program `operator.head_surface.0` in the script, draws as an entity and is removed again.
 
 The driver waits on events and published state, never for a fixed time. A terrain row comes with a step that the app keeps, at a pass of the shared cadence, thus the kept steps stand some steps apart. The driver takes that gap from the `x` values of the terrain where a check compares steps. It waits for 40 terrain rows before the checks that need a terrain. It prints the time from the first tool call to the first render of a terrain that has rows. It takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Py before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid.

@@ -287,15 +287,11 @@ private:
         if (c.title) text(*c.title, path + ".title", limits::kTitleChars, TextKind::line, false);
         extension(c.x, path + ".x");
         extension(c.options.x, path + ".options.x");
-        // A readout binds nothing: its text reads references (validate_controls.cpp).
-        const bool unbound_readout = c.kind == ControlKind::readout && c.bind.empty();
-        const std::optional<ControlTarget> target =
-            unbound_readout ? std::nullopt : parse_control_target(c.bind);
-        if (!target && !unbound_readout)
+        const std::optional<ControlTarget> target = parse_control_target(c.bind);
+        if (!target)
             sink_.error(caliper_codes::kBlueprintBadBinding,
                         quote(c.bind) + " is not a target; a control binds param:<name>, action:<name>, run:pause, " +
-                            "value, state:<id>, cursor or intervene:<point>, with a name of 1 to 63 bytes and a "
-                            "point of 1 to 255.",
+                            "value, state:<id> or cursor, with a name of 1 to 63 bytes.",
                         path + ".bind");
         if (!control_kind_built(c.kind)) {
             sink_.error(caliper_codes::kBlueprintUnsupportedControl, "This Caliper does not draw a " + kind + " control yet.",
@@ -305,16 +301,13 @@ private:
         if (target && !control_takes_target(c.kind, *target))
             sink_.error(caliper_codes::kBlueprintControlMismatch,
                         "A " + kind + " cannot bind " + quote(c.bind) + "; a " + kind + " binds " +
-                            ((c.kind == ControlKind::slider || c.kind == ControlKind::text) ? "param:<name>, value or state:<id>."
-                             : c.kind == ControlKind::toggle    ? "intervene:<point>, param:<name>, value or state:<id>."
-                             : c.kind == ControlKind::button    ? "action:<name> or run:pause."
-                             : c.kind == ControlKind::transport ? "cursor."
-                             : c.kind == ControlKind::readout   ? "nothing; its text reads references."
-                                                                : "value or state:<id>."),
+                            (c.kind == ControlKind::slider ? "param:<name>, value or state:<id>."
+                             : c.kind == ControlKind::button ? "action:<name> or run:pause."
+                                                             : "cursor."),
                         path + ".bind");
         const ControlOptions& o = c.options;
         const std::string op = path + ".options";
-        if (c.kind == ControlKind::button || c.kind == ControlKind::toggle) {
+        if (c.kind == ControlKind::button) {
             using Set = std::pair<const char*, bool>;
             const Set set[] = {{"log", o.log.has_value()},
                                {"max", o.max.has_value()},
@@ -328,6 +321,7 @@ private:
                                 op + "." + opt.first);
             return;
         }
+        if (c.kind == ControlKind::transport) return;
         // A slider. Its numbers are finite and at most kSliderLimit in size,
         // so that the app's slider takes them without an overflow.
         using Num = std::pair<const char*, const std::optional<double>*>;
@@ -1314,8 +1308,9 @@ private:
             case Primitive::scene: break;   // scene_panel() above
             case Primitive::ui: break;      // arbitrary named slots bound above; program optional
             case Primitive::text: {
-                if (!has("value") && !p.options.text)
-                    sink_.error(caliper_codes::kBlueprintMissingSlot, "A text panel needs bind.value, options.text or both.",
+                if (!has("value") && !p.options.text && !p.options.bound_text)
+                    sink_.error(caliper_codes::kBlueprintMissingSlot,
+                                "A text panel needs bind.value, options.text or options.format.",
                                 path + ".bind");
                 const Bound v = one("value");
                 if (v.what == Bound::What::table) {
@@ -1578,8 +1573,6 @@ private:
             for (const Annotation& a : p.annotations)
                 if (a.text) mark_text(*a.text);
         }
-        for (const Control& c : blueprint_.controls)
-            if (c.options.bound_text) mark_text(*c.options.bound_text);
     }
 
     void usage() {

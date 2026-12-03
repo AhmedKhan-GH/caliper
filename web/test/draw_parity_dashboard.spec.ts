@@ -188,7 +188,7 @@ async function composite(page: Page, step: number, programs: number, consoleLine
       for (const p of (typeof list === 'string' ? JSON.parse(list) : list ?? []) as any[])
         if (p.state === 'running' && p.step === step && p.frames >= 1) running++;
     }
-    return progs.length === n && running === n && s.controls.every((c: any) => c.text || c.kind === 'readout');
+    return progs.length === n && running === n && s.controls.every((c: any) => c.text);
   }, [step, programs], { timeout: WAIT_MS, polling: 100 }).catch(async (e) => { throw await waitFailed(page, e, consoleLines, app); });
   await page.evaluate(({ step, app }) => {
     const w = window as any;

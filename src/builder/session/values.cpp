@@ -36,8 +36,6 @@ using blueprint::ControlKind;
 using blueprint::ControlTarget;
 using blueprint::StateType;
 
-constexpr double kEps = 1e-9;
-
 // A whole number of a magnitude of at most 2^53 - 1, which a double and an
 // int64_t both keep exactly.
 bool integral(const json& v) {
@@ -127,7 +125,6 @@ void each_reference(const blueprint::Blueprint& s,
     for (std::size_t i = 0; i < s.controls.size(); ++i) {
         const blueprint::ControlOptions& o = s.controls[i].options;
         for (const auto& [key, ref] : o.references) f(index("control", i) + ".options", ref);
-        if (o.bound_text) text(index("control", i) + ".options", *o.bound_text);
     }
     for (std::size_t i = 0; i < s.programs.size(); ++i)
         for (const auto& [name, value] : s.programs[i].params)
@@ -188,15 +185,6 @@ json pick_field(const PickFields& fields, const std::string& name) {
 }  // namespace
 
 struct ValueStore::Impl {
-    // What a range with `follow` keeps between evaluations: its span, whether
-    // its upper end stands at its upper bound, and that bound when it last
-    // evaluated.
-    struct Follow {
-        double span = 0;
-        bool following = true;
-        std::optional<double> max;
-    };
-
     mutable std::mutex mutex;
     bool opened = false;
     std::uint64_t doc_id = 0;
@@ -208,12 +196,11 @@ struct ValueStore::Impl {
     std::map<std::string, json> state_values;
     std::map<std::string, json> control_values;
     std::map<std::string, PickFields> picks;
-    std::map<std::string, Follow> follows;
     CursorState cursor;
     std::map<InputKey, std::uint64_t> versions;
     std::uint64_t counter = 0;
     // The depth of bound evaluations: a blueprint that did not pass the validator
-    // may hold a range whose bounds read itself (blueprint.reference_cycle), and
+    // may hold a slider whose bounds read itself (blueprint.reference_cycle), and
     // such a bound then reads as absent.
     mutable int depth = 0;
 
@@ -242,16 +229,6 @@ struct ValueStore::Impl {
         return std::nullopt;
     }
 
-    // A range value clamped to the bounds of `c`, as a person sees it.
-    json clamp_pair(const blueprint::Control& c, json v) const {
-        if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) return v;
-        double lo = v[0].get<double>(), hi = v[1].get<double>();
-        const auto mn = evaluate_bound(c, "min"), mx = evaluate_bound(c, "max");
-        if (mn) lo = std::max(lo, *mn), hi = std::max(hi, *mn);
-        if (mx) lo = std::min(lo, *mx), hi = std::min(hi, *mx);
-        return json::array({lo, hi});
-    }
-
     // The value of the control `id`: its state's, or its own.
     json control_now(const std::string& id) const {
         const auto c = controls.find(id);
@@ -263,7 +240,7 @@ struct ValueStore::Impl {
         }
         const auto v = control_values.find(id);
         if (v == control_values.end()) return nullptr;
-        return c->second.kind == ControlKind::range ? clamp_pair(c->second, v->second) : v->second;
+        return v->second;
     }
 
     static json pair_field(const json& v, const std::optional<std::string>& field) {
@@ -297,17 +274,11 @@ struct ValueStore::Impl {
     // ---- writing ---------------------------------------------------------------
 
     // The value that `c` takes for `in`, as a person's edit gives it: a
-    // number clamped and snapped, a range ordered, clamped and at least its
-    // min_span wide, or a choice. An error when the value does not fit.
+    // number clamped and snapped. An error when the value does not fit.
     Error fit(const blueprint::Control& c, const json& in, json* out) const {
         const blueprint::ControlOptions& o = c.options;
         auto bad = [&](const std::string& what) {
             return Error(caliper_codes::kStateBadValue, "The control " + c.id + " takes " + what + ".", "args.value");
-        };
-        auto is_choice = [&](const json& v) {
-            for (const auto& ch : o.choices)
-                if (same_value(ch.value, v)) return true;
-            return o.choices.empty() && o.choices_from.has_value() && (v.is_string() || integral(v));
         };
         const auto mn = evaluate_bound(c, "min"), mx = evaluate_bound(c, "max");
         switch (c.kind) {
@@ -320,60 +291,8 @@ struct ValueStore::Impl {
                 *out = v;
                 return {};
             }
-            case ControlKind::range: {
-                if (!in.is_array() || in.size() != 2 || !in[0].is_number() || !in[1].is_number() ||
-                    !std::isfinite(in[0].get<double>()) || !std::isfinite(in[1].get<double>()))
-                    return bad("a pair [lo, hi] of numbers");
-                double lo = std::min(in[0].get<double>(), in[1].get<double>());
-                double hi = std::max(in[0].get<double>(), in[1].get<double>());
-                if (mn) lo = std::max(lo, *mn), hi = std::max(hi, *mn);
-                if (mx) lo = std::min(lo, *mx), hi = std::min(hi, *mx);
-                if (o.min_span && hi - lo < *o.min_span) {
-                    hi = mx ? std::min(*mx, lo + *o.min_span) : lo + *o.min_span;
-                    if (hi - lo < *o.min_span) lo = mn ? std::max(*mn, hi - *o.min_span) : hi - *o.min_span;
-                }
-                *out = json::array({lo, hi});
-                return {};
-            }
-            case ControlKind::toggle:
-                if (!in.is_boolean()) return bad("true or false");
-                *out = in;
-                return {};
-            case ControlKind::picker:
-                if (!is_choice(in)) return bad("one of its choices");
-                *out = in;
-                return {};
-            case ControlKind::text: {
-                if (!in.is_string()) return bad("a text");
-                const std::size_t limit =
-                    o.max_length ? static_cast<std::size_t>(std::max<std::int64_t>(*o.max_length, 0))
-                                 : blueprint::limits::kStateTextBytes;
-                if (in.get_ref<const std::string&>().size() > limit)
-                    return bad("a text of at most " + std::to_string(limit) + " bytes");
-                *out = in;
-                return {};
-            }
-            case ControlKind::segmented: {
-                if (o.multiple && *o.multiple) {
-                    if (!in.is_array()) return bad("a list of its choices");
-                    for (const auto& v : in)
-                        if (!is_choice(v)) return bad("a list of its choices");
-                    // In the order of the choices, each once.
-                    json list = json::array();
-                    for (const auto& ch : o.choices)
-                        for (const auto& v : in)
-                            if (same_value(ch.value, v)) {
-                                list.push_back(ch.value);
-                                break;
-                            }
-                    *out = list;
-                    return {};
-                }
-                if (!is_choice(in)) return bad("one of its choices");
-                *out = in;
-                return {};
-            }
-            default: break;
+            case ControlKind::button:
+            case ControlKind::transport: break;
         }
         return Error(caliper_codes::kControlNotSettable,
                      "The control " + c.id + " holds no value that control.set can set.", "args.id");
@@ -390,10 +309,7 @@ struct ValueStore::Impl {
         slot = now;
         bump(InputKey{InputKey::Kind::state, id});
         for (const auto& [cid, sid] : control_states)
-            if (sid == id) {
-                bump(InputKey{InputKey::Kind::control, cid});
-                note_set(cid, now);
-            }
+            if (sid == id) bump(InputKey{InputKey::Kind::control, cid});
         Event e;
         e.kind = EventKind::state;
         e.origin = command_origin_name(origin);
@@ -402,85 +318,16 @@ struct ValueStore::Impl {
         return e;
     }
 
-    // After a person or a command set the value of a range with `follow`:
-    // its span, and whether its upper end stands at its upper bound.
-    void note_set(const std::string& control, const json& v) {
-        const auto f = follows.find(control);
-        if (f == follows.end() || !v.is_array() || v.size() != 2) return;
-        const double lo = v[0].get<double>(), hi = v[1].get<double>();
-        f->second.span = hi - lo;
-        const auto mx = evaluate_bound(controls.at(control), "max");
-        f->second.following = !mx || hi >= *mx - kEps;
-        f->second.max = mx;
-    }
-
-    // Moves each range with `follow` whose upper bound moved while its upper
-    // end stood on it. No event, as for a play move of the cursor.
-    void refresh_follows() {
-        for (auto& [id, f] : follows) {
-            const blueprint::Control& c = controls.at(id);
-            const auto mx = evaluate_bound(c, "max");
-            if (!mx) continue;
-            if (!f.max) {
-                // The first evaluation: a start value whose upper end reaches
-                // the bound follows it.
-                const json v = control_now_raw(id);
-                if (v.is_array() && v.size() == 2) f.following = v[1].get<double>() >= *mx - kEps;
-            }
-            const bool moved = !f.max || std::fabs(*f.max - *mx) > kEps;
-            f.max = mx;
-            if (!moved || !f.following) continue;
-            const auto mn = evaluate_bound(c, "min");
-            double lo = *mx - f.span;
-            if (mn) lo = std::max(lo, std::min(*mn, *mx));
-            const json now = json::array({lo, *mx});
-            const auto st = control_states.find(id);
-            if (st != control_states.end()) {
-                json& slot = state_values[st->second];
-                if (!same_value(slot, now)) {
-                    slot = now;
-                    bump(InputKey{InputKey::Kind::state, st->second});
-                    bump(InputKey{InputKey::Kind::control, id});
-                }
-            } else {
-                json& slot = control_values[id];
-                if (!same_value(slot, now)) {
-                    slot = now;
-                    bump(InputKey{InputKey::Kind::control, id});
-                }
-            }
-        }
-    }
-
-    json control_now_raw(const std::string& id) const {
-        const auto st = control_states.find(id);
-        if (st != control_states.end()) {
-            const auto v = state_values.find(st->second);
-            return v == state_values.end() ? json() : v->second;
-        }
-        const auto v = control_values.find(id);
-        return v == control_values.end() ? json() : v->second;
-    }
-
     // The value a control bound to `value` starts with.
     json start_value(const blueprint::Control& c) const {
         const blueprint::ControlOptions& o = c.options;
         if (o.value) return *o.value;
-        if (!o.value_other.is_null()) return o.value_other;
         switch (c.kind) {
             case ControlKind::slider: return evaluate_bound(c, "min").value_or(0.0);
-            case ControlKind::range: {
-                const auto mn = evaluate_bound(c, "min"), mx = evaluate_bound(c, "max");
-                return json::array({mn.value_or(0.0), mx.value_or(mn.value_or(0.0))});
-            }
-            case ControlKind::toggle: return false;
-            case ControlKind::picker: return o.choices.empty() ? json() : o.choices.front().value;
-            case ControlKind::text: return "";
-            case ControlKind::segmented:
-                if (o.multiple && *o.multiple) return json::array();
-                return o.choices.empty() ? json() : o.choices.front().value;
-            default: return nullptr;
+            case ControlKind::button:
+            case ControlKind::transport: return nullptr;
         }
+        return nullptr;
     }
 
     void push(EventSink* events, std::vector<Event>& out) {
@@ -504,7 +351,6 @@ void ValueStore::reset(const blueprint::Blueprint& blueprint, std::uint64_t doc_
     const auto old_controls = std::move(m.controls);
     const auto old_state_values = std::move(m.state_values);
     const auto old_control_values = std::move(m.control_values);
-    const auto old_follows = std::move(m.follows);
     m.states.clear();
     m.controls.clear();
     m.control_states.clear();
@@ -512,7 +358,6 @@ void ValueStore::reset(const blueprint::Blueprint& blueprint, std::uint64_t doc_
     m.panels.clear();
     m.state_values.clear();
     m.control_values.clear();
-    m.follows.clear();
 
     for (const auto& s : blueprint.states) {
         if (s.id == blueprint::kCursorState) continue;
@@ -557,19 +402,9 @@ void ValueStore::reset(const blueprint::Blueprint& blueprint, std::uint64_t doc_
         }
         if (!v.is_null()) m.control_values[c.id] = v;
     }
-    for (const auto& c : blueprint.controls) {
-        if (c.kind != ControlKind::range || !c.options.follow || !*c.options.follow) continue;
-        const json v = m.control_now_raw(c.id);
-        Impl::Follow f;
-        if (v.is_array() && v.size() == 2) f.span = v[1].get<double>() - v[0].get<double>();
-        const auto of = old_follows.find(c.id);
-        if (same && of != old_follows.end()) f = of->second;
-        m.follows.emplace(c.id, f);
-    }
     if (!same) m.picks.clear();
     for (auto it = m.picks.begin(); it != m.picks.end();)
         it = m.panels.count(it->first) ? std::next(it) : m.picks.erase(it);
-    m.refresh_follows();
     // Every reader evaluates again once after a reset.
     for (const auto& [id, v] : m.state_values) m.bump(InputKey{InputKey::Kind::state, id});
     for (const auto& [id, c] : m.controls) m.bump(InputKey{InputKey::Kind::control, id});
@@ -605,7 +440,6 @@ Error ValueStore::set_state(const std::string& id, const nlohmann::json& value, 
         if (!why.empty())
             return Error(caliper_codes::kStateBadValue, "The value for the state " + id + " " + why + ".", "args.value");
         if (auto e = m.store_state(id, value, writer, origin)) out.push_back(std::move(*e));
-        m.refresh_follows();
     }
     impl_->push(events, out);
     return {};
@@ -627,7 +461,6 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
             if (!same_value(m.control_values[id], value)) {
                 m.control_values[id] = value;
                 m.bump(InputKey{InputKey::Kind::control, id});
-                m.refresh_follows();
             }
             return {};
         }
@@ -664,8 +497,6 @@ Error ValueStore::set_control(const std::string& id, const nlohmann::json& value
             m.control_values[id] = fitted;
             m.bump(InputKey{InputKey::Kind::control, id});
         }
-        m.note_set(id, fitted);
-        m.refresh_follows();
     }
     impl_->push(events, out);
     return {};
@@ -692,7 +523,6 @@ void ValueStore::record_pick(const std::string& panel, const PickFields& fields,
             if (!v.is_null() && blueprint::state_value_problem(s, v).empty())
                 if (auto e = m.store_state(s.id, v, panel, origin)) out.push_back(std::move(*e));
         }
-        m.refresh_follows();
     }
     impl_->push(events, out);
 }
@@ -708,7 +538,6 @@ void ValueStore::clear_pick(const std::string& panel) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->picks.erase(panel)) {
         impl_->bump(InputKey{InputKey::Kind::selection, panel});
-        impl_->refresh_follows();
     }
 }
 
@@ -717,7 +546,6 @@ void ValueStore::set_cursor(const CursorState& cursor) {
     if (same_cursor(impl_->cursor, cursor)) return;
     impl_->cursor = cursor;
     impl_->bump(InputKey{InputKey::Kind::cursor, ""});
-    impl_->refresh_follows();
 }
 
 nlohmann::json ValueStore::describe_states(const blueprint::Blueprint& blueprint) const {
@@ -763,7 +591,6 @@ std::unique_ptr<ValueStore> ValueStore::clone() const {
     dst.state_values = src.state_values;
     dst.control_values = src.control_values;
     dst.picks = src.picks;
-    dst.follows = src.follows;
     dst.cursor = src.cursor;
     dst.versions = src.versions;
     dst.counter = src.counter;

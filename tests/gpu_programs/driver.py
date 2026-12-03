@@ -42,7 +42,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
 # waiting card of its command. A line that finds no card waits for one and does no harm.
 APPROVALS = (["approve blueprint.new mcp", "approve run.start mcp", "approve run.stop mcp",
-              "approve control.create mcp"]
+              "approve intervene.set mcp", "approve intervene.clear mcp"]
              + ["approve panel.create mcp"] * 3 + ["approve source.add mcp"] * 2
              + ["approve piece.update mcp"] * 2 + ["approve program.create mcp"] * 5)
 LOSS = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
@@ -312,19 +312,17 @@ class Check:
         names = [p.get("point") for p in pts.get("points", [])]
         if w["point"] not in names:
             raise Fail(f"intervene_points lacks {w['point']}: {names[:20]}")
-        m.body("control_create", {"id": w["id"], "kind": "toggle", "title": "Ablate Layer " + w["point"],
-                                  "bind": "intervene:" + w["point"], "place": {"target": w["below"], "where": "below"}})
         min_step = w.get("min_step", 0)
         if min_step > 0:
             self.until(f"run reaches step {min_step} before ablation", lambda: self.step_of_run() >= min_step, 90)
         base = self.loss_after(self.step_of_run(), 5)
-        (self.work / "toggle_on").write_text("on\n")      # the scripted input of the app clicks the toggle
+        m.body("intervene_set", {"point": w["point"], "op": "ablate"})
         on = self.event("the ablation applied", {"kind": "run", "change": "intervene", "point": w["point"],
                                                   "op": "ablate"})
         on_step = on.get("step") or self.step_of_run()
         during = self.loss_after(on_step + 10, 5)
         self.capture(w["capture"])
-        (self.work / "toggle_off").write_text("off\n")    # the scripted input clicks it again
+        m.body("intervene_clear", {"point": w["point"]})
         off = self.event("the ablation cleared", {"kind": "run", "change": "intervene", "point": w["point"],
                                                    "op": None})
         off_step = off.get("step") or self.step_of_run()
@@ -591,16 +589,12 @@ def run(a):
                 "CALIPER_MNIST_DATA_DIR": str(mnist_data)})
     decisions = work / "approvals.txt"
     decisions.write_text("\n".join(APPROVALS) + "\n")
-    # The scripted input of the app clicks the toggle when the driver writes the first file, and again when
-    # it writes the second one.
-    ui = (f"patience 280; wait-file {work / 'toggle_on'}; click panel:ablate; "
-          f"wait-file {work / 'toggle_off'}; click panel:ablate")
     steps = [json.loads(l) for l in Path(a.transcript).read_text().splitlines() if l.strip()]
     procs = []
     own = set()
     check = None
     try:
-        app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_BLUEPRINT_UI=ui)
+        app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions))
         alog = open(work / "app.log", "w")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

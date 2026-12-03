@@ -12,9 +12,10 @@ format = [ "," ] [ "." digits ] ( "d" | "f" | "e" | "g" | "%" | "s" ) | "si" [ "
 ```
 
 ```toml
-[[control]]
+[[panel]]
 id = "now"
-kind = "readout"
+primitive = "text"
+title = "Now"
 options = { format = "Step {step:,d}  Token {token:d}  Value {value:.3f}", fields = { step = { state = "cursor", field = "step" }, token = { state = "token" }, value = { selection = "world", entity = "terrain", field = "value" } } }
 ```
 
@@ -34,10 +35,9 @@ An unknown field name, an open brace and a nested brace are `blueprint.bad_forma
 
 ## Text Places
 
-A bound text stands in three places:
+A bound text stands in two places:
 
-- **Text panel.** The options `format` and `fields`. They exclude the static option `text`, and both together are `blueprint.bad_value`. A bound `value` slot is also the field `value`, and its source must hold one element.
-- **Readout.** A control of the kind `readout` in a control row, with the same two options. A field that names a source shows its kept value at the cursor.
+- **Text panel.** The options `format` and `fields`. They exclude the static option `text`, and both together are `blueprint.bad_value`. A bound `value` slot is optional and supplies the field `value` when its source holds one element.
 - **Annotation.** The keys `text` and `fields` of each [annotation](annotations.md) kind.
 
-`panel.data` of a text panel gives the bound value of the slot `value`, and not the formatted text. The formatted text shows in `capture.frame` and in `panel.render`.
+`panel.data` of a text panel gives the bound value of the slot `value`, and not the formatted text. The formatted text shows in `capture.frame` and in `panel.render`. Custom status rows inside `primitive = "ui"` panels use `ui.text_mono` ([UI Pieces](../development/ui-pieces.md#layout-and-widgets)).

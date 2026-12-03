@@ -13,7 +13,7 @@ using namespace blueprint_test;
 
 namespace {
 
-// A blueprint with a table source, a state, a range control and a series panel
+// A blueprint with a table source, states (including a range state) and a series panel
 // `loss`; `panel_tail` follows the panel's keys, and `tail` follows
 // everything.
 std::string doc(const std::string& panel_tail, const std::string& tail = "") {
@@ -28,11 +28,11 @@ std::string doc(const std::string& panel_tail, const std::string& tail = "") {
            "[[state]]\n"                                      // 9
            "id = \"name\"\n"                                  // 10
            "type = \"text\"\n"                                // 11
-           "[[control]]\n"                                    // 12
+           "[[state]]\n"                                      // 12
            "id = \"window\"\n"                                // 13
-           "kind = \"range\"\n"                               // 14
-           "bind = \"value\"\n"                               // 15
-           "options = { min = 0.0, max = 100.0, value = [10, 20] }\n"   // 16
+           "type = \"range\"\n"                               // 14
+           "min = 0.0\n"                                      // 15
+           "max = 100.0\n"                                    // 16
            "[[panel]]\n"                                      // 17
            "id = \"loss\"\n"                                  // 18
            "primitive = \"series\"\n"                         // 19
@@ -68,7 +68,7 @@ TEST_CASE("the four annotation kinds of a series panel are valid") {
                              "id = \"window\"\n"
                              "kind = \"band\"\n"
                              "axis = \"x\"\n"
-                             "range = { control = \"window\" }\n"
+                             "range = { state = \"window\" }\n"
                              "text = \"Window\"\n"
                              "[[panel.annotation]]\n"
                              "id = \"floor\"\n"
@@ -91,7 +91,7 @@ TEST_CASE("the four annotation kinds of a series panel are valid") {
                              "id = \"lo-hi\"\n"
                              "kind = \"band\"\n"
                              "axis = \"y\"\n"
-                             "range = [{ control = \"window\", field = \"lo\" }, 1.0]\n"));
+                             "range = [{ state = \"window\", field = \"lo\" }, 1.0]\n"));
     CHECK_MESSAGE(ds.empty(), dump(ds));
 }
 
@@ -138,7 +138,7 @@ TEST_CASE("ids, axes, emphasis, positions and the count of annotations") {
 
 TEST_CASE("the references of annotations and their refusals") {
     const auto ds = ours(doc("[[panel.annotation]]\nid = \"a\"\nkind = \"threshold\"\naxis = \"y\"\n"
-                             "value = { control = \"window\" }\n"                                   // a pair
+                             "value = { state = \"window\" }\n"                                     // a pair
                              "[[panel.annotation]]\nid = \"b\"\nkind = \"threshold\"\naxis = \"y\"\n"
                              "value = { control = \"nope\" }\n"
                              "[[panel.annotation]]\nid = \"c\"\nkind = \"threshold\"\naxis = \"y\"\n"
@@ -156,7 +156,7 @@ TEST_CASE("the references of annotations and their refusals") {
                              "[[panel.annotation]]\nid = \"i\"\nkind = \"threshold\"\naxis = \"y\"\n"
                              "value = { state = \"token\", extra = 1 }\n"
                              "[[panel.annotation]]\nid = \"j\"\nkind = \"threshold\"\naxis = \"y\"\n"
-                             "value = { control = \"window\", field = \"mid\" }\n"));
+                             "value = { state = \"window\", field = \"mid\" }\n"));
     CHECK(has(ds, "blueprint.reference_type", "panel[0].annotation[0].value"));
     CHECK(has(ds, "blueprint.unknown_control", "panel[0].annotation[1].value"));
     CHECK(has(ds, "blueprint.unknown_state", "panel[0].annotation[2].value"));
@@ -169,7 +169,7 @@ TEST_CASE("the references of annotations and their refusals") {
     CHECK(has(ds, "blueprint.unknown_field", "panel[0].annotation[9].value"));
 }
 
-TEST_CASE("a bound text in an annotation, a text panel and a readout") {
+TEST_CASE("a bound text in an annotation and a text panel") {
     // The format's own refusals, at the line of the format.
     const auto open = ours(doc("[[panel.annotation]]\n"        // 21
                                "id = \"l\"\n"                  // 22
@@ -205,16 +205,9 @@ TEST_CASE("a bound text in an annotation, a text panel and a readout") {
               "panel[1].options.format"));
     CHECK(has(ours(doc("", text_panel + "options = { format = \"{value}\", fields = { value = \"m.loss\" } }\n")),
               "blueprint.bad_value", "panel[1].options.fields.value"));
-
-    // A readout needs its format.
-    const std::string readout = "[[control]]\nid = \"now\"\nkind = \"readout\"\n";
-    CHECK(has(ours(doc("", readout)), "blueprint.missing_key", "control[1].options.format"));
-    CHECK_FALSE(has(ours(doc("", readout + "options = { format = \"Step {s:,d}\", fields = { s = { state = \"cursor\", "
-                                           "field = \"step\" } } }\n")),
-                    "blueprint.missing_key"));
     std::string seventeen = "options = { format = \"x\", fields = { ";
     for (int i = 0; i < 17; ++i) seventeen += (i ? ", " : "") + std::string("f") + std::to_string(i) + " = \"m\"";
-    CHECK(has(ours(doc("", readout + seventeen + " } }\n")), "blueprint.bad_format", "control[1].options.fields"));
+    CHECK(has(ours(doc("", text_panel + seventeen + " } }\n")), "blueprint.bad_format", "panel[1].options.fields"));
 }
 
 TEST_CASE("legends and scale bars") {
@@ -244,9 +237,10 @@ TEST_CASE("annotations outside a series panel") {
 TEST_CASE("layout shares and leaf minimums") {
     const std::string p2 = "[[panel]]\nid = \"two\"\nprimitive = \"series\"\nbind = { x = \"m.step\", y = \"m.loss\" }\n";
     const std::string p3 = "[[panel]]\nid = \"three\"\nprimitive = \"series\"\nbind = { x = \"m.step\", y = \"m.loss\" }\n";
-    const auto fine = ours(doc("", p2 + p3 +
+    const std::string ctl = "[[control]]\nid = \"gain\"\nkind = \"slider\"\nbind = \"value\"\noptions = { min = 0.0, max = 1.0 }\n";
+    const auto fine = ours(doc("", p2 + p3 + ctl +
                                        "[layout]\nsplit = \"vertical\"\nshares = [6, 3, 1, 1]\nchildren = [{ panel = \"loss\", "
-                                       "min = [48, 20] }, \"two\", \"three\", \"window\"]\n"));
+                                       "min = [48, 20] }, \"two\", \"three\", \"gain\"]\n"));
     CHECK_MESSAGE(fine.empty(), dump(fine));
     const auto both = ours(doc("", p2 + "[layout]\nsplit = \"vertical\"\nratio = 0.3\nshares = [1, 2]\nchildren = "
                                         "[\"loss\", \"two\"]\n"));

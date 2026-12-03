@@ -5,6 +5,7 @@
 
 #include <imgui.h>
 #include <implot.h>
+#include <implot3d.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +62,17 @@ private:
     std::shared_ptr<UiTextureRetirement> retirement_;
 };
 
+struct UiPlot3DStore {
+    ImPlot3DContext* context = nullptr;
+    struct Press {
+        bool down = false, restorable = false;
+        float max_d2 = 0;
+        std::array<double, 4> start = {}, last = {};
+    };
+    std::map<ImGuiID, Press> presses;
+    ~UiPlot3DStore() { if (context) ImPlot3D::DestroyContext(context); }
+};
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -90,6 +102,10 @@ public:
     }
     std::size_t peak_vector_transform_depth() const {
         return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
+    }
+    void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
+    void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
+        scene_delegate_hook_ = hook;
     }
 
     // Implemented in ui_imgui_widgets.cpp
@@ -130,6 +146,8 @@ public:
     bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;
     void table_setup_column(std::string_view label, float width) override;
     void table_headers_row() override;
+    void table_headers_row_swatches(const std::vector<UiTableHeaderSwatch>& swatches) override;
+    void table_source_rows(const UiTableSourceRows& rows) override;
     void table_next_row() override;
     bool table_next_column() override;
     void end_table() override;
@@ -222,6 +240,12 @@ public:
         const double* ys,
         std::size_t count,
         const UiPlotSpec& spec) override;
+    void plot_scatter3d_source(std::string_view label, const UiPlotSourcePoints& pts, const UiPlot3DOptions& opts) override;
+    UiPlot3DStore* plot3d_store = nullptr;
+    std::vector<UiPlot3DView> plots3d;
+    void plot_scatter_source(
+        std::string_view label,
+        const UiPlotSourcePoints& pts) override;
     void plot_bars(
         std::string_view label,
         const double* xs,
@@ -817,11 +841,19 @@ public:
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;
 
+    struct TableScope {
+        bool pushed_style = false;
+        bool booktabs = false;
+        bool scroll_y = false;
+        float row_height = 0.0f;
+        int ncols = 0;
+    };
+
     std::vector<FlowScope> flow_stack_;
     std::vector<FieldRowState> field_row_stack_;
     LastFieldItemState last_field_item_{};
     bool manual_same_line_pending_ = false;
-    std::vector<bool> table_pushed_style_;
+    std::vector<TableScope> table_stack_;
     int open_table_depth_ = 0;
 
     enum class ActiveSurfaceKind {
@@ -833,9 +865,13 @@ public:
 
     std::string active_plot_title_;
     bool plot_style_active_ = false;
+    bool plot_no_inputs_ = false;
     bool plot_pushed_font_ = false;
     bool plot_pushed_colormap_ = false;
+    int plot_pushed_colors_ = 0;
+    int plot_pushed_vars_ = 0;
     bool plot_tool_active_ = false;
+    const std::function<void()>* plot_overlay_hook_ = nullptr;
     std::optional<double> plot_explicit_x_span_;
     std::optional<double> plot_explicit_y_span_;
     std::size_t canvas_source_image_seq_ = 0;
@@ -878,7 +914,9 @@ public:
     bool next_scene_suppress_left_drag_ = false;
     const std::map<std::string, UiKeySpaceSnapshot>* key_spaces_ = nullptr;
     UiSourceMarkPick last_mark_pick_;
+    const std::function<bool(float, float, float, float)>* scene_delegate_hook_ = nullptr;
     bool scene_open_ = false;
+    bool scene_delegated_ = false;
     bool scene_splitter_active_ = false;
     ImDrawList* scene_draw_list_ = nullptr;
     ImDrawListSplitter scene_splitter_{};
@@ -895,7 +933,6 @@ public:
     std::vector<UiTextItem> text_items_;
     int next_region_id_ = 1;
     std::vector<int> window_region_stack_{0};
-    std::vector<bool> table_scroll_stack_;
     int scroll_depth_ = 0;
     int table_scroll_depth_ = 0;
     int plot_region_id_ = 0;

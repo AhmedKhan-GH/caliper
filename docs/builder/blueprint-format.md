@@ -18,8 +18,8 @@ A blueprint declares optional `[instrument]` metadata (`title`, `description`, `
 | `annotation` | Panel | An array of labels, thresholds, bands and markers, at most 64 | [Annotations](annotations.md) |
 | `select`, `box`, `views` | Scene panel options | A pick that writes state, the data box and the saved views | [Scene Entities](scene-entities.md) |
 | `legend` | Series panel option | The legend of a series panel | [Annotations](annotations.md#legends-and-scale-bars) |
-| `format`, `fields` | Text panel and readout options | A bound text and its values | [Bound Text](bound-text.md) |
-| `range`, `picker`, `text`, `segmented`, `readout`, `transport` | Control `kind` | The control kinds | [Controls](controls.md) |
+| `format`, `fields` | Text panel options | A bound text and its values | [Bound Text](bound-text.md) |
+| `slider`, `button`, `transport` | Control `kind` | The three active control kinds | [Controls](controls.md) |
 | `state:<id>`, `cursor` | Control `bind` | The state and the cursor as targets | [Controls](controls.md) |
 | `shares`, `min` | Layout | The shares of a split and the minimum of a leaf | [Layout Shares](#layout-shares) |
 | `closable` | Panel and control | Whether a user or a command can close the component | [Non-Closable Components](#non-closable-components) |
@@ -36,6 +36,10 @@ A binding reference can stand at some of these keys. [State and References](stat
 Every blueprint starts with `caliper_blueprint = 4` before its first table, and the canonical writers always emit `caliper_blueprint = 4`. The `[instrument]` table is optional and holds only optional `title`, `description`, `layout_locked`, and `x` keys. The reader accepts version `4` only and refuses any other version (including retired versions `0`, `1`, `2`, and `3`) with `blueprint.unsupported_version`.
 
 A saved blueprint-based instrument in a workspace loads when its blueprint states `caliper_blueprint = 4`. Run `caliper install <folder>` to install a blueprint instrument into the user instruments folder. Caliper App refuses any other format version before it opens the instrument ([Refusal Messages](../reference/refusal-messages.md#blueprint-based-instruments)).
+
+## Frozen Panel Primitives
+
+The eight declarative panel primitives (`series`, `heatmap`, `points`, `histogram`, `table`, `image`, `text`, and `scene`) are frozen in `blueprint::kFrozenPanelPrimitives`, and Caliper adds no new declarative primitive. At runtime, each frozen primitive lowers to its built-in stock Luau UI piece (`panel_<primitive>@1`), while `primitive = "ui"` hosts custom scripted panels ([UI Pieces](../development/ui-pieces.md#panel-and-control-library-mapping)).
 
 ## Scene Panel
 
@@ -75,10 +79,10 @@ The array `control` holds the controls of the blueprint. A control acts on one t
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `id` | Id | Yes | The id of the control. Panels and controls share one set of ids. |
-| `kind` | `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` or `transport` | Yes | The widget |
+| `kind` | `slider`, `button`, or `transport` | Yes | The widget |
 | `title` | Text, at most 256 characters | No | The label. The default is the `id`. |
 | `closable` | Boolean | No | Whether a user or a command can close the control. The default is `true`. |
-| `bind` | Target string | Yes, except for a `readout` | The one target of the control |
+| `bind` | Target string | Yes | The one target of the control |
 | `options` | Table | No | The options of the kind |
 
 The `bind` string has one of these forms:
@@ -87,14 +91,16 @@ The `bind` string has one of these forms:
 - `action:<name>` is an action that the script registered with `caliper.action`.
 - `run:pause` is the pause and the resume of the run.
 - `value` is a value that the blueprint holds.
-- `state:<id>` is a [state variable](state-and-references.md). A `readout` has no target and a `transport` binds `cursor`.
+- `state:<id>` is a [state variable](state-and-references.md).
+- `cursor` is the [time cursor](time-cursor.md#transport-control) of a `transport` control.
 
-Blueprint format 4 builds all nine kinds: `slider`, `button`, `range`, `toggle`, `picker`, `text`, `segmented`, `readout` and `transport`. [Controls](controls.md) describes each kind. A toggle binds `intervene:<point>`, which it ablates while it is on, or `param:<name>` of a boolean parameter.
+Blueprint format 4 keeps three active control kinds (`slider`, `button`, and `transport`) and lowers each one to a built-in stock UI piece (`control_slider@1`, `control_button@1`, and `control_transport@1`). [Controls](controls.md) describes each kind and lists the `ui.*` widgets in `primitive = "ui"` panels that replace the six retired kinds (`range`, `toggle`, `picker`, `text`, `segmented`, and `readout`).
 
 | Kind | Targets | Options |
 |---|---|---|
-| `slider` | `param:<name>`, `value` | `min`, `max`, `step`, `log`, `value` |
+| `slider` | `param:<name>`, `value`, `state:<id>` | `min`, `max`, `step`, `log`, `value` |
 | `button` | `action:<name>`, `run:pause` | None |
+| `transport` | `cursor` | `speed`, `keys` |
 
 A slider bound to a parameter takes the range and the scale of the parameter when `min`, `max` or `log` is absent, and it sets the parameter while you drag it. The script clamps every value to its own range, thus a slider can show a narrower range but not a wider one. A slider bound to `value` holds its value, which starts at the option `value` or at `min`. A button bound to an action runs it. A button bound to `run:pause` pauses a run that runs and resumes a run that is paused. A control sends its value to the attached script directly, so it shows no approval card. Each finished edit gives one `control` event with the origin `ui`.
 
@@ -133,7 +139,7 @@ shares = [6, 3, 1]
 children = [
   { split = "horizontal", shares = [3, 2], children = [{ panel = "world", min = [48, 20] }, "detail"] },
   "loss",
-  { split = "horizontal", children = ["window", "measure", "transport", "now"] },
+  { split = "horizontal", children = ["lr", "pause", "transport", "now"] },
 ]
 ```
 
@@ -180,7 +186,7 @@ Controls, scenes and programs use these validator codes:
 
 | Code | Stage | Cause |
 |---|---|---|
-| `blueprint.unknown_control_kind` | Parse | A `kind` that is not one of the nine kinds |
+| `blueprint.unknown_control_kind` | Parse | A `kind` that is not `slider`, `button`, or `transport` |
 | `blueprint.unsupported_control` | Validate | A kind of the format that this app version does not draw yet |
 | `blueprint.control_mismatch` | Validate | A target that the kind cannot take, or an option of another kind |
 | `blueprint.bad_binding` | Validate | A `bind` that does not match the target forms, or a scene slot that is not `live:<name>` |
@@ -198,11 +204,10 @@ Interactive keys add these codes. The pages named above state when each one appl
 | `blueprint.bad_reference`, `blueprint.reference_not_allowed`, `blueprint.unknown_control`, `blueprint.unknown_state`, `blueprint.unknown_panel`, `blueprint.unknown_field`, `blueprint.reference_type`, `blueprint.reference_cycle`, `blueprint.reference_in_history` | Error | A binding reference that is wrong ([State and References](state-and-references.md#reference-errors)) |
 | `blueprint.history_not_allowed`, `blueprint.no_history` | Error | `history` on a source that is not a live tensor, and a `window` over a source that keeps no steps |
 | `blueprint.operator_shape` | Error | An operator input of another rank, or a column past the last |
-| `blueprint.duplicate_shortcut`, `blueprint.reserved_shortcut` | Error | A key of a segmented choice that is used twice, or that the app keeps |
 | `blueprint.bad_format` | Error | A bound text that does not parse |
 | `program.params_mismatch` | Error | A `Params` struct whose fields differ from the names |
 | `blueprint.state_writers` | Warning | Two controls write one state variable |
-| `blueprint.not_built` | Error | A key that is part of the format but not built: annotations on heatmaps and images, `legend` set to `true` or `false` outside a series panel, `scale_bar` outside a scene, and `choices_from` of a picker |
+| `blueprint.not_built` | Error | A key that is part of the format but not built: annotations on heatmaps and images, `legend` set to `true` or `false` outside a series panel, and `scale_bar` outside a scene |
 
 ## Piece Codes
 
@@ -219,4 +224,4 @@ The keys of pieces add these codes to the validator.
 | `piece.bad_binding`, `piece.cycle` | A binding that is not `live:<tensor>` or `program:<id>/<resource>`, names a program that the blueprint lacks, or names a resource of its own program |
 | `blueprint.unknown_panel`, `program.bad_target` | A `panel` that is no panel of the blueprint, and a `panel` that is not a scene panel |
 
-The code `blueprint.unsupported_control` is no longer given, because Caliper draws all nine control kinds.
+The code `blueprint.unsupported_control` is no longer given, because Caliper lowers all three active control kinds (`slider`, `button`, and `transport`) to stock UI pieces.

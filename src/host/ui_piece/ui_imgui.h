@@ -93,6 +93,12 @@ struct UiTextItem {
     bool allow_outside_viewport = false;
 };
 
+struct UiPlot3DView {
+    std::string id;
+    std::array<float, 4> rect = {};
+    std::array<double, 4> rotation = {};
+};
+
 struct UiPanelDrawOutput {
     UiDiagnostic error;
     bool error_card = false;
@@ -126,6 +132,7 @@ struct UiPanelDrawOutput {
     std::vector<std::string> clipped_text;
     std::vector<std::string> overlapping_text;
     std::vector<UiWidgetRect> widgets;
+    std::vector<UiPlot3DView> plots3d;
 };
 
 // Abstract GPU scene viewport provider injected into UiPanelHost / ImGuiUiBackend

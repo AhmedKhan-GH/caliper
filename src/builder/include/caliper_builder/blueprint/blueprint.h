@@ -75,8 +75,22 @@ inline constexpr std::size_t kSavedViews = 16;
 inline constexpr std::int64_t kLeafMinimum = 400;            // a layout leaf's `min`, from 4
 }  // namespace limits
 
-// The primitives of a panel. `scene` and `ui` are part of version 4.
+// The primitives of a panel. The eight declarative panel primitives
+// (series, heatmap, points, histogram, table, image, text, scene) are frozen:
+// no new declarative primitive is added to the format; custom views use `ui`
+// with pinned UI pieces, and the eight frozen primitives lower to built-in
+// stock pieces panel_<primitive>@1 at draw time.
 enum class Primitive { series, heatmap, points, histogram, table, image, text, scene, ui };
+inline constexpr std::array<Primitive, 8> kFrozenPanelPrimitives = {
+    Primitive::series,
+    Primitive::heatmap,
+    Primitive::points,
+    Primitive::histogram,
+    Primitive::table,
+    Primitive::image,
+    Primitive::text,
+    Primitive::scene,
+};
 // `window`, `surface` and `path` are part of version 1 only
 // (design/instrument-interface.md): a step over the kept steps of a source,
 // and the two operators that turn a tensor into geometry.

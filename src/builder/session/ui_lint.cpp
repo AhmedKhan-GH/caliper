@@ -237,7 +237,6 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
     // Path A: continuous blueprint [[control]] linked to a geometric view, source transform, program, or UI piece.
     for (const blueprint::Control& ctrl : bp.controls) {
         const bool is_continuous_kind = ctrl.kind == blueprint::ControlKind::slider ||
-                                        ctrl.kind == blueprint::ControlKind::range ||
                                         ctrl.kind == blueprint::ControlKind::transport;
         if (!is_continuous_kind) continue;
 

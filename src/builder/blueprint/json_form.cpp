@@ -1069,11 +1069,9 @@ public:
         } else if (o.find("id") == o.end()) {
             missing(path, "id", "A control");
         }
-        bool kind_known = false;
         if (auto kind = string(o, "kind", path)) {
             if (auto k = control_kind_from_name(*kind)) {
                 c.kind = *k;
-                kind_known = true;
             } else {
                 sink_.error(caliper_codes::kBlueprintUnknownControlKind,
                             quote(*kind) + " is not a kind of control; the kinds are " + join(control_kind_names()) +
@@ -1087,8 +1085,8 @@ public:
         c.closable = boolean(o, "closable", path);
         if (auto bind = string(o, "bind", path)) {
             c.bind = *bind;
-        } else if (o.find("bind") == o.end() && !(kind_known && c.kind == ControlKind::readout)) {
-            missing(path, "bind", "A control");  // a readout binds nothing
+        } else if (o.find("bind") == o.end()) {
+            missing(path, "bind", "A control");
         }
         if (auto it = o.find("options"); it != o.end()) {
             const std::string op = key_path(path, "options");
@@ -1106,62 +1104,14 @@ public:
                 out.max = or_reference(opts, "max", op, out.references, [&] { return number(opts, "max", op); });
                 out.step = number(opts, "step", op);
                 out.log = boolean(opts, "log", op);
-                // A number is the start value of a slider; any other value is a
-                // range, a boolean, a text or a list, kept as written.
-                if (auto v = opts.find("value"); v != opts.end()) {
-                    if (v->is_number()) {
-                        out.value = v->get<double>();
-                    } else {
-                        out.value_other = *v;
-                    }
-                }
-                if (auto ch = opts.find("choices"); ch != opts.end()) out.choices = choices(*ch, key_path(op, "choices"));
-                out.choices_from = string(opts, "choices_from", op);
-                out.multiple = boolean(opts, "multiple", op);
-                out.placeholder = string(opts, "placeholder", op);
-                out.max_length = integer(opts, "max_length", op);
-                out.min_span = number(opts, "min_span", op);
-                out.follow = boolean(opts, "follow", op);
+                out.value = number(opts, "value", op);
                 out.speed = number(opts, "speed", op);
                 out.keys = boolean(opts, "keys", op);
-                out.bound_text = bound_text(opts, "format", op, "The options of a readout");
                 out.x = extension(opts, op);
             }
         }
         c.x = extension(o, path);
         return c;
-    }
-
-    // The choices of a picker or a segmented group: values, or tables
-    // { value, label, key }. The count and the keys are the validator's.
-    std::vector<Choice> choices(const json& list, const std::string& path) {
-        std::vector<Choice> out;
-        if (!list.is_array()) {
-            wrong(path, list, "a list of choices");
-            return out;
-        }
-        for (std::size_t i = 0; i < list.size(); ++i) {
-            const json& item = list[i];
-            const std::string ip = index_path(path, i);
-            Choice c;
-            if (item.is_object()) {
-                c.table = true;
-                strict_keys(item, ip, {"value", "label", "key"}, "a choice");
-                if (auto v = item.find("value"); v != item.end()) {
-                    c.value = *v;
-                } else {
-                    missing(ip, "value", "A choice");
-                }
-                c.label = string(item, "label", ip);
-                c.key = string(item, "key", ip);
-            } else {
-                c.value = item;
-            }
-            out.push_back(std::move(c));
-        }
-        if (list.empty())
-            sink_.error(caliper_codes::kBlueprintBadValue, path + " lists no choice; leave it out to give the control none.", path);
-        return out;
     }
 
     // A list of 1 to 64 entity path patterns; the count and the lengths are
@@ -2103,34 +2053,9 @@ json control_options_json(const ControlOptions& o) {
     if (o.max) j["max"] = *o.max;
     if (o.step) j["step"] = *o.step;
     if (o.log) j["log"] = *o.log;
-    if (o.value) {
-        j["value"] = *o.value;
-    } else if (!o.value_other.is_null()) {
-        j["value"] = o.value_other;
-    }
-    if (!o.choices.empty()) {
-        json list = json::array();
-        for (const Choice& c : o.choices) {
-            if (!c.table) {
-                list.push_back(c.value);
-                continue;
-            }
-            json item = json{{"value", c.value}};
-            if (c.label) item["label"] = *c.label;
-            if (c.key) item["key"] = *c.key;
-            list.push_back(std::move(item));
-        }
-        j["choices"] = std::move(list);
-    }
-    if (o.choices_from) j["choices_from"] = *o.choices_from;
-    if (o.multiple) j["multiple"] = *o.multiple;
-    if (o.placeholder) j["placeholder"] = *o.placeholder;
-    if (o.max_length) j["max_length"] = *o.max_length;
-    if (o.min_span) j["min_span"] = *o.min_span;
-    if (o.follow) j["follow"] = *o.follow;
+    if (o.value) j["value"] = *o.value;
     if (o.speed) j["speed"] = *o.speed;
     if (o.keys) j["keys"] = *o.keys;
-    if (o.bound_text) write_bound_text(j, "format", *o.bound_text);
     for (const auto& [key, ref] : o.references) j[key] = reference_json(ref);
     if (!o.x.is_null()) j["x"] = o.x;
     return j;
@@ -2251,7 +2176,7 @@ json to_json(const Control& c) {
     j["kind"] = control_kind_name(c.kind);
     if (c.title) j["title"] = *c.title;
     if (c.closable) j["closable"] = *c.closable;
-    if (!c.bind.empty() || c.kind != ControlKind::readout) j["bind"] = c.bind;  // a readout binds nothing
+    j["bind"] = c.bind;
     if (!c.options.empty()) j["options"] = control_options_json(c.options);
     if (!c.x.is_null()) j["x"] = c.x;
     return j;

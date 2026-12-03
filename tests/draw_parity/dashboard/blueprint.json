@@ -2,12 +2,9 @@
  "caliper_blueprint": 4,
  "control": [
   {
-   "bind": "intervene:conv1#3",
+   "bind": "action:ablate",
    "id": "ablate",
-   "kind": "toggle",
-   "options": {
-    "value": false
-   },
+   "kind": "button",
    "title": "Ablate Filter conv1#3"
   }
  ],

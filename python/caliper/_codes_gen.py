@@ -59,7 +59,6 @@ CODES: dict[str, str] = {
     "blueprint.cycle": "blueprint.cycle",
     "blueprint.duplicate_id": "blueprint.duplicate_id",
     "blueprint.duplicate_placement": "blueprint.duplicate_placement",
-    "blueprint.duplicate_shortcut": "blueprint.duplicate_shortcut",
     "blueprint.history_not_allowed": "blueprint.history_not_allowed",
     "blueprint.internal": "blueprint.internal",
     "blueprint.invalid_id": "blueprint.invalid_id",
@@ -82,7 +81,6 @@ CODES: dict[str, str] = {
     "blueprint.reference_in_history": "blueprint.reference_in_history",
     "blueprint.reference_not_allowed": "blueprint.reference_not_allowed",
     "blueprint.reference_type": "blueprint.reference_type",
-    "blueprint.reserved_shortcut": "blueprint.reserved_shortcut",
     "blueprint.slot_mismatch": "blueprint.slot_mismatch",
     "blueprint.source_form": "blueprint.source_form",
     "blueprint.stage_replaced": "blueprint.stage_replaced",
@@ -615,7 +613,6 @@ BLUEPRINT_CONTROL_MISMATCH = "blueprint.control_mismatch"
 BLUEPRINT_CYCLE = "blueprint.cycle"
 BLUEPRINT_DUPLICATE_ID = "blueprint.duplicate_id"
 BLUEPRINT_DUPLICATE_PLACEMENT = "blueprint.duplicate_placement"
-BLUEPRINT_DUPLICATE_SHORTCUT = "blueprint.duplicate_shortcut"
 BLUEPRINT_HISTORY_NOT_ALLOWED = "blueprint.history_not_allowed"
 BLUEPRINT_INTERNAL = "blueprint.internal"
 BLUEPRINT_INVALID_ID = "blueprint.invalid_id"
@@ -638,7 +635,6 @@ BLUEPRINT_REFERENCE_CYCLE = "blueprint.reference_cycle"
 BLUEPRINT_REFERENCE_IN_HISTORY = "blueprint.reference_in_history"
 BLUEPRINT_REFERENCE_NOT_ALLOWED = "blueprint.reference_not_allowed"
 BLUEPRINT_REFERENCE_TYPE = "blueprint.reference_type"
-BLUEPRINT_RESERVED_SHORTCUT = "blueprint.reserved_shortcut"
 BLUEPRINT_SLOT_MISMATCH = "blueprint.slot_mismatch"
 BLUEPRINT_SOURCE_FORM = "blueprint.source_form"
 BLUEPRINT_STAGE_REPLACED = "blueprint.stage_replaced"

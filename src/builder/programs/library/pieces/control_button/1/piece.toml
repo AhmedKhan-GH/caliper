@@ -1,0 +1,7 @@
+# Library piece control_button@1: action and run-pause button control row in the Sternbild look.
+name = "control_button"
+version = 1
+description = "Button control row for triggering live script actions or toggling run pause and resume"
+
+[ui]
+frame_ms = 4

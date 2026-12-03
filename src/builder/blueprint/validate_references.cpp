@@ -31,7 +31,7 @@ using json = nlohmann::json;
 
 // The type that a place takes, or that a reference gives.
 enum class VT {
-    none,      // gives no value (a button, a readout)
+    none,      // gives no value (a button or transport)
     integer,
     number,
     boolean,
@@ -194,23 +194,8 @@ private:
                 } else {
                     switch (ctl->kind) {
                         case ControlKind::slider: g.type = VT::number; break;
-                        case ControlKind::range: g.type = VT::pair; break;
-                        case ControlKind::toggle: g.type = VT::boolean; break;
-                        case ControlKind::text: g.type = VT::text; break;
-                        case ControlKind::picker:
-                        case ControlKind::segmented: {
-                            bool integers = !ctl->options.choices.empty();
-                            for (const auto& ch : ctl->options.choices) {
-                                integers = integers && is_integral(ch.value);
-                                g.own.push_back(ch.value);
-                            }
-                            g.type = ctl->options.multiple && *ctl->options.multiple ? VT::list
-                                     : integers                                         ? VT::integer
-                                                                                        : VT::text;
-                            g.known_choices = !ctl->options.choices.empty();
-                            break;
-                        }
-                        default: g.type = VT::none; break;
+                        case ControlKind::button:
+                        case ControlKind::transport: g.type = VT::none; break;
                     }
                 }
                 if (!field_of_pair(r, g, path, "the control " + quote(ctl->id))) return std::nullopt;
@@ -440,7 +425,6 @@ private:
                     c_.sink.error(caliper_codes::kBlueprintReferenceNotAllowed, key + " of a control takes a literal only.",
                                   path + "." + key);
             }
-            if (o.bound_text) bound_text(*o.bound_text, path);
         }
     }
 

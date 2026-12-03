@@ -1,0 +1,7 @@
+# Library piece panel_scene@1: interactive 2-D and 3-D scene viewport in the Sternbild look.
+name = "panel_scene"
+version = 1
+description = "Interactive 2-D and 3-D GPU scene viewport hosting live scenes, entity scenes, and draw programs with offline fallback state"
+
+[ui]
+frame_ms = 8

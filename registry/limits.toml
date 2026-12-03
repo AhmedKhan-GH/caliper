@@ -2961,16 +2961,6 @@ copies = [
     { file = "src/builder/programs/library/pieces/control_slider/1/ui.luau", pattern = 'local SLIDER_LIMIT = 1e15' },
 ]
 
-[limit.blueprint_segmented_max_choices]
-summary = "Maximum options allowed in a blueprint segmented control."
-source = "Control validation bound in src/builder/blueprint/validate_controls.cpp."
-status = "active"
-class = "input_safety"
-value = 16
-copies = [
-    { file = "src/builder/blueprint/validate_controls.cpp", pattern = 'constexpr std::size_t kSegmentedMax = (?P<value>\d+);' },
-]
-
 [limit.blueprint_bound_text_max_chars]
 summary = "Maximum template and formatted output character count for bound text panels."
 source = "Bound text formatter caps in src/builder/text/bound_text.cpp."
@@ -4639,12 +4629,12 @@ copies = [
 
 [limit.camera_click_tolerance_pt]
 summary = "Maximum pointer travel in points during a press classified as a camera click."
-source = "2.0-point click threshold in src/host/live/camera_drag.h."
+source = "2.0-point click threshold in src/host/live/camera_click.h."
 status = "active"
 class = "tuning"
 value = 2.0
 copies = [
-    { file = "src/host/live/camera_drag.h", pattern = 'kCameraClickTolerance = (?P<value>\d+\.\d+)f;' },
+    { file = "src/host/live/camera_click.h", pattern = 'kCameraClickTolerance = (?P<value>\d+\.\d+)f;' },
 ]
 
 [limit.camera_orbit_max_elevation_deg]

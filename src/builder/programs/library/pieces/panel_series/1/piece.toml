@@ -1,0 +1,7 @@
+# Library piece panel_series@1: multi-line 2-D series plot in the Sternbild look.
+name = "panel_series"
+version = 1
+description = "2-D series line plot with Sternbild palette colors, optional log axes, legend, hover readout, and shift-drag range selection"
+
+[ui]
+frame_ms = 8

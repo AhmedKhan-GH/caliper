@@ -26,7 +26,8 @@ FILES = ("caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm")
 # later commit that changes none of these paths. The Browser views workflow
 # runs when any of them changes, and fetch_wasm.py relies on that.
 INPUTS = ("web/wasm", "src", "include", "sdk/include", "cmake/Dependencies.cmake",
-          "cmake/SternbildTokens.cmake", "third_party/imgui", "third_party/implot")
+          "cmake/SternbildTokens.cmake", "third_party/imgui", "third_party/implot",
+          "third_party/implot3d")
 # Far above the real sizes (about 1.4 MB for the module), and a bound on what
 # a download may write.
 MAX_FILE_BYTES = 64 << 20

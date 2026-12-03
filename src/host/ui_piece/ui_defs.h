@@ -108,8 +108,22 @@ export type TableOpts = {
     row_bg: boolean?,
     resizable: boolean?,
     scroll_y: boolean?,
+    fixed_fit: boolean?,
+    booktabs: boolean?,
     width: number?,
     height: number?,
+    row_height: number?,
+}
+
+export type TableHeaderSwatch = {
+    col: number,
+    color: number,
+    right: boolean?,
+}
+
+export type TableSourceRowsOpts = {
+    numeric: { boolean }?,
+    row_height: number?,
 }
 
 export type AreaOpts = {
@@ -133,9 +147,38 @@ export type PlotOpts = {
     x_log: boolean?,
     y_log: boolean?,
     legend: boolean?,
+    panel_style: boolean?,
+    no_inputs: boolean?,
+    auto_fit_x: boolean?,
+    auto_fit_y: boolean?,
+    log_ticks_x: boolean?,
+    log_ticks_y: boolean?,
+    log_x_min: number?,
+    log_x_max: number?,
+    log_y_min: number?,
+    log_y_max: number?,
+}
+
+export type PlotScatterSourceOpts = {
+    x: ColumnRef?,
+    y: ColumnRef?,
+    color_col: ColumnRef?,
+    size_col: ColumnRef?,
+    color: number?,
+    size: number?,
 }
 
 export type MarkKey = number | string
+
+export type PlotScatter3DOpts = PlotScatterSourceOpts & {
+    z: ColumnRef?,
+    width: number?,
+    height: number?,
+    x_label: string?,
+    y_label: string?,
+    z_label: string?,
+    fit: boolean?,
+}
 
 export type PlotSpec = {
     read color: number?,
@@ -476,6 +519,7 @@ export type SceneOpts = {
     program: string?,
     panel: string?,
     live_scene: string?,
+    delegate: boolean?,
 }
 
 export type ScenePointsOpts = {
@@ -573,7 +617,8 @@ declare ui: {
         & ((id: string, x: number, y: number, w: number, h: number, opts: AreaOpts?, fn: () -> ()) -> ()),
     begin_table: (id: string, cols: number, flags: TableOpts?) -> boolean,
     table_setup_column: (label: string, width: number?) -> (),
-    table_headers_row: () -> (),
+    table_headers_row: (swatches: { TableHeaderSwatch }?) -> (),
+    table_source_rows: (source: string, opts: TableSourceRowsOpts?) -> (),
     table_next_row: () -> (),
     table_next_column: () -> boolean,
     end_table: () -> (),
@@ -607,11 +652,12 @@ declare ui: {
 
 declare plot: {
     begin: (title: string, opts: PlotOpts?) -> boolean,
-    line: ((label: string, ys: { number }, style: PlotSpec?) -> ())
+    line: ((label: string, ys: string | { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
     scatter: ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
-        & ((label: string, source: string, style: PlotSpec?) -> ())
+        & ((label: string, source: string, opts: (PlotScatterSourceOpts | PlotSpec)?) -> ())
         & ((label: string, opts: PlotSpec) -> ()),
+    scatter3d: (label: string, source: string, opts: PlotScatter3DOpts?) -> (),
     bars: ((label: string, values: { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
         & ((label: string, source: string, style: PlotSpec?) -> ())
@@ -763,6 +809,8 @@ declare params: {
 
 declare sources: {
     series: (slot: string) -> SeriesData?,
+    series_bounds: (slot: string, x_log: boolean?, y_log: boolean?) -> { count: number, x_min: number?, x_max: number?, y_min: number?, y_max: number? }?,
+    series_nearest: (slot: string, x: number) -> (number?, number?),
     tensor: (slot: string) -> TensorData?,
     table: (slot: string) -> TableData?,
     resource: (name: string) -> ResourceData?,

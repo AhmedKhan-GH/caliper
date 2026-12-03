@@ -42,7 +42,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 
 # The edit commands that the test sends, counted. Each one needs one decision at its card. The test seam of
 # the app reads one line "approve <command> <origin>" for each card. edit() refuses a send over the count.
-EDITS = {"blueprint.new": 1, "state.create": 3, "source.add": 9, "control.create": 9, "panel.create": 5,
+EDITS = {"blueprint.new": 1, "state.create": 4, "source.add": 9, "control.create": 4, "panel.create": 5,
          "annotation.set": 4, "layout.set": 1, "entity.set": 1, "entity.remove": 1, "source.remove": 1}
 # Commands of the effect "run". A line that finds no card waits for one and does no harm.
 RUNS = {"run.start": 1, "run.stop": 1, "run.set_param": 1, "intervene.set": 1, "intervene.clear": 1}
@@ -421,14 +421,13 @@ class Test:
                                                {"op": "reduce", "fn": "norm", "axis": 0}]})
 
     def step_d_scene(self):
-        """The range window, the terrain, the kept loss and its window, the scene world and the slider level."""
-        self.edit("control_create", {
-            "id": "window", "kind": "range", "title": "Steps", "bind": "value",
-            "options": {"min": {"state": "cursor", "field": "first"}, "max": {"state": "cursor", "field": "latest"},
-                        "value": [0, 2048], "min_span": 16, "follow": True}})
+        """The range state window, the terrain, the kept loss and its window, the scene world and the slider level."""
+        self.edit("state_create", {
+            "id": "window", "type": "range", "title": "Steps",
+            "min": 0, "max": 2**53 - 1, "default": [0, 2048]})
         self.edit("source_add", {"id": "terrain", "from": "act", "transform": [
-            {"op": "window", "start": {"control": "window", "field": "lo"},
-             "stop": {"control": "window", "field": "hi"}},
+            {"op": "window", "start": {"state": "window", "field": "lo"},
+             "stop": {"state": "window", "field": "hi"}},
             {"op": "surface", "max_cells": 32768}]})
         # The loss series keeps its newest value at each step only for a source that states history.
         self.edit("source_add", {"id": "loss", "catalog": self.loss_id, "history": 2048})
@@ -447,8 +446,7 @@ class Test:
                                      "options": {"min": 0.0, "max": 200.0, "value": 1.0}})
 
     def step_e_controls(self):
-        """Sources raw and zscore, the panel detail, the controls measure, palette, now, transport, pause,
-        the toggle and the lr slider."""
+        """Sources raw and zscore, the panel detail, and the active controls transport, pause, and lr."""
         # The picked unit pair (unit, unit + 64) across the first 16 batch items, raw and z-scored per unit.
         unit_slice = [{"op": "slice", "axis": 0, "start": 0, "stop": 16},
                       {"op": "slice", "axis": 1, "start": {"state": "unit"}, "step": 64}]
@@ -460,26 +458,14 @@ class Test:
                                    "options": {"x_label": "Pair", "y_label": "Batch"}})
         # The picked unit's value over the window's steps, for the series panel trace.
         self.edit("source_add", {"id": "trace", "from": "act", "transform": [
-            {"op": "window", "start": {"control": "window", "field": "lo"},
-             "stop": {"control": "window", "field": "hi"}},
+            {"op": "window", "start": {"state": "window", "field": "lo"},
+             "stop": {"state": "window", "field": "hi"}},
             {"op": "slice", "axis": 1, "index": {"state": "unit"}}]})
         # The picked unit's norm at the cursor, as one value, for the bound text.
         self.edit("source_add", {"id": "focus", "from": "act", "transform": [
             {"op": "slice", "axis": 0, "start": {"state": "unit"}, "step": 64}]})
-        self.edit("control_create", {
-            "id": "measure", "kind": "segmented", "title": "Measure", "bind": "state:measure",
-            "options": {"choices": [{"value": "raw", "label": "Raw", "key": "r"},
-                                    {"value": "zscore", "label": "Z-Score", "key": "z"}]}})
-        self.edit("control_create", {
-            "id": "palette", "kind": "segmented", "title": "Palette", "bind": "state:palette",
-            "options": {"choices": [{"value": "viridis", "label": "Viridis"}, {"value": "magma", "label": "Magma"}]}})
-        self.edit("control_create", {
-            "id": "now", "kind": "readout", "title": "Now",
-            "options": {"format": READOUT_FORMAT, "fields": READOUT_FIELDS}})
         self.edit("control_create", {"id": "transport", "kind": "transport", "title": "Time", "bind": "cursor"})
         self.edit("control_create", {"id": "pause", "kind": "button", "title": "Pause Run", "bind": "run:pause"})
-        # The toggle binds an intervention at a module output, because a toggle may bind intervene:, param:,
-        # value or state:, and the run registers no boolean parameter. It ablates the hidden fc1 layer.
         pts = self.answer("intervene_points", {"match": "fc1"}).get("points", [])
         if not pts:
             pts = self.answer("intervene_points", {}).get("points", [])
@@ -488,8 +474,6 @@ class Test:
         self.toggle_point = next((p["point"] for p in pts if p.get("module") == "fc1"),
                                  pts[0]["point"])
         self.res["toggle_point"] = self.toggle_point
-        self.edit("control_create", {"id": "ablate", "kind": "toggle", "title": "Ablate fc1",
-                                     "bind": "intervene:" + self.toggle_point, "options": {"value": False}})
         self.edit("control_create", {"id": "lr", "kind": "slider", "title": "Learning Rate", "bind": "param:lr",
                                      "options": {"min": 1e-3, "max": 10.0, "log": True, "value": 1.0}})
 
@@ -507,7 +491,7 @@ class Test:
                                    "options": {"format": READOUT_FORMAT, "fields": {
                                        k: v for k, v in READOUT_FIELDS.items() if k != "value"}}})
         self.edit("annotation_set", {"panel": "loss", "annotation": {
-            "id": "window", "kind": "band", "axis": "x", "range": {"control": "window"}, "text": "Window"}})
+            "id": "window", "kind": "band", "axis": "x", "range": {"state": "window"}, "text": "Window"}})
         self.edit("annotation_set", {"panel": "trace", "annotation": {
             "id": "level", "kind": "threshold", "axis": "y", "value": {"control": "level"},
             "text": "Level {level:.2f}", "fields": {"level": {"control": "level"}}}})
@@ -527,8 +511,8 @@ class Test:
             {"id": "top", "split": "horizontal", "shares": [3, 2], "children": ["world", "detail"],
              "mins": {"world": [48, 20]}},
             {"id": "middle", "split": "horizontal", "shares": [1, 1], "children": ["loss", "trace"]},
-            {"id": "row1", "split": "horizontal", "children": ["window", "level", "lr", "ablate", "pause"]},
-            {"id": "row2", "split": "horizontal", "children": ["measure", "palette", "transport", "now", "readout_text"]}]}})
+            {"id": "row1", "split": "horizontal", "children": ["level", "lr", "pause"]},
+            {"id": "row2", "split": "horizontal", "children": ["transport", "readout_text"]}]}})
 
     def step_g_terrain(self):
         """The first drawn terrain, the time to it, two renders at least 20 steps apart, the loss line, and the
@@ -596,9 +580,9 @@ class Test:
         hi = c["latest"] - 20
         lo = c["first"] + (c["latest"] - c["first"]) * 2 // 5
         self.res["window_set"] = [lo, hi]
-        held = self.answer("control_set", {"id": "window", "value": [lo, hi]}).get("value")
+        held = self.answer("state_set", {"id": "window", "value": [lo, hi]}).get("value")
         if list(held or []) != [lo, hi]:
-            raise Fail(f"step {self.cur}: control_set of window answered {held}, not {[lo, hi]}")
+            raise Fail(f"step {self.cur}: state_set of window answered {held}, not {[lo, hi]}")
 
         def inside():
             t = self.terrain()
@@ -779,7 +763,7 @@ class Test:
             # control.set clamps the end to the newest step, where it then follows the run. An end of 2048
             # stood on the newest step only while the run was below step 2048, which made the step depend
             # on the speed of the run.
-            self.answer("control_set", {"id": "window", "value": [0, 2**53 - 1]})
+            self.answer("state_set", {"id": "window", "value": [0, 2**53 - 1]})
             # The newest point of trace is the newest kept step of act, which stands behind the newest step that
             # the app received by up to the gap of the cadence.
             behind = max(200, 2 * self.kept_gap())
@@ -798,7 +782,7 @@ class Test:
         follow. The cursor is held for the colormap, so that only the colormap changes the render."""
         d0 = self.detail()
         m = self.mark()
-        self.answer("control_set", {"id": "measure", "value": "zscore"})
+        self.answer("state_set", {"id": "measure", "value": "zscore"})
         self.event("state measure", {"kind": "state", "state": "measure", "value": "zscore"}, m)
         d1 = self.until("detail follows the measure", lambda: (lambda d: d if d["version"] != d0["version"] else None)(
             self.detail()), 30)
@@ -811,7 +795,7 @@ class Test:
         viridis = self.render("world")
         v0 = self.pdata("world").get("version")
         m = self.mark()
-        self.answer("control_set", {"id": "palette", "value": "magma"})
+        self.answer("state_set", {"id": "palette", "value": "magma"})
         self.event("state palette", {"kind": "state", "state": "palette", "value": "magma"}, m)
         self.until("world follows the palette", lambda: self.pdata("world").get("version") != v0, 30)
         magma = self.render("world")
@@ -899,19 +883,16 @@ class Test:
         self.res["lr_after"] = self.until("the run took a new lr from the slider", took_lr, 90)
         self.capture("lr-dragged")
         m = self.mark()
-        (self.work / "toggle_on").write_text("")
-        # Waits for the run's "intervene ablate" event; 90 s is only a deadline, it returns when the event comes.
+        self.answer("intervene_set", {"point": self.toggle_point, "op": "ablate"})
         on = self.event("the ablation applied", {"kind": "run", "change": "intervene", "point": self.toggle_point,
                                                  "op": "ablate"}, m, 90)
         self.res["toggle_on_event"] = on
         self.capture("toggle-on")
         m = self.mark()
-        (self.work / "toggle_off").write_text("")
-        # Waits for the run's event that clears the ablation; 90 s is only a deadline, it returns when the event comes.
+        self.answer("intervene_clear", {"point": self.toggle_point})
         self.res["toggle_off_event"] = self.event("the ablation cleared", {"kind": "run", "change": "intervene",
                                                                          "point": self.toggle_point, "op": None},
                                                   m, 90)
-        # The clear event shows that the second click reached the run, so the UI script may end.
         (self.work / "script_done").write_text("")
 
     def step_o_operator(self):
@@ -1050,10 +1031,9 @@ def run(a):
     err = None
     try:
         alog = open(work / "app.log", "w")
-        # A person's input on the toggle and the lr slider, through the app's own input queue, each
+        # A person's input on the lr slider, through the app's own input queue,
         # when the test writes its file (src/host/builder/blueprint_ui_driver.h).
         ui = (f"patience 900; wait-file {work}/lr_drag; drag panel:lr 0.62 0.5 to panel:lr 0.25 0.5; "
-              f"wait-file {work}/toggle_on; click panel:ablate; wait-file {work}/toggle_off; click panel:ablate; "
               f"wait-file {work}/script_done")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
                                env=dict(env, CALIPER_TEST_APPROVALS=str(decisions), CALIPER_TEST_BLUEPRINT_UI=ui),

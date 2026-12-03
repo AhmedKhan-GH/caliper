@@ -684,6 +684,16 @@ int l_plot_begin(lua_State* state) {
         read_opt_bool("x_log", opts.x_log);
         read_opt_bool("y_log", opts.y_log);
         read_opt_tribool("legend", opts.legend);
+        read_opt_bool("panel_style", opts.panel_style);
+        read_opt_bool("no_inputs", opts.no_inputs);
+        read_opt_bool("auto_fit_x", opts.auto_fit_x);
+        read_opt_bool("auto_fit_y", opts.auto_fit_y);
+        read_opt_bool("log_ticks_x", opts.log_ticks_x);
+        read_opt_bool("log_ticks_y", opts.log_ticks_y);
+        read_opt_double("log_x_min", opts.log_x_min);
+        read_opt_double("log_x_max", opts.log_x_max);
+        read_opt_double("log_y_min", opts.log_y_min);
+        read_opt_double("log_y_max", opts.log_y_max);
     }
 
     const std::string plot_hit_key = "plot:" + std::string(title, len);
@@ -723,6 +733,29 @@ int l_plot_line(lua_State* state) {
     self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        const std::string slot = luaL_checkstring(state, 2);
+        const auto it = self->active_input->series.find(slot);
+        if (it == self->active_input->series.end()) {
+            self->record_missing_source("plot.line(" + slot + ")");
+            return 0;
+        }
+        const UiSeriesData& series = it->second;
+        const std::size_t count = std::min(series.x.size(), series.y.size());
+        if (count == 0) self->record_empty_source("plot.line(" + slot + ")");
+        const UiPlotSpec style = lua_isnoneornil(state, 3) ? UiPlotSpec{} : parse_plot_style(state, 3);
+        self->consume_plot_points(state, count);
+        const bool standalone = !self->plot_open;
+        if (standalone) self->consume_widget(state);
+        if (!standalone || self->active_backend->plot_begin(std::string_view(label, len), {})) {
+            self->active_backend->plot_line_ex(std::string_view(label, len), series.x.data(), series.y.data(), count, style);
+            if (standalone)
+                self->active_backend->plot_finish();
+            else
+                register_plot_series_marks(self, series.x, series.y, count, style);
+        }
+        return 0;
+    }
     luaL_checktype(state, 2, LUA_TTABLE);
 
     bool has_two_arrays = false;
@@ -785,12 +818,115 @@ int l_plot_line(lua_State* state) {
     return 0;
 }
 
-int l_plot_scatter(lua_State* state) {
+int plot_scatter_impl(lua_State* state, bool three_d) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
     self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
+    const std::string_view label_sv(label, len);
+
+    if (three_d) {
+        if (self->plot_open || self->scene_open) luaL_error(state, "plot.scatter3d cannot nest inside a plot or scene");
+        luaL_checktype(state, 2, LUA_TSTRING);
+    }
+    // Keep PlotSpec calls on the linked-pick path. Stock panels supply native marker options.
+    bool native_markers = three_d;
+    if (!native_markers && lua_istable(state, 3)) {
+        for (const char* field : {"color_col", "size_col", "size"}) {
+            lua_getfield(state, 3, field);
+            native_markers = native_markers || !lua_isnil(state, -1);
+            lua_pop(state, 1);
+        }
+    }
+    if (native_markers && lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* slot = lua_tolstring(state, 2, &slen);
+        UiPlotSourcePoints req;
+        if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
+            return 0;
+        const auto rows = req.source.shape.empty() ? 0 : std::max<std::int64_t>(0, req.source.shape[0]);
+        self->consume_plot_points(state, static_cast<std::size_t>(std::min<std::uint64_t>(
+            rows, std::numeric_limits<std::size_t>::max())));
+        if (!lua_isnoneornil(state, 3)) {
+            luaL_checktype(state, 3, LUA_TTABLE);
+            auto read_col = [&](const char* key, UiColumnRef& dst) {
+                lua_pushstring(state, key);
+                lua_rawget(state, 3);
+                if (!lua_isnil(state, -1)) {
+                    if (lua_type(state, -1) == LUA_TNUMBER) {
+                        const double d = lua_tonumber(state, -1);
+                        if (std::isfinite(d) && d >= 1.0)
+                            dst.index_1based = static_cast<int>(d);
+                    } else if (lua_type(state, -1) == LUA_TSTRING) {
+                        std::size_t clen = 0;
+                        const char* cs = lua_tolstring(state, -1, &clen);
+                        dst.name.assign(cs, clen);
+                    }
+                }
+                lua_pop(state, 1);
+            };
+            read_col("x", req.x);
+            read_col("y", req.y);
+            if (three_d) read_col("z", req.z);
+            read_col("color_col", req.color_col);
+            read_col("size_col", req.size_col);
+
+            lua_pushstring(state, "color");
+            lua_rawget(state, 3);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                if (isnum && std::isfinite(v) && v >= 0.0)
+                    req.color = static_cast<std::uint32_t>(v);
+            }
+            lua_pop(state, 1);
+
+            lua_pushstring(state, "size");
+            lua_rawget(state, 3);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                if (isnum && std::isfinite(v) && v > 0.0)
+                    req.size = static_cast<float>(v);
+            }
+            lua_pop(state, 1);
+        }
+        if (three_d) {
+            self->consume_widget(state);
+            UiPlot3DOptions opts;
+            if (lua_istable(state, 3)) {
+                auto number = [&](const char* key, float& value) {
+                    lua_getfield(state, 3, key);
+                    if (!lua_isnil(state, -1)) value = check_finite_float(state, -1, key);
+                    lua_pop(state, 1);
+                };
+                auto label = [&](const char* key, std::string& value) {
+                    lua_getfield(state, 3, key);
+                    if (!lua_isnil(state, -1)) value = luaL_checkstring(state, -1);
+                    lua_pop(state, 1);
+                };
+                number("width", opts.width); number("height", opts.height);
+                label("x_label", opts.x_label); label("y_label", opts.y_label); label("z_label", opts.z_label);
+                lua_getfield(state, 3, "fit");
+                if (!lua_isnil(state, -1)) opts.fit = lua_toboolean(state, -1);
+                lua_pop(state, 1);
+            }
+            self->active_backend->plot_scatter3d_source(label_sv, req, opts);
+            return 0;
+        }
+        if (!self->plot_open) {
+            self->consume_widget(state);
+            UiPlotOptions default_opts;
+            if (self->active_backend->plot_begin(label_sv, default_opts)) {
+                self->active_backend->plot_scatter_source(label_sv, req);
+                self->active_backend->plot_finish();
+            }
+        } else {
+            self->active_backend->plot_scatter_source(label_sv, req);
+        }
+        return 0;
+    }
 
     UiPlotSpec style;
     std::vector<double> xs;
@@ -891,7 +1027,6 @@ int l_plot_scatter(lua_State* state) {
     if (!style.keys.empty() && style.keys.size() != count)
         luaL_error(state, "plot.scatter 'keys' length must match point count");
 
-    const std::string_view label_sv(label, len);
     if (!self->plot_open) {
         self->consume_widget(state);
         UiPlotOptions default_opts;
@@ -907,6 +1042,9 @@ int l_plot_scatter(lua_State* state) {
     }
     return 0;
 }
+
+int l_plot_scatter(lua_State* state) { return plot_scatter_impl(state, false); }
+int l_plot_scatter3d(lua_State* state) { return plot_scatter_impl(state, true); }
 
 int l_plot_bars(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
@@ -5158,6 +5296,10 @@ UiSceneOpts parse_scene_opts(lua_State* state, int idx) {
     read_opt_string("program", opts.program);
     read_opt_string("panel", opts.panel);
     read_opt_string("live_scene", opts.live_scene);
+    std::optional<bool> delegate_opt;
+    read_opt_bool("delegate", delegate_opt);
+    if (delegate_opt.has_value())
+        opts.delegate = *delegate_opt;
     return opts;
 }
 
@@ -6218,6 +6360,7 @@ void register_plot_canvas_theme_modules(lua_State* L) {
         {"begin", &l_plot_begin},
         {"line", &l_plot_line},
         {"scatter", &l_plot_scatter},
+        {"scatter3d", &l_plot_scatter3d},
         {"bars", &l_plot_bars},
         {"shaded", &l_plot_shaded},
         {"vline", &l_plot_vline},

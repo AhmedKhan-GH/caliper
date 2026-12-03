@@ -1,4 +1,6 @@
 #include "ui_piece/ui_imgui_internal.h"
+#include "live/camera_click.h"
+#include <implot3d_internal.h>
 
 #include "scene/scene_palette.h"
 #include "ui/sternbild_fonts.h"
@@ -27,7 +29,7 @@ namespace {
 
 constexpr int kPlotStyleColorCount = 11;
 
-void pop_plot_style(bool& plot_pushed_font, bool& plot_pushed_colormap) {
+void pop_plot_style(bool& plot_pushed_font, bool& plot_pushed_colormap, int& pushed_colors, int& pushed_vars) {
     if (plot_pushed_font) {
         ImGui::PopFont();
         plot_pushed_font = false;
@@ -36,8 +38,49 @@ void pop_plot_style(bool& plot_pushed_font, bool& plot_pushed_colormap) {
         ImPlot::PopColormap();
         plot_pushed_colormap = false;
     }
-    ImPlot::PopStyleVar(5);
-    ImPlot::PopStyleColor(kPlotStyleColorCount);
+    if (pushed_vars > 0) {
+        ImPlot::PopStyleVar(pushed_vars);
+        pushed_vars = 0;
+    }
+    if (pushed_colors > 0) {
+        ImPlot::PopStyleColor(pushed_colors);
+        pushed_colors = 0;
+    }
+}
+
+void setup_plot_log_ticks(ImAxis axis, double lo, double hi) {
+    if (!(lo > 0.0) || !(hi > lo))
+        return;
+    const int d0 = static_cast<int>(std::floor(std::log10(lo)));
+    const int d1 = static_cast<int>(std::ceil(std::log10(hi)));
+    const bool decades_only = (d1 - d0) > 4;
+    std::vector<double> vals;
+    std::vector<std::string> texts;
+    for (int d = d0; d <= d1 && vals.size() < 160; ++d) {
+        for (int m = 1; m <= 9; ++m) {
+            const double t = m * std::pow(10.0, d);
+            if (t < lo || t > hi)
+                continue;
+            const bool label = decades_only ? (m == 1) : (m == 1 || m == 2 || m == 5);
+            if (decades_only && d1 - d0 > 12 && m != 1)
+                continue;
+            vals.push_back(t);
+            if (label) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "%.4g", t == 0.0 ? 0.0 : t);
+                texts.emplace_back(buf);
+            } else {
+                texts.emplace_back();
+            }
+        }
+    }
+    if (vals.empty())
+        return;
+    std::vector<const char*> ptrs;
+    ptrs.reserve(texts.size());
+    for (const std::string& t : texts)
+        ptrs.push_back(t.c_str());
+    ImPlot::SetupAxisTicks(axis, vals.data(), static_cast<int>(vals.size()), ptrs.data());
 }
 
 ImPlotMarker marker_from_name(std::string_view name) {
@@ -99,94 +142,150 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     const std::string title_str(title);
     const ImU32 ground = look_.ground ? look_.ground : sternbild::col::ground;
+    const ImU32 deep = look_.deep ? look_.deep : sternbild::col::deep;
     const ImU32 plate = look_.plate ? look_.plate : sternbild::col::plate;
     const ImU32 rule = look_.rule ? look_.rule : sternbild::col::rule;
     const ImU32 rule_faint = look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint;
     const ImU32 text = look_.text ? look_.text : sternbild::col::parchment;
     const ImU32 secondary = look_.secondary ? look_.secondary : sternbild::col::secondary;
+    const ImU32 faint = look_.faint ? look_.faint : sternbild::col::faint;
     const ImU32 line = look_.line ? look_.line : sternbild::col::parchment;
+    const float s = (look_.text_scale > 0.0f && std::isfinite(look_.text_scale)) ? look_.text_scale : 1.0f;
 
-    ImPlot::PushStyleColor(ImPlotCol_PlotBg, ground);
-    ImPlot::PushStyleColor(ImPlotCol_FrameBg, ground);
-    ImPlot::PushStyleColor(ImPlotCol_PlotBorder, rule_faint);
-    ImPlot::PushStyleColor(ImPlotCol_AxisGrid, rule_faint);
-    ImPlot::PushStyleColor(ImPlotCol_AxisTick, rule);
-    ImPlot::PushStyleColor(ImPlotCol_AxisText, secondary);
-    ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(plate, 235));
-    ImPlot::PushStyleColor(ImPlotCol_LegendBorder, rule_faint);
-    ImPlot::PushStyleColor(ImPlotCol_LegendText, text);
-    ImPlot::PushStyleColor(ImPlotCol_TitleText, text);
-    ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
-    ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 6.0f));
-    ImPlot::PushStyleVar(ImPlotStyleVar_LabelPadding, ImVec2(5.0f, 4.0f));
-    ImPlot::PushStyleVar(ImPlotStyleVar_MajorTickLen, ImVec2(4.0f, 4.0f));
-    ImPlot::PushStyleVar(ImPlotStyleVar_MinorTickLen, ImVec2(2.0f, 2.0f));
-    ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.05f));
+    plot_pushed_colors_ = 0;
+    plot_pushed_vars_ = 0;
+    plot_pushed_colormap_ = false;
+    plot_pushed_font_ = false;
 
-    constexpr const char* kSeriesCmapName = "__caliper_sternbild_series";
-    std::array<ImU32, 13> series_cols{};
-    series_cols[0] = line;
-    for (std::size_t i = 0; i < 12; ++i)
-        series_cols[i + 1] = static_cast<ImU32>(theme_series_color(i + 1));
+    if (opts.panel_style) {
+        ImPlot::PushStyleColor(ImPlotCol_FrameBg, IM_COL32_BLACK_TRANS);
+        ImPlot::PushStyleColor(ImPlotCol_PlotBg, deep);
+        ImPlot::PushStyleColor(ImPlotCol_PlotBorder, rule);
+        ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(ground, 230));
+        ImPlot::PushStyleColor(ImPlotCol_LegendBorder, rule);
+        ImPlot::PushStyleColor(ImPlotCol_LegendText, secondary);
+        ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
+        ImPlot::PushStyleColor(ImPlotCol_AxisText, faint);
+        ImPlot::PushStyleColor(ImPlotCol_AxisGrid, rule_faint);
+        ImPlot::PushStyleColor(ImPlotCol_AxisTick, rule);
+        plot_pushed_colors_ = 10;
 
-    ImPlotColormap series_cmap = ImPlot::GetColormapIndex(kSeriesCmapName);
-    if (series_cmap == -1) {
-        series_cmap = ImPlot::AddColormap(
-            kSeriesCmapName,
-            series_cols.data(),
-            static_cast<int>(series_cols.size()),
-            /*qual=*/true);
-    } else if (ImPlotContext* pctx = ImPlot::GetCurrentContext()) {
-        auto& cdata = pctx->ColormapData;
-        if (series_cmap >= 0 && series_cmap < cdata.Count &&
-            cdata.GetKeyCount(series_cmap) == static_cast<int>(series_cols.size())) {
-            bool dirty = false;
-            const int key_off = cdata.KeyOffsets[series_cmap];
-            for (int i = 0; i < static_cast<int>(series_cols.size()); ++i) {
-                const ImU32 want = series_cols[static_cast<std::size_t>(i)];
-                if (cdata.Keys[key_off + i] != want) {
-                    cdata.Keys[key_off + i] = want;
-                    dirty = true;
-                }
-            }
-            if (dirty)
-                cdata.RebuildTables();
+        ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f * s, 6.0f * s));
+        ImPlot::PushStyleVar(ImPlotStyleVar_LabelPadding, ImVec2(5.0f * s, 4.0f * s));
+        ImPlot::PushStyleVar(ImPlotStyleVar_MajorTickLen, ImVec2(4.0f * s, 4.0f * s));
+        ImPlot::PushStyleVar(ImPlotStyleVar_MinorTickLen, ImVec2(2.0f * s, 2.0f * s));
+        ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.0f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_LegendPadding, ImVec2(8.0f * s, 8.0f * s));
+        ImPlot::PushStyleVar(ImPlotStyleVar_LegendInnerPadding, ImVec2(6.0f * s, 4.0f * s));
+        plot_pushed_vars_ = 7;
+
+        plot_pushed_font_ = (look_.mono_font != nullptr);
+        if (plot_pushed_font_) {
+            const float mono_sz = (look_.mono_size > 1.0f ? look_.mono_size : ImGui::GetFontSize()) - 1.0f;
+            ImGui::PushFont(look_.mono_font, std::max(8.0f, mono_sz));
         }
-    }
-    plot_pushed_colormap_ = (series_cmap != -1);
-    if (plot_pushed_colormap_)
-        ImPlot::PushColormap(series_cmap);
+    } else {
+        ImPlot::PushStyleColor(ImPlotCol_PlotBg, ground);
+        ImPlot::PushStyleColor(ImPlotCol_FrameBg, ground);
+        ImPlot::PushStyleColor(ImPlotCol_PlotBorder, rule_faint);
+        ImPlot::PushStyleColor(ImPlotCol_AxisGrid, rule_faint);
+        ImPlot::PushStyleColor(ImPlotCol_AxisTick, rule);
+        ImPlot::PushStyleColor(ImPlotCol_AxisText, secondary);
+        ImPlot::PushStyleColor(ImPlotCol_LegendBg, sternbild::with_alpha(plate, 235));
+        ImPlot::PushStyleColor(ImPlotCol_LegendBorder, rule_faint);
+        ImPlot::PushStyleColor(ImPlotCol_LegendText, text);
+        ImPlot::PushStyleColor(ImPlotCol_TitleText, text);
+        ImPlot::PushStyleColor(ImPlotCol_InlayText, secondary);
+        plot_pushed_colors_ = kPlotStyleColorCount;
 
-    plot_pushed_font_ = (look_.ui_font != nullptr);
-    if (plot_pushed_font_) {
-        const float ui_sz = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
-        ImGui::PushFont(look_.ui_font, ui_sz);
+        ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 6.0f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_LabelPadding, ImVec2(5.0f, 4.0f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_MajorTickLen, ImVec2(4.0f, 4.0f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_MinorTickLen, ImVec2(2.0f, 2.0f));
+        ImPlot::PushStyleVar(ImPlotStyleVar_FitPadding, ImVec2(0.0f, 0.05f));
+        plot_pushed_vars_ = 5;
+
+        constexpr const char* kSeriesCmapName = "__caliper_sternbild_series";
+        std::array<ImU32, 13> series_cols{};
+        series_cols[0] = line;
+        for (std::size_t i = 0; i < 12; ++i)
+            series_cols[i + 1] = static_cast<ImU32>(theme_series_color(i + 1));
+
+        ImPlotColormap series_cmap = ImPlot::GetColormapIndex(kSeriesCmapName);
+        if (series_cmap == -1) {
+            series_cmap = ImPlot::AddColormap(
+                kSeriesCmapName,
+                series_cols.data(),
+                static_cast<int>(series_cols.size()),
+                /*qual=*/true);
+        } else if (ImPlotContext* pctx = ImPlot::GetCurrentContext()) {
+            auto& cdata = pctx->ColormapData;
+            if (series_cmap >= 0 && series_cmap < cdata.Count &&
+                cdata.GetKeyCount(series_cmap) == static_cast<int>(series_cols.size())) {
+                bool dirty = false;
+                const int key_off = cdata.KeyOffsets[series_cmap];
+                for (int i = 0; i < static_cast<int>(series_cols.size()); ++i) {
+                    const ImU32 want = series_cols[static_cast<std::size_t>(i)];
+                    if (cdata.Keys[key_off + i] != want) {
+                        cdata.Keys[key_off + i] = want;
+                        dirty = true;
+                    }
+                }
+                if (dirty)
+                    cdata.RebuildTables();
+            }
+        }
+        plot_pushed_colormap_ = (series_cmap != -1);
+        if (plot_pushed_colormap_)
+            ImPlot::PushColormap(series_cmap);
+
+        plot_pushed_font_ = (look_.ui_font != nullptr);
+        if (plot_pushed_font_) {
+            const float ui_sz = look_.ui_size > 0.0f ? look_.ui_size : ImGui::GetFontSize();
+            ImGui::PushFont(look_.ui_font, ui_sz);
+        }
     }
 
     const float w = (opts.width == 0.0f) ? -1.0f : opts.width;
     const float h = (opts.height <= 0.0f) ? 180.0f : opts.height;
     ImPlotFlags flags = ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect;
+    if (opts.panel_style)
+        flags |= ImPlotFlags_NoTitle | ImPlotFlags_NoMouseText;
     if (opts.legend.has_value() && !*opts.legend)
         flags |= ImPlotFlags_NoLegend;
+    if (opts.no_inputs)
+        flags |= ImPlotFlags_NoInputs;
 
     const bool opened = ImPlot::BeginPlot(title_str.c_str(), ImVec2(w, h), flags);
     if (!opened) {
-        pop_plot_style(plot_pushed_font_, plot_pushed_colormap_);
+        pop_plot_style(plot_pushed_font_, plot_pushed_colormap_, plot_pushed_colors_, plot_pushed_vars_);
         return false;
     }
 
     const char* x_lbl = opts.x_label.empty() ? nullptr : opts.x_label.c_str();
     const char* y_lbl = opts.y_label.empty() ? nullptr : opts.y_label.c_str();
     const ImPlotAxisFlags x_flags =
-        (opts.x_min.has_value() && opts.x_max.has_value()) ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit;
+        (!opts.x_min.has_value() && opts.auto_fit_x) ? ImPlotAxisFlags_AutoFit : ImPlotAxisFlags_None;
     const ImPlotAxisFlags y_flags =
-        (opts.y_min.has_value() && opts.y_max.has_value()) ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit;
+        (!opts.y_min.has_value() && opts.auto_fit_y) ? ImPlotAxisFlags_AutoFit : ImPlotAxisFlags_None;
     ImPlot::SetupAxes(x_lbl, y_lbl, x_flags, y_flags);
 
     if (opts.x_log)
         ImPlot::SetupAxisScale(ImAxis_X1, ImPlotScale_Log10);
     if (opts.y_log)
         ImPlot::SetupAxisScale(ImAxis_Y1, ImPlotScale_Log10);
+    if (opts.panel_style && opts.legend.value_or(true))
+        ImPlot::SetupLegend(ImPlotLocation_NorthEast);
+    if (opts.log_ticks_x) {
+        const double lo = opts.log_x_min.value_or(opts.x_min.value_or(0.0));
+        const double hi = opts.log_x_max.value_or(opts.x_max.value_or(0.0));
+        setup_plot_log_ticks(ImAxis_X1, lo, hi);
+    }
+    if (opts.log_ticks_y) {
+        const double lo = opts.log_y_min.value_or(opts.y_min.value_or(0.0));
+        const double hi = opts.log_y_max.value_or(opts.y_max.value_or(0.0));
+        setup_plot_log_ticks(ImAxis_Y1, lo, hi);
+    }
     if (opts.x_min.has_value() && opts.x_max.has_value())
         ImPlot::SetupAxisLimits(ImAxis_X1, *opts.x_min, *opts.x_max, ImPlotCond_Always);
     if (opts.y_min.has_value() && opts.y_max.has_value())
@@ -194,6 +293,7 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     active_plot_title_ = title_str;
     plot_style_active_ = true;
+    plot_no_inputs_ = opts.no_inputs;
     plot_tool_active_ = false;
     plot_explicit_x_span_ = (opts.x_min.has_value() && opts.x_max.has_value())
         ? std::optional<double>(std::fabs(*opts.x_max - *opts.x_min))
@@ -478,6 +578,225 @@ void ImGuiUiBackend::plot_scatter(
         }
     }
     ImPlot::PopPlotClipRect();
+}
+
+namespace {
+template <class Emit>
+void source_points(const UiPlotSourcePoints& pts, bool three_d, ImU32 uniform_col, Emit emit) {
+    if (!pts.source.data || pts.source.byte_len == 0) return;
+    const UiRawSource& src = pts.source;
+    std::size_t nrows = 0;
+    std::size_t ncols = 0;
+    if (src.row_stride > 0 && !src.field_offsets.empty()) {
+        const std::size_t max_rows = src.byte_len / src.row_stride;
+        nrows = (!src.shape.empty() && src.shape[0] > 0)
+            ? std::min(static_cast<std::size_t>(src.shape[0]), max_rows)
+            : max_rows;
+        ncols = src.field_offsets.size();
+    } else if (src.shape.size() == 2 && src.shape[0] > 0 && src.shape[1] >= 2) {
+        const std::size_t esz = ui_raw_dtype_size(src.dtype);
+        if (esz == 0)
+            return;
+        ncols = static_cast<std::size_t>(src.shape[1]);
+        const std::size_t stride = src.row_stride > 0 ? static_cast<std::size_t>(src.row_stride) : ncols * esz;
+        nrows = std::min(static_cast<std::size_t>(src.shape[0]), src.byte_len / stride);
+    }
+    if (nrows == 0 || ncols < 2)
+        return;
+
+    auto resolve_col = [&](const UiColumnRef& ref, std::size_t fallback, bool required, std::size_t* out) -> bool {
+        if (ref.index_1based.has_value()) {
+            const int idx = *ref.index_1based;
+            if (idx >= 1 && static_cast<std::size_t>(idx) <= ncols) {
+                *out = static_cast<std::size_t>(idx - 1);
+                return true;
+            }
+            return false;
+        }
+        if (!ref.name.empty()) {
+            for (std::size_t i = 0; i < src.column_names.size() && i < ncols; ++i) {
+                if (src.column_names[i] == ref.name) {
+                    *out = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (required && fallback < ncols) {
+            *out = fallback;
+            return true;
+        }
+        return false;
+    };
+
+    std::size_t x_col = 0;
+    std::size_t y_col = 1;
+    if (!resolve_col(pts.x, 0, true, &x_col) || !resolve_col(pts.y, 1, true, &y_col))
+        return;
+    std::size_t z_col = 2;
+    if (three_d && !resolve_col(pts.z, 2, true, &z_col)) return;
+    std::size_t color_col = 0;
+    const bool has_color_col = pts.color_col.present() && resolve_col(pts.color_col, 0, false, &color_col);
+    std::size_t size_col = 0;
+    const bool has_size_col = pts.size_col.present() && resolve_col(pts.size_col, 0, false, &size_col);
+
+    auto read_f = [&](std::size_t row, std::size_t col) -> double {
+        if (src.row_stride > 0 && col < src.field_offsets.size()) {
+            const UiRawDType dt = col < src.field_dtypes.size() ? src.field_dtypes[col] : src.dtype;
+            const std::size_t off = row * static_cast<std::size_t>(src.row_stride) + src.field_offsets[col];
+            return off + ui_raw_dtype_size(dt) <= src.byte_len ? ui_raw_read_scalar(src.data + off, dt) : 0.0;
+        }
+        const std::size_t esz = ui_raw_dtype_size(src.dtype);
+        const std::size_t stride = src.row_stride > 0 ? static_cast<std::size_t>(src.row_stride) : ncols * esz;
+        const std::size_t off = row * stride + col * esz;
+        return off + esz <= src.byte_len ? ui_raw_read_scalar(src.data + off, src.dtype) : 0.0;
+    };
+    auto read_u32 = [&](std::size_t row, std::size_t col) -> std::uint32_t {
+        std::size_t off = 0;
+        if (src.row_stride > 0 && col < src.field_offsets.size())
+            off = row * static_cast<std::size_t>(src.row_stride) + src.field_offsets[col];
+        else if (src.row_stride > 0)
+            off = row * static_cast<std::size_t>(src.row_stride) + col * 4u;
+        else
+            off = (row * ncols + col) * 4u;
+        if (off + 4u > src.byte_len)
+            return 0u;
+        std::uint32_t v = 0;
+        std::memcpy(&v, src.data + off, 4u);
+        return v;
+    };
+
+    const std::size_t cap = std::min<std::size_t>(nrows, limits::kSourceScenePointsMax);
+    for (std::size_t i = 0; i < cap; ++i) {
+        const double x = read_f(i, x_col), y = read_f(i, y_col);
+        const double z = three_d ? read_f(i, z_col) : 0.0;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+        const float sc = has_size_col ? static_cast<float>(read_f(i, size_col)) : 1.0f;
+        emit(x, y, z, has_color_col ? read_u32(i, color_col) : uniform_col,
+             std::isfinite(sc) && sc > 0.0f ? sc : 1.0f);
+    }
+}
+
+// The same normalized box and orthographic scale as the original points panel.
+float plot3d_view_factor(const ImVec2& size, const ImPlot3DPlot& plot) {
+    const ImPlot3DPoint scale = plot.GetBoxScale();
+    double mx = 0.0, my = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        const ImPlot3DPoint corner((i & 1 ? 0.5 : -0.5) * scale.x, (i & 2 ? 0.5 : -0.5) * scale.y,
+                                   (i & 4 ? 0.5 : -0.5) * scale.z);
+        const ImPlot3DPoint q = plot.Rotation * corner;
+        mx = std::max(mx, std::fabs(q.x));
+        my = std::max(my, std::fabs(q.y));
+    }
+    if (mx <= 0 || my <= 0) return 1.0f;
+    const double want = std::min(0.84 * size.x / (2.0 * mx), 0.84 * size.y / (2.0 * my));
+    return static_cast<float>(std::clamp(want / (std::min(size.x, size.y) / 1.8), 0.5, 4.0));
+}
+}  // namespace
+
+void ImGuiUiBackend::plot_scatter_source(std::string_view label, const UiPlotSourcePoints& pts) {
+    if (!plot_style_active_) return;
+    const float base = pts.size.value_or(5.0f);
+    const ImU32 color = pts.color.value_or(look_.flat_point ? look_.flat_point : sternbild::col::flat_point);
+    ImPlot::PushPlotClipRect();
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    source_points(pts, false, color, [&](double x, double y, double, ImU32 col, float scale) {
+        const ImVec2 q = ImPlot::PlotToPixels(x, y);
+        const float h = 0.5f * base * scale;
+        dl->AddRectFilled(ImVec2(q.x - h, q.y - h), ImVec2(q.x + h, q.y + h), col);
+    });
+    ImPlot::PopPlotClipRect();
+    ImPlotSpec none;
+    none.Flags = ImPlotItemFlags_NoLegend | ImPlotItemFlags_NoFit;
+    const std::string label_str = label.empty() ? std::string("##points") : std::string(label);
+    ImPlot::PlotDummy(label_str.c_str(), none);
+}
+
+void ImGuiUiBackend::plot_scatter3d_source(
+    std::string_view label, const UiPlotSourcePoints& pts, const UiPlot3DOptions& opts) {
+    if (!plot3d_store) return;
+    before_item();
+    const ImVec2 size(opts.width > 0 ? opts.width : ImGui::GetContentRegionAvail().x, opts.height);
+    if (size.x <= 0 || size.y <= 0) return;
+    ImPlot3DContext* previous = ImPlot3D::GetCurrentContext();
+    if (!plot3d_store->context) plot3d_store->context = ImPlot3D::CreateContext();
+    ImPlot3D::SetCurrentContext(plot3d_store->context);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_FrameBg, IM_COL32_BLACK_TRANS);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_PlotBg, look_.deep);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_PlotBorder, look_.rule);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_AxisText, look_.faint);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_AxisGrid, look_.rule_faint);
+    ImPlot3D::PushStyleColor(ImPlot3DCol_AxisTick, look_.rule);
+    ImGui::PushFont(look_.mono_font, look_.mono_size);
+    ImPlot3D::PushStyleVar(ImPlot3DStyleVar_ViewScaleFactor, 1.0f);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const std::string id(label);
+    if (ImPlot3D::BeginPlot(id.c_str(), size,
+            ImPlot3DFlags_NoTitle | ImPlot3DFlags_NoLegend | ImPlot3DFlags_NoMouseText | ImPlot3DFlags_NoMenus)) {
+        auto* box = ImPlot3D::GetCurrentPlot();
+        ImPlot3D::SetupAxes(opts.x_label.empty() ? nullptr : opts.x_label.c_str(),
+                            opts.y_label.empty() ? nullptr : opts.y_label.c_str(),
+                            opts.z_label.empty() ? nullptr : opts.z_label.c_str());
+        ImPlot3D::GetStyle().ViewScaleFactor = plot3d_view_factor(size, *box);
+        std::vector<float> xs, ys, zs, sizes;
+        std::vector<ImU32> colors;
+        const float base = 0.5f * pts.size.value_or(5.0f);
+        const ImU32 color = pts.color.value_or(look_.flat_point ? look_.flat_point : sternbild::col::flat_point);
+        source_points(pts, true, color, [&](double x, double y, double z, ImU32 col, float scale) {
+            xs.push_back(static_cast<float>(x)); ys.push_back(static_cast<float>(y)); zs.push_back(static_cast<float>(z));
+            colors.push_back(col); sizes.push_back(base * scale);
+        });
+        if (opts.fit && !xs.empty()) {
+            auto fit = [](const std::vector<float>& values) {
+                const auto ends = std::minmax_element(values.begin(), values.end());
+                const double lo = *ends.first, hi = *ends.second;
+                const double pad = hi > lo ? (hi - lo) * 0.02 : 0.5;
+                return std::pair<double, double>{lo - pad, hi + pad};
+            };
+            const auto x = fit(xs), y = fit(ys), z = fit(zs);
+            ImPlot3D::SetupAxesLimits(x.first, x.second, y.first, y.second, z.first, z.second, ImPlot3DCond_Always);
+        }
+        auto& press = plot3d_store->presses[box->ID];
+        auto rotation = [&] { return std::array<double, 4>{box->Rotation.x, box->Rotation.y, box->Rotation.z, box->Rotation.w}; };
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImGui::IsWindowHovered() &&
+            ImGui::IsMouseHoveringRect(pos, ImVec2(pos.x + size.x, pos.y + size.y))) {
+            press.down = true;
+            press.restorable = !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Right);
+            press.max_d2 = 0;
+            press.start = press.last = rotation();
+        }
+        if (press.down) {
+            if (press.last != rotation() || box->AnimationTime > 0) press.restorable = false;
+            if (ImGui::IsMousePosValid()) {
+                const auto& io = ImGui::GetIO();
+                const float dx = io.MousePos.x - io.MouseClickedPos[ImGuiMouseButton_Right].x;
+                const float dy = io.MousePos.y - io.MouseClickedPos[ImGuiMouseButton_Right].y;
+                press.max_d2 = std::max(press.max_d2, dx * dx + dy * dy);
+            }
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                if (press.restorable && caliper_live_views::camera_press_is_click(press.max_d2))
+                    box->Rotation = ImPlot3DQuat(press.start[0], press.start[1], press.start[2], press.start[3]);
+                press.down = false;
+            }
+        }
+        ImPlot3DSpec spec;
+        spec.Marker = ImPlot3DMarker_Square;
+        spec.MarkerSize = base;
+        spec.FillAlpha = 1.0f;
+        spec.LineWeight = 0;
+        spec.MarkerFillColors = spec.MarkerLineColors = colors.data();
+        spec.MarkerSizes = sizes.data();
+        ImPlot3D::PlotScatter("##points", xs.data(), ys.data(), zs.data(), static_cast<int>(xs.size()), spec);
+        ImPlot3D::EndPlot();
+        if (press.down && box->AnimationTime > 0) press.restorable = false;
+        press.last = rotation();
+        plots3d.push_back({id, {pos.x, pos.y, size.x, size.y}, rotation()});
+    }
+    ImPlot3D::PopStyleVar();
+    ImGui::PopFont();
+    ImPlot3D::PopStyleColor(6);
+    ImPlot3D::SetCurrentContext(previous);
+    record_last_item("plot3d", id);
 }
 
 void ImGuiUiBackend::plot_bars(
@@ -886,7 +1205,11 @@ UiSourceMarkPick ImGuiUiBackend::plot_heatmap_source(
 }
 
 bool ImGuiUiBackend::plot_hovered() {
-    return plot_style_active_ && ImPlot::IsPlotHovered();
+    if (!plot_style_active_) return false;
+    if (!plot_no_inputs_) return ImPlot::IsPlotHovered();
+    // ImPlot skips its hover update when its normal input is disabled for a custom gesture.
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    return ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(pos, ImVec2(pos.x + size.x, pos.y + size.y));
 }
 
 std::pair<double, double> ImGuiUiBackend::plot_mouse_pos() {
@@ -1228,6 +1551,8 @@ void ImGuiUiBackend::plot_finish() {
         restore_window_clip_rect();
     }
     if (ImPlotContext* gp = ImPlot::GetCurrentContext(); gp && gp->CurrentPlot) {
+        if (plot_overlay_hook_ && *plot_overlay_hook_)
+            (*plot_overlay_hook_)();
         const ImVec2 plot_pos = ImPlot::GetPlotPos();
         const ImVec2 plot_size = ImPlot::GetPlotSize();
         ImPlot::EndPlot();
@@ -1245,7 +1570,7 @@ void ImGuiUiBackend::plot_finish() {
         }
     }
 
-    pop_plot_style(plot_pushed_font_, plot_pushed_colormap_);
+    pop_plot_style(plot_pushed_font_, plot_pushed_colormap_, plot_pushed_colors_, plot_pushed_vars_);
     restore_plot_input_map();
     plot_style_active_ = false;
     plot_tool_active_ = false;
@@ -2864,6 +3189,27 @@ bool ImGuiUiBackend::scene_begin(
     const float eff_w = std::max(1.0f, w <= 0.0f ? avail.x : w);
     const float eff_h = std::max(1.0f, h <= 0.0f ? avail.y : h);
     const std::string id_str = id.empty() ? std::string("##scene") : std::string(id);
+
+    if (opts.delegate) {
+        if (!scene_delegate_hook_ || !*scene_delegate_hook_)
+            return false;
+        const ImVec2 rmin = ImGui::GetCursorScreenPos();
+        const ImVec2 rmax(rmin.x + eff_w, rmin.y + eff_h);
+        if (!(*scene_delegate_hook_)(rmin.x, rmin.y, rmax.x, rmax.y))
+            return false;
+        record_rect_item("scene", id_str, rmin, rmax);
+        scene_rect_min_ = rmin;
+        scene_rect_ = UiCanvasRect{rmin.x, rmin.y, eff_w, eff_h};
+        scene_clip_min_ = ImVec2(std::max(rmin.x, panel_min_.x), std::max(rmin.y, panel_min_.y));
+        scene_clip_max_ = ImVec2(std::min(rmax.x, panel_max_.x), std::min(rmax.y, panel_max_.y));
+        scene_draw_list_ = nullptr;
+        scene_splitter_active_ = false;
+        scene_delegated_ = true;
+        scene_open_ = true;
+        last_scene_input_ = UiSceneInput{};
+        return true;
+    }
+
     const std::string btn_id = "##scene_vp_" + id_str;
 
     ImGui::InvisibleButton(
@@ -3155,6 +3501,10 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
         restore_window_clip_rect();
     }
     scene_open_ = false;
+    if (scene_delegated_) {
+        scene_delegated_ = false;
+        return last_scene_input_;
+    }
     caliper_host::UiCheckpoint::set_active_scene(false);
 
     ImDrawList* dl = scene_draw_list_;
@@ -3195,6 +3545,10 @@ void ImGuiUiBackend::scene_abort() {
     canvas_saved_hit_.clear();
     canvas_vector_finished_ = false;
     scene_open_ = false;
+    if (scene_delegated_) {
+        scene_delegated_ = false;
+        return;
+    }
     caliper_host::UiCheckpoint::set_active_scene(false);
 
     ImDrawList* dl = scene_draw_list_;

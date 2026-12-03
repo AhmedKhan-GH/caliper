@@ -1425,11 +1425,11 @@ entries:
   ids:
   - SPC-11
 - page: docs/builder/controls.md#control-kinds
-  item: The nine control kinds and their binds.
+  item: The three active control kinds and their binds.
   ids:
   - SPC-12
-- page: docs/builder/controls.md#segmented-groups
-  item: A segmented group is a row of 2 to 16 buttons.
+- page: docs/builder/controls.md#custom-widgets-in-ui-pieces
+  item: UI piece widget replacements for retired blueprint control kinds.
   ids:
   - SPC-12
 - page: docs/builder/scene-entities.md#entity-table

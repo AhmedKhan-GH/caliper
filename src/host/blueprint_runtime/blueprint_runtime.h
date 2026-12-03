@@ -8,9 +8,9 @@
 // runtime lays the blueprint's layout tree out as plain rectangles
 // (blueprint_layout.h), resolves each panel's data when the blueprint or the source's
 // revision changes, makes it ready to draw within bounds (blueprint_prepare.h),
-// and draws each panel with its primitive: series, heatmap, points (2-D with
-// ImPlot, 3-D with ImPlot3D), histogram, table, image and text. A panel whose
-// data is not there shows a short state in its place.
+// and draws each panel through its built-in stock UI piece (panel_<primitive>@1
+// for series, heatmap, points, histogram, table, image, text, and scene). A panel
+// whose data is not there shows a short state in its place.
 //
 // The live views' look carries over: a series' single line and a
 // histogram's bars in parchment, a heatmap and an image drawn as a texture
@@ -121,6 +121,8 @@ public:
     void reset(const caliper_builder::blueprint::Blueprint& blueprint);
     ImU32 color(const std::string& name);              // assigns a new name the next colour
     bool find(const std::string& name, ImU32* out) const;
+    size_t index(const std::string& name);             // assigns a new name the next 0-based index
+    bool find_index(const std::string& name, size_t* out) const;
 
 private:
     std::map<std::string, size_t> index_;
@@ -246,12 +248,17 @@ struct BlueprintPanelView {
     bool preview = false;           // drawn from a preview: the strip says so
     bool added = false;             // a panel the previewed blueprint adds: a dashed bronze frame
     BlueprintSelection* selection = nullptr;   // the runtime's selection, which a shift-drag sets
-    bool selecting = false;         // a shift-drag in progress
-    double select_from[2] = {0, 0}; // where it started, in plot units
     ImTextureData* texture = nullptr;
+    caliper_ui::UiPlot3DView points_view;
     int fit_frames = 2;          // frames that fit the axes to the data
-    double x_extent[2] = {0, 0}, y_extent[2] = {0, 0};   // the data's, for log ticks
     uint64_t version = 0;        // grows with each new data
+    // Scene provider for stock components; null uses component_scene_provider().
+    caliper_ui::UiSceneProvider* scene_provider = nullptr;
+    // Cached zero-copy buffers for lowered panel_points@1 and panel_table@1, rebuilt when version changes.
+    std::shared_ptr<const std::vector<uint8_t>> packed_points;
+    uint64_t packed_points_version = 0;
+    std::shared_ptr<const nlohmann::json> table_rows_json;
+    uint64_t table_rows_version = 0;
     // A scene panel: draws the live scene into the content rectangle and
     // returns true, or returns false when the scene is not there, and the
     // panel then shows "Source offline". Null: always offline.
@@ -264,16 +271,6 @@ struct BlueprintPanelView {
     // panel draws inside its plot. Null: none drawn.
     const caliper_builder::blueprint::Panel* blueprint_panel = nullptr;
     const BlueprintLiveHost* instruments = nullptr;
-    // A 3-D points panel's box (draw_points3d): where it was drawn last, in window points (x, y,
-    // width, height), and its turn after the last frame, as a quaternion (x, y, z, w). A right press
-    // on the box turns it from the first point of motion, and a release within the click's tolerance
-    // (live/camera_drag.h) puts back the turn of the press: the turn of the press, the largest
-    // squared distance from the press, and whether the turn is still the one the press left.
-    float box_rect[4] = {0, 0, 0, 0};
-    double box_turn[4] = {0, 0, 0, 1};
-    bool turn_down = false, turn_restorable = false;
-    float turn_max_d2 = 0.0f;
-    double turn_press[4] = {0, 0, 0, 1};
 };
 
 // Draws one prepared panel into `rect` of the current window: the title

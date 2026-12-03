@@ -74,6 +74,8 @@ public:
 
     // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
     SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
+    // Returns the last drawn screen rectangle [x, y, w, h] of (panel_id, viewport_id).
+    bool viewport_rect(const std::string& panel_id, const std::string& viewport_id, float rect[4]) const;
     // Returns true when any cached viewport has an unresolved GPU click pick in flight.
     bool has_pending_click_pick() const;
     // Returns the latest staged region gesture (canvas.brush / canvas.lasso) for a viewport, if any.

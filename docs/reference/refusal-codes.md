@@ -155,7 +155,6 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.cycle` | `src/builder/blueprint/validate.cpp` | Derived blueprint sources form a circular `from` dependency graph. |
 | `blueprint.duplicate_id` | `src/builder/blueprint/validate.cpp` | Two blueprint items share an ID in a namespace that requires unique identifiers. |
 | `blueprint.duplicate_placement` | `src/builder/blueprint/validate.cpp` | The blueprint layout places the same panel or control more than once. |
-| `blueprint.duplicate_shortcut` | `src/builder/blueprint/validate_controls.cpp` | Two controls in the blueprint declare the same keyboard shortcut. |
 | `blueprint.history_not_allowed` | `src/builder/blueprint/validate_history.cpp` | A blueprint source declares `history` even though the root source is not a live tensor. |
 | `blueprint.internal` | `src/builder/blueprint/validate.cpp` | The blueprint parser, patcher, or validator catches an unexpected internal exception. |
 | `blueprint.invalid_id` | `src/builder/session/session_blueprint.cpp` | The target workspace instrument ID fails blueprint identifier validation rules. |
@@ -178,7 +177,6 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.reference_in_history` | `src/builder/blueprint/validate_history.cpp` | A `window` transform reads kept steps from a source whose transforms use dynamic references. |
 | `blueprint.reference_not_allowed` | `src/builder/blueprint/validate_references.cpp` | A `$ref` expression appears in a blueprint field that accepts only static literals. |
 | `blueprint.reference_type` | `src/builder/blueprint/validate_references.cpp` | A `$ref` expression resolves to a type that disagrees with the target option or field. |
-| `blueprint.reserved_shortcut` | `src/builder/blueprint/validate_controls.cpp` | A blueprint control declares a keyboard shortcut that Caliper App reserves. |
 | `blueprint.slot_mismatch` | `src/builder/blueprint/validate.cpp` | A source in a panel or entity slot has an incompatible data kind or tensor shape. |
 | `blueprint.source_form` | `src/builder/blueprint/validate.cpp` | A blueprint source declares none or more than one of `catalog`, `sql`, and `from`. |
 | `blueprint.stage_replaced` | `src/builder/blueprint/json_form.cpp` | The blueprint declares deprecated render stages that pieces replace and Caliper App skips. |
@@ -340,7 +338,7 @@ Codes under `control.*` originate from `src/builder/session/control_edit.cpp`.
 | `control.id_immutable` | `src/builder/session/control_edit.cpp` | A `control.patch` request tries to change the immutable `id` of a control. |
 | `control.not_closable` | `src/builder/session/control_edit.cpp` | Caliper App or Caliper Web refuses control removal because `closable` is `false`. |
 | `control.not_found` | `src/builder/session/control_edit.cpp` | No control with the requested ID exists in the open blueprint. |
-| `control.not_settable` | `src/builder/session/values.cpp` | The target control cannot accept values through `control.set`, such as a readout. |
+| `control.not_settable` | `src/builder/session/values.cpp` | The target control cannot accept values through `control.set`, such as a button or transport. |
 
 ### Time Cursor Navigation
 

@@ -1,4 +1,4 @@
-// The validator's checks of bound texts in text panels and readouts
+// The validator's checks of bound texts in text panels
 // (design/instrument-interface.md, Bound Text), and the checks of a
 // reference that bound texts and annotations share.
 //
@@ -47,13 +47,7 @@ std::string state_value_type(const StateVar& s) {
 std::string control_value_type(const Control& c) {
     switch (c.kind) {
         case ControlKind::slider: return "number";
-        case ControlKind::range: return "pair";
-        case ControlKind::toggle: return "boolean";
-        case ControlKind::picker:
-        case ControlKind::text:
-        case ControlKind::segmented: return "";
         case ControlKind::button:
-        case ControlKind::readout:
         case ControlKind::transport: return "none";
     }
     return "";
@@ -111,10 +105,8 @@ std::string reference_value_type(const AdditionsCheck& c, const Reference& r, co
                 return fail(caliper_codes::kBlueprintReferenceType, path + " reads the control " + quote(r.target) + ", a " +
                                                        control_kind_name(ctl->kind) + ", which holds no value.");
             if (r.field) {
-                if (ctl->kind != ControlKind::range || (*r.field != "lo" && *r.field != "hi"))
-                    return fail(caliper_codes::kBlueprintUnknownField, path + " reads the field " + quote(*r.field) + " of the control " +
-                                                          quote(r.target) + "; only a range has the fields lo and hi.");
-                return "number";
+                return fail(caliper_codes::kBlueprintUnknownField, path + " reads the field " + quote(*r.field) + " of the control " +
+                                                      quote(r.target) + "; controls have no fields.");
             }
             return type;
         }
@@ -234,15 +226,6 @@ void validate_bound_text(const AdditionsCheck& c) {
         std::vector<std::string> extra;
         if (p.bind.count("value")) extra.push_back("value");
         check_bound_text(c, *p.options.bound_text, op, "format", extra);
-    }
-    for (std::size_t i = 0; i < c.blueprint.controls.size(); ++i) {
-        const Control& ctl = c.blueprint.controls[i];
-        const std::string op = index_path("control", i) + ".options";
-        if (ctl.kind == ControlKind::readout && !ctl.options.bound_text) {
-            c.sink.error(caliper_codes::kBlueprintMissingKey, "A readout needs the option format.", op + ".format");
-            continue;
-        }
-        if (ctl.options.bound_text) check_bound_text(c, *ctl.options.bound_text, op, "format", {});
     }
 }
 

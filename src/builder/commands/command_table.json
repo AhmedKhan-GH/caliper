@@ -10110,10 +10110,10 @@
         "additionalProperties": false,
         "properties": {
           "bind": {
-            "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, cursor for the time cursor, or intervene:<point> for an intervention point that intervene.points lists. A slider or text binds param:, value or state:; a range, a picker and a segmented group bind value or state:; a button binds action: or run:pause; a toggle binds intervene:<point>, param:<name>, value or state:; a transport binds cursor. run.state lists the names of parameters and actions.",
+            "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, or cursor for the time cursor. A slider binds param:, value or state:; a button binds action: or run:pause; a transport binds cursor. run.state lists the names of parameters and actions.",
             "maxLength": 320,
             "minLength": 5,
-            "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor|intervene:.{1,255})$",
+            "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor)$",
             "type": "string"
           },
           "closable": {
@@ -10133,16 +10133,10 @@
             "type": "string"
           },
           "kind": {
-            "description": "slider sets a number in a range; button acts once when pressed; toggle is on or off, and ablates intervene:<point> or sets a boolean param:<name>. range sets [lo, hi]; picker chooses one value from choices or choices_from; text sets a text; segmented is a row of 2 to 16 buttons, one on or, with multiple, any number; readout shows bound text and binds nothing; transport binds cursor and draws the step controls.",
+            "description": "slider sets a number in a range; button acts once when pressed; transport binds cursor and draws the step controls.",
             "enum": [
               "slider",
               "button",
-              "range",
-              "toggle",
-              "picker",
-              "text",
-              "segmented",
-              "readout",
               "transport"
             ],
             "type": "string"
@@ -10151,33 +10145,6 @@
             "additionalProperties": false,
             "description": "The control's options.",
             "properties": {
-              "choices": {
-                "description": "picker and segmented: the choices, from 1 to 1024 for a picker and 2 to 16 for a segmented group.",
-                "items": {
-                  "description": "A value, or a table with value, label and key."
-                },
-                "maxItems": 1024,
-                "minItems": 1,
-                "type": "array"
-              },
-              "choices_from": {
-                "description": "picker: <source>.<column>, the column whose distinct values are the choices, at most 1024.",
-                "maxLength": 320,
-                "minLength": 3,
-                "type": "string"
-              },
-              "fields": {
-                "description": "readout: a JSON object that gives each name of the format a reference."
-              },
-              "follow": {
-                "description": "range: whether the range moves with its upper bound while its upper end equals it; false when absent.",
-                "type": "boolean"
-              },
-              "format": {
-                "description": "readout: the text to show, written in the format language with {name} places.",
-                "maxLength": 1024,
-                "type": "string"
-              },
               "keys": {
                 "description": "transport: whether Space, the arrow keys, Home and End control the cursor; true when absent.",
                 "type": "boolean"
@@ -10188,7 +10155,7 @@
               },
               "max": {
                 "additionalProperties": false,
-                "description": "slider and range: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
+                "description": "slider: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
                 "properties": {
                   "control": {
                     "description": "The id of a control whose current value the place takes.",
@@ -10225,16 +10192,10 @@
                   "number",
                   "object"
                 ]
-              },
-              "max_length": {
-                "description": "Text byte limit. A param binding permits at most 4096 UTF-8 bytes. Value and state bindings permit at most 1024.",
-                "maximum": 4096,
-                "minimum": 1,
-                "type": "integer"
               },
               "min": {
                 "additionalProperties": false,
-                "description": "slider and range: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
+                "description": "slider: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
                 "properties": {
                   "control": {
                     "description": "The id of a control whose current value the place takes.",
@@ -10271,20 +10232,6 @@
                   "number",
                   "object"
                 ]
-              },
-              "min_span": {
-                "description": "range: the least distance between lo and hi.",
-                "minimum": 0,
-                "type": "number"
-              },
-              "multiple": {
-                "description": "segmented: whether any number of buttons are on and the value is a list; false when absent.",
-                "type": "boolean"
-              },
-              "placeholder": {
-                "description": "text: the hint that shows while the field is empty.",
-                "maxLength": 256,
-                "type": "string"
               },
               "speed": {
                 "description": "transport: the play speed at open, in steps per second; 10 when absent.",
@@ -10293,12 +10240,13 @@
                 "type": "number"
               },
               "step": {
-                "description": "slider and range: the step between values, above 0; continuous when absent.",
+                "description": "slider: the step between values, above 0; continuous when absent.",
                 "minimum": 0,
                 "type": "number"
               },
               "value": {
-                "description": "slider bound to value: the number it starts with, min when absent; range: [lo, hi]; toggle: a boolean; picker, text and segmented: the value or the list of values it starts with."
+                "description": "slider bound to value: the number it starts with, min when absent.",
+                "type": "number"
               }
             },
             "required": [],
@@ -10348,7 +10296,8 @@
         },
         "required": [
           "id",
-          "kind"
+          "kind",
+          "bind"
         ],
         "type": "object"
       },
@@ -10424,7 +10373,7 @@
         ],
         "type": "object"
       },
-      "summary": "Adds a control to the open blueprint: a slider, a button or a toggle that the person and you can use. bind names its one target: param:<name> for a parameter of the running script, action:<name> for an action of it, run:pause for pausing and resuming the run, value for a value the blueprint holds, or intervene:<point> for an intervention point, which a toggle ablates while it is on. run.state lists the parameters and actions, and intervene.points the points. A control is a leaf of the layout, like a panel: place puts it next to a panel or control, and without place it goes under the whole layout. Undo removes it. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
+      "summary": "Adds a control to the open blueprint: a slider, a button or a transport that the person and you can use. bind names its one target: param:<name> for a parameter of the running script, action:<name> for an action of it, run:pause for pausing and resuming the run, value for a value the blueprint holds, state:<id> for a state variable, or cursor for the time cursor. run.state lists the parameters and actions. A control is a leaf of the layout, like a panel: place puts it next to a panel or control, and without place it goes under the whole layout. Undo removes it. The result holds the change as a diff; with dry_run true the change is only checked and not applied."
     },
     {
       "agents": true,
@@ -10448,10 +10397,10 @@
             "description": "The keys to change; null removes one.",
             "properties": {
               "bind": {
-                "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, cursor for the time cursor, or intervene:<point> for an intervention point that intervene.points lists. A slider or text binds param:, value or state:; a range, a picker and a segmented group bind value or state:; a button binds action: or run:pause; a toggle binds intervene:<point>, param:<name>, value or state:; a transport binds cursor. run.state lists the names of parameters and actions.",
+                "description": "The one target of the control: param:<name> for a parameter the script registered with caliper.param, action:<name> for an action it registered with caliper.action, run:pause for the run's pause and resume, value for a value the blueprint holds, state:<id> for a state variable of the blueprint, or cursor for the time cursor. A slider binds param:, value or state:; a button binds action: or run:pause; a transport binds cursor. run.state lists the names of parameters and actions.",
                 "maxLength": 320,
                 "minLength": 5,
-                "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor|intervene:.{1,255})$",
+                "pattern": "^(param:.{1,63}|action:.{1,63}|run:pause|value|state:[a-z][a-z0-9_-]{0,63}|cursor)$",
                 "type": "string"
               },
               "closable": {
@@ -10466,12 +10415,6 @@
                 "enum": [
                   "slider",
                   "button",
-                  "range",
-                  "toggle",
-                  "picker",
-                  "text",
-                  "segmented",
-                  "readout",
                   "transport"
                 ],
                 "type": "string"
@@ -10480,45 +10423,6 @@
                 "additionalProperties": false,
                 "description": "Options to set, or null to clear one.",
                 "properties": {
-                  "choices": {
-                    "description": "picker and segmented: the choices, from 1 to 1024 for a picker and 2 to 16 for a segmented group.",
-                    "items": {
-                      "description": "A value, or a table with value, label and key."
-                    },
-                    "maxItems": 1024,
-                    "minItems": 1,
-                    "type": [
-                      "array",
-                      "null"
-                    ]
-                  },
-                  "choices_from": {
-                    "description": "picker: <source>.<column>, the column whose distinct values are the choices, at most 1024.",
-                    "maxLength": 320,
-                    "minLength": 3,
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "fields": {
-                    "description": "readout: a JSON object that gives each name of the format a reference."
-                  },
-                  "follow": {
-                    "description": "range: whether the range moves with its upper bound while its upper end equals it; false when absent.",
-                    "type": [
-                      "boolean",
-                      "null"
-                    ]
-                  },
-                  "format": {
-                    "description": "readout: the text to show, written in the format language with {name} places.",
-                    "maxLength": 1024,
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
                   "keys": {
                     "description": "transport: whether Space, the arrow keys, Home and End control the cursor; true when absent.",
                     "type": [
@@ -10535,7 +10439,7 @@
                   },
                   "max": {
                     "additionalProperties": false,
-                    "description": "slider and range: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
+                    "description": "slider: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
                     "properties": {
                       "control": {
                         "description": "The id of a control whose current value the place takes.",
@@ -10586,21 +10490,12 @@
                     "type": [
                       "number",
                       "object",
-                      "null"
-                    ]
-                  },
-                  "max_length": {
-                    "description": "Text byte limit. A param binding permits at most 4096 UTF-8 bytes. Value and state bindings permit at most 1024.",
-                    "maximum": 4096,
-                    "minimum": 1,
-                    "type": [
-                      "integer",
                       "null"
                     ]
                   },
                   "min": {
                     "additionalProperties": false,
-                    "description": "slider and range: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
+                    "description": "slider: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
                     "properties": {
                       "control": {
                         "description": "The id of a control whose current value the place takes.",
@@ -10651,29 +10546,6 @@
                     "type": [
                       "number",
                       "object",
-                      "null"
-                    ]
-                  },
-                  "min_span": {
-                    "description": "range: the least distance between lo and hi.",
-                    "minimum": 0,
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  },
-                  "multiple": {
-                    "description": "segmented: whether any number of buttons are on and the value is a list; false when absent.",
-                    "type": [
-                      "boolean",
-                      "null"
-                    ]
-                  },
-                  "placeholder": {
-                    "description": "text: the hint that shows while the field is empty.",
-                    "maxLength": 256,
-                    "type": [
-                      "string",
                       "null"
                     ]
                   },
@@ -10687,7 +10559,7 @@
                     ]
                   },
                   "step": {
-                    "description": "slider and range: the step between values, above 0; continuous when absent.",
+                    "description": "slider: the step between values, above 0; continuous when absent.",
                     "minimum": 0,
                     "type": [
                       "number",
@@ -10695,7 +10567,11 @@
                     ]
                   },
                   "value": {
-                    "description": "slider bound to value: the number it starts with, min when absent; range: [lo, hi]; toggle: a boolean; picker, text and segmented: the value or the list of values it starts with."
+                    "description": "slider bound to value: the number it starts with, min when absent.",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   }
                 },
                 "required": [],
@@ -10769,12 +10645,6 @@
                 "enum": [
                   "slider",
                   "button",
-                  "range",
-                  "toggle",
-                  "picker",
-                  "text",
-                  "segmented",
-                  "readout",
                   "transport"
                 ],
                 "type": "string"
@@ -10783,33 +10653,6 @@
                 "additionalProperties": false,
                 "description": "The control's options.",
                 "properties": {
-                  "choices": {
-                    "description": "picker and segmented: the choices, from 1 to 1024 for a picker and 2 to 16 for a segmented group.",
-                    "items": {
-                      "description": "A value, or a table with value, label and key."
-                    },
-                    "maxItems": 1024,
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "choices_from": {
-                    "description": "picker: <source>.<column>, the column whose distinct values are the choices, at most 1024.",
-                    "maxLength": 320,
-                    "minLength": 3,
-                    "type": "string"
-                  },
-                  "fields": {
-                    "description": "readout: a JSON object that gives each name of the format a reference."
-                  },
-                  "follow": {
-                    "description": "range: whether the range moves with its upper bound while its upper end equals it; false when absent.",
-                    "type": "boolean"
-                  },
-                  "format": {
-                    "description": "readout: the text to show, written in the format language with {name} places.",
-                    "maxLength": 1024,
-                    "type": "string"
-                  },
                   "keys": {
                     "description": "transport: whether Space, the arrow keys, Home and End control the cursor; true when absent.",
                     "type": "boolean"
@@ -10820,7 +10663,7 @@
                   },
                   "max": {
                     "additionalProperties": false,
-                    "description": "slider and range: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
+                    "description": "slider: the high end of the range, above min, a number or a reference to a control, a selection or a state such as the cursor's latest; with param:, the parameter's own maximum when absent.",
                     "properties": {
                       "control": {
                         "description": "The id of a control whose current value the place takes.",
@@ -10857,16 +10700,10 @@
                       "number",
                       "object"
                     ]
-                  },
-                  "max_length": {
-                    "description": "Text byte limit. A param binding permits at most 4096 UTF-8 bytes. Value and state bindings permit at most 1024.",
-                    "maximum": 4096,
-                    "minimum": 1,
-                    "type": "integer"
                   },
                   "min": {
                     "additionalProperties": false,
-                    "description": "slider and range: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
+                    "description": "slider: the low end of the range, a number or a reference to a control, a selection or a state such as the cursor's first; with param:, the parameter's own minimum when absent.",
                     "properties": {
                       "control": {
                         "description": "The id of a control whose current value the place takes.",
@@ -10903,20 +10740,6 @@
                       "number",
                       "object"
                     ]
-                  },
-                  "min_span": {
-                    "description": "range: the least distance between lo and hi.",
-                    "minimum": 0,
-                    "type": "number"
-                  },
-                  "multiple": {
-                    "description": "segmented: whether any number of buttons are on and the value is a list; false when absent.",
-                    "type": "boolean"
-                  },
-                  "placeholder": {
-                    "description": "text: the hint that shows while the field is empty.",
-                    "maxLength": 256,
-                    "type": "string"
                   },
                   "speed": {
                     "description": "transport: the play speed at open, in steps per second; 10 when absent.",
@@ -10925,12 +10748,13 @@
                     "type": "number"
                   },
                   "step": {
-                    "description": "slider and range: the step between values, above 0; continuous when absent.",
+                    "description": "slider: the step between values, above 0; continuous when absent.",
                     "minimum": 0,
                     "type": "number"
                   },
                   "value": {
-                    "description": "slider bound to value: the number it starts with, min when absent; range: [lo, hi]; toggle: a boolean; picker, text and segmented: the value or the list of values it starts with."
+                    "description": "slider bound to value: the number it starts with, min when absent.",
+                    "type": "number"
                   }
                 },
                 "required": [],
@@ -11548,7 +11372,7 @@
             "type": "string"
           },
           "value": {
-            "description": "The new value, a JSON value of the control's kind: a number, a boolean, a text, [lo, hi] for a range or a list for a group with multiple."
+            "description": "The new numeric value for a slider control."
           }
         },
         "required": [
@@ -11561,8 +11385,8 @@
       "effect": "change",
       "examples": [
         {
-          "id": "measure",
-          "value": "mean"
+          "id": "gain",
+          "value": 1.5
         }
       ],
       "frame_thread": true,

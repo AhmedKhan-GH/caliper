@@ -234,36 +234,28 @@ TEST_CASE("an inline piece goes to the viewer from the blueprint itself") {
 TEST_CASE("a control shows the run's and the session's state to the viewer, which cannot change it") {
     sp::Blueprint s;
     s.version = 4;
-    sp::Control ablate;
-    ablate.id = "ablate";
-    ablate.kind = sp::ControlKind::toggle;
-    ablate.title = "Ablate Head 0 of Layer 1";
-    ablate.bind = "intervene:blocks.1.attn#0";
+    sp::Control pause;
+    pause.id = "pause";
+    pause.kind = sp::ControlKind::button;
+    pause.title = "Pause Run";
+    pause.bind = "run:pause";
     ViewerInputs in;
-    // No run: off, and why.
-    json r = control_data_result(s, ablate, in, nullptr, "v1");
+    // No run: disabled, and why.
+    json r = control_data_result(s, pause, in, nullptr, "v1");
     CHECK(r["primitive"] == "control");
     CHECK(r["version"] == "v1");
-    CHECK(r["data"]["value"] == false);
     CHECK(r["data"]["enabled"] == false);
     CHECK(r["data"]["why"] == "No script is attached.");
-    CHECK(r["data"]["text"] == "ablate blocks.1.attn#0");
-    // An active ablation of the point: on, with the app's text.
+    CHECK(r["data"]["text"] == "Pause");
+    // Attached paused run: shows Resume and viewer read-only explanation.
     FakeRun run;
     run.st.attached = true;
     run.st.control = true;
-    Intervention i;
-    i.point = "blocks.1.attn#0";
-    i.state = "active";
-    i.since_step = 412;
-    run.ivs.push_back(i);
-    r = control_data_result(s, ablate, in, &run, "v2");
-    CHECK(r["data"]["value"] == true);
+    run.st.state = "paused";
+    r = control_data_result(s, pause, in, &run, "v2");
     CHECK(r["data"]["enabled"] == false);
-    CHECK(r["data"]["text"] == "ablate blocks.1.attn#0  \xC2\xB7 since step 412");
+    CHECK(r["data"]["text"] == "Resume");
     CHECK(r["data"]["why"].get<std::string>().find("only reads") != std::string::npos);
-    run.ivs[0].state = "ended";
-    CHECK(control_data_result(s, ablate, in, &run, "")["data"]["value"] == false);
 
     // A slider bound to a value: the session's value, else its start.
     sp::Control lr;
@@ -316,44 +308,26 @@ options = { min = 0.0, max = 2.0, value = 0.5 }
     CHECK(reopen.error.code == "command.not_allowed");
 }
 
-TEST_CASE("viewer readouts use current unplaced script parameters") {
+TEST_CASE("viewer slider control reports current script parameter value") {
     sp::Blueprint s;
-    sp::Control source;
-    source.id = "status_value";
-    source.kind = sp::ControlKind::text;
-    source.bind = "param:clamp.status";
-    s.controls.push_back(source);
-    sp::Control readout;
-    readout.id = "status";
-    readout.kind = sp::ControlKind::readout;
-    sp::Reference ref;
-    ref.kind = sp::Reference::Kind::control;
-    ref.target = source.id;
-    ref.fallback = "Unavailable";
-    sp::BoundText text;
-    text.format = "{status:s}";
-    text.fields["status"] = ref;
-    readout.options.bound_text = text;
+    sp::Control lr;
+    lr.id = "lr";
+    lr.kind = sp::ControlKind::slider;
+    lr.bind = "param:lr";
+    s.controls.push_back(lr);
     ViewerInputs in;
     FakeRun run;
     run.st.attached = true;
     RunParam param;
-    param.name = "clamp.status";
-    param.type = "text";
-    param.value = "No slider clamp.";
+    param.name = "lr";
+    param.type = "number";
+    param.value = 0.01;
     run.st.params.push_back(param);
-    const auto shown = [&] { return control_data_result(s, readout, in, &run, "") ["data"]["text"]; };
-    CHECK(shown() == "No slider clamp.");
-    run.st.params.back().value = "L2 F4. Clamp 0.";
-    CHECK(shown() == "L2 F4. Clamp 0.");
-    run.st.params.back().pending = "Pending clamp.";
-    CHECK(shown() == "Pending clamp.");
-    run.st.attached = false;
-    CHECK(shown() == "Unavailable");
-    run.st.attached = true;
+    CHECK(control_data_result(s, lr, in, &run, "")["data"]["value"] == 0.01);
+    run.st.params.back().pending = 0.05;
+    CHECK(control_data_result(s, lr, in, &run, "")["data"]["value"] == 0.05);
     run.st.params.clear();
-    CHECK(shown() == "Unavailable");
-    CHECK(control_data_result(s, readout, in, nullptr, "")["data"]["text"] == "Unavailable");
+    CHECK(control_data_result(s, lr, in, &run, "")["data"]["value"].is_null());
 }
 
 TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and version invalidation") {

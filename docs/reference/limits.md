@@ -318,7 +318,6 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `blueprint_max_state_choices` | `1024` | None | Maximum allowed choices declared on one blueprint state variable. | Blueprint state bound in src/builder/include/caliper_builder/blueprint/state.h. |
 | `blueprint_max_state_list_items` | `256` | None | Maximum items stored in one list-typed blueprint state variable. | Blueprint state bound in src/builder/include/caliper_builder/blueprint/state.h. |
 | `blueprint_slider_abs_max` | `1000000000000000` | None | Maximum absolute numeric magnitude allowed for blueprint slider bounds and values. | Prevents ImGui slider range overflow and int64 conversion failure across validate.cpp and blueprint_controls.cpp. |
-| `blueprint_segmented_max_choices` | `16` | None | Maximum options allowed in a blueprint segmented control. | Control validation bound in src/builder/blueprint/validate_controls.cpp. |
 | `blueprint_bound_text_max_chars` | `1024` | None | Maximum template and formatted output character count for bound text panels. | Bound text formatter caps in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_fields` | `16` | None | Maximum bound fields referenced inside one bound text format string. | Bound text formatter cap in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_precision` | `20` | None | Maximum decimal precision digits allowed in a bound text format specifier. | Bound text formatter cap in src/builder/text/bound_text.cpp. |
@@ -575,7 +574,7 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 | `program_default_memory_mb` | `64` | None | Default GPU memory limit in megabytes for one derive program or draw half. | 64 MB default budget in blueprint/program.h and blueprint/piece.h. |
 | `webgpu_spare_pool_count` | `16` | None | Maximum retired WebGPU buffers kept in the spare pool for reuse. | 16-buffer pool count in WebGpuBackend inside src/host/renderer/webgpu_backend.h. |
 | `webgpu_min_buffer_capacity` | `4096` | None | Minimum rounded allocation size in bytes for pooled WebGPU buffers. | 4,096-byte page floor for power-of-two buffer growth in src/host/renderer/webgpu_backend.h. |
-| `camera_click_tolerance_pt` | `2.0` | None | Maximum pointer travel in points during a press classified as a camera click. | 2.0-point click threshold in src/host/live/camera_drag.h. |
+| `camera_click_tolerance_pt` | `2.0` | None | Maximum pointer travel in points during a press classified as a camera click. | 2.0-point click threshold in src/host/live/camera_click.h. |
 | `camera_orbit_max_elevation_deg` | `89` | None | Maximum absolute orbit camera elevation angle in degrees to prevent gimbal lock. | 89-degree polar clamp in src/host/scene/camera.h. |
 | `camera_point_atten_min` | `0.5` | None | Minimum perspective size attenuation scale applied to 3D point cloud markers. | 0.5x floor keeps distant markers visible in src/host/scene/camera.h. |
 | `camera_point_atten_max` | `2.0` | None | Maximum perspective size attenuation scale applied to 3D point cloud markers. | 2.0x ceiling stops close markers from excess viewport size in src/host/scene/camera.h. |

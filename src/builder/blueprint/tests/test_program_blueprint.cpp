@@ -184,35 +184,20 @@ TEST_CASE("the validator holds programs to the limits of program.h and to the bl
     CHECK(has(cs::check_toml(with_panels(many)).diagnostics, "blueprint.too_many", "program"));
 }
 
-TEST_CASE("a toggle binds an intervention point or a parameter, and takes no options") {
-    CHECK(cs::control_kind_built(cs::ControlKind::toggle));
-    CHECK(cs::control_kind_built(cs::ControlKind::picker));
+TEST_CASE("active control kinds are built and retired kinds are rejected") {
+    CHECK(cs::control_kind_built(cs::ControlKind::slider));
+    CHECK(cs::control_kind_built(cs::ControlKind::button));
     CHECK(cs::control_kind_built(cs::ControlKind::transport));
-    const auto t = cs::parse_control_target("intervene:blocks.0.attn#3");
-    REQUIRE(t);
-    CHECK(t->kind == cs::ControlTarget::Kind::intervene);
-    CHECK(t->name == "blocks.0.attn#3");
-    CHECK(cs::control_target_string(*t) == "intervene:blocks.0.attn#3");
-    CHECK(cs::parse_control_target("intervene:" + std::string(255, 'a')));
-    CHECK_FALSE(cs::parse_control_target("intervene:" + std::string(256, 'a')));
-    CHECK_FALSE(cs::parse_control_target("intervene:"));
-    CHECK(cs::control_takes_target(cs::ControlKind::toggle, *t));
-    CHECK_FALSE(cs::control_takes_target(cs::ControlKind::slider, *t));
-    CHECK_FALSE(cs::control_takes_target(cs::ControlKind::button, *t));
-
-    const std::string head = "caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"toggle\"\n";
-    for (const char* bind : {"intervene:blocks.0.attn", "param:use_bias"}) {
-        CAPTURE(bind);
-        const cs::ValidationReport r = cs::check_toml(head + "bind = \"" + bind + "\"\n");
-        CHECK_MESSAGE(r.ok(), dump(r.diagnostics));
+    CHECK_FALSE(cs::parse_control_target("intervene:blocks.0.attn#3").has_value());
+    CHECK_FALSE(cs::parse_control_target("intervene:").has_value());
+    for (const char* retired : {"range", "toggle", "picker", "text", "segmented", "readout"}) {
+        CAPTURE(retired);
+        CHECK_FALSE(cs::control_kind_from_name(retired).has_value());
+        CHECK(has(cs::check_toml(std::string("caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"") + retired +
+                                 "\"\nbind = \"value\"\n")
+                      .diagnostics,
+                  "blueprint.unknown_control_kind", "control[0].kind"));
     }
-    CHECK(has(cs::check_toml(head + "bind = \"run:pause\"\n").diagnostics, "blueprint.control_mismatch", "control[0].bind"));
-    CHECK(has(cs::check_toml(head + "bind = \"param:x\"\noptions = { min = 0 }\n").diagnostics, "blueprint.control_mismatch",
-              "control[0].options.min"));
-    CHECK(has(cs::check_toml("caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"slider\"\n"
-                             "bind = \"intervene:blocks.0\"\n")
-                  .diagnostics,
-              "blueprint.control_mismatch", "control[0].bind"));
     CHECK(has(cs::check_toml("caliper_blueprint = 4\n[[control]]\nid = \"k\"\nkind = \"transport\"\n"
                              "bind = \"value\"\n")
                   .diagnostics,

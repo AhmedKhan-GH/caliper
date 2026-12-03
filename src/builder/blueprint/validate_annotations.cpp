@@ -74,7 +74,7 @@ void check_range(const AdditionsCheck& c, const nlohmann::json& v, const std::st
         const std::string type = reference_value_type(c, *r, path, &ok);
         if (ok && !type.empty() && type != "pair")
             c.sink.error(caliper_codes::kBlueprintReferenceType,
-                         path + " reads a " + type + "; a band's range reads a pair, such as a range control.", path);
+                         path + " reads a " + type + "; a band's range reads a pair, such as a range state.", path);
         if (ok && !r->fallback.is_null() &&
             !(r->fallback.is_array() && r->fallback.size() == 2 && r->fallback[0].is_number() && r->fallback[1].is_number()))
             c.sink.error(caliper_codes::kBlueprintBadReference, path + ".default must be [lo, hi].", key_path(path, "default"));
