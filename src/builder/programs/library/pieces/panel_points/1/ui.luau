@@ -369,10 +369,10 @@ local function draw(ctx: UiContext): ()
                         local ax, ay = plot.plot_to_pixels(select_from_x, select_from_y)
                         local bx, by = plot.plot_to_pixels(mx, my)
                         if math.abs(ax - bx) < 3.0 and math.abs(ay - by) < 3.0 then
-                            cmd.run("kit_panel_selection", { clear = true })
+                            cmd.run("kit.panel_selection", { clear = true })
                             show = false
                         else
-                            cmd.run("kit_panel_selection", {
+                            cmd.run("kit.panel_selection", {
                                 kind = "points",
                                 x0 = sx0,
                                 x1 = sx1,

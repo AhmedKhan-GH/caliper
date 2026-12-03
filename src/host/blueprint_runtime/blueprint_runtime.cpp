@@ -108,6 +108,11 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
+    ImGui::SetCursorScreenPos(c.Min);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("##panel_progress", c.GetSize(), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float s = L.text_scale;
     dl->PushClipRect(c.Min, c.Max, true);
@@ -205,6 +210,8 @@ void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const Blu
         }
     }
     dl->PopClipRect();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
 }
 
 bool is_placeholder_panel(const BlueprintPanelView& view) {
@@ -996,7 +1003,7 @@ static_assert(sizeof(PackedPanelPoint) == 20, "PackedPanelPoint must be tightly 
 std::string grid_hover_text(const PreparedGrid& G, const ImRect& content, const BlueprintLook& L, bool is_image) {
     if (G.rows <= 0 || G.cols <= 0 || G.source_rows <= 0 || G.source_cols <= 0) return {};
     const ImVec2 m = ImGui::GetIO().MousePos;
-    if (!ImGui::IsWindowHovered() || !content.Contains(m)) return {};
+    if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || !content.Contains(m)) return {};
     const float afs = std::max(8.0f, L.mono_size - 1.0f);
     const float k = afs / 10.5f;
     float bar_label_w = 0.0f;
@@ -1416,7 +1423,7 @@ void draw_panel_component(
     if (view.selection) {
         BlueprintSelection& sel = *view.selection;
         for (const caliper_ui::UiCommandCall& cmd : out.commands) {
-            if (cmd.name != "kit_panel_selection" || !cmd.args.is_object()) continue;
+            if (cmd.name != "kit.panel_selection" || !cmd.args.is_object()) continue;
             if (cmd.args.value("clear", false)) {
                 if (sel.panel == p.id) sel = {};
                 continue;

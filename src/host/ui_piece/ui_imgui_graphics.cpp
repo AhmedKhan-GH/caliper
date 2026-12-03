@@ -291,6 +291,7 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
 
     active_plot_title_ = title_str;
     plot_style_active_ = true;
+    plot_no_inputs_ = opts.no_inputs;
     plot_tool_active_ = false;
     plot_explicit_x_span_ = (opts.x_min.has_value() && opts.x_max.has_value())
         ? std::optional<double>(std::fabs(*opts.x_max - *opts.x_min))
@@ -1095,7 +1096,11 @@ UiSourceMarkPick ImGuiUiBackend::plot_heatmap_source(
 }
 
 bool ImGuiUiBackend::plot_hovered() {
-    return plot_style_active_ && ImPlot::IsPlotHovered();
+    if (!plot_style_active_) return false;
+    if (!plot_no_inputs_) return ImPlot::IsPlotHovered();
+    // ImPlot skips its hover update when its normal input is disabled for a custom gesture.
+    const ImVec2 pos = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    return ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(pos, ImVec2(pos.x + size.x, pos.y + size.y));
 }
 
 std::pair<double, double> ImGuiUiBackend::plot_mouse_pos() {

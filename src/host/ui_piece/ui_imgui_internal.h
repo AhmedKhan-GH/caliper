@@ -850,6 +850,7 @@ public:
 
     std::string active_plot_title_;
     bool plot_style_active_ = false;
+    bool plot_no_inputs_ = false;
     bool plot_pushed_font_ = false;
     bool plot_pushed_colormap_ = false;
     int plot_pushed_colors_ = 0;

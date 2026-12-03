@@ -375,6 +375,91 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     CHECK_FALSE(hover_short(12));
 }
 
+TEST_CASE("component kit: stock plots dispatch shift selections and clear clicks") {
+    for (const auto primitive : {blueprint::Primitive::series, blueprint::Primitive::points}) {
+        CAPTURE(static_cast<int>(primitive));
+        HeadlessUi ui;
+        caliper_host::BlueprintPanelView view;
+        caliper_host::BlueprintSelection selection;
+        caliper_host::BlueprintTextures textures;
+        caliper_host::BlueprintLook look;
+        view.data.id = "selection";
+        view.data.primitive = primitive;
+        view.show_title = false;
+        view.selection = &selection;
+        if (primitive == blueprint::Primitive::series) {
+            caliper_host::SeriesLine line;
+            line.name = "line";
+            line.x = {0, 1, 2};
+            line.y = {0, 1, 2};
+            view.data.series.lines.push_back(line);
+        } else {
+            view.data.points.x = {0, 1, 2};
+            view.data.points.y = {0, 1, 2};
+        }
+        auto draw = [&] {
+            caliper_host::draw_blueprint_panel(view, ImRect(0, 0, 640, 200), look, textures);
+            const auto output = caliper_host::last_drawn_component_output();
+            REQUIRE(output.has_value());
+            REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        };
+        ui.frame(draw);
+        ui.frame(draw);
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(180, 80);
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        ui.frame(draw);
+        io.AddMouseButtonEvent(0, true);
+        ui.frame(draw);
+        io.AddMousePosEvent(400, 130);
+        ui.frame(draw);
+        io.AddMouseButtonEvent(0, false);
+        ui.frame(draw);
+        ui.frame(draw);
+        CHECK(selection.panel == view.data.id);
+        CHECK(selection.x1 > selection.x0);
+        CHECK(selection.kind == (primitive == blueprint::Primitive::series
+            ? caliper_host::BlueprintSelection::Kind::range : caliper_host::BlueprintSelection::Kind::points));
+        if (primitive == blueprint::Primitive::points) CHECK(selection.y1 > selection.y0);
+        // A separate shift-click clears the selection through the same dispatcher.
+        for (int i = 0; i < 25; ++i) ui.frame(draw);
+        io.AddMouseButtonEvent(0, true);
+        ui.frame(draw);
+        io.AddMouseButtonEvent(0, false);
+        ui.frame(draw);
+        CHECK(selection.empty());
+    }
+}
+
+TEST_CASE("component kit: heatmap and image child windows keep cell tooltips") {
+    for (const auto primitive : {blueprint::Primitive::heatmap, blueprint::Primitive::image}) {
+        CAPTURE(static_cast<int>(primitive));
+        HeadlessUi ui;
+        caliper_host::BlueprintPanelView view;
+        caliper_host::BlueprintTextures textures;
+        caliper_host::BlueprintLook look;
+        view.data.id = "grid";
+        view.data.primitive = primitive;
+        view.show_title = false;
+        auto& grid = view.data.grid;
+        grid.rows = grid.cols = grid.source_rows = grid.source_cols = 2;
+        grid.values = {1, 2, 3, 4};
+        grid.vmin = 1;
+        grid.vmax = 4;
+        grid.rgba.assign(16, 255);
+        auto draw = [&] {
+            caliper_host::draw_blueprint_panel(view, ImRect(0, 0, 640, 200), look, textures);
+        };
+        ui.frame(draw);
+        ImGui::GetIO().AddMousePosEvent(320, 80);
+        ui.frame(draw);
+        ui.frame(draw);
+        auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
+        REQUIRE(tooltip != nullptr);
+        CHECK(tooltip->Active);
+    }
+}
+
 TEST_SUITE("gpu") {
 TEST_CASE("component kit: blueprint.check validates slider_showcase and saved instruments blueprints") {
     caliper_host::BlueprintOffscreen* canvas = blueprint_test::canvas();
