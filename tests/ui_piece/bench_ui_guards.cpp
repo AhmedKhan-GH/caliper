@@ -1,4 +1,5 @@
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_gestures.h"
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vector.h"
 #include "ui_piece/ui_vm.h"
@@ -198,6 +199,8 @@ caliper_ui::UiFrameLimits unbounded_limits() {
     lim.max_resource_elements = 10'000'000u;
     lim.max_scene_views = 10'000u;
     lim.max_scene_points = 10'000'000u;
+    lim.max_anim_channels = 1'048'576u;
+    lim.max_area_depth = 32;
     return lim;
 }
 
@@ -352,7 +355,8 @@ std::string generate_luau_source_of_bytes(std::size_t target_bytes) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool extended_only = argc > 1 && std::string_view(argv[1]) == "--extended-only";
     constexpr double kTargetMs = 100.0;
     BenchImGuiContext ctx;
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -379,6 +383,7 @@ int main() {
         results.push_back(std::move(r));
     };
 
+    if (!extended_only) {
     // 1. source_bytes (parse + strict typecheck + AST lint + compile at 100 ms & 500 ms)
     {
         auto measure = [](std::size_t bytes) -> double {
@@ -965,6 +970,111 @@ int main() {
             return run_panel_median_ms(ctx, host, in, look, 3);
         };
         record(search_budget("cmd_array_values", 16384, 2'097'152, kTargetMs, measure, "flat numeric array"));
+    }
+
+    }
+
+    // New calls use the same full panel path and 100 ms search as the original guards.
+    {
+        auto measure = [&](std::size_t n) {
+            const std::string src =
+                "local keys: {string} = {}\n"
+                "for i = 1, " + std::to_string(n) + " do keys[i] = tostring(i) end\n"
+                "return { draw = function(ctx: UiContext)\n"
+                "  for _, key in keys do anim.value(key, ctx.frame % 2, {duration = 1}) end\n"
+                "end }\n";
+            caliper_ui::UiPanelHost host;
+            host.set_piece("bench_anim", "h", src, lim);
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "p";
+            return run_panel_median_ms(ctx, host, in, look);
+        };
+        record(search_budget("anim_channels", 8192, 1'048'576, kTargetMs, measure));
+    }
+    {
+        auto measure = [&](std::size_t n) {
+            const std::string src =
+                "local function nest(n: number): ()\n"
+                "  if n == 0 then ui.text('leaf') return end\n"
+                "  ui.area(tostring(n), 0, 0, 1, 1, {padding = 0}, function() nest(n - 1) end)\n"
+                "end\nreturn { draw = function(_ctx: UiContext) nest(" + std::to_string(n) + ") end }";
+            caliper_ui::UiPanelHost host;
+            host.set_piece("bench_area", "h", src, lim);
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "p";
+            return run_panel_median_ms(ctx, host, in, look);
+        };
+        record(search_budget("area_depth", 8, 32, kTargetMs, measure, "layout callback ceiling: 32"));
+    }
+    {
+        auto measure = [&](std::size_t n) {
+            const std::string src =
+                "local pts: {{number}} = {}\n"
+                "for i = 1, " + std::to_string(n) + " do pts[i] = {i % 500, i % 317} end\n"
+                "return { draw = function(_ctx: UiContext)\n"
+                "  canvas.begin('c', 600, 400)\n"
+                "  canvas.drag('d', 10, 10, {path = pts, radius = 5})\n"
+                "  canvas.finish()\nend }";
+            caliper_ui::UiPanelHost host;
+            host.set_piece("bench_drag_path", "h", src, lim);
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "p";
+            return run_panel_median_ms(ctx, host, in, look);
+        };
+        record(search_budget("gesture_path_points", 16384, 1'048'576, kTargetMs, measure,
+                             "Luau path decode and host polyline projection"));
+    }
+    {
+        auto measure = [&](std::size_t n) {
+            std::vector<std::pair<float, float>> poly(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double t = 6.283185307179586 * static_cast<double>(i) / static_cast<double>(n);
+                poly[i] = {static_cast<float>(200 + 180 * std::cos(t)),
+                           static_cast<float>(200 + 180 * std::sin(t))};
+            }
+            std::vector<double> samples;
+            volatile std::size_t inside = 0;
+            for (int frame = 0; frame < 4; ++frame) {
+                const auto t0 = Clock::now();
+                for (int mark = 0; mark < 1024; ++mark) {
+                    inside += caliper_ui::gesture_point_in_polygon_even_odd(
+                        static_cast<float>((mark % 32) * 12), static_cast<float>((mark / 32) * 12), poly);
+                }
+                if (frame > 0) samples.push_back(elapsed_ms(t0));
+            }
+            (void)inside;
+            return median_of(samples);
+        };
+        record(search_budget("gesture_lasso_vertices", 256, 65536, kTargetMs, measure,
+                             "1024 marks on a 32 by 32 grid; selection cost also scales with marks"));
+    }
+    {
+        auto measure = [&](std::size_t n) {
+            const int width = static_cast<int>(std::min<std::size_t>(8192, n));
+            const int height = static_cast<int>((n + width - 1) / width);
+            std::vector<float> values(static_cast<std::size_t>(width) * height, 0.5f);
+            std::uint64_t serial = 0;
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "p";
+            in.source_resolver = [&](std::string_view, caliper_ui::UiRawSource* out) {
+                out->source_id = "map";
+                out->serial = ++serial;
+                out->shape = {height, width};
+                out->dtype = caliper_ui::UiRawDType::f32;
+                out->data = reinterpret_cast<const std::uint8_t*>(values.data());
+                out->byte_len = values.size() * sizeof(float);
+                return true;
+            };
+            caliper_ui::UiPanelHost host;
+            host.set_piece("bench_source_texture", "h",
+                "return {draw = function(_ctx: UiContext) "
+                "ui.image('map', 'map', {width=800, height=600, min=0, max=1}) end}", lim);
+            return run_panel_median_ms(ctx, host, in, look);
+        };
+        record(search_budget("source_texture_texels_cpu", 65536, 16'777'216, kTargetMs, measure,
+                             "CPU fallback, fresh source serial each frame; no GPU transfer measurement"));
+        record(BenchResult{"source_texture_side_cpu", 8192, measure(8192), true,
+                           "8192 by 1 source texture; WebGPU dimension ceiling"});
     }
 
     std::printf("=== JSON ===\n{\n  \"platform\": \"%s\",\n  \"target_ms\": %.1f,\n  \"metrics\": {\n", platform, kTargetMs);
