@@ -12,6 +12,10 @@ An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
 An ended run retains this history until detachment or a workspace change.
 
+The Stable Diffusion capture retains source snapshots and GPU resources for all 51 evaluations.
+Model 3D and Word Attribution can select each evaluation after the capture ends.
+Fine-Tune retains samples at its configured interval and selects the nearest sample for each run.
+
 ```toml
 [[source]]
 id = "act"

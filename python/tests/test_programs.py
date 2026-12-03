@@ -473,6 +473,24 @@ def test_interpretability_run_skips_training_overhead_and_times_only_program_wor
     assert item["last_cost_ms"] == 1.9999999999977072  # exact on the fake clock: the pass of 2.0 ms
 
 
+def test_capture_publishes_every_step_without_warmup_or_cadence_gaps(sim, monkeypatch):
+    s = sim(cpu=0.30e-3, gpu=0.42e-3, pass_s=2.0e-3)
+    adapter = type("A", (), {"framework_done": staticmethod(lambda: None)})()
+    monkeypatch.setattr(P, "_torch_adapter", lambda: adapter)
+    published = []
+    monkeypatch.setattr(P, "_publish", lambda p, outs: published.append(p.last_step))
+    P._PROGS["sim"].every_min = 10
+    for step in range(1, 52):
+        s.t += 0.01
+        P.at_step(step, capture=True)
+        P.at_step(step, capture=True)  # A repeated boundary does not duplicate the version.
+    assert published == list(range(1, 52))
+    item = P.status()[0]
+    assert item["runs"] == 51 and item["every"] == 1
+    assert item["error"] is None and item["warning"] is None
+    assert item["step_ms"] is None and item["overhead_share"] is None
+
+
 def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     s = sim(cpu=0.30e-3, gpu=0.42e-3, pass_s=0.10e-3)
     s.train(1000)
