@@ -22,12 +22,58 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
         points[row++] = (y + 0.61) / 60 - 0.83;
         points[row++] = (z + 0.23) / 150 - 0.33;
       }
-  const source = fs.readFileSync(path.join(REPO, 'tests/gallery/gpu_mark_selection/pieces/gpu_lasso/1/ui.luau'), 'utf8');
+  const probeKeys = [0, 5050, 9999];
+  let source = fs.readFileSync(path.join(REPO, 'tests/gallery/gpu_mark_selection/pieces/gpu_lasso/1/ui.luau'), 'utf8');
+  for (const view of ['front', 'side'])
+    source = source.replace(`if scene.begin("${view}"`, `local probe_view = "${view}"\n            if scene.begin("${view}"`);
+  const reference = probeKeys.map((key, i) => `
+                do
+                    local x, y = scene.world_to_pixels(${points[key * 3]}, ${points[key * 3 + 1]}, ${points[key * 3 + 2]})
+                    local hit = false
+                    local poly = region.points or {}
+                    if #poly >= 3 then
+                        local a = poly[#poly]
+                        for _, b in ipairs(poly) do
+                            if (a[2] > y) ~= (b[2] > y) and x < (b[1] - a[1]) * (y - a[2]) / (b[2] - a[2]) + a[1] then
+                                hit = not hit
+                            end
+                            a = b
+                        end
+                    end
+                    expected[${i + 1}] = hit
+                end`).join('');
+  source = source.replace('canvas.lasso("select_cloud", {key_space = "manifold"})', `
+                local _, region = canvas.lasso("select_cloud", {key_space = "manifold", draw = false})
+                state.set("region", {#(region.points or {}), region.active and 1 or 0})
+                local expected: {boolean} = {false, false, false}
+                ${reference}
+                state.set("expected", expected)`);
+  // Visible probes share the cloud keys but do not participate in region selection.
+  source = source.replaceAll('scene.finish()', `
+                scene.points("probes", {xs = {0.45, 0.65, 0.85}, ys = {0.55, 0.55, 0.55}, zs = {1, 1, 1},
+                    keys = {0, 5050, 9999}, key_space = "manifold", selectable = false,
+                    color = theme.series_color(1), size = 14})
+                local coordinates: {number} = {}
+                for i = 0, 2 do
+                    local x, y = scene.world_to_pixels(0.45 + i * 0.2, 0.55, 1)
+                    local r = scene.rect()
+                    table.insert(coordinates, r.x + x)
+                    table.insert(coordinates, r.y + y)
+                end
+                state.set(probe_view, coordinates)
+                scene.finish()`);
+  source = source.replace('ui.text("Selection Readout")', `
+            local copy: {number} = {version}
+            for _, key in ipairs({0, 5050, 9999}) do
+                table.insert(copy, picks.is_selected(key, "manifold") and 1 or 0)
+            end
+            state.set("copy", copy)
+            ui.text("Selection Readout")`);
   const id = 'gpu_marks';
   const blueprint = { caliper_blueprint: 4, instrument: { title: 'GPU Mark Selection' },
     panel: [{ id, primitive: 'ui', title: 'Million Point Selection' }], layout: id };
   const panel = ready(id, 'ui', { series: {}, tensors: {}, tables: {},
-    raw_sources: { manifold: { ...f32(points, [count, 3]), source: 'manifold' } }, states: {}, step: 0,
+    raw_sources: { manifold: { ...f32(points, [count, 3]), source: 'manifold' } }, states: { reference_count: 0 }, step: 0,
     ui_piece: { id: 'gpu_marks_ui', piece: { name: 'gpu_lasso', version: 1, from: 'inline', hash: `sha256:${'a'.repeat(64)}` },
       state: 'ready', error: null, frame_ms: 16, source, params: {}, resources: {}, selections: {} } });
   const app: MockApp = { blueprints: { [id]: blueprint }, data: { [id]: { [id]: panel } }, requests: [] };
@@ -47,7 +93,7 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
     const widget = bp.debugState().uiPieces.gpu_marks.stats.widgets.find((w: any) => w.kind === 'scene');
     return { x: b.left + widget.rect[0], y: b.top + widget.rect[1], w: widget.rect[2], h: widget.rect[3] };
   });
-  // Keep every presented frame in the page as counters, never as million-row arrays.
+  // Record every presented frame, with independent CPU expectations from the gesture vertices.
   await page.evaluate(() => {
     const w = window as any;
     w.gpuMarkFrames = [];
@@ -64,16 +110,21 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
         probe.width = c.width; probe.height = c.height;
         g.drawImage(c, 0, 0);
         const px = g.getImageData(0, 0, c.width, c.height).data;
-        const gold = [0, 0];
-        for (const [side, widget] of ui.widgets.filter((x: any) => x.kind === 'scene').entries()) {
-          const [x, y, width, height] = widget.rect;
-          for (let yy = Math.ceil(y + height * 0.15); yy < y + height * 0.85; yy += 4)
-            for (let xx = Math.ceil(x + width * 0.15); xx < x + width * 0.85; xx += 4) {
-              const at = 4 * (yy * c.width + xx);
-              if (px[at] > px[at + 1] + 10 && px[at + 1] > px[at + 2] + 20) ++gold[side];
-            }
-        }
-        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gold });
+        const goldAt = (x: number, y: number) => {
+          const at = 4 * (Math.round(y) * c.width + Math.round(x));
+          return px[at] > px[at + 1] + 10 && px[at + 1] > px[at + 2] + 20;
+        };
+        const state = ui.stateValues;
+        const gpu = ['front', 'side'].map(view => [0, 1, 2].map(i => goldAt(state[view][2 * i], state[view][2 * i + 1])));
+        const cpu = [false, false];
+        // Both CPU views precede the scenes. Their highlights must match the published copy.
+        for (let y = Math.ceil(c.height * 0.81); y < c.height - 10; ++y)
+          for (let x = 8; x < c.width * 0.60; ++x)
+            if (goldAt(x, y)) cpu[x < c.width * 0.25 ? 0 : 1] = true;
+        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gpu, cpu,
+          expected: state.expected ?? [false, false, false],
+          copy: [1, 2, 3].map(i => state.copy?.[i] === 1), copyVersion: state.copy?.[0],
+          points: state.region?.[0], active: state.region?.[1] === 1 });
       }
       requestAnimationFrame(sample);
     }
@@ -91,20 +142,57 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
     const mask = (window as any).caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks?.manifold;
     return mask && mask.count === count && mask.version === mask.snapshotVersion;
   }, count), { timeout: 60_000 }).toBe(true);
+  // Clear the selection and hold the empty state, then cancel a replacement lasso.
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => {
+    const ui = (window as any).caliperBlueprint.debugState().uiPieces.gpu_marks.stats;
+    return ui.pickMasks.manifold.count === 0 && ui.pickMasks.manifold.version === ui.pickMasks.manifold.snapshotVersion;
+  })).toBe(true);
+  await page.mouse.down();
+  for (const [x, y] of polygon.slice(1, 3)) {
+    await page.mouse.move(rect.x + x * rect.w, rect.y + y * rect.h);
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+  }
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => {
+    const mask = (window as any).caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks.manifold;
+    return mask.count === 0 && mask.version === mask.snapshotVersion;
+  })).toBe(true);
   const { frames, finalMask } = await page.evaluate(() => {
     const w = window as any;
     w.gpuMarkRecord = false;
     return {
-      frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number; convergenceFrames: number; gold: number[] }[],
+      frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number;
+        convergenceFrames: number; selectionVersion: number; gpu: boolean[][]; cpu: boolean[];
+        expected: boolean[]; copy: boolean[]; copyVersion: number; points: number; active: boolean }[],
       finalMask: w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks.manifold,
     };
   });
-  expect(frames.some(f => f.gold[0] > 100 && f.gold[1] > 100)).toBe(true);
-  for (const f of frames.filter(f => f.gold[0] > 100)) expect(f.gold[1], `frame ${f.frame}`).toBeGreaterThan(100);
-  const intermediate = Math.max(...frames.map(f => f.convergenceFrames));
-  const bound = finalMask.convergenceFrames;
+  expect(frames.length).toBeGreaterThan(5);
+  expect(frames.some(f => f.expected.every(Boolean))).toBe(true);
+  expect(frames.some(f => f.points >= 3 && f.expected.some(Boolean) && !f.expected.every(Boolean))).toBe(true);
+  expect(frames.some(f => !f.expected.some(Boolean))).toBe(true);
+  let expectedSince = frames[0].frame;
+  let prior = '';
+  let maxCopyDelay = 0;
+  for (const f of frames) {
+    for (const [view, actual] of f.gpu.entries())
+      expect(actual, `GPU view ${view}, gesture frame ${f.frame}, vertices ${f.points}`).toEqual(f.expected);
+    for (const [view, actual] of f.cpu.entries())
+      expect(actual, `CPU view ${view}, frame ${f.frame}, copy ${f.copyVersion}`).toBe(f.copy[1]);
+    const key = JSON.stringify(f.expected);
+    if (key !== prior) { expectedSince = f.frame; prior = key; }
+    if (JSON.stringify(f.copy) !== key) {
+      const delay = f.frame - expectedSince;
+      maxCopyDelay = Math.max(maxCopyDelay, delay);
+      expect(delay, `CPU copy at frame ${f.frame}`).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+    }
+    if (!f.active && f.version === f.snapshotVersion && f.points < 3) expect(f.count).toBe(0);
+  }
   expect(finalMask.version).toBe(finalMask.snapshotVersion);
-  console.log(`GPU mask browser final convergence: ${bound} frames; intermediate maximum=${intermediate}; rows=${count}; samples=${frames.length}`);
-  expect(bound).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+  expect(finalMask.convergenceFrames).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+  console.log(`GPU mask browser convergence: ${finalMask.convergenceFrames} frames; CPU highlight delay=${maxCopyDelay}; rows=${count}; samples=${frames.length}`);
   expect(errors).toEqual([]);
 });
