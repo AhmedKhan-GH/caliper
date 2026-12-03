@@ -580,8 +580,8 @@ int l_ui_area(lua_State* state) {
         luaL_error(state, "ui.area expects a callback function or options table as argument 6");
     }
 
-    if (static_cast<std::size_t>(self->area_depth) >= limits::kAreaDepthMax)
-        luaL_error(state, "ui.area nesting depth exceeds maximum (%zu)", limits::kAreaDepthMax);
+    self->check_guard(state, static_cast<std::uint64_t>(self->area_depth) + 1,
+                      self->limits.max_area_depth, self->area_depth_max_used, "ui.area nesting depth");
     if (g_layout_depth >= kMaxLayoutDepth)
         luaL_error(state, "UI layout nesting depth exceeds maximum (%d)", kMaxLayoutDepth);
 
@@ -1131,9 +1131,7 @@ int l_ui_image(lua_State* state) {
         int img_h = 0;
         int channels = 1;
         bool chw = false;
-        std::string dim_err;
-        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/false, &img_w, &img_h, &channels, &chw, &dim_err))
-            luaL_error(state, "ui.image source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+        self->source_image_dims(state, raw, false, &img_w, &img_h, &channels, &chw, "ui.image");
 
         if (raw.source_id.empty())
             raw.source_id = std::string(slot);

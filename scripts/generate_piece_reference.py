@@ -422,6 +422,8 @@ def render_markdown(parsed: dict) -> str:
             stage = "Manifest check"
         elif cname in ("kPieceUiLintTextClipped", "kPieceUiLintTextOverlap"):
             stage = "UI offscreen layout check"
+        elif cname == "kPieceUiLintSlowFrame":
+            stage = "UI offscreen quality check"
         elif code_str.startswith("piece.ui_"):
             stage = "UI static check"
         elif (

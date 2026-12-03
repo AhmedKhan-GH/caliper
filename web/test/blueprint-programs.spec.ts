@@ -1223,6 +1223,17 @@ async function clickUiSceneFrac(
 
 test('embedded scene.points, scene.lines, scene.draw_* overlay, and GPU click inp.pick work inside a UI panel', async ({ page }) => {
   test.setTimeout(120_000);
+  // Keep GPU readback pending across frames, as on a busy software adapter.
+  await page.addInitScript(() => {
+    const buffer = (globalThis as any).GPUBuffer;
+    if (!buffer) return;
+    const mapAsync = buffer.prototype.mapAsync;
+    buffer.prototype.mapAsync = async function (...args: unknown[]) {
+      await mapAsync.apply(this, args);
+      for (let frame = 0; frame < 3; ++frame)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    };
+  });
   const pageErrors: string[] = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
 

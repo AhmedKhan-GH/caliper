@@ -1363,6 +1363,9 @@ void VectorSurface::begin(
     live_hit_id_.clear();
     last_error_.clear();
     primitives_ = 0;
+    peak_path_points_ = 0;
+    peak_subpaths_ = 0;
+    peak_transform_depth_ = 0;
     vertices_emitted_ = 0;
     triangles_emitted_ = 0;
 
@@ -1574,11 +1577,16 @@ void VectorSurface::rewind_to(const VectorCheckpoint& cp) {
 // ---- Transform stack --------------------------------------------------------
 
 bool VectorSurface::push_transform() {
-    if (transform_stack_.size() >= vector_limits::kVectorTransformDepthMax) {
-        last_error_ = "vector transform stack limit exceeded (max 64)";
+    if (transform_stack_.size() >= limits_.max_transform_depth) {
+        if (frame_usage_) frame_usage_->exceeded = true;
+        last_error_ =
+            "vector transform stack limit exceeded (max " +
+            std::to_string(limits_.max_transform_depth) + ")";
         return false;
     }
     transform_stack_.push_back(current_transform_);
+    if (transform_stack_.size() > peak_transform_depth_)
+        peak_transform_depth_ = transform_stack_.size();
     return true;
 }
 
@@ -1674,9 +1682,21 @@ VectorLocalPointer VectorSurface::local_pointer() const {
 
 // ---- Path builder -----------------------------------------------------------
 
+bool VectorSurface::consume_frame(std::size_t& used, std::size_t limit, const char* label) {
+    if (used < std::numeric_limits<std::size_t>::max()) ++used;
+    if (used <= limit) return true;
+    frame_usage_->exceeded = true;
+    last_error_ = std::string(label) + " limit exceeded (max " + std::to_string(limit) + ")";
+    return false;
+}
+
 bool VectorSurface::consume_primitive() {
-    if (primitives_ >= vector_limits::kVectorPrimitivesMax) {
-        last_error_ = "vector primitive limit exceeded (max 65536)";
+    if (frame_usage_ && !consume_frame(frame_usage_->primitives, limits_.max_primitives, "vector primitive"))
+        return false;
+    if (primitives_ >= limits_.max_primitives) {
+        last_error_ =
+            "vector primitive limit exceeded (max " +
+            std::to_string(limits_.max_primitives) + ")";
         return false;
     }
     ++primitives_;
@@ -1691,12 +1711,20 @@ bool VectorSurface::start_subpath(
         last_error_ = "vector path point must be finite";
         return false;
     }
-    if (target.size() >= vector_limits::kVectorSubpathsMax) {
-        last_error_ = "vector subpath limit exceeded (max 256)";
+    if (frame_usage_ &&
+        (!consume_frame(frame_usage_->subpaths, limits_.max_subpaths, "vector subpath") ||
+         !consume_frame(frame_usage_->path_points, limits_.max_path_points, "vector path point")))
+        return false;
+    if (target.size() >= limits_.max_subpaths) {
+        last_error_ =
+            "vector subpath limit exceeded (max " +
+            std::to_string(limits_.max_subpaths) + ")";
         return false;
     }
-    if (point_counter >= vector_limits::kVectorPathPointsMax) {
-        last_error_ = "vector path point limit exceeded (max 16384)";
+    if (point_counter >= limits_.max_path_points) {
+        last_error_ =
+            "vector path point limit exceeded (max " +
+            std::to_string(limits_.max_path_points) + ")";
         return false;
     }
     Subpath sub;
@@ -1704,6 +1732,10 @@ bool VectorSurface::start_subpath(
     sub.closed = false;
     target.push_back(std::move(sub));
     ++point_counter;
+    if (target.size() > peak_subpaths_)
+        peak_subpaths_ = target.size();
+    if (point_counter > peak_path_points_)
+        peak_path_points_ = point_counter;
     return true;
 }
 
@@ -1722,12 +1754,18 @@ bool VectorSurface::append_point(
         if (!start_subpath(target, point_counter, restart))
             return false;
     }
-    if (point_counter >= vector_limits::kVectorPathPointsMax) {
-        last_error_ = "vector path point limit exceeded (max 16384)";
+    if (frame_usage_ && !consume_frame(frame_usage_->path_points, limits_.max_path_points, "vector path point"))
+        return false;
+    if (point_counter >= limits_.max_path_points) {
+        last_error_ =
+            "vector path point limit exceeded (max " +
+            std::to_string(limits_.max_path_points) + ")";
         return false;
     }
     target.back().points.push_back(sp);
     ++point_counter;
+    if (point_counter > peak_path_points_)
+        peak_path_points_ = point_counter;
     return true;
 }
 

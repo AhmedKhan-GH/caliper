@@ -174,6 +174,7 @@ struct UiRegionGestureState {
 };
 
 struct UiRegionResult {
+    std::size_t lasso_vertices_attempted = 0;
     std::vector<UiMarkKey> keys;
     UiRegionGestureState state;
     bool suppress_navigation = false;

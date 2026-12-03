@@ -3302,6 +3302,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintEmptyPanel\b' },
 ]
 
+[entries."piece.ui_lint_slow_frame"]
+summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kPieceUiLintSlowFrame\b' },
+    { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kPieceUiLintSlowFrame\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintSlowFrame\b' },
+]
+
 [entries."piece.ui_lint_stock_chart_stack"]
 summary = "A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry."
 source = "src/host/ui_piece/ui_lint.cpp"
@@ -3339,7 +3349,7 @@ copies = [
 ]
 
 [entries."piece.ui_parse_error"]
-summary = "A `ui.luau` script exceeds the 64 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`."
+summary = "A `ui.luau` script exceeds the 256 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
@@ -3977,7 +3987,7 @@ copies = [
 ]
 
 [entries."program.ui_over_time"]
-summary = "A sandboxed UI piece frame exceeds its configured wall-clock frame time watchdog."
+summary = "A sandboxed UI piece frame exceeds the 100 ms wall-clock runaway watchdog."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [

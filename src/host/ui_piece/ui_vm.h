@@ -78,7 +78,8 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source);
 // function), then compiles to Luau bytecode on success. Thread-safe.
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms = limits::kTypeCheckMsMax);
+    double timeout_ms = limits::kTypeCheckMsMax,
+    std::size_t max_source_bytes = limits::kSourceBytesMax);
 
 struct UiSeriesData {
     std::vector<double> x;
@@ -179,21 +180,37 @@ struct UiCursorWrite {
 struct UiCommandCall {
     std::string name;
     nlohmann::json args = nlohmann::json::object();
+    std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
 };
 
 struct UiFrameLimits {
+    std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
     std::uint64_t max_steps = limits::kStepsMax;
-    double max_frame_ms = limits::kFrameMsDefault;
+    double max_frame_ms = limits::kRunawayFrameMs;
+    double quality_frame_ms = limits::kQualityFrameMs;
     std::size_t max_widgets = limits::kWidgetsMax;
     std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
+    std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
+    std::size_t max_cmd_buffer_bytes = limits::kCmdBufferBytesMax;
     std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
+    std::size_t max_vector_primitives = limits::kCanvasPrimitivesMax;
+    std::size_t max_vector_path_points = limits::kCanvasPathPointsMax;
+    std::size_t max_vector_subpaths = limits::kCanvasSubpathsMax;
+    std::size_t max_vector_transform_depth = limits::kCanvasTransformDepthMax;
     std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
     std::size_t max_image_pixels = limits::kImagePixelsMax;
+    std::size_t max_tensor_values = limits::kTensorValuesMax;
+    std::size_t max_table_rows = limits::kTableRowsMax;
+    std::size_t max_resource_elements = limits::kResourceElementsMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
+    std::size_t max_area_depth = limits::kAreaDepthMax;
+    std::size_t max_source_texture_side = limits::kSourceTextureSideMax;
+    std::size_t max_source_texture_texels = limits::kSourceTextureTexelsMax;
+    std::size_t max_source_scene_points = limits::kSourceScenePointsMax;
 };
 
 struct UiFrameInput {
@@ -592,6 +609,7 @@ struct UiThemeTokens {
 
 class UiBackend {
 public:
+    virtual bool vector_guard_exceeded() const { return false; }
     virtual ~UiBackend() = default;
 
     // Core Phase 1 methods (kept pure virtual for existing RecordingBackend subclasses).
@@ -1280,10 +1298,17 @@ bool parse_ui_source_image_dims(
     int* out_h,
     int* out_channels,
     bool* out_chw,
-    std::string* out_err = nullptr);
+    std::string* out_err = nullptr,
+    std::uint64_t* out_side = nullptr,
+    std::uint64_t* out_texels = nullptr);
 
 // Converts a structured UiPickData record to JSON fields for UiPickWrite / hover payloads.
 nlohmann::json ui_pick_data_to_json(const UiPickData& pick);
+struct UiGuardEntry {
+    std::uint64_t used = 0;
+    std::uint64_t limit = 0;
+    double ratio = 0.0;
+};
 
 struct UiFrameResult {
     UiDiagnostic error;
@@ -1294,20 +1319,33 @@ struct UiFrameResult {
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
+    std::size_t cmd_array_values_max_used = 0;
+    std::size_t cmd_buffer_bytes_used = 0;
     std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
     std::size_t canvas_primitives_drawn = 0;
+    std::size_t heatmap_cells_drawn = 0;
+    std::size_t image_pixels_drawn = 0;
     std::size_t scene_views_drawn = 0;
+    std::size_t scene_points_drawn = 0;
+    std::size_t tensor_values_max_used = 0;
+    std::size_t table_rows_max_used = 0;
+    std::size_t resource_elements_max_used = 0;
     double frame_ms = 0.0;
     bool anim_settled = true;
+    bool slow_frame = false;
+    std::map<std::string, UiGuardEntry> guard_usage;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;
     bool ok() const { return error.ok(); }
 };
+
+// Returns true when `code` is a runaway guard refusal (memory, steps, time, or per-frame count limit).
+bool is_ui_runaway_guard_code(std::string_view code);
 
 class UiVm {
 public:
@@ -1319,8 +1357,17 @@ public:
     bool load(std::string_view source, const UiFrameLimits& lim = {});
     UiFrameResult frame(const UiFrameInput& input, UiBackend& backend);
 
+    // Runs a full Luau GC cycle and returns current live VM heap bytes.
+    std::size_t collect_garbage();
+    // Runs a full Luau GC cycle and clears a latched runaway guard fault so the
+    // host can retry drawing once. Returns false when the VM is unloaded or
+    // faulted on a non-guard error.
+    bool collect_garbage_and_recover();
+
     const UiDiagnostic& diagnostic() const;
+    const UiFrameLimits& limits() const;
     bool ready() const;
+    std::size_t loaded_source_bytes() const;
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
     std::string last_canvas_hit(std::string_view canvas_id) const;

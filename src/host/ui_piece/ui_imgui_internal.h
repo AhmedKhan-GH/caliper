@@ -20,27 +20,45 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
-// Headless CPU fallback texture cache used only when no GPU UiSceneProvider is attached.
-class UiCpuTextureCache {
-public:
-    UiCpuTextureCache() = default;
-    ~UiCpuTextureCache();
-    UiCpuTextureCache(const UiCpuTextureCache&) = delete;
-    UiCpuTextureCache& operator=(const UiCpuTextureCache&) = delete;
+// Images up to 16,384 px (e.g. 128x128 feature maps and 28x28 digits) draw via
+// crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
+// through ImTextureData so draw lists stay compact.
+inline constexpr std::size_t kTextureUploadMinPixels = 16384;
+struct UiTextureRetirement;
 
+class UiImageTexturePool {
+public:
+    UiImageTexturePool() = default;
+    ~UiImageTexturePool();
+    UiImageTexturePool(const UiImageTexturePool&) = delete;
+    UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
+
+    void begin_frame();
+    ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
-    void collect();
+    void end_frame(bool keep_existing_pins = false, bool pin_used = false);
+    void unpin_all();
+    unsigned int source_texture_bank() const { return source_texture_bank_; }
+    void retain_source_texture(std::shared_ptr<const void> lease);
+    void clear();
 
 private:
     struct Entry {
-        std::uint64_t digest = 0;
-        int width = 0;
-        int height = 0;
         ImTextureData* tex = nullptr;
+        int w = 0;
+        int h = 0;
+        bool used_this_frame = false;
+        bool pinned_by_cache = false;
+        int idle_frames = 0;
+        std::string source_key;
+        std::uint64_t source_digest = 0;
     };
-
-    std::map<std::string, Entry, std::less<>> entries_;
+    unsigned int source_texture_bank_ = 0;
+    std::vector<std::shared_ptr<const void>> used_source_textures_;
+    std::vector<std::shared_ptr<const void>> pinned_source_textures_;
+    std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
+    std::shared_ptr<UiTextureRetirement> retirement_;
 };
 
 class ImGuiUiBackend final : public UiBackend {
@@ -52,10 +70,27 @@ public:
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
-        UiCpuTextureCache* cpu_textures = nullptr);
+        UiImageTexturePool* image_pool = nullptr,
+        const VectorLimits& vector_limits = {});
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
+    void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
+    void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
+    bool vector_guard_exceeded() const override { return vector_usage_.exceeded; }
+
+    std::size_t peak_vector_primitives() const {
+        return vector_usage_.primitives;
+    }
+    std::size_t peak_vector_path_points() const {
+        return vector_usage_.path_points;
+    }
+    std::size_t peak_vector_subpaths() const {
+        return vector_usage_.subpaths;
+    }
+    std::size_t peak_vector_transform_depth() const {
+        return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
+    }
 
     // Implemented in ui_imgui_widgets.cpp
     void row_begin() override;
@@ -545,6 +580,7 @@ public:
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
+    void record_vector_high_water();
     void finish_open_canvas_for_imgui();
     void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
@@ -717,11 +753,16 @@ public:
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
+    VectorFrameUsage vector_usage_;
     VectorSurface vector_surface_;
+    std::size_t peak_vector_primitives_ = 0;
+    std::size_t peak_vector_path_points_ = 0;
+    std::size_t peak_vector_subpaths_ = 0;
+    std::size_t peak_vector_transform_depth_ = 0;
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;
-    UiCpuTextureCache* cpu_textures_ = nullptr;
+    UiImageTexturePool* image_pool_ = nullptr;
     bool next_scene_suppress_left_drag_ = false;
     bool scene_open_ = false;
     bool scene_splitter_active_ = false;

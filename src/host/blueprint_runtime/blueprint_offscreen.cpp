@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 // blueprint_offscreen.cpp: a blueprint or one panel drawn into an offscreen canvas
 // (blueprint_offscreen.h).
 #include "blueprint_runtime/blueprint_offscreen.h"
@@ -1015,13 +1016,13 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             apply_annotation_marks(scene_view, scene, scene_annotation_marks(panel, live_host), &marks);
             double last_ms = 0.0;
             for (int f = 0; f < 3; ++f) {
-                const auto t0 = std::chrono::steady_clock::now();
+                const auto t0 = caliper_ui::UiClock::now();
                 if (!scene_view.render(static_cast<uint32_t>(pr.width), static_cast<uint32_t>(pr.height), 1.0f,
                                        0xff161616u, &why)) {
                     out.error = "The scene panel '" + panel.id + "' could not be drawn: " + why + ".";
                     return out;
                 }
-                const auto t1 = std::chrono::steady_clock::now();
+                const auto t1 = caliper_ui::UiClock::now();
                 last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
             }
             if (!scene_view.read_pixels(&rgba, &why)) {
@@ -1058,14 +1059,34 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             }
 
             double last_draw_ms = 0.0;
+            int render_frame_idx = 0;
+            std::size_t heap_after_warmup = 0;
+            bool captured_warmup_heap = false;
+            auto merge_guard_usage = [](std::map<std::string, caliper_ui::UiGuardEntry>& dst,
+                                        const std::map<std::string, caliper_ui::UiGuardEntry>& src) {
+                for (const auto& [k, v] : src) {
+                    auto it = dst.find(k);
+                    if (it == dst.end() || v.used > it->second.used || v.ratio > it->second.ratio) {
+                        dst[k] = v;
+                    }
+                }
+            };
             const bool drawn = canvas_->render(
-                3,
+                4,
                 [&](const ImRect& area) {
-                    const auto t0 = std::chrono::steady_clock::now();
+                    const auto t0 = caliper_ui::UiClock::now();
                     last_frame = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
                     draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
-                    const auto t1 = std::chrono::steady_clock::now();
+                    const auto t1 = caliper_ui::UiClock::now();
                     last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                    if (ui_session && ui_session->has_program()) {
+                        merge_guard_usage(pr.guard_usage, ui_session->last_output().guard_usage);
+                        if (render_frame_idx == 0) {
+                            heap_after_warmup = ui_session->collect_garbage();
+                            captured_warmup_heap = true;
+                        }
+                    }
+                    ++render_frame_idx;
                 },
                 &rgba, &why);
 
@@ -1075,6 +1096,20 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 ui_has_program = ui_session->has_program();
                 ui_out = ui_session->last_output();
                 pr.frame_ms_cap = ui_session->frame_ms_cap();
+                if (ui_has_program) {
+                    const std::size_t heap_after_settle = ui_session->collect_garbage();
+                    pr.peak_heap_bytes = ui_session->peak_memory_bytes();
+                    pr.heap_growth_bytes = captured_warmup_heap
+                        ? (static_cast<std::int64_t>(heap_after_settle) - static_cast<std::int64_t>(heap_after_warmup))
+                        : 0;
+                    if (auto mit = pr.guard_usage.find("memory_bytes"); mit != pr.guard_usage.end()) {
+                        mit->second.used = std::max<std::uint64_t>(mit->second.used, pr.peak_heap_bytes);
+                        if (mit->second.limit > 0) {
+                            mit->second.ratio =
+                                static_cast<double>(mit->second.used) / static_cast<double>(mit->second.limit);
+                        }
+                    }
+                }
             }
 
             canvas_->with_context([&] {
@@ -1124,6 +1159,36 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             return out;
         }
 
+        // Check frame budgets: > 100 ms trips runaway guard (program.ui_over_time),
+        // while > quality cap (16 ms or declared [ui].frame_ms) emits piece.ui_lint_slow_frame.
+        if (pr.runtime_error.empty()) {
+            if (pr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: panel frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    pr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                pr.runtime_error = fbuf;
+            } else if (pr.frame_ms > pr.frame_ms_cap) {
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Panel '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    panel.id.c_str(),
+                    pr.frame_ms,
+                    pr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
+                pr.lint.push_back(BlueprintCheckLint{
+                    caliper_codes::kPieceUiLintSlowFrame,
+                    lbuf,
+                    "panel." + panel.id, 0, 0});
+            }
+        }
+
         // Check for blank render when no runtime error already explains the panel state.
         if (pr.runtime_error.empty() &&
             (pr.blank_render || content_area_is_blank(rgba, pr.width, pr.height, last_frame.content))) {
@@ -1148,6 +1213,14 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
 
         // Aggregate per-panel telemetry into blueprint-level summaries.
         out.total_frame_ms += pr.frame_ms;
+        out.peak_heap_bytes += pr.peak_heap_bytes;
+        out.heap_growth_bytes += pr.heap_growth_bytes;
+        for (const auto& [gk, gv] : pr.guard_usage) {
+            auto it = out.guard_usage.find(gk);
+            if (it == out.guard_usage.end() || gv.used > it->second.used || gv.ratio > it->second.ratio) {
+                out.guard_usage[gk] = gv;
+            }
+        }
         if (!pr.runtime_error.empty()) {
             push_unique_str(out.runtime_errors, panel.id + ": " + pr.runtime_error);
         }
@@ -1193,9 +1266,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             3,
             [&](const ImRect& area) {
                 clear_last_drawn_component_output();
-                const auto t0 = std::chrono::steady_clock::now();
+                const auto t0 = caliper_ui::UiClock::now();
                 draw_blueprint_control(control, area, canvas_->look(), control_host);
-                const auto t1 = std::chrono::steady_clock::now();
+                const auto t1 = caliper_ui::UiClock::now();
                 last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 comp_out = last_drawn_component_output();
             },
@@ -1216,10 +1289,32 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             cr.frame_ms = last_draw_ms;
         }
 
-        if (cr.frame_ms > cr.frame_ms_cap && cr.runtime_error.empty()) {
-            cr.runtime_error = std::string(caliper_codes::kProgramUiOverTime) +
-                               ": control frame time " + std::to_string(cr.frame_ms) +
-                               " ms exceeded cap " + std::to_string(cr.frame_ms_cap) + " ms";
+        if (cr.runtime_error.empty()) {
+            if (cr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: control frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    cr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                cr.runtime_error = fbuf;
+            } else if (cr.frame_ms > cr.frame_ms_cap) {
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Control '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    control.id.c_str(),
+                    cr.frame_ms,
+                    cr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
+                cr.lint.push_back(BlueprintCheckLint{
+                    caliper_codes::kPieceUiLintSlowFrame,
+                    lbuf,
+                    "control." + control.id, 0, 0});
+            }
         }
         for (const std::string& ct : cr.clipped_text) {
             cr.lint.push_back(BlueprintCheckLint{
@@ -1692,6 +1787,13 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
         return caliper_builder::CommandOutput::fail(
             caliper_builder::Error(caliper_codes::kPanelRenderFailed, result.error));
     }
+    auto guard_usage_to_json = [](const std::map<std::string, caliper_ui::UiGuardEntry>& usage) {
+        nlohmann::json obj = nlohmann::json::object();
+        for (const auto& [k, v] : usage) {
+            obj[k] = {{"used", v.used}, {"limit", v.limit}, {"ratio", v.ratio}};
+        }
+        return obj;
+    };
     nlohmann::json panels = nlohmann::json::array();
     for (const PanelCheckResult& p : result.panels) {
         panels.push_back({
@@ -1701,6 +1803,9 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
             {"height", p.height},
             {"png_base64", blueprint_base64(p.png)},
             {"frame_ms", p.frame_ms},
+            {"peak_heap_bytes", p.peak_heap_bytes},
+            {"heap_growth_bytes", p.heap_growth_bytes},
+            {"guard_usage", guard_usage_to_json(p.guard_usage)},
             {"runtime_error", p.runtime_error},
             {"missing_sources", p.missing_sources},
             {"empty_sources", p.empty_sources},
@@ -1733,6 +1838,9 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
     }
     return caliper_builder::CommandOutput::ok({
         {"total_frame_ms", result.total_frame_ms},
+        {"peak_heap_bytes", result.peak_heap_bytes},
+        {"heap_growth_bytes", result.heap_growth_bytes},
+        {"guard_usage", guard_usage_to_json(result.guard_usage)},
         {"panels", std::move(panels)},
         {"replay", std::move(replay)},
         {"runtime_errors", result.runtime_errors},

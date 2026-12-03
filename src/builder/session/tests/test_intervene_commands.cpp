@@ -8,9 +8,16 @@
 #include "helpers.h"
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/permissions.h>
 #include <caliper_builder/session/intervene_commands.h>
 #include <caliper_builder/session/session.h>
+
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <sstream>
 
 #include <doctest/doctest.h>
 
@@ -37,6 +44,7 @@ struct FakeRun final : RunControl {
     std::vector<std::string> clears;
     Error answer;
     std::vector<json> interpretations;
+    std::vector<EvalBinaryPayload> binary_payloads;
     std::map<std::uint32_t, std::string> interpretation_methods;
 
     RunState state() override { return run; }
@@ -64,6 +72,14 @@ struct FakeRun final : RunControl {
         if (found == interpretation_methods.end() || found->second != method)
             return CommandOutput::fail(Error("interpret.unknown_request", "No matching request is retained."));
         return CommandOutput::ok({{"request_id", request}, {"pending", true}, {"result", nullptr}});
+    }
+    CommandOutput interpret_with_binary(
+        const std::string& method,
+        const json& params,
+        std::uint32_t request,
+        const EvalBinaryPayload& payload) override {
+        binary_payloads.push_back(payload);
+        return interpret(method, params, request);
     }
 };
 
@@ -495,10 +511,247 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
     CHECK(err(*session, "run.eval", {{"request_id", 1}, {"values", {1.0}}}, CommandOrigin::mcp) ==
           "command.invalid_args");
     {
-        json too_many = json::array();
-        for (int i = 0; i < 16385; ++i) too_many.push_back(0.0);
-        CHECK(err(*session, "run.eval", {{"values", too_many}}, CommandOrigin::mcp) == "command.invalid_args");
+        // Inputs above 16,384 elements route through binary section "input" up to 4,194,304.
+        json large_vals = json::array();
+        for (int i = 0; i < 16385; ++i) large_vals.push_back(0.0);
+        const CommandResult r = invoke(*session, "run.eval", {{"values", large_vals}}, CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.interpretations.size() == 5);
+        CHECK(run.interpretations.back()["section"] == "input");
+        REQUIRE(run.binary_payloads.size() == 1);
+        CHECK(run.binary_payloads.back().bytes->size() == 16385u * 4u);
     }
-    CHECK(run.interpretations.size() == 4);
+    CHECK(run.interpretations.size() == 5);
+    session->set_run_control(nullptr);
+}
+
+TEST_CASE("interpretation: source slots use the caller panel and reject ambiguity") {
+    auto opened = Session::open(fresh_dir("eval_panel_slots") + "/workspace");
+    REQUIRE(opened.error.ok());
+    auto& session = *opened.session;
+    FakeRun run = training();
+    run.run.control = true;
+    session.set_run_control(&run);
+    struct Source final : CatalogDataSource {
+        std::uint64_t generation(const std::string&) override { return 1; }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            ServedData data;
+            const int n = id == "live:first" ? 2 : 3;
+            auto result = TensorData::from_bytes(DType::f32, {n}, std::vector<std::uint8_t>(n * 4));
+            data.tensor = std::move(result.tensor);
+            return data;
+        }
+    };
+    session.data_sources().set(CatalogKind::live, std::make_shared<Source>());
+    ok(session, "blueprint.new");
+    for (const char* id : {"first", "second"}) {
+        ok(session, "source.add", {{"id", id}, {"catalog", std::string("live:") + id}});
+        ok(session, "panel.create", {{"id", id}, {"primitive", "heatmap"}, {"bind", {{"values", id}}}});
+    }
+    CommandInvocation request;
+    request.name = "run.eval";
+    request.args = {{"source", "values"}};
+    request.origin = CommandOrigin::ui;
+    request.source_panel = "second";
+    auto result = session.registry().invoke(request);
+    REQUIRE_MESSAGE(result.ok, result.error.message);
+    CHECK(run.interpretations.back()["shape"] == json::array({3}));
+    request.source_panel = "first";
+    REQUIRE(session.registry().invoke(request).ok);
+    CHECK(run.interpretations.back()["shape"] == json::array({2}));
+    request.source_panel.clear();
+    CHECK(session.registry().invoke(request).error.code == "resolve.unknown_source");
+    CHECK(run.interpretations.size() == 2);
+    request.args = {{"source", "second"}};
+    REQUIRE(session.registry().invoke(request).ok);
+    CHECK(run.interpretations.back()["shape"] == json::array({3}));
+    session.set_run_control(nullptr);
+}
+
+TEST_CASE("interpretation: run.eval and intervene.set accept 3x512x512 buffer or source slot with tiny CommandJournal cost") {
+    const std::string dir = fresh_dir("run_eval_large_journal");
+    SessionOptions opts;
+    opts.journal.include_read_only = true;
+    auto opened = Session::open(dir + "/workspace", opts);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto session = std::move(opened.session);
+
+    FakeRun run = training();
+    run.run.control = true;
+    run.pts.clear();
+    session->set_run_control(&run);
+
+    // 1. 3x512x512 float32 binary buffer (786,432 floats = 3,145,728 B).
+    constexpr std::size_t kRgbNumel = 3u * 512u * 512u;
+    auto rgb_bytes = std::make_shared<std::vector<std::uint8_t>>(kRgbNumel * sizeof(float));
+    for (std::size_t i = 0; i < kRgbNumel; ++i) {
+        const float v = (i == 0) ? 0.125f : ((i + 1 == kRgbNumel) ? 0.875f : 0.25f);
+        std::memcpy(rgb_bytes->data() + i * sizeof(float), &v, sizeof(float));
+    }
+
+    CommandInvocation buf_inv;
+    buf_inv.name = "run.eval";
+    buf_inv.args = {{"shape", {3, 512, 512}}};
+    buf_inv.buffers["buffer"] = rgb_bytes;
+    buf_inv.origin = CommandOrigin::agent;
+    buf_inv.client = "piece";
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const CommandResult buf_res = session->registry().invoke(buf_inv);
+    const double buf_ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+    REQUIRE_MESSAGE(buf_res.ok, buf_res.error.code << ": " << buf_res.error.message);
+    REQUIRE(run.interpretations.size() == 1);
+    CHECK(run.interpretations.back() == json{{"shape", {3, 512, 512}}, {"section", "input"}});
+    REQUIRE(run.binary_payloads.size() == 1);
+    CHECK(run.binary_payloads.back().shape == std::vector<std::int64_t>{3, 512, 512});
+    REQUIRE(run.binary_payloads.back().bytes != nullptr);
+    CHECK(run.binary_payloads.back().bytes->size() == kRgbNumel * sizeof(float));
+    float first_f = 0.0f, last_f = 0.0f;
+    std::memcpy(&first_f, run.binary_payloads.back().bytes->data(), sizeof(float));
+    std::memcpy(&last_f, run.binary_payloads.back().bytes->data() + (kRgbNumel - 1) * sizeof(float), sizeof(float));
+    CHECK(first_f == doctest::Approx(0.125f));
+    CHECK(last_f == doctest::Approx(0.875f));
+
+    // Also verify failing buffer (NaN) logs compact metadata on error path too.
+    auto bad_bytes = std::make_shared<std::vector<std::uint8_t>>(*rgb_bytes);
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(bad_bytes->data() + 16, &nan_f, sizeof(float));
+    CommandInvocation bad_inv;
+    bad_inv.name = "run.eval";
+    bad_inv.args = {{"shape", {3, 512, 512}}};
+    bad_inv.buffers["buffer"] = bad_bytes;
+    bad_inv.origin = CommandOrigin::agent;
+    bad_inv.client = "piece";
+    const CommandResult bad_res = session->registry().invoke(bad_inv);
+    CHECK_FALSE(bad_res.ok);
+    CHECK(bad_res.error.code == "command.invalid_args");
+
+    // 2. 3x512x512 live source slot ({source: "rgb_512"} and {values: {source: "rgb_512"}}).
+    struct LiveRgbSource final : CatalogDataSource {
+        TensorData rgb;
+        TensorData steer;
+        std::uint64_t generation(const std::string& id) override {
+            return (id == "live:rgb_512" || id == "live:steer_vec") ? 1 : 0;
+        }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            ServedData out;
+            out.generation = 1;
+            if (id == "live:rgb_512") {
+                out.tensor = rgb;
+            } else if (id == "live:steer_vec") {
+                out.tensor = steer;
+            } else {
+                out.error = Error("resolve.unavailable", "missing");
+            }
+            return out;
+        }
+    };
+    auto live_src = std::make_shared<LiveRgbSource>();
+    {
+        auto tr = TensorData::from_bytes(DType::f32, {3, 512, 512}, *rgb_bytes);
+        REQUIRE(tr.error.ok());
+        live_src->rgb = std::move(tr.tensor);
+        std::vector<std::uint8_t> sv(4 * sizeof(float));
+        const float vals[4] = {1.0f, -2.0f, 3.0f, 0.5f};
+        std::memcpy(sv.data(), vals, sizeof(vals));
+        auto st = TensorData::from_bytes(DType::f32, {4}, std::move(sv));
+        REQUIRE(st.error.ok());
+        live_src->steer = std::move(st.tensor);
+    }
+    session->data_sources().set(CatalogKind::live, live_src);
+
+    // Direct source slot (inferred shape [3, 512, 512]).
+    const CommandResult src_res = invoke(*session, "run.eval", {{"source", "rgb_512"}}, CommandOrigin::mcp);
+    REQUIRE_MESSAGE(src_res.ok, src_res.error.code << ": " << src_res.error.message);
+    REQUIRE(run.binary_payloads.size() == 2);
+    CHECK(run.binary_payloads.back().shape == std::vector<std::int64_t>{3, 512, 512});
+    CHECK(run.binary_payloads.back().bytes->size() == kRgbNumel * sizeof(float));
+
+    // values = {source: "rgb_512"} with explicit reshape [1, 3, 512, 512].
+    const CommandResult src_res2 = invoke(
+        *session, "run.eval", {{"values", {{"source", "rgb_512"}}}, {"shape", {1, 3, 512, 512}}}, CommandOrigin::mcp);
+    REQUIRE_MESSAGE(src_res2.ok, src_res2.error.code << ": " << src_res2.error.message);
+    REQUIRE(run.binary_payloads.size() == 3);
+    CHECK(run.binary_payloads.back().shape == std::vector<std::int64_t>{1, 3, 512, 512});
+
+    // 3. intervene.set accepts both binary float32 buffer and {source: "steer_vec"} for vector.
+    {
+        auto vec_buf = std::make_shared<std::vector<std::uint8_t>>(4 * sizeof(float));
+        const float vals[4] = {0.5f, -0.5f, 1.0f, 2.0f};
+        std::memcpy(vec_buf->data(), vals, sizeof(vals));
+        CommandInvocation iv;
+        iv.name = "intervene.set";
+        iv.args = {{"point", "layers.0.mlp_out"}, {"kind", "add"}, {"coefficient", 0.25}};
+        iv.buffers["vector"] = vec_buf;
+        iv.origin = CommandOrigin::ui;
+        const CommandResult r = session->registry().invoke(iv);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.sets.size() == 1);
+        CHECK(run.sets.back().specification["vector"] == json::array({0.5, -0.5, 1.0, 2.0}));
+    }
+    {
+        const CommandResult r = invoke(
+            *session,
+            "intervene.set",
+            {{"point", "layers.0.mlp_out"}, {"kind", "add"}, {"vector", {{"source", "steer_vec"}}}, {"coefficient", 0.5}},
+            CommandOrigin::ui);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.sets.size() == 2);
+        CHECK(run.sets.back().specification["vector"] == json::array({1.0, -2.0, 3.0, 0.5}));
+    }
+
+    // Early run.eval rejections with huge values arrays must also record compact args in CommandJournal.
+    {
+        json huge_vals = json::array();
+        huge_vals.get_ref<json::array_t&>().assign(4096, 0.5);
+        const CommandResult r_req =
+            invoke(*session, "run.eval", {{"request_id", 7}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_req.ok);
+        CHECK(r_req.error.code == "command.invalid_args");
+
+        const CommandResult r_unk =
+            invoke(*session, "run.eval", {{"bogus", true}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_unk.ok);
+        CHECK(r_unk.error.code == "command.invalid_args");
+
+        CommandInvocation bad_buf_inv;
+        bad_buf_inv.name = "run.eval";
+        bad_buf_inv.args = {{"values", huge_vals}};
+        bad_buf_inv.buffers["bogus"] = std::make_shared<std::vector<std::uint8_t>>(16, 0);
+        bad_buf_inv.origin = CommandOrigin::agent;
+        bad_buf_inv.client = "piece";
+        const CommandResult r_bad_buf = session->registry().invoke(bad_buf_inv);
+        CHECK_FALSE(r_bad_buf.ok);
+        CHECK(r_bad_buf.error.code == "command.invalid_args");
+
+        const CommandResult r_both =
+            invoke(*session, "run.eval", {{"source", "rgb_512"}, {"values", huge_vals}}, CommandOrigin::mcp);
+        CHECK_FALSE(r_both.ok);
+        CHECK(r_both.error.code == "command.invalid_args");
+    }
+
+    // 4. Inspect CommandJournal file: every recorded line (including 3 MiB buffer ok/err and early rejections) is < 512 B!
+    const std::string journal_path = dir + "/workspace/journal/commands.jsonl";
+    std::ifstream jf(journal_path);
+    REQUIRE(jf.good());
+    std::string line;
+    std::size_t max_line_bytes = 0;
+    std::size_t eval_lines = 0;
+    while (std::getline(jf, line)) {
+        if (line.empty()) continue;
+        if (line.size() > max_line_bytes) max_line_bytes = line.size();
+        const json entry = json::parse(line);
+        if (entry.value("name", "") == "run.eval") {
+            ++eval_lines;
+            CHECK(entry["args"].dump().size() < 256u);
+            CHECK_FALSE(entry["args"].contains("values"));
+            CHECK_FALSE(entry["args"].contains("data_b64"));
+        }
+    }
+    CHECK(eval_lines == 7);
+    CHECK(max_line_bytes < 512u);
+    MESSAGE("3x512x512 run.eval buffer invoke+journal: " << buf_ms << " ms, max journal line: " << max_line_bytes << " B");
     session->set_run_control(nullptr);
 }

@@ -66,6 +66,7 @@ inline constexpr std::size_t kDrawPasses = 16;
 inline constexpr std::size_t kDrawBuffers = 4;                   // buffers that the draw half keeps between frames
 inline constexpr std::size_t kTargets = 4;                       // offscreen targets
 inline constexpr std::size_t kFileBytes = 65536;                 // each WGSL file
+inline constexpr std::size_t kUiFileBytes = 262144;              // ui.luau source file
 inline constexpr std::size_t kSampleBytes = 1u << 20;            // all sample files of a piece
 inline constexpr std::uint32_t kInstancesMax = 4'194'304;
 inline constexpr std::uint32_t kVerticesMax = 65'536;            // vertices of one instance

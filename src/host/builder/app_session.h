@@ -162,6 +162,11 @@ public:
     // "intervene" through the link, and fails as the requests above do.
     caliper_builder::CommandOutput interpret(const std::string& method, const nlohmann::json& params,
                                                std::uint32_t request) override;
+    caliper_builder::CommandOutput interpret_with_binary(
+        const std::string& method,
+        const nlohmann::json& params,
+        std::uint32_t request,
+        const caliper_builder::EvalBinaryPayload& payload) override;
     bool interventions_supported() override;
     std::vector<caliper_builder::InterventionPoint> intervention_points() override;
     std::vector<caliper_builder::Intervention> interventions() override;

@@ -3,6 +3,8 @@ the offscreen core at the size that module needs; views are removed after every
 test so tests do not see each other's state."""
 import os
 
+os.environ["CALIPER_TEST_UI_CLOCK"] = "1"
+
 import numpy as np
 import pytest
 import torch

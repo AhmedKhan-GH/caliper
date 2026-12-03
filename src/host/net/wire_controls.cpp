@@ -102,7 +102,8 @@ bool run_obj(const Json& r) {
 
 // ---- 3.2 draft: interventions and interpretation ------------------------------------------------
 
-constexpr size_t kEvalInputElementsMax = 16384;
+constexpr size_t kEvalInputElementsMax = 4194304;
+constexpr size_t kEvalB64ElementsMax = 16384;
 constexpr size_t kEvalInputRankMax = 8;
 constexpr size_t kEvalInputChunksMax = 22;
 
@@ -321,7 +322,7 @@ bool interpretation_object(const Json& v) {
     return v.is_object() && interpretation_value(v, 0, count) && v.dump().size() <= CALIPER_NET_INTERPRET_MAX_BYTES;
 }
 
-bool interpretation_request(const Json& v) {
+bool interpretation_request(const Json& v, const Section* eval_section) {
     if (!interpretation_object(v) || v.size() != 3) return false;
     const auto* version = v.find("version");
     const auto* method = v.find("method");
@@ -330,6 +331,7 @@ bool interpretation_request(const Json& v) {
         !params || !params->is_object())
         return false;
     const auto& m = method->as_string();
+    if (m != "run.eval" && eval_section != nullptr) return false;
     std::set<std::string> allowed;
     if (m == "feature.dictionary" || m == "trace.status" || m == "trace.validate") {}
     else if (m == "patch.sweep") allowed = {"clean_prompt", "corrupted_prompt", "metric"};
@@ -338,7 +340,7 @@ bool interpretation_request(const Json& v) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
-    else if (m == "run.eval") allowed = {"shape", "data_b64"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64", "section"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -375,20 +377,51 @@ bool interpretation_request(const Json& v) {
         return prompt && interpretation_text(*prompt, CALIPER_NET_INTERPRET_STRING_MAX, false);
     }
     if (m == "run.eval") {
-        if (params->size() != 2 || !params->has("shape") || !params->has("data_b64")) return false;
+        const bool has_b64 = params->has("data_b64");
+        const bool has_sec = params->has("section");
+        if (params->size() != 2 || !params->has("shape") || (has_b64 == has_sec)) return false;
         const auto* shape = params->find("shape");
-        const auto* chunks = params->find("data_b64");
         if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;
+        const size_t max_elems = has_sec ? kEvalInputElementsMax : kEvalB64ElementsMax;
         uint64_t numel = 1;
+        std::vector<int64_t> dims;
+        dims.reserve(shape->size());
         for (const auto& dim : shape->items()) {
-            if (!int_in(dim, 1, kEvalInputElementsMax)) return false;
+            if (!int_in(dim, 1, max_elems)) return false;
             const uint64_t d = u64(dim);
-            if (d > kEvalInputElementsMax / numel) return false;
+            if (d > max_elems / numel) return false;
             numel *= d;
+            dims.push_back(static_cast<int64_t>(d));
         }
-        if (numel < 1 || numel > kEvalInputElementsMax) return false;
-        if (!chunks || !chunks->is_array() || chunks->size() < 1 || chunks->size() > kEvalInputChunksMax) return false;
+        if (numel < 1 || numel > max_elems) return false;
         const size_t expected_bytes = static_cast<size_t>(numel) * sizeof(float);
+        static_assert(sizeof(float) == sizeof(uint32_t), "IEEE-754 float32 expected");
+        auto all_finite_f32 = [](const uint8_t* ptr, size_t nbytes) -> bool {
+            for (size_t offset = 0; offset < nbytes; offset += sizeof(float)) {
+                const uint32_t bits =
+                    uint32_t(ptr[offset]) |
+                    (uint32_t(ptr[offset + 1]) << 8) |
+                    (uint32_t(ptr[offset + 2]) << 16) |
+                    (uint32_t(ptr[offset + 3]) << 24);
+                float f = 0.0f;
+                std::memcpy(&f, &bits, sizeof(float));
+                if (!std::isfinite(f)) return false;
+            }
+            return true;
+        };
+        if (has_sec) {
+            const auto* sec_name = params->find("section");
+            if (!sec_name || !sec_name->is_string() || sec_name->as_string() != "input") return false;
+            if (!eval_section || !eval_section->data) return false;
+            if (!eval_section->name.empty() && eval_section->name != "input") return false;
+            if (eval_section->dtype != CALIPER_NET_DTYPE_F32 || eval_section->encoding != CALIPER_NET_ENCODING_RAW)
+                return false;
+            if (eval_section->shape != dims || eval_section->size != expected_bytes) return false;
+            return all_finite_f32(eval_section->data, expected_bytes);
+        }
+        if (eval_section != nullptr) return false;
+        const auto* chunks = params->find("data_b64");
+        if (!chunks || !chunks->is_array() || chunks->size() < 1 || chunks->size() > kEvalInputChunksMax) return false;
         std::string raw;
         raw.reserve(expected_bytes);
         std::string decoded;
@@ -399,18 +432,7 @@ bool interpretation_request(const Json& v) {
             raw.append(decoded);
         }
         if (raw.size() != expected_bytes) return false;
-        static_assert(sizeof(float) == sizeof(uint32_t), "IEEE-754 float32 expected");
-        for (size_t offset = 0; offset < expected_bytes; offset += sizeof(float)) {
-            const uint32_t bits =
-                uint32_t(static_cast<uint8_t>(raw[offset])) |
-                (uint32_t(static_cast<uint8_t>(raw[offset + 1])) << 8) |
-                (uint32_t(static_cast<uint8_t>(raw[offset + 2])) << 16) |
-                (uint32_t(static_cast<uint8_t>(raw[offset + 3])) << 24);
-            float f = 0.0f;
-            std::memcpy(&f, &bits, sizeof(float));
-            if (!std::isfinite(f)) return false;
-        }
-        return true;
+        return all_finite_f32(reinterpret_cast<const uint8_t*>(raw.data()), expected_bytes);
     }
     return true;
 }
@@ -453,9 +475,25 @@ Control decode_control(const Frame& f) {
     if (c.op == CALIPER_NET_OP_INTERVENE)   // 3.2 draft
         c.intervene = req(m, "intervene", intervene_request,
                           "exactly one of {set: {point, op, from_step, until_step}}, {clear: point} and {clear_all: true}");
-    if (c.op == CALIPER_NET_OP_INTERPRET)
-        c.interpretation = req(m, "interpretation", interpretation_request, "a version 1 interpretation request");
-    else if (m.has("interpretation")) bad("interpretation requires op interpret");
+    if (c.op == CALIPER_NET_OP_INTERPRET) {
+        const Section* eval_sec = f.section("input");
+        c.interpretation = req(
+            m,
+            "interpretation",
+            [eval_sec](const Json& v) { return interpretation_request(v, eval_sec); },
+            "a version 1 interpretation request");
+        if (eval_sec) {
+            auto owner = std::make_shared<std::vector<uint8_t>>(eval_sec->data, eval_sec->data + eval_sec->size);
+            Section owned = *eval_sec;
+            owned.data = owner->data();
+            owned.size = owner->size();
+            c.eval_section = std::move(owned);
+            c.eval_section_owner = std::move(owner);
+        }
+    } else {
+        if (m.has("interpretation")) bad("interpretation requires op interpret");
+        if (f.section("input")) bad("input section on control requires op interpret");
+    }
     if (is_named) c.name = name->as_string();
     return c;
 }
@@ -519,7 +557,7 @@ void controls_to_meta(const Controls& c, Json& m, std::vector<Section>& sections
     if (!c.interventions.is_null()) m.set("interventions", c.interventions);
 }
 
-void control_to_meta(const Control& c, Json& m) {
+void control_to_meta(const Control& c, Json& m, std::vector<Section>& sections) {
     m.set("request_id", c.request_id);
     m.set("op", c.op);
     if (c.name) m.set("name", *c.name);
@@ -527,6 +565,14 @@ void control_to_meta(const Control& c, Json& m) {
     if (c.count) m.set("count", *c.count);
     if (!c.intervene.is_null()) m.set("intervene", c.intervene);
     if (!c.interpretation.is_null()) m.set("interpretation", c.interpretation);
+    if (c.eval_section) {
+        Section s = *c.eval_section;
+        if (c.eval_section_owner) {
+            s.data = c.eval_section_owner->data();
+            s.size = c.eval_section_owner->size();
+        }
+        sections.push_back(named(s, "input"));
+    }
 }
 
 void control_reply_to_meta(const ControlReply& r, Json& m) {

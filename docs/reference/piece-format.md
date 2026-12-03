@@ -180,6 +180,7 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kDrawBuffers` | `4` | buffers that the draw half keeps between frames |
 | `kTargets` | `4` | offscreen targets |
 | `kFileBytes` | `65,536` | each WGSL file |
+| `kUiFileBytes` | `262,144` | ui.luau source file |
 | `kSampleBytes` | `1,048,576 (1 MiB)` | all sample files of a piece |
 | `kInstancesMax` | `4,194,304` | Piece limit |
 | `kVerticesMax` | `65,536` | vertices of one instance |
@@ -255,7 +256,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `program.draw_timeout` | `kProgramDrawTimeout` | Host runtime | a late frame the driver ended, or a frame of a workspace or inline piece past the hang guard |
 | `program.draw_over_memory` | `kProgramDrawOverMemory` | Host runtime | over draw.memory_mb |
 | `program.browser_refused` | `kProgramBrowserRefused` | Host runtime | WebGPU refused a module or a pipeline |
-| `piece.ui_parse_error` | `kPieceUiParseError` | UI static check | Luau syntax or compile error, source over 64 KiB, or forbidden directive |
+| `piece.ui_parse_error` | `kPieceUiParseError` | UI static check | Luau syntax or compile error, source over 256 KiB, or forbidden directive |
 | `piece.ui_type_error` | `kPieceUiTypeError` | UI static check | Luau strict static type-check error |
 | `piece.ui_check_timeout` | `kPieceUiCheckTimeout` | UI static check | Luau static type check exceeded its time limit |
 | `piece.ui_lint_empty_panel` | `kPieceUiLintEmptyPanel` | UI static check | UI script renders no widgets, plots, canvas primitives, or scene geometry |
@@ -266,6 +267,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_lint_baked_data` | `kPieceUiLintBakedData` | UI static check | table literal embeds more than 128 numeric constants instead of reading live tensors or calling run.eval |
 | `piece.ui_lint_text_clipped` | `kPieceUiLintTextClipped` | UI offscreen layout check | rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance |
 | `piece.ui_lint_text_overlap` | `kPieceUiLintTextOverlap` | UI offscreen layout check | two distinct rendered text items in a UI panel collide with overlapping bounding boxes |
+| `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget below the 100 ms runaway guard |
 | `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
 | `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |
 | `program.ui_over_steps` | `kProgramUiOverSteps` | Host runtime | UI piece frame exceeded its step limit |

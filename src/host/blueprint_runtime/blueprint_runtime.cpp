@@ -1315,7 +1315,7 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
     const std::vector<std::uint8_t>& bytes = *rv.bytes;
     const std::uint64_t stride = rv.stride;
     const std::uint64_t valid = rv.count;
-    const std::uint64_t take = std::min<std::uint64_t>(valid, caliper_ui::limits::kResourceElementsMax);
+    const std::uint64_t take = valid <= caliper_ui::limits::kResourceElementsMax ? valid : 0;
     rd.truncated = valid > caliper_ui::limits::kResourceElementsMax;
     const bool scalar_f32 = kr.fields.empty() && stride == 4;
     for (std::uint64_t i = 0; i < take; ++i) {
@@ -1393,6 +1393,7 @@ struct ResolvedUiProgram {
     std::string piece_hash_hex;
     std::string source;
     double frame_ms = blueprint::piece_limits::kFrameMsDefault;
+    std::optional<double> declared_frame_ms;
     std::vector<blueprint::PieceParam> piece_params;
     caliper_ui::UiDiagnostic refusal;
     std::optional<caliper_ui::UiForeignReviewInfo> foreign_review;
@@ -1471,6 +1472,7 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
     out.piece_hash = hash;
     out.piece_hash_hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
     out.source = ui_it->second;
+    out.declared_frame_ms = f.piece.ui->frame_ms;
     out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
     out.piece_params = f.piece.params;
     return out;
@@ -1825,7 +1827,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             host.set_refused(resolved.program_id, resolved.refusal);
                         } else {
                             caliper_ui::UiFrameLimits lim;
-                            lim.max_frame_ms = resolved.frame_ms;
+                            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
+                            lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                             host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
                         }
                         const caliper_ui::UiFrameInput input = build_ui_frame_input(
@@ -3345,7 +3348,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
                     } else {
                         caliper_ui::UiFrameLimits lim;
-                        lim.max_frame_ms = ce.resolved.frame_ms;
+                        lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, ce.resolved.frame_ms);
+                        lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
                     const nlohmann::json* hovered = nullptr;
@@ -3767,7 +3771,8 @@ struct OffscreenUiSession::Impl {
             ui_host.set_refused(resolved.program_id, resolved.refusal);
         } else {
             caliper_ui::UiFrameLimits lim;
-            lim.max_frame_ms = resolved.frame_ms;
+            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
+            lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
             ui_host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
         }
     }
@@ -3811,13 +3816,27 @@ const caliper_ui::UiPanelDrawOutput& OffscreenUiSession::last_output() const {
 }
 
 double OffscreenUiSession::frame_ms_cap() const {
-    if (!impl_ || !impl_->prog || impl_->resolved.frame_ms <= 0.0)
-        return caliper_ui::limits::kFrameMsMax;
-    return std::min(caliper_ui::limits::kFrameMsMax, impl_->resolved.frame_ms);
+    if (!impl_ || !impl_->prog || !impl_->resolved.declared_frame_ms.has_value() ||
+        *impl_->resolved.declared_frame_ms <= 0.0) {
+        return caliper_ui::limits::kQualityFrameMs;
+    }
+    return std::min(caliper_ui::limits::kQualityFrameMs, *impl_->resolved.declared_frame_ms);
 }
 
 bool OffscreenUiSession::has_program() const {
     return impl_ && impl_->prog != nullptr;
+}
+
+std::size_t OffscreenUiSession::collect_garbage() {
+    return impl_ ? impl_->ui_host.collect_garbage() : 0;
+}
+
+std::size_t OffscreenUiSession::current_memory_bytes() const {
+    return impl_ ? impl_->ui_host.current_memory_bytes() : 0;
+}
+
+std::size_t OffscreenUiSession::peak_memory_bytes() const {
+    return impl_ ? impl_->ui_host.peak_memory_bytes() : 0;
 }
 
 }  // namespace caliper_host

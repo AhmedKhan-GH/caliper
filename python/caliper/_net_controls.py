@@ -179,8 +179,12 @@ class ControlsPort:
                                                      "message": "The peer did not announce text_params."}))
                 return
         try:
-            reply = self.route.on_control(link, msg.to_meta(), acknowledge=lambda meta:
-                self._send(link, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta)))
+            reply = self.route.on_control(
+                link,
+                msg.to_meta(),
+                acknowledge=lambda meta: self._send(link, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta)),
+                sections=msg.to_sections(),
+            )
         except _wire.MessageError as e:
             link.queue(_wire.Error(e.code, e.message, in_reply_to=int(_wire.MsgType.CONTROL),
                                    request_id=msg.request_id))

@@ -494,7 +494,7 @@ Encoded to_meta(const Message& msg) {
     } else if (const auto* c = std::get_if<Controls>(&msg)) {
         controls_to_meta(*c, m, e.sections);
     } else if (const auto* c = std::get_if<Control>(&msg)) {
-        control_to_meta(*c, m);
+        control_to_meta(*c, m, e.sections);
     } else if (const auto* r = std::get_if<ControlReply>(&msg)) {
         control_reply_to_meta(*r, m);
     } else if (const auto* s = std::get_if<Selection>(&msg)) {
@@ -741,6 +741,8 @@ bool encode_frame(uint16_t type, const Json& meta_in, const std::vector<Section>
     }
     if (pos > CALIPER_NET_MAX_FRAME_BYTES)
         return fail(CALIPER_NET_CLOSE_TOO_BIG, "too_big", "frame of " + std::to_string(pos) + " bytes");
+    if (!out)
+        return true;
     out->assign((size_t)pos, 0);
     uint8_t* b = out->data();
     wr32(b, CALIPER_NET_MAGIC);
@@ -852,21 +854,32 @@ DecodeResult decode(const uint8_t* buf, size_t n, Message* out) {
 bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err, uint16_t minor) {
     const auto refuse = [&](const char* reason) {
         if (err) *err = reason;
-        out->clear();
+        if (out) out->clear();
         return false;
     };
     if (const auto* c = std::get_if<Control>(&m);
         c && c->op == CALIPER_NET_OP_SET && !is_set_value(c->value))
         return refuse("invalid parameter value");
     if (const auto* c = std::get_if<Control>(&m);
-        c && c->op != CALIPER_NET_OP_INTERPRET && !c->interpretation.is_null())
+        c && c->op != CALIPER_NET_OP_INTERPRET && (!c->interpretation.is_null() || c->eval_section.has_value()))
         return refuse("interpretation requires op interpret");
-    if (const auto* c = std::get_if<Control>(&m);
-        c && c->op == CALIPER_NET_OP_INTERPRET && !interpretation_request(c->interpretation)) {
-        if (err) *err = "Use a version 1 interpretation request with valid parameters and UTF-8 text without NUL; "
-                        "each string must fit " + std::to_string(CALIPER_NET_INTERPRET_STRING_MAX) + " bytes.";
-        out->clear();
-        return false;
+    if (const auto* c = std::get_if<Control>(&m); c && c->op == CALIPER_NET_OP_INTERPRET) {
+        Section owned_sec;
+        const Section* sec_ptr = nullptr;
+        if (c->eval_section) {
+            owned_sec = *c->eval_section;
+            if (c->eval_section_owner) {
+                owned_sec.data = c->eval_section_owner->data();
+                owned_sec.size = c->eval_section_owner->size();
+            }
+            sec_ptr = &owned_sec;
+        }
+        if (!interpretation_request(c->interpretation, sec_ptr)) {
+            if (err) *err = "Use a version 1 interpretation request with valid parameters and UTF-8 text without NUL; "
+                            "each string must fit " + std::to_string(CALIPER_NET_INTERPRET_STRING_MAX) + " bytes.";
+            if (out) out->clear();
+            return false;
+        }
     }
     if (const auto* r = std::get_if<ControlReply>(&m)) {
         if (!r->value.is_null() && !is_set_value(r->value))
@@ -883,6 +896,10 @@ bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err, uint1
         return false;
     }
     return true;
+}
+
+bool validate(const Message& m, std::string* err, uint16_t minor) {
+    return encode(m, nullptr, err, minor);
 }
 
 uint16_t message_type(const Message& m) {

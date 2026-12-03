@@ -256,6 +256,20 @@ public:
         if (err) *err = "this stream takes no controls";
         return 0;
     }
+    virtual uint32_t send_control_with_section(
+        const std::string& op,
+        const std::string& name,
+        const caliper_net::Json& value,
+        uint32_t count,
+        const std::vector<int64_t>& section_shape,
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes,
+        std::string* err) {
+        (void)section_shape;
+        if (!section_bytes || section_bytes->empty())
+            return send_control(op, name, value, count, err);
+        if (err) *err = "this stream does not support binary control sections";
+        return 0;
+    }
     // The CONTROL_REPLYs received since the last call, oldest first.
     virtual std::vector<ControlReply> take_control_replies() { return {}; }
     // The current selection of every item space and a version that grows with

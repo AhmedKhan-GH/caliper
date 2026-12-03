@@ -175,6 +175,7 @@ Controls parse_controls(const wire::Controls& c) {
 struct Outgoing {
     enum class Kind { Control, Event, ViewRequest, Unsubscribe, Program } kind = Kind::Control;
     wire::Control control;
+    std::shared_ptr<const Bytes> encoded_control;  // pre-encoded once on the caller thread
     wire::Program program;     // Program
     uint64_t key = 0;          // Event, ViewRequest: the view
     std::string type;          // Event
@@ -363,6 +364,17 @@ public:
 
     uint32_t send_control(const std::string& op, const std::string& name, const Json& value, uint32_t count,
                           std::string* err) override {
+        return send_control_with_section(op, name, value, count, {}, nullptr, err);
+    }
+
+    uint32_t send_control_with_section(
+        const std::string& op,
+        const std::string& name,
+        const Json& value,
+        uint32_t count,
+        const std::vector<int64_t>& section_shape,
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes,
+        std::string* err) override {
         {
             std::lock_guard<std::mutex> g(mu_);
             const ControlAccess a = access_locked();
@@ -398,10 +410,26 @@ public:
         if (op == CALIPER_NET_OP_SET) o.control.value = value;
         if (op == CALIPER_NET_OP_STEP && count > 0) o.control.count = count;
         if (op == CALIPER_NET_OP_INTERVENE) o.control.intervene = value;
-        if (op == CALIPER_NET_OP_INTERPRET) o.control.interpretation = value;
+        if (op == CALIPER_NET_OP_INTERPRET) {
+            o.control.interpretation = value;
+            if (section_bytes && !section_bytes->empty()) {
+                wire::Section sec;
+                sec.name = "input";
+                sec.dtype = CALIPER_NET_DTYPE_F32;
+                sec.shape = section_shape;
+                sec.encoding = CALIPER_NET_ENCODING_RAW;
+                sec.data = section_bytes->data();
+                sec.size = section_bytes->size();
+                o.control.eval_section = std::move(sec);
+                o.control.eval_section_owner = std::move(section_bytes);
+            }
+        }
         if (op == CALIPER_NET_OP_INTERPRET || op == CALIPER_NET_OP_SET) {
-            std::vector<uint8_t> bytes;
-            if (!wire::encode(o.control, &bytes, err)) return 0;
+            auto bytes = std::make_shared<Bytes>();
+            if (!wire::encode(o.control, bytes.get(), err)) return 0;
+            o.encoded_control = std::move(bytes);
+            o.control.eval_section.reset();
+            o.control.eval_section_owner.reset();
         }
         const uint32_t id = o.control.request_id;
         if (!enqueue(std::move(o))) {
@@ -1171,7 +1199,10 @@ private:
                         push_reply(std::move(r));
                         break;
                     }
-                    send(o.control);
+                    if (o.encoded_control)
+                        client_->send(std::move(o.encoded_control));
+                    else
+                        send(o.control);
                     break;
                 }
                 case Outgoing::Kind::Program: {   // 3.2 draft

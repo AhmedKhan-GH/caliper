@@ -12,6 +12,7 @@
 
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_workspace.h"
+#include "../../../../tests/ui_piece/test_clock.h"
 
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/blueprint/format.h>
@@ -896,6 +897,256 @@ return {
         REQUIRE(r["lint"].size() == 1);
         CHECK(r["lint"][0].value("code", "") == "piece.ui_lint_baked_data");
     }
+
+    s.set_host(nullptr);
+    s.close();
+}
+
+TEST_CASE("blueprint.check reports peak heap, heap growth, guard_usage, and slow-frame lint") {
+    if (!canvas()) return;
+
+    auto make_ui_bp = [](const std::string& piece_name, const std::string& luau, double frame_ms = 16.0) -> std::string {
+        caliper_builder::blueprint::Piece piece;
+        piece.name = piece_name;
+        piece.version = 1;
+        piece.ui = caliper_builder::blueprint::Ui{frame_ms};
+        piece.files["ui.luau"] = luau;
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Guard Telemetry";
+        caliper_builder::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = caliper_builder::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        panel.title = "Main";
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+
+        caliper_builder::blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+        return caliper_builder::blueprint::to_toml(bp);
+    };
+
+    const std::string ws = fresh_dir("check-telemetry");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    // 1. Clean UI piece: peak_heap_bytes > 0, flat post-GC heap growth, full guard_usage populated.
+    {
+        const std::string bp = make_ui_bp("clean_telemetry", R"luau(
+--!strict
+local xs: { number } = { 0, 1, 2, 3 }
+local ys: { number } = { 0.2, 0.8, 0.4, 0.9 }
+return {
+    draw = function(_ctx: UiContext): ()
+        local inp = canvas.begin("c", 260, 110)
+        if inp.dragging then state.set("v", inp.x) end
+        canvas.rect_filled(4, 4, 252, 102, theme.plate)
+        canvas.text(12, 16, "Telemetry OK", theme.text, { size = 14 })
+        canvas.finish()
+        if plot.begin("p", { width = 260, height = 140 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.line("sig", xs, ys)
+            plot.finish()
+        end
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("clean_telemetry=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["peak_heap_bytes"].get<std::uint64_t>() > 0);
+        CHECK(r["heap_growth_bytes"].get<std::int64_t>() <= 4096);
+        REQUIRE(r["panels"].size() == 1);
+        const json& p = r["panels"][0];
+        CHECK(p["peak_heap_bytes"] == r["peak_heap_bytes"]);
+        CHECK(p["heap_growth_bytes"] == r["heap_growth_bytes"]);
+        const json& gu = p["guard_usage"];
+        REQUIRE(gu.is_object());
+        for (const char* key : {"memory_bytes", "source_bytes", "steps", "widgets", "canvas_primitives",
+                                "vector_primitives", "vector_path_points", "vector_subpaths",
+                                "vector_transform_depth", "plot_points", "heatmap_cells", "image_pixels",
+                                "scene_points", "scene_views", "tensor_values", "table_rows",
+                                "resource_elements", "commands", "cmd_array_values", "cmd_buffer_bytes"}) {
+            CAPTURE(key);
+            REQUIRE(gu.contains(key));
+            CHECK(gu[key]["limit"].get<std::uint64_t>() > 0);
+            CHECK(gu[key]["ratio"].get<double>() >= 0.0);
+            CHECK(gu[key]["ratio"].get<double>() <= 1.0);
+        }
+        CHECK(gu["source_bytes"]["used"].get<std::uint64_t>() > 0);
+        CHECK(gu["steps"]["used"].get<std::uint64_t>() > 0);
+        CHECK(gu["canvas_primitives"]["used"].get<std::uint64_t>() >= 2);
+        CHECK(gu["vector_primitives"]["used"].get<std::uint64_t>() >= 1);
+        CHECK(gu["plot_points"]["used"].get<std::uint64_t>() == 4);
+        CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() == r["peak_heap_bytes"].get<std::uint64_t>());
+        CHECK(r["guard_usage"]["plot_points"]["used"].get<std::uint64_t>() == 4);
+    }
+
+    // 2. Intentionally leaking piece reports positive post-GC heap_growth_bytes.
+    {
+        const std::string bp = make_ui_bp("leaky_telemetry", R"luau(
+--!strict
+local leak: { { number } } = {}
+return {
+    draw = function(_ctx: UiContext): ()
+        table.insert(leak, table.create(2048, 1.0))
+        local inp = canvas.begin("c", 220, 120)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect_filled(8, 8, 80, 40, theme.accent)
+        canvas.text(12, 60, tostring(#leak), theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("leaky_telemetry=", r.dump());
+        CHECK(r["peak_heap_bytes"].get<std::uint64_t>() > 0);
+        CHECK(r["heap_growth_bytes"].get<std::int64_t>() > 16384);
+        CHECK(r["panels"][0]["heap_growth_bytes"].get<std::int64_t>() > 16384);
+    }
+
+    // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame instead of runtime_error.
+    {
+        ScopedUiClock clock(10);
+        const std::string bp = make_ui_bp("slow_quality_lint", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local acc = 3.5
+        local inp = canvas.begin("c", 240, 120)
+        if inp.active then state.set("v", inp.x) end
+        canvas.rect_filled(8, 8, 80, 40, theme.accent)
+        canvas.text(12, 60, string.format("%.2f", acc), theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau", 0.05);
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("slow_quality_lint=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK(r["runtime_errors"].empty());
+        bool found_slow_lint = false;
+        for (const auto& l : r["lint"]) {
+            if (l.value("code", "") == "piece.ui_lint_slow_frame") found_slow_lint = true;
+        }
+        CHECK(found_slow_lint);
+    }
+
+    // 4. Host draw time above the runaway guard changes blueprint.check to a refusal.
+    {
+        ScopedUiClock clock(60);
+        const std::string bp = make_ui_bp("host_runaway", R"luau(
+return {draw = function(_ctx: UiContext) ui.text("Frame") end}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["runtime_errors"].empty());
+        CHECK(r["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
+    }
+
+    s.set_host(nullptr);
+    s.close();
+}
+
+TEST_CASE("blueprint.check: 256x256 heatmap and ui.image draw on Metal GPU with zero refusal") {
+    if (!canvas()) return;
+
+    caliper_builder::blueprint::Piece piece;
+    piece.name = "map_256_gpu";
+    piece.version = 1;
+    piece.ui = caliper_builder::blueprint::Ui{16.0};
+    piece.files["ui.luau"] = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local t = sources.tensor("map256")
+        if t == nil then
+            ui.text("missing")
+            return
+        end
+        if plot.begin("h256", { width = 260, height = 260 }) then
+            local x, dragged = plot.drag_line_x(1, 0.5)
+            if dragged then state.set("v", x) end
+            plot.heatmap("map", t, { colormap = "viridis", scale_min = 0.0, scale_max = 1.0 })
+            plot.finish()
+        end
+        ui.same_line()
+        ui.image("img256", t, { width = 256, height = 256, colormap = "magma", min = 0.0, max = 1.0 })
+    end,
+}
+)luau";
+    piece.hash = caliper_builder::programs::piece_hash(piece);
+
+    caliper_builder::blueprint::Blueprint bp;
+    bp.version = caliper_builder::blueprint::kFormatVersion;
+    bp.instrument.title = "Map 256x256 GPU";
+    caliper_builder::blueprint::StateVar sv;
+    sv.id = "v";
+    sv.type = caliper_builder::blueprint::StateType::number;
+    sv.default_value = 0.5;
+    bp.states.push_back(sv);
+
+    caliper_builder::blueprint::Source src;
+    src.id = "map256_src";
+    src.catalog = "live:map256";
+    bp.sources.push_back(src);
+
+    caliper_builder::blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = caliper_builder::blueprint::Primitive::ui;
+    panel.title = "Map 256x256";
+    panel.bind["map256"] = caliper_builder::blueprint::SlotValue{{"map256_src"}};
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(piece);
+
+    caliper_builder::blueprint::Program prog;
+    prog.id = "main_ui";
+    prog.panel = "main";
+    prog.piece = caliper_builder::blueprint::PieceRef{
+        piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    const std::string ws = fresh_dir("check-map256");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    std::vector<float> vals(256u * 256u);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            vals[static_cast<std::size_t>(y) * 256u + static_cast<std::size_t>(x)] =
+                static_cast<float>(x + y) / 510.0f;
+        }
+    }
+    auto live = std::make_shared<SyntheticLiveSource>();
+    live->set_tensor("live:map256", make_f32_tensor({256, 256}, vals));
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    const json r = ok(s, "blueprint.check", {{"text", caliper_builder::blueprint::to_toml(bp)}, {"width", 720}, {"height", 420}});
+    INFO("map256_gpu=", r.dump());
+    CHECK(r["runtime_errors"].empty());
+    CHECK(r["ok"] == true);
+    CHECK(r["guard_usage"]["tensor_values"]["used"].get<std::uint64_t>() == 65536u);
+    CHECK(r["guard_usage"]["heatmap_cells"]["used"].get<std::uint64_t>() == 65536u);
+    CHECK(r["guard_usage"]["image_pixels"]["used"].get<std::uint64_t>() == 65536u);
 
     s.set_host(nullptr);
     s.close();

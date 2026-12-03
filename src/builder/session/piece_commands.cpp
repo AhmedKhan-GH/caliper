@@ -289,7 +289,10 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
     }
     for (const char* file : blueprint::kPieceFiles) {
         std::string text;
-        Error e = read_inside(root, folder / file, blueprint::piece_limits::kFileBytes, &text);
+        const std::size_t max_bytes =
+            (std::string_view(file) == "ui.luau") ? blueprint::piece_limits::kUiFileBytes
+                                                  : blueprint::piece_limits::kFileBytes;
+        Error e = read_inside(root, folder / file, max_bytes, &text);
         if (e.code == cp::kPieceNotFound) continue;
         if (e) {
             f.error = e;

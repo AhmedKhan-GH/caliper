@@ -317,7 +317,8 @@ caliper_ui::UiPanelHost* acquire_component_host(
     entry.last_frame = frame;
 
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = component.frame_ms;
+    lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, component.frame_ms);
+    lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
     const std::string prog_id = instance_id.empty() ? component.name : std::string(instance_id);
     entry.host->set_piece(prog_id, component.hash, component.ui_source, lim);
     return entry.host.get();

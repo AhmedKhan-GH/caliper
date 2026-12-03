@@ -558,11 +558,11 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         return True
 
     # -- requests (the transport's thread) -------------------------------------------
-    def _on_control(self, route: Route, conn, meta, *, acknowledge=None):
+    def _on_control(self, route: Route, conn, meta, *, acknowledge=None, sections=()):
         w = _w()
         if not isinstance(meta, dict):
             raise w.MessageError(w.ERR_BAD_REQUEST, "a control's metadata is an object")
-        msg = w.Control.from_frame(w.Frame(w.MsgType.CONTROL, meta))
+        msg = w.Control.from_frame(w.Frame(w.MsgType.CONTROL, meta, list(sections)))
         rid, op, name = msg.request_id, msg.op, msg.name
         self.counters["controls_in"] += 1
 
@@ -593,7 +593,11 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             try:
                 queued = (lambda: acknowledge(w.ControlReply(rid, op, w.STATUS_QUEUED).to_meta())) \
                     if acknowledge is not None else None
-                status, result = service.submit(msg.interpretation, completed, acknowledge=queued)
+                if method == protocol.EVAL_METHOD:
+                    status, result = service.submit(
+                        msg.interpretation, completed, acknowledge=queued, section=msg.eval_section)
+                else:
+                    status, result = service.submit(msg.interpretation, completed, acknowledge=queued)
             except refused_cls as exc:
                 return error(exc.code, str(exc))
             with self.lock:

@@ -764,13 +764,8 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
             }
             const std::size_t total_rows = s.values.size();
             tbl.total_rows = static_cast<std::uint64_t>(total_rows);
-            const std::size_t take_rows = std::min<std::size_t>(total_rows, caliper_ui::limits::kTableRowsMax);
+            const std::size_t take_rows = total_rows <= caliper_ui::limits::kTableRowsMax ? total_rows : 0;
             tbl.truncated = s.truncated || (total_rows > caliper_ui::limits::kTableRowsMax);
-            if (total_rows > caliper_ui::limits::kTableRowsMax) {
-                p.bounds.push_back(
-                    "table " + s.slot + " truncated from " + std::to_string(total_rows) +
-                    " to " + std::to_string(take_rows) + " rows");
-            }
             tbl.rows = nlohmann::json::array();
             for (std::size_t r = 0; r < take_rows; ++r) {
                 tbl.rows.push_back(s.values[r]);
@@ -784,7 +779,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
             tbl.columns.push_back(std::move(col_name));
             const std::size_t total_rows = s.values.size();
             tbl.total_rows = static_cast<std::uint64_t>(total_rows);
-            const std::size_t take_rows = std::min<std::size_t>(total_rows, caliper_ui::limits::kTableRowsMax);
+            const std::size_t take_rows = total_rows <= caliper_ui::limits::kTableRowsMax ? total_rows : 0;
             tbl.truncated = s.truncated || (total_rows > caliper_ui::limits::kTableRowsMax);
             tbl.rows = nlohmann::json::array();
             for (std::size_t r = 0; r < take_rows; ++r) {

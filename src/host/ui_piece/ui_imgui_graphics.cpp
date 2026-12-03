@@ -845,6 +845,7 @@ void ImGuiUiBackend::plot_finish() {
     if (!plot_style_active_)
         return;
     if (active_surface_kind_ == ActiveSurfaceKind::Plot && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();
@@ -911,6 +912,13 @@ StrokeOptions to_vector_stroke_opts(const UiCanvasStrokeOptions& opts) {
 }
 
 }  // namespace
+
+void ImGuiUiBackend::record_vector_high_water() {
+    peak_vector_primitives_ = std::max(peak_vector_primitives_, vector_surface_.primitives_emitted());
+    peak_vector_path_points_ = std::max(peak_vector_path_points_, vector_surface_.peak_path_points());
+    peak_vector_subpaths_ = std::max(peak_vector_subpaths_, vector_surface_.peak_subpaths());
+    peak_vector_transform_depth_ = std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
+}
 
 UiCanvasInput ImGuiUiBackend::capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const {
     const ImPlotContext* gp = ImPlot::GetCurrentContext();
@@ -990,6 +998,7 @@ int ImGuiUiBackend::active_surface_region_id() const {
 
 void ImGuiUiBackend::finish_open_canvas_for_imgui() {
     if (active_surface_kind_ == ActiveSurfaceKind::Canvas && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         restore_window_clip_rect();
         canvas_vector_finished_ = true;
@@ -1121,6 +1130,7 @@ UiCanvasInput ImGuiUiBackend::canvas_begin(std::string_view id, float w, float h
 std::string ImGuiUiBackend::canvas_finish() {
     std::string hit;
     if (vector_surface_.active()) {
+        record_vector_high_water();
         hit = vector_surface_.finish();
         restore_window_clip_rect();
     } else if (canvas_vector_finished_) {
@@ -2031,12 +2041,44 @@ void ImGuiUiBackend::canvas_image(
     }
 
     const bool flip_winding = (m.a * m.d - m.b * m.c) < 0.0f;
+    const std::size_t total_pixels =
+        static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h);
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (total_pixels > kTextureUploadMinPixels && image_pool_ != nullptr) {
+        if (ImTextureData* tex = image_pool_->acquire(img_w, img_h, rgba_pixels)) {
+            const ImVec2 c0 = vector_surface_.to_screen(x0, y0);
+            const ImVec2 c1 = vector_surface_.to_screen(x1, y0);
+            const ImVec2 c2 = vector_surface_.to_screen(x1, y1);
+            const ImVec2 c3 = vector_surface_.to_screen(x0, y1);
+            if (flip_winding) {
+                dl->AddImageQuad(
+                    tex->GetTexRef(),
+                    c0, c3, c2, c1,
+                    ImVec2(0.0f, 0.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 1.0f), ImVec2(1.0f, 0.0f));
+            } else {
+                dl->AddImageQuad(
+                    tex->GetTexRef(),
+                    c0, c1, c2, c3,
+                    ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f), ImVec2(1.0f, 1.0f), ImVec2(0.0f, 1.0f));
+            }
+            if (border) {
+                const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+                if (flip_winding)
+                    dl->AddQuad(c0, c3, c2, c1, rule_col, 1.0f);
+                else
+                    dl->AddQuad(c0, c1, c2, c3, rule_col, 1.0f);
+            }
+            dl->PopClipRect();
+            return;
+        }
+    }
+
     const float disp_w = x1 - x0;
     const float disp_h = y1 - y0;
     const float cw = disp_w / static_cast<float>(img_w);
     const float ch = disp_h / static_cast<float>(img_h);
+    const bool allow_vtx_offset = (dl->Flags & ImDrawListFlags_AllowVtxOffset) != 0;
 
-    dl->PushClipRect(clip_min, clip_max, true);
     for (int r = 0; r < img_h; ++r) {
         const float ly0 = y0 + static_cast<float>(r) * ch;
         const float ly1 = y0 + static_cast<float>(r + 1) * ch;
@@ -2049,6 +2091,14 @@ void ImGuiUiBackend::canvas_image(
             while (c_end < img_w && row[c_end] == col)
                 ++c_end;
             if ((col & 0xff000000u) != 0u) {
+                if constexpr (sizeof(ImDrawIdx) == 2) {
+                    if (!allow_vtx_offset &&
+                        static_cast<std::size_t>(dl->_VtxCurrentIdx) + 4u > 65535u) {
+                        c = img_w;
+                        r = img_h;
+                        break;
+                    }
+                }
                 const float lx0 = x0 + static_cast<float>(c) * cw;
                 const float lx1 = x0 + static_cast<float>(c_end) * cw;
                 const ImVec2 q0 = vector_surface_.to_screen(lx0, ly0);
@@ -2474,6 +2524,7 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     if (!scene_open_)
         return last_scene_input_;
     if (active_surface_kind_ == ActiveSurfaceKind::Scene && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();
@@ -2503,6 +2554,8 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     } else if (scene_provider_) {
         last_scene_input_ = scene_provider_->finish_viewport(nullptr);
     }
+    if (scene_provider_ && image_pool_)
+        image_pool_->retain_source_texture(scene_provider_->take_viewport_texture_lease());
     return last_scene_input_;
 }
 

@@ -937,8 +937,10 @@ struct BlueprintPage::Impl {
                         cb::CommandInvocation inv;
                         inv.name = std::move(uc.command.name);
                         inv.args = std::move(uc.command.args);
+                        inv.buffers = std::move(uc.command.buffers);
                         inv.origin = cb::CommandOrigin::agent;
                         inv.client = "piece";
+                        inv.source_panel = std::move(uc.panel_id);
                         ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
                     }
                     for (auto& fa : runtime->take_foreign_piece_approvals()) {

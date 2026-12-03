@@ -344,6 +344,7 @@ export const CODES = {
   "piece.ui_lint_button_panel": "piece.ui_lint_button_panel",
   "piece.ui_lint_discrete_filter_table": "piece.ui_lint_discrete_filter_table",
   "piece.ui_lint_empty_panel": "piece.ui_lint_empty_panel",
+  "piece.ui_lint_slow_frame": "piece.ui_lint_slow_frame",
   "piece.ui_lint_stock_chart_stack": "piece.ui_lint_stock_chart_stack",
   "piece.ui_lint_text_clipped": "piece.ui_lint_text_clipped",
   "piece.ui_lint_text_overlap": "piece.ui_lint_text_overlap",
@@ -899,6 +900,7 @@ export const PIECE_UI_LINT_BAKED_DATA = "piece.ui_lint_baked_data";
 export const PIECE_UI_LINT_BUTTON_PANEL = "piece.ui_lint_button_panel";
 export const PIECE_UI_LINT_DISCRETE_FILTER_TABLE = "piece.ui_lint_discrete_filter_table";
 export const PIECE_UI_LINT_EMPTY_PANEL = "piece.ui_lint_empty_panel";
+export const PIECE_UI_LINT_SLOW_FRAME = "piece.ui_lint_slow_frame";
 export const PIECE_UI_LINT_STOCK_CHART_STACK = "piece.ui_lint_stock_chart_stack";
 export const PIECE_UI_LINT_TEXT_CLIPPED = "piece.ui_lint_text_clipped";
 export const PIECE_UI_LINT_TEXT_OVERLAP = "piece.ui_lint_text_overlap";

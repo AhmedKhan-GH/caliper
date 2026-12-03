@@ -397,6 +397,7 @@ inline constexpr char kPieceUiLintBakedData[] = "piece.ui_lint_baked_data";
 inline constexpr char kPieceUiLintButtonPanel[] = "piece.ui_lint_button_panel";
 inline constexpr char kPieceUiLintDiscreteFilterTable[] = "piece.ui_lint_discrete_filter_table";
 inline constexpr char kPieceUiLintEmptyPanel[] = "piece.ui_lint_empty_panel";
+inline constexpr char kPieceUiLintSlowFrame[] = "piece.ui_lint_slow_frame";
 inline constexpr char kPieceUiLintStockChartStack[] = "piece.ui_lint_stock_chart_stack";
 inline constexpr char kPieceUiLintTextClipped[] = "piece.ui_lint_text_clipped";
 inline constexpr char kPieceUiLintTextOverlap[] = "piece.ui_lint_text_overlap";

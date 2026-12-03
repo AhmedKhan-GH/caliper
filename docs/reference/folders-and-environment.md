@@ -167,6 +167,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_TEST_SHOTS` | `path` | Unset | Sets the output folder where `caliper_live_views_tests`, `caliper_builder_app`, and `tests/test_app_live.cpp` write PNG screenshots. |
 | `CALIPER_TEST_UPDATE_GALLERY` | `bool` | `0` | Set to `1` to regenerate the reference PNG images in `tests/gallery/` during `caliper_blueprint_runtime_gpu`. |
 | `CALIPER_TEST_WINDOW` | `string` | Unset | Sets the `WxH` window size that `caliper_builder_app` and `tests/test_app_live.cpp` pass to `CALIPER_WINDOW_SIZE`. |
+| `CALIPER_TEST_UI_CLOCK` | `bool` | Unset | Uses a fixed UI clock in functional tests when equal to `1`. |
 | `CALIPER_TEST_NO_WINDOW` | `bool` | Unset | Skips `python/tests/test_window_real.py` when equal to `1`, for machines without a desktop window server. |
 | `CALIPER_TEST_ARTIFACTS` | `path` | Unset | Sets the output folder where `python/tests/test_widget.py` saves Jupyter widget screenshots in place of a temporary folder. |
 | `CALIPER_E2E_OUT` | `path` | Unset | Sets the folder where the notebook kernel in `python/tests/test_widget.py` writes stream metadata and test handoff files. |

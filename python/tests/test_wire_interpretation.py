@@ -1,9 +1,29 @@
 """Outbound interpretation metadata uses the inbound wire limits."""
 import json
+import struct
 
 import pytest
 
 from caliper import _wire as wire
+
+
+@pytest.mark.parametrize("op", ["pause", "interpret"])
+def test_control_ignores_unknown_sections(op):
+    meta = {"request_id": 1, "op": op}
+    sections = [wire.Section("future", wire.DType.F32, (1,), struct.pack("<f", 1.0))]
+    if op == "interpret":
+        meta["interpretation"] = {
+            "version": 1, "method": "run.eval",
+            "params": {"shape": [1], "section": "input"},
+        }
+        sections.append(wire.Section("input", wire.DType.F32, (1,), struct.pack("<f", 2.0)))
+    decoded = wire.decode(wire.encode_frame(wire.MsgType.CONTROL, meta, sections))
+    assert decoded.op == op
+    if op == "interpret":
+        assert bytes(decoded.eval_section.data) == struct.pack("<f", 2.0)
+        sections[-1] = wire.Section("input", wire.DType.F32, (1,), struct.pack("<f", float("nan")))
+        with pytest.raises(wire.MessageError):
+            wire.decode(wire.encode_frame(wire.MsgType.CONTROL, meta, sections))
 
 
 @pytest.mark.parametrize("encode", [wire.encode, wire.encode_parts])

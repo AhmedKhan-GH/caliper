@@ -472,11 +472,10 @@ return {
 
     RecordingSourceBackend be;
     const auto res = vm.frame(input, be);
-    REQUIRE_MESSAGE(res.ok(), res.error.message);
-    REQUIRE(res.state_writes.size() == 3);
-    CHECK(res.state_writes[0].value.get<std::size_t>() == caliper_ui::limits::kTensorValuesMax);
-    CHECK(res.state_writes[1].value.get<double>() == doctest::Approx(42.0));
-    CHECK(res.state_writes[2].value.get<bool>() == true);
+    CHECK_FALSE(res.ok());
+    CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(res.state_writes.empty());
+    CHECK(res.guard_usage.at("tensor_values").used == big.size());
 }
 
 TEST_CASE("source views: headless UiPanelHost CPU fallback renders and emits texel index and space keys") {
@@ -1021,4 +1020,51 @@ return {
 
     run_heatmap_case(true);
     run_heatmap_case(false);
+}
+
+TEST_CASE("source views: texture and scene guards report attempted sizes and latch across pcall") {
+    std::vector<float> data(64, 0.5f);
+    caliper_ui::UiFrameInput input;
+    input.source_resolver = [&](std::string_view, caliper_ui::UiRawSource* out) {
+        out->source_id = "source";
+        out->serial = 1;
+        out->dtype = caliper_ui::UiRawDType::f32;
+        out->shape = {8, 8};
+        out->data = reinterpret_cast<const std::uint8_t*>(data.data());
+        out->byte_len = data.size() * sizeof(float);
+        return true;
+    };
+    caliper_ui::UiFrameLimits lim;
+    std::string script;
+    std::string key;
+    std::uint64_t attempted = 0;
+    SUBCASE("source texture side") {
+        lim.max_source_texture_side = 4;
+        script = "ui.image('m', 'source')";
+        key = "source_texture_side";
+        attempted = 8;
+    }
+    SUBCASE("source texture texels") {
+        lim.max_source_texture_texels = 32;
+        script = "canvas.begin('c', 80, 80) canvas.image(0, 0, 80, 80, 'source') canvas.finish()";
+        key = "source_texture_texels";
+        attempted = 64;
+    }
+    SUBCASE("source scene points") {
+        lim.max_source_scene_points = 4;
+        script = "scene.begin('s', 80, 80) scene.points('p', {source='source'}) scene.finish()";
+        key = "source_scene_points";
+        attempted = 8;
+    }
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load("return {draw = function(_ctx: UiContext) pcall(function() " + script +
+                            " end) end}", lim), vm.diagnostic().message);
+    RecordingSourceBackend backend;
+    const auto frame = vm.frame(input, backend);
+    CHECK(frame.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(frame.guard_usage.at(key).used == attempted);
+    CHECK(frame.guard_usage.at(key).ratio == 2.0);
+    CHECK(backend.images.empty());
+    CHECK(backend.canvas_images.empty());
+    CHECK(backend.points.empty());
 }

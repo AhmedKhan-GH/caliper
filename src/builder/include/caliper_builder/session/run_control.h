@@ -28,6 +28,7 @@
 // src/builder/session/run_commands.cpp, and the app has its own
 // implementation.
 #include "../../../../caliper_codes.gen.h"
+#include <memory>
 
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/error.h>
@@ -144,6 +145,11 @@ inline nlohmann::json intervention_set_spec(const Intervention& i) {
     return result;
 }
 
+struct EvalBinaryPayload {
+    std::vector<std::int64_t> shape;
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;  // little-endian IEEE-754 float32
+};
+
 class RunControl {
 public:
     virtual ~RunControl() = default;
@@ -162,6 +168,16 @@ public:
 
     virtual CommandOutput interpret(const std::string&, const nlohmann::json&, std::uint32_t) {
         return CommandOutput::fail(Error(caliper_codes::kInterpretUnsupported, "This run has no interpretation transport."));
+    }
+    virtual CommandOutput interpret_with_binary(
+        const std::string& method,
+        const nlohmann::json& params,
+        std::uint32_t request,
+        const EvalBinaryPayload& payload) {
+        if (!payload.bytes || payload.bytes->empty())
+            return interpret(method, params, request);
+        return CommandOutput::fail(
+            Error(caliper_codes::kInterpretUnsupported, "This run transport does not support binary evaluation sections."));
     }
 
     // The interventions (design/gpu-programs.md, Intervention Wire). A script

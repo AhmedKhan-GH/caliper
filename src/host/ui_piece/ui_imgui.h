@@ -46,6 +46,13 @@ void draw_ui_error_card(
     const UiLookColors& look,
     std::string_view heading = "UI piece error");
 
+void draw_ui_slow_frame_mark(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    double frame_ms,
+    const UiLookColors& look,
+    ImDrawList* draw_list = nullptr);
+
 struct UiWidgetRect {
     std::string kind;                  // "button", "slider", "checkbox", "toggle", "range", "combo", "segmented", "plot", "canvas", etc.
     std::string label;
@@ -106,6 +113,11 @@ struct UiPanelDrawOutput {
     std::size_t scene_views_drawn = 0;
     double frame_ms = 0.0;
     bool anim_settled = true;
+    bool slow_frame = false;
+    bool kept_last_good_frame = false;
+    bool retried_after_gc = false;
+    bool recovered_after_gc = false;
+    std::map<std::string, UiGuardEntry> guard_usage;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;
@@ -129,6 +141,7 @@ public:
         ImTextureID tex_id = 0;
         int width = 0;
         int height = 0;
+        std::shared_ptr<const void> cache_lease;
         bool ok() const { return tex_id != 0 && width > 0 && height > 0; }
     };
 
@@ -170,6 +183,7 @@ public:
     virtual void stage_region_gesture(const UiRegionGesture& /*gesture*/) {}
 
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
+    virtual std::shared_ptr<const void> take_viewport_texture_lease() { return {}; }
     virtual void abort_viewport() = 0;
 };
 
@@ -200,6 +214,9 @@ public:
 
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
+    std::size_t collect_garbage();
+    std::size_t current_memory_bytes() const;
+    std::size_t peak_memory_bytes() const;
 
 private:
     struct Impl;

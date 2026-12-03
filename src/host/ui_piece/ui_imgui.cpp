@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
@@ -168,21 +169,251 @@ ImFont* font_or_current(ImFont* font) {
 }
 
 bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
-    return a.max_memory_bytes == b.max_memory_bytes &&
+    return a.max_source_bytes == b.max_source_bytes &&
+           a.max_memory_bytes == b.max_memory_bytes &&
            a.max_steps == b.max_steps &&
            a.max_frame_ms == b.max_frame_ms &&
+           a.quality_frame_ms == b.quality_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
+           a.max_cmd_array_values == b.max_cmd_array_values &&
+           a.max_cmd_buffer_bytes == b.max_cmd_buffer_bytes &&
            a.max_canvas_primitives == b.max_canvas_primitives &&
+           a.max_vector_primitives == b.max_vector_primitives &&
+           a.max_vector_path_points == b.max_vector_path_points &&
+           a.max_vector_subpaths == b.max_vector_subpaths &&
+           a.max_vector_transform_depth == b.max_vector_transform_depth &&
            a.max_heatmap_cells == b.max_heatmap_cells &&
            a.max_image_pixels == b.max_image_pixels &&
+           a.max_tensor_values == b.max_tensor_values &&
+           a.max_table_rows == b.max_table_rows &&
+           a.max_resource_elements == b.max_resource_elements &&
            a.max_scene_views == b.max_scene_views &&
            a.max_scene_points == b.max_scene_points &&
-           a.max_anim_channels == b.max_anim_channels;
+           a.max_anim_channels == b.max_anim_channels &&
+           a.max_area_depth == b.max_area_depth &&
+           a.max_source_texture_side == b.max_source_texture_side &&
+           a.max_source_texture_texels == b.max_source_texture_texels &&
+           a.max_source_scene_points == b.max_source_scene_points;
+}
+
+VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
+    VectorLimits vl;
+    vl.max_primitives = lim.max_vector_primitives;
+    vl.max_path_points = lim.max_vector_path_points;
+    vl.max_subpaths = lim.max_vector_subpaths;
+    vl.max_transform_depth = lim.max_vector_transform_depth;
+    return vl;
 }
 
 }  // namespace
+
+// The context keeps retired user textures registered until the renderer destroys them.
+struct UiTextureRetirement {
+    ImGuiContext* context = nullptr;
+    std::vector<ImTextureData*> textures;
+
+    void collect(bool shutdown) {
+        for (auto it = textures.begin(); it != textures.end();) {
+            ImTextureData* texture = *it;
+            if (shutdown || texture->Status == ImTextureStatus_Destroyed) {
+                ImGui::UnregisterUserTexture(texture);
+                context->PlatformIO.Textures.find_erase(texture);
+                IM_DELETE(texture);
+                it = textures.erase(it);
+            } else ++it;
+        }
+    }
+};
+
+namespace {
+using RetirementOwner = std::shared_ptr<UiTextureRetirement>;
+void collect_retired_textures(ImGuiContext*, ImGuiContextHook* hook) {
+    auto* owner = static_cast<RetirementOwner*>(hook->UserData);
+    const bool shutdown = hook->Type == ImGuiContextHookType_Shutdown;
+    (*owner)->collect(shutdown);
+    if (shutdown) {
+        (*owner)->context = nullptr;
+        delete owner;
+    }
+}
+
+RetirementOwner texture_retirement() {
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    for (const auto& hook : context->Hooks)
+        if (hook.Type == ImGuiContextHookType_NewFramePre && hook.Callback == collect_retired_textures)
+            return *static_cast<RetirementOwner*>(hook.UserData);
+    auto state = std::make_shared<UiTextureRetirement>();
+    state->context = context;
+    auto* owner = new RetirementOwner(state);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_NewFramePre;
+    hook.Callback = collect_retired_textures;
+    hook.UserData = owner;
+    ImGui::AddContextHook(context, &hook);
+    hook.Type = ImGuiContextHookType_Shutdown;
+    ImGui::AddContextHook(context, &hook);
+    return state;
+}
+}  // namespace
+
+UiImageTexturePool::~UiImageTexturePool() {
+    clear();
+}
+
+void UiImageTexturePool::clear() {
+    used_source_textures_.clear();
+    pinned_source_textures_.clear();
+    auto retire = [&](ImTextureData* texture) {
+        if (!texture) return;
+        if (retirement_ && retirement_->context) {
+            texture->WantDestroyNextFrame = true;
+            retirement_->textures.push_back(texture);
+        } else {
+            // Context teardown follows renderer shutdown, which releases GPU objects.
+            IM_DELETE(texture);
+        }
+    };
+    for (Entry& entry : live_) retire(entry.tex);
+    for (ImTextureData* texture : dying_) retire(texture);
+    live_.clear();
+    dying_.clear();
+}
+
+void UiImageTexturePool::unpin_all() {
+    pinned_source_textures_.clear();
+    for (Entry& e : live_)
+        e.pinned_by_cache = false;
+}
+
+void UiImageTexturePool::begin_frame() {
+    used_source_textures_.clear();
+    for (Entry& e : live_)
+        e.used_this_frame = false;
+}
+
+ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rgba_pixels) {
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || !rgba_pixels)
+        return nullptr;
+    if (!ImGui::GetCurrentContext())
+        return nullptr;
+    if ((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) == 0)
+        return nullptr;
+
+    if (!retirement_) retirement_ = texture_retirement();
+
+    const std::size_t byte_count =
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::uint32_t);
+    // 1. Prefer an exact pixel match (including textures pinned by last_good_frame)
+    //    because read-only reuse neither mutates cached pixels nor allocates.
+    for (Entry& e : live_) {
+        if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr &&
+            std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) == 0) {
+            e.used_this_frame = true;
+            e.idle_frames = 0;
+            return e.tex;
+        }
+    }
+
+    // 2. Overwrite only an unpinned texture of matching dimensions so tentative
+    //    attempts never mutate textures referenced by last_good_frame.
+    for (Entry& e : live_) {
+        if (!e.used_this_frame && !e.pinned_by_cache && e.w == w && e.h == h && e.tex != nullptr) {
+            e.used_this_frame = true;
+            e.idle_frames = 0;
+            e.source_key.clear();
+            e.source_digest = 0;
+            std::memcpy(e.tex->GetPixels(), rgba_pixels, byte_count);
+            if (e.tex->Status != ImTextureStatus_WantCreate) {
+                const ImTextureRect full{
+                    0,
+                    0,
+                    static_cast<unsigned short>(w),
+                    static_cast<unsigned short>(h),
+                };
+                e.tex->UpdateRect = full;
+                e.tex->Updates.clear();
+                e.tex->Updates.push_back(full);
+                e.tex->SetStatus(ImTextureStatus_WantUpdates);
+            }
+            return e.tex;
+        }
+    }
+
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, w, h);
+    std::memcpy(t->GetPixels(), rgba_pixels, byte_count);
+    t->UseColors = true;
+    ImGui::RegisterUserTexture(t);
+    live_.push_back(Entry{t, w, h, true, false, 0});
+    return t;
+}
+
+void UiImageTexturePool::retain_source_texture(std::shared_ptr<const void> lease) {
+    if (lease)
+        used_source_textures_.push_back(std::move(lease));
+}
+
+void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
+    if (!keep_existing_pins)
+        pinned_source_textures_ = pin_used ? std::move(used_source_textures_)
+                                          : std::vector<std::shared_ptr<const void>>{};
+    used_source_textures_.clear();
+    if (pin_used)
+        source_texture_bank_ ^= 1u;
+    const int max_idle = (keep_existing_pins || pin_used) ? 1 : 0;
+    for (std::size_t i = 0; i < live_.size();) {
+        Entry& e = live_[i];
+        bool keep = false;
+        if (keep_existing_pins) {
+            if (e.pinned_by_cache) {
+                e.idle_frames = 0;
+                keep = true;
+            } else {
+                ++e.idle_frames;
+                keep = (e.idle_frames <= max_idle);
+            }
+        } else if (e.used_this_frame) {
+            e.pinned_by_cache = pin_used;
+            e.idle_frames = 0;
+            keep = true;
+        } else {
+            e.pinned_by_cache = false;
+            ++e.idle_frames;
+            keep = (e.idle_frames <= max_idle);
+        }
+
+        if (!keep) {
+            ImTextureData* t = e.tex;
+            live_.erase(live_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (t) {
+                t->WantDestroyNextFrame = true;
+                dying_.push_back(t);
+            }
+        } else {
+            ++i;
+        }
+    }
+    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
+    for (std::size_t i = 0; i < dying_.size();) {
+        ImTextureData* t = dying_[i];
+        const bool gone =
+            !t ||
+            t->Status == ImTextureStatus_Destroyed ||
+            (t->TexID == ImTextureID_Invalid && t->Status != ImTextureStatus_OK);
+        if (gone) {
+            if (t) {
+                if (has_ctx)
+                    ImGui::UnregisterUserTexture(t);
+                IM_DELETE(t);
+            }
+            dying_.erase(dying_.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
 
 bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
     if (button < 0 || button >= IM_ARRAYSIZE(io.MouseDragMaxDistanceSqr))
@@ -200,78 +431,35 @@ bool imgui_mouse_dragged_before_release(const ImGuiIO& io, int button) {
     return false;
 }
 
-UiCpuTextureCache::~UiCpuTextureCache() {
-    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
-    for (auto& [k, e] : entries_) {
-        (void)k;
-        if (e.tex) {
-            if (has_ctx)
-                ImGui::UnregisterUserTexture(e.tex);
-            IM_DELETE(e.tex);
-            e.tex = nullptr;
-        }
-    }
-    entries_.clear();
-    for (ImTextureData* t : dying_) {
-        if (has_ctx)
-            ImGui::UnregisterUserTexture(t);
-        IM_DELETE(t);
-    }
-    dying_.clear();
-}
-
-void UiCpuTextureCache::collect() {
-    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
-    for (std::size_t i = 0; i < dying_.size();) {
-        ImTextureData* t = dying_[i];
-        const bool gone =
-            t->Status == ImTextureStatus_Destroyed ||
-            (t->TexID == ImTextureID_Invalid && t->Status != ImTextureStatus_OK);
-        if (gone && has_ctx) {
-            ImGui::UnregisterUserTexture(t);
-            IM_DELETE(t);
-            dying_.erase(dying_.begin() + static_cast<std::ptrdiff_t>(i));
-        } else {
-            ++i;
-        }
-    }
-}
-
-ImTextureData* UiCpuTextureCache::resolve(
+ImTextureData* UiImageTexturePool::resolve(
     std::string_view widget_key,
     const UiSourceImageRequest& req,
     int* out_w,
     int* out_h) {
-    if (!ImGui::GetCurrentContext())
-        return nullptr;
     const std::uint64_t digest = source_image_request_digest(req);
-    const auto it = entries_.find(widget_key);
-    if (it != entries_.end() && it->second.tex != nullptr && it->second.digest == digest) {
-        if (out_w) *out_w = it->second.width;
-        if (out_h) *out_h = it->second.height;
-        return it->second.tex;
+    for (Entry& e : live_) {
+        if (e.tex && e.source_key == widget_key && e.source_digest == digest) {
+            e.idle_frames = 0;
+            e.used_this_frame = true;
+            if (out_w) *out_w = e.w;
+            if (out_h) *out_h = e.h;
+            return e.tex;
+        }
     }
-
     int w = 0;
     int h = 0;
     std::vector<std::uint8_t> rgba;
     if (!render_source_image_cpu_rgba(req, &w, &h, &rgba))
         return nullptr;
-
-    ImTextureData* tex = IM_NEW(ImTextureData)();
-    tex->Create(ImTextureFormat_RGBA32, w, h);
-    std::memcpy(tex->GetPixels(), rgba.data(), rgba.size());
-    tex->UseColors = true;
-    ImGui::RegisterUserTexture(tex);
-
-    if (it != entries_.end()) {
-        if (it->second.tex) {
-            it->second.tex->WantDestroyNextFrame = true;
-            dying_.push_back(it->second.tex);
+    ImTextureData* tex = acquire(w, h, reinterpret_cast<const std::uint32_t*>(rgba.data()));
+    if (!tex)
+        return nullptr;
+    for (Entry& e : live_) {
+        if (e.tex == tex) {
+            e.source_key = widget_key;
+            e.source_digest = digest;
+            break;
         }
-        it->second = Entry{digest, w, h, tex};
-    } else {
-        entries_.emplace(std::string(widget_key), Entry{digest, w, h, tex});
     }
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
@@ -285,14 +473,18 @@ ImGuiUiBackend::ImGuiUiBackend(
     std::vector<UiWidgetRect>& widgets,
     std::string panel_id,
     UiSceneProvider* scene_provider,
-    UiCpuTextureCache* cpu_textures)
+    UiImageTexturePool* image_pool,
+    const VectorLimits& vector_limits)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
       widgets_(widgets),
       panel_id_(std::move(panel_id)),
       scene_provider_(scene_provider),
-      cpu_textures_(cpu_textures) {}
+      image_pool_(image_pool) {
+    vector_surface_.set_limits(vector_limits);
+    vector_surface_.set_frame_usage(&vector_usage_);
+}
 
 ImGuiUiBackend::~ImGuiUiBackend() {
     scene_abort();
@@ -639,10 +831,25 @@ void ImGuiUiBackend::draw_rgba_image(
     if (disp_w <= 0.0f || disp_h <= 0.0f)
         return;
 
+    const std::size_t total_pixels =
+        static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h);
+    dl->PushClipRect(clip_min, clip_max, true);
+    if (total_pixels > kTextureUploadMinPixels && image_pool_ != nullptr) {
+        if (ImTextureData* tex = image_pool_->acquire(img_w, img_h, rgba_pixels)) {
+            dl->AddImage(tex->GetTexRef(), rmin, rmax);
+            if (border) {
+                const ImU32 rule_col = look_.rule ? look_.rule : sternbild::col::rule;
+                dl->AddRect(rmin, rmax, rule_col, 0.0f, 1.0f);
+            }
+            dl->PopClipRect();
+            return;
+        }
+    }
+
     const float cw = disp_w / static_cast<float>(img_w);
     const float ch = disp_h / static_cast<float>(img_h);
+    const bool allow_vtx_offset = (dl->Flags & ImDrawListFlags_AllowVtxOffset) != 0;
 
-    dl->PushClipRect(clip_min, clip_max, true);
     for (int r = 0; r < img_h; ++r) {
         const float y0 = std::round(rmin.y + static_cast<float>(r) * ch);
         const float y1 = std::round(rmin.y + static_cast<float>(r + 1) * ch);
@@ -657,6 +864,14 @@ void ImGuiUiBackend::draw_rgba_image(
             while (c_end < img_w && row[c_end] == col)
                 ++c_end;
             if ((col & 0xff000000u) != 0u) {
+                if constexpr (sizeof(ImDrawIdx) == 2) {
+                    if (!allow_vtx_offset &&
+                        static_cast<std::size_t>(dl->_VtxCurrentIdx) + 4u > 65535u) {
+                        c = img_w;
+                        r = img_h;
+                        break;
+                    }
+                }
                 const float x0 = std::round(rmin.x + static_cast<float>(c) * cw);
                 const float x1 = std::round(rmin.x + static_cast<float>(c_end) * cw);
                 if (x1 > x0)
@@ -681,19 +896,26 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     if (!out_ref || !out_w || !out_h)
         return false;
     if (scene_provider_) {
+        // A tentative frame uses the other GPU cache bank until its draw succeeds.
+        // Thus a source update cannot alter textures in the last good frame.
+        const std::string gpu_key = image_pool_
+            ? std::string(widget_key) + ":bank:" + std::to_string(image_pool_->source_texture_bank())
+            : std::string(widget_key);
         const UiSceneProvider::ResolvedTexture gpu =
-            scene_provider_->resolve_source_texture(panel_id_, widget_key, req);
+            scene_provider_->resolve_source_texture(panel_id_, gpu_key, req);
         if (gpu.ok()) {
+            if (image_pool_)
+                image_pool_->retain_source_texture(gpu.cache_lease);
             *out_ref = ImTextureRef(gpu.tex_id);
             *out_w = gpu.width;
             *out_h = gpu.height;
             return true;
         }
     }
-    if (cpu_textures_) {
+    if (image_pool_) {
         int w = 0;
         int h = 0;
-        if (ImTextureData* tex = cpu_textures_->resolve(widget_key, req, &w, &h)) {
+        if (ImTextureData* tex = image_pool_->resolve(widget_key, req, &w, &h)) {
             *out_ref = ImTextureRef(tex);
             *out_w = w;
             *out_h = h;
@@ -938,6 +1160,51 @@ void draw_ui_error_card(
     dl->PopClipRect();
 }
 
+void draw_ui_slow_frame_mark(
+    ImVec2 rect_min,
+    ImVec2 rect_max,
+    double frame_ms,
+    const UiLookColors& look,
+    ImDrawList* draw_list) {
+    const float w = rect_max.x - rect_min.x;
+    const float h = rect_max.y - rect_min.y;
+    if (w <= 24.0f || h <= 16.0f)
+        return;
+
+    ImDrawList* dl = draw_list ? draw_list : ImGui::GetWindowDrawList();
+    if (!dl)
+        return;
+
+    char label[48];
+    const long long rounded_ms = std::max<long long>(1, static_cast<long long>(std::llround(frame_ms)));
+    std::snprintf(label, sizeof label, "Slow %lld ms", rounded_ms);
+
+    ImFont* mono_font = font_or_current(look.mono_font);
+    const float mono_size = look.mono_size > 0.0f ? look.mono_size : 13.0f;
+    const ImVec2 text_sz = mono_font->CalcTextSizeA(mono_size, FLT_MAX, 0.0f, label);
+
+    const float pad_x = 7.0f;
+    const float pad_y = 3.0f;
+    const float inset = 6.0f;
+    const float pill_w = std::ceil(text_sz.x + 2.0f * pad_x);
+    const float pill_h = std::ceil(text_sz.y + 2.0f * pad_y);
+    const float x1 = std::floor(rect_max.x - inset);
+    const float y0 = std::floor(rect_min.y + inset);
+    const float x0 = std::max(rect_min.x + 2.0f, x1 - pill_w);
+    const float y1 = std::min(rect_max.y - 2.0f, y0 + pill_h);
+    if (x1 <= x0 + 4.0f || y1 <= y0 + 4.0f)
+        return;
+
+    const ImU32 plate = look.plate ? look.plate : sternbild::col::plate;
+    const ImU32 warn = sternbild::col::warning;
+
+    dl->PushClipRect(rect_min, rect_max, true);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), plate);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), warn, 0.0f, 1.0f);
+    dl->AddText(mono_font, mono_size, ImVec2(x0 + pad_x, y0 + pad_y), warn, label);
+    dl->PopClipRect();
+}
+
 bool draw_ui_foreign_review_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -1053,12 +1320,15 @@ bool draw_ui_foreign_review_card(
 
             std::string limits_line = info.limits_summary;
             if (limits_line.empty()) {
-                char lbuf[128];
+                char lbuf[160];
                 std::snprintf(
                     lbuf,
                     sizeof lbuf,
-                    "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000",
-                    info.frame_ms);
+                    "frame_ms <= %.1f ms (guard %.0f ms), memory <= %zu MiB, steps <= %llu",
+                    info.frame_ms,
+                    limits::kRunawayFrameMs,
+                    limits::kMemoryBytesMax >> 20,
+                    static_cast<unsigned long long>(limits::kStepsMax));
                 limits_line = lbuf;
             }
             ImGui::TextUnformatted(limits_line.data(), limits_line.data() + limits_line.size());
@@ -1146,14 +1416,335 @@ bool draw_ui_foreign_review_card(
     return approved;
 }
 
+struct DrawListMark {
+    ImDrawList* dl = nullptr;
+    int cmd_size = 0;
+    int idx_size = 0;
+    int vtx_size = 0;
+    unsigned int vtx_current_idx = 0;
+    unsigned int last_cmd_elem_count = 0;
+    int clip_stack_size = 0;
+    int tex_stack_size = 0;
+    int path_size = 0;
+    int cb_data_size = 0;
+    ImDrawCmdHeader cmd_header{};
+};
+
+DrawListMark mark_draw_list(ImDrawList* dl) {
+    DrawListMark m;
+    m.dl = dl;
+    if (!dl)
+        return m;
+    m.cmd_size = dl->CmdBuffer.Size;
+    m.idx_size = dl->IdxBuffer.Size;
+    m.vtx_size = dl->VtxBuffer.Size;
+    m.vtx_current_idx = dl->_VtxCurrentIdx;
+    m.last_cmd_elem_count = (dl->CmdBuffer.Size > 0) ? dl->CmdBuffer.back().ElemCount : 0u;
+    m.clip_stack_size = dl->_ClipRectStack.Size;
+    m.tex_stack_size = dl->_TextureStack.Size;
+    m.path_size = dl->_Path.Size;
+    m.cb_data_size = dl->_CallbacksDataBuf.Size;
+    m.cmd_header = dl->_CmdHeader;
+    return m;
+}
+
+void restore_draw_list(const DrawListMark& m) {
+    ImDrawList* dl = m.dl;
+    if (!dl)
+        return;
+    if (dl->_Splitter._Count > 1)
+        dl->_Splitter.Merge(dl);
+    if (m.cmd_size <= dl->CmdBuffer.Size)
+        dl->CmdBuffer.Size = m.cmd_size;
+    if (dl->CmdBuffer.Size > 0 && dl->CmdBuffer.Size == m.cmd_size)
+        dl->CmdBuffer.back().ElemCount = m.last_cmd_elem_count;
+    if (m.idx_size <= dl->IdxBuffer.Size)
+        dl->IdxBuffer.Size = m.idx_size;
+    if (m.vtx_size <= dl->VtxBuffer.Size)
+        dl->VtxBuffer.Size = m.vtx_size;
+    dl->_VtxCurrentIdx = m.vtx_current_idx;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data + dl->VtxBuffer.Size;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data + dl->IdxBuffer.Size;
+    if (m.clip_stack_size <= dl->_ClipRectStack.Size)
+        dl->_ClipRectStack.Size = m.clip_stack_size;
+    if (m.tex_stack_size <= dl->_TextureStack.Size)
+        dl->_TextureStack.Size = m.tex_stack_size;
+    if (m.path_size <= dl->_Path.Size)
+        dl->_Path.Size = m.path_size;
+    if (m.cb_data_size <= dl->_CallbacksDataBuf.Size)
+        dl->_CallbacksDataBuf.Size = m.cb_data_size;
+    dl->_CmdHeader = m.cmd_header;
+}
+
+void clear_draw_list_output(ImDrawList* dl) {
+    if (!dl)
+        return;
+    if (dl->_Splitter._Count > 1)
+        dl->_Splitter.Merge(dl);
+    dl->IdxBuffer.Size = 0;
+    dl->VtxBuffer.Size = 0;
+    dl->_VtxCurrentIdx = 0;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data;
+    dl->_Path.Size = 0;
+    dl->_CallbacksDataBuf.Size = 0;
+    if (dl->CmdBuffer.Size > 0) {
+        dl->CmdBuffer.Size = 1;
+        dl->CmdBuffer[0].ElemCount = 0;
+        dl->CmdBuffer[0].IdxOffset = 0;
+        dl->CmdBuffer[0].VtxOffset = 0;
+        dl->CmdBuffer[0].UserCallback = nullptr;
+        dl->CmdBuffer[0].UserCallbackData = nullptr;
+        dl->CmdBuffer[0].UserCallbackDataSize = 0;
+        dl->CmdBuffer[0].UserCallbackDataOffset = -1;
+        dl->_CmdHeader.VtxOffset = 0;
+    }
+}
+
+void unwind_sub_children(ImGuiWindow* win, int prev_count) {
+    if (!win)
+        return;
+    for (int i = prev_count; i < win->DC.ChildWindows.Size; ++i) {
+        if (ImGuiWindow* sub = win->DC.ChildWindows[i]) {
+            unwind_sub_children(sub, 0);
+            clear_draw_list_output(sub->DrawList);
+            sub->Active = false;
+            sub->WriteAccessed = false;
+            sub->LastFrameActive = -1;
+            sub->BeginCount = 0;
+        }
+    }
+    if (prev_count >= 0 && prev_count <= win->DC.ChildWindows.Size)
+        win->DC.ChildWindows.Size = prev_count;
+}
+
+struct SavedWindowLayout {
+    ImVec2 cursor_pos{};
+    ImVec2 cursor_pos_prev_line{};
+    ImVec2 cursor_max_pos{};
+    ImVec2 ideal_max_pos{};
+    ImVec2 curr_line_size{};
+    ImVec2 prev_line_size{};
+    float curr_line_text_base_offset = 0.0f;
+    float prev_line_text_base_offset = 0.0f;
+    ImVec1 indent{};
+    ImVec1 group_offset{};
+    bool is_same_line = false;
+    bool is_set_pos = false;
+    int child_windows_size = 0;
+};
+
+SavedWindowLayout save_window_layout(const ImGuiWindow* win) {
+    SavedWindowLayout s;
+    if (!win)
+        return s;
+    s.cursor_pos = win->DC.CursorPos;
+    s.cursor_pos_prev_line = win->DC.CursorPosPrevLine;
+    s.cursor_max_pos = win->DC.CursorMaxPos;
+    s.ideal_max_pos = win->DC.IdealMaxPos;
+    s.curr_line_size = win->DC.CurrLineSize;
+    s.prev_line_size = win->DC.PrevLineSize;
+    s.curr_line_text_base_offset = win->DC.CurrLineTextBaseOffset;
+    s.prev_line_text_base_offset = win->DC.PrevLineTextBaseOffset;
+    s.indent = win->DC.Indent;
+    s.group_offset = win->DC.GroupOffset;
+    s.is_same_line = win->DC.IsSameLine;
+    s.is_set_pos = win->DC.IsSetPos;
+    s.child_windows_size = win->DC.ChildWindows.Size;
+    return s;
+}
+
+void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
+    if (!win)
+        return;
+    unwind_sub_children(win, s.child_windows_size);
+    win->DC.CursorPos = s.cursor_pos;
+    win->DC.CursorPosPrevLine = s.cursor_pos_prev_line;
+    win->DC.CursorMaxPos = s.cursor_max_pos;
+    win->DC.IdealMaxPos = s.ideal_max_pos;
+    win->DC.CurrLineSize = s.curr_line_size;
+    win->DC.PrevLineSize = s.prev_line_size;
+    win->DC.CurrLineTextBaseOffset = s.curr_line_text_base_offset;
+    win->DC.PrevLineTextBaseOffset = s.prev_line_text_base_offset;
+    win->DC.Indent = s.indent;
+    win->DC.GroupOffset = s.group_offset;
+    win->DC.IsSameLine = s.is_same_line;
+    win->DC.IsSetPos = s.is_set_pos;
+}
+
+struct CachedDrawList {
+    bool valid = false;
+    std::vector<ImDrawCmd> cmds;
+    std::vector<ImDrawIdx> indices;
+    std::vector<ImDrawVert> vertices;
+    unsigned int vtx_current_idx = 0;
+    unsigned int last_vtx_offset = 0;
+
+    void clear() {
+        valid = false;
+        cmds.clear();
+        indices.clear();
+        vertices.clear();
+        vtx_current_idx = 0;
+        last_vtx_offset = 0;
+    }
+};
+
+constexpr int kCachedDrawListMaxVertices = 524288;
+
+bool child_draw_order(const ImGuiWindow* a, const ImGuiWindow* b) {
+    const auto order = [](const ImGuiWindow* win) {
+        return std::make_tuple(bool(win->Flags & ImGuiWindowFlags_Popup),
+                               bool(win->Flags & ImGuiWindowFlags_Tooltip), win->BeginOrderWithinParent);
+    };
+    return order(a) < order(b);
+}
+
+ImDrawList* panel_overlay_draw_list(ImGuiWindow* window) {
+    ImGuiWindow* last = nullptr;
+    for (ImGuiWindow* child : window->DC.ChildWindows)
+        if (child->Active && !child->Hidden && (!last || child_draw_order(last, child)))
+            last = child;
+    return last ? panel_overlay_draw_list(last) : window->DrawList;
+}
+
+void capture_cached_draw_list(
+    ImGuiWindow* window,
+    const DrawListMark& base_mark,
+    ImVec2 content_min,
+    CachedDrawList& out) {
+    out.clear();
+    if (!window || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
+        return;
+    auto append = [&](auto&& visit, ImGuiWindow* win) -> bool {
+        const ImDrawList* dl = win->DrawList;
+        const unsigned int vtx_base = static_cast<unsigned int>(out.vertices.size());
+        const unsigned int idx_base = static_cast<unsigned int>(out.indices.size());
+        if (out.vertices.size() + dl->VtxBuffer.Size > kCachedDrawListMaxVertices)
+            return false;
+        for (const ImDrawCmd& cmd : dl->CmdBuffer) {
+            if (cmd.UserCallback != nullptr)
+                return false;
+            if (cmd.ElemCount == 0)
+                continue;
+            ImDrawCmd rel = cmd;
+            rel.VtxOffset += vtx_base;
+            rel.IdxOffset += idx_base;
+            rel.ClipRect.x -= content_min.x;
+            rel.ClipRect.y -= content_min.y;
+            rel.ClipRect.z -= content_min.x;
+            rel.ClipRect.w -= content_min.y;
+            out.cmds.push_back(rel);
+        }
+        for (ImDrawVert v : dl->VtxBuffer) {
+            v.pos.x -= content_min.x;
+            v.pos.y -= content_min.y;
+            out.vertices.push_back(v);
+        }
+        for (ImDrawIdx idx : dl->IdxBuffer)
+            out.indices.push_back(idx);
+        out.vtx_current_idx = dl->_VtxCurrentIdx;
+        out.last_vtx_offset = vtx_base + dl->_CmdHeader.VtxOffset;
+
+        // Match Dear ImGui child order, including ui.area overlap order.
+        std::vector<ImGuiWindow*> children;
+        for (ImGuiWindow* child : win->DC.ChildWindows)
+            if (child->Active && !child->Hidden)
+                children.push_back(child);
+        std::stable_sort(children.begin(), children.end(), child_draw_order);
+        for (ImGuiWindow* child : children)
+            if (!visit(visit, child))
+                return false;
+        return true;
+    };
+    if (!append(append, window) || out.cmds.empty()) {
+        out.clear();
+        return;
+    }
+    if ((window->DrawList->Flags & ImDrawListFlags_AllowVtxOffset) == 0) {
+        if (sizeof(ImDrawIdx) == 2 && out.vertices.size() > 65535) {
+            out.clear();
+            return;
+        }
+        for (ImDrawCmd& cmd : out.cmds) {
+            for (unsigned int i = cmd.IdxOffset; i < cmd.IdxOffset + cmd.ElemCount; ++i)
+                out.indices[i] = static_cast<ImDrawIdx>(out.indices[i] + cmd.VtxOffset);
+            cmd.VtxOffset = 0;
+        }
+        out.last_vtx_offset = 0;
+        out.vtx_current_idx = static_cast<unsigned int>(out.vertices.size());
+    }
+    out.valid = true;
+}
+
+bool replay_cached_draw_list(
+    ImDrawList* dl,
+    const CachedDrawList& cached,
+    ImVec2 content_min,
+    ImVec2 content_max) {
+    if (!dl || !cached.valid || cached.cmds.empty() ||
+        cached.vertices.empty() || cached.indices.empty()) {
+        return false;
+    }
+    if (dl->VtxBuffer.Size != 0 || dl->IdxBuffer.Size != 0 || dl->CmdBuffer.Size <= 0)
+        return false;
+
+    const ImDrawCmd tail_template = dl->CmdBuffer.back();
+    const int n_vtx = static_cast<int>(cached.vertices.size());
+    const int n_idx = static_cast<int>(cached.indices.size());
+
+    dl->VtxBuffer.resize(n_vtx);
+    for (int i = 0; i < n_vtx; ++i) {
+        ImDrawVert v = cached.vertices[static_cast<std::size_t>(i)];
+        v.pos.x += content_min.x;
+        v.pos.y += content_min.y;
+        dl->VtxBuffer[i] = v;
+    }
+
+    dl->IdxBuffer.resize(n_idx);
+    std::memcpy(dl->IdxBuffer.Data, cached.indices.data(), static_cast<std::size_t>(n_idx) * sizeof(ImDrawIdx));
+
+    dl->CmdBuffer.Size = 0;
+    for (const ImDrawCmd& rel : cached.cmds) {
+        ImDrawCmd c = rel;
+        c.ClipRect.x = std::max(content_min.x, rel.ClipRect.x + content_min.x);
+        c.ClipRect.y = std::max(content_min.y, rel.ClipRect.y + content_min.y);
+        c.ClipRect.z = std::min(content_max.x, rel.ClipRect.z + content_min.x);
+        c.ClipRect.w = std::min(content_max.y, rel.ClipRect.w + content_min.y);
+        if (c.ClipRect.z < c.ClipRect.x)
+            c.ClipRect.z = c.ClipRect.x;
+        if (c.ClipRect.w < c.ClipRect.y)
+            c.ClipRect.w = c.ClipRect.y;
+        dl->CmdBuffer.push_back(c);
+    }
+
+    ImDrawCmd tail = tail_template;
+    tail.IdxOffset = static_cast<unsigned int>(n_idx);
+    tail.VtxOffset = cached.last_vtx_offset;
+    tail.ElemCount = 0;
+    tail.UserCallback = nullptr;
+    tail.UserCallbackData = nullptr;
+    tail.UserCallbackDataSize = 0;
+    tail.UserCallbackDataOffset = -1;
+    dl->CmdBuffer.push_back(tail);
+
+    dl->_VtxCurrentIdx = cached.vtx_current_idx;
+    dl->_CmdHeader.VtxOffset = cached.last_vtx_offset;
+    dl->_VtxWritePtr = dl->VtxBuffer.Data + dl->VtxBuffer.Size;
+    dl->_IdxWritePtr = dl->IdxBuffer.Data + dl->IdxBuffer.Size;
+    return true;
+}
+
 struct UiPanelHost::Impl {
     UiVm vm;
+    UiImageTexturePool image_pool;
+    CachedDrawList last_good_frame;
+    bool holding_last_good_frame = false;
     std::string program_id;
     std::string piece_hash;
     std::string source;
     UiFrameLimits limits;
     UiSceneProvider* scene_provider = nullptr;
-    UiCpuTextureCache cpu_textures;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -1190,6 +1781,9 @@ void UiPanelHost::set_piece(
     impl_->refusal = UiDiagnostic{};
     impl_->foreign_review.reset();
     impl_->frames = 0;
+    impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
+    impl_->holding_last_good_frame = false;
     impl_->vm.load(impl_->source, impl_->limits);
 }
 
@@ -1198,6 +1792,9 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->has_piece = false;
     impl_->refused = true;
     impl_->foreign_review.reset();
+    impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
+    impl_->holding_last_good_frame = false;
     impl_->refusal = std::move(refusal);
     if (impl_->refusal.code.empty())
         impl_->refusal.code = caliper_codes::kProgramUiError;
@@ -1207,6 +1804,9 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->program_id = info.program_id;
     impl_->has_piece = false;
     impl_->refused = true;
+    impl_->last_good_frame.clear();
+    impl_->image_pool.unpin_all();
+    impl_->holding_last_good_frame = false;
     impl_->refusal = UiDiagnostic{};
     impl_->refusal.code = caliper_codes::kProgramNeedsReview;
     impl_->refusal.message = info.piece_pin.empty()
@@ -1267,12 +1867,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         active_input = &*adjusted_input;
     }
 
-    impl_->cpu_textures.collect();
 
-    const auto draw_t0 = std::chrono::steady_clock::now();
+    const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
-
-    const caliper_host::UiCheckpoint cp = caliper_host::UiCheckpoint::store();
 
     ImGui::PushID(impl_->program_id.c_str());
     if (active_input->flush_padding) {
@@ -1294,55 +1891,173 @@ UiPanelDrawOutput UiPanelHost::draw(
             ImGuiWindowFlags_NoBackground);
     }
 
-    ImGuiUiBackend backend(
-        look,
-        content_min,
-        content_max,
-        out.widgets,
-        active_input->panel_id,
-        impl_->scene_provider,
-        &impl_->cpu_textures);
-    UiFrameResult res = impl_->vm.frame(*active_input, backend);
+    ImGuiWindow* child_win = ImGui::GetCurrentWindow();
+    ImDrawList* child_dl = child_win ? child_win->DrawList : nullptr;
+    const DrawListMark child_dl_mark = mark_draw_list(child_dl);
+    const SavedWindowLayout saved_layout = save_window_layout(child_win);
+    const caliper_host::UiCheckpoint inner_cp = caliper_host::UiCheckpoint::store();
+
+    auto unwind_attempt = [&](ImGuiUiBackend& b) {
+        b.scene_abort();
+        b.canvas_unwind();
+        b.plot_finish();
+        inner_cp.recover();
+        restore_draw_list(child_dl_mark);
+        restore_window_layout(child_win, saved_layout);
+        impl_->image_pool.begin_frame();
+        out.widgets.clear();
+    };
+
+    auto finish_child_scope = [&]() {
+        if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
+            ImGui::SetCursorScreenPos(content_min);
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopID();
+    };
+
+    impl_->image_pool.begin_frame();
+    const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
+
+    std::map<std::string, UiGuardEntry> attempt_usage;
+    auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
+        backend_out = std::make_unique<ImGuiUiBackend>(
+            look,
+            content_min,
+            content_max,
+            out.widgets,
+            active_input->panel_id,
+            impl_->scene_provider,
+            &impl_->image_pool,
+            vlim);
+        res_out = impl_->vm.frame(*active_input, *backend_out);
+        for (const auto& [key, value] : res_out.guard_usage) {
+            auto& peak = attempt_usage[key];
+            if (value.used >= peak.used)
+                peak = value;
+        }
+        res_out.guard_usage = attempt_usage;
+    };
+
+    std::size_t vec_prims = 0;
+    std::size_t vec_path_pts = 0;
+    std::size_t vec_subpaths = 0;
+    std::size_t vec_tdepth = 0;
+    auto capture_vector_hw = [&](const ImGuiUiBackend& b) {
+        vec_prims = std::max(vec_prims, b.peak_vector_primitives());
+        vec_path_pts = std::max(vec_path_pts, b.peak_vector_path_points());
+        vec_subpaths = std::max(vec_subpaths, b.peak_vector_subpaths());
+        vec_tdepth = std::max(vec_tdepth, b.peak_vector_transform_depth());
+    };
+
+    UiFrameResult res;
+    std::unique_ptr<ImGuiUiBackend> backend;
+    out.retried_after_gc = impl_->holding_last_good_frame;
+    run_attempt(res, backend);
+    capture_vector_hw(*backend);
+    out.recovered_after_gc = out.retried_after_gc && res.ok();
+
+    if (!res.ok()) {
+        const bool is_guard = is_ui_runaway_guard_code(res.error.code);
+        unwind_attempt(*backend);
+        backend.reset();
+
+        // With a cached frame, the single post-GC retry runs on the next frame.
+        const bool allow_same_frame_retry =
+            is_guard && !impl_->last_good_frame.valid && !impl_->holding_last_good_frame;
+
+        if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
+            out.retried_after_gc = true;
+            run_attempt(res, backend);
+            capture_vector_hw(*backend);
+            if (res.ok()) {
+                out.recovered_after_gc = true;
+            } else {
+                unwind_attempt(*backend);
+                backend.reset();
+            }
+        }
+    }
+
     const double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - draw_t0)
+                                  caliper_ui::UiClock::now() - draw_t0)
                                   .count();
 
     out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
-    out.peak_memory_bytes = res.peak_memory_bytes;
+    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm.peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
     out.scene_views_drawn = res.scene_views_drawn;
     out.frame_ms = elapsed_ms;
     out.anim_settled = res.anim_settled;
+    out.slow_frame =
+        res.slow_frame ||
+        (impl_->limits.quality_frame_ms > 0.0 && elapsed_ms > impl_->limits.quality_frame_ms);
+    out.guard_usage = std::move(res.guard_usage);
+    {
+        auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
+            used = std::max(used, out.guard_usage[key].used);
+            const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
+            out.guard_usage[key] = UiGuardEntry{used, limit, ratio};
+        };
+        rec("vector_primitives", vec_prims, impl_->limits.max_vector_primitives);
+        rec("vector_path_points", vec_path_pts, impl_->limits.max_vector_path_points);
+        rec("vector_subpaths", vec_subpaths, impl_->limits.max_vector_subpaths);
+        rec("vector_transform_depth", vec_tdepth, impl_->limits.max_vector_transform_depth);
+    }
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);
 
     if (!res.ok()) {
-        backend.scene_abort();
-        backend.canvas_unwind();
-        backend.plot_finish();
-        cp.recover();
-        out.widgets.clear();
+        const bool can_hold_last_good =
+            is_ui_runaway_guard_code(res.error.code) &&
+            impl_->last_good_frame.valid &&
+            !impl_->holding_last_good_frame;
+        if (can_hold_last_good && replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max)) {
+            finish_child_scope();
+            // Keep pooled textures pinned for the replayed frame and allow the
+            // next frame to retry after a full collection.
+            impl_->image_pool.end_frame(/*keep_existing_pins=*/true, /*pin_used=*/false);
+            impl_->holding_last_good_frame = true;
+            impl_->vm.collect_garbage_and_recover();
+            out.kept_last_good_frame = true;
+            out.error = std::move(res.error);
+            out.error_card = false;
+            return out;
+        }
+
+        finish_child_scope();
+        impl_->last_good_frame.clear();
+        impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/false);
+        impl_->holding_last_good_frame = false;
         out.error = std::move(res.error);
         out.error_card = true;
         draw_ui_error_card(content_min, content_max, out.error, look);
         return out;
     }
 
-    backend.finalize_areas();
-    backend.analyze_text_layout(out.clipped_text, out.overlapping_text);
+    backend->finalize_areas();
+    impl_->holding_last_good_frame = false;
+    capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);
+    backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
+    backend.reset();
 
-    if (ImGuiWindow* win = ImGui::GetCurrentWindow(); win && win->DC.IsSetPos) {
-        ImGui::SetCursorScreenPos(content_min);
-        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    if (out.slow_frame && child_dl) {
+        const ImVec2 mark_clip_min = child_win ? child_win->OuterRectClipped.Min : content_min;
+        const ImVec2 mark_clip_max = child_win ? child_win->OuterRectClipped.Max : content_max;
+        ImDrawList* overlay = panel_overlay_draw_list(child_win);
+        overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look, overlay);
+        overlay->PopClipRect();
     }
 
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
-    ImGui::PopID();
+    finish_child_scope();
+    impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/impl_->last_good_frame.valid);
 
     ++impl_->frames;
     out.frames = impl_->frames;
@@ -1361,6 +2076,18 @@ const UiDiagnostic& UiPanelHost::diagnostic() const {
 
 std::uint64_t UiPanelHost::frames_drawn() const {
     return impl_->frames;
+}
+
+std::size_t UiPanelHost::collect_garbage() {
+    return impl_->vm.collect_garbage();
+}
+
+std::size_t UiPanelHost::current_memory_bytes() const {
+    return impl_->vm.current_memory_bytes();
+}
+
+std::size_t UiPanelHost::peak_memory_bytes() const {
+    return impl_->vm.peak_memory_bytes();
 }
 
 }  // namespace caliper_ui

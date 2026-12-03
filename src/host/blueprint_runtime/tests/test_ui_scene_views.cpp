@@ -14,6 +14,7 @@
 #endif
 
 #include "live/live_scene.h"
+#include "live/ui_scene_host.h"
 #include "scene/camera.h"
 
 #include <caliper_builder/blueprint/format.h>
@@ -118,6 +119,59 @@ std::string read_state_str(const caliper_builder::ValueStore& values, const std:
 }  // namespace
 
 TEST_SUITE("gpu") {
+
+TEST_CASE("ui scene: cached targets survive tentative draws and viewport eviction") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    bool evict = false;
+    SUBCASE("tentative redraw") {}
+    SUBCASE("viewport eviction") { evict = true; }
+    auto gfx = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
+    REQUIRE(gfx != nullptr);
+    caliper_live_views::UiSceneHost scenes;
+    scenes.set_backend(gfx.get(), caliper_gfx::shaders::kMetalPrograms);
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&scenes);
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 2000;
+    host.set_piece("cached_scene", "h", R"luau(
+return { draw = function(ctx: UiContext)
+    if scene.begin('v', 160, 160, {interactive=false, half_height=1}) then
+        scene.points('dot', {xs={0}, ys={0}, size=40,
+            color=if ctx.frame == 1 then 0xFF0000FF else 0xFF00FF00})
+        scene.finish()
+    end
+    if ctx.frame > 1 then while true do end end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    std::vector<std::uint8_t> good, guarded;
+    caliper_ui::UiPanelDrawOutput result;
+    std::string why;
+    for (int frame = 1; frame <= 2; ++frame) {
+        REQUIRE(c->render(1, [&](const ImRect& area) {
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "p";
+            input.frame = frame;
+            result = host.draw(area.Min, area.Max, input, {});
+        }, frame == 1 ? &good : &guarded, &why));
+        if (frame == 1) {
+            REQUIRE_MESSAGE(result.error.ok(), result.error.message);
+            if (evict) scenes.reset();
+        }
+    }
+    CHECK_FALSE(result.retried_after_gc);
+    CHECK(result.kept_last_good_frame);
+    CHECK(good == guarded);
+
+    REQUIRE(c->render(1, [&](const ImRect& area) {
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "p";
+        input.frame = 3;
+        result = host.draw(area.Min, area.Max, input, {});
+    }, &guarded, &why));
+    CHECK(result.error_card);
+}
 
 TEST_CASE("ui scene: scene.points, scene.lines, and scene.draw_* composite on Frame 1 and click routes inp.pick") {
     BlueprintOffscreen* c = canvas();
@@ -1100,6 +1154,92 @@ return {
     const Image approved_img = render_runtime_frame(c, *rt, 420, 420);
     CHECK(rt->foreign_approve_rects().count("main") == 0);
     CHECK(approved_img.count(is_magenta).n > 10000);
+
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("ui scene: 100,000-point script scene.points renders on Metal GPU with zero refusal") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string src = R"luau(
+--!strict
+local N = 100000
+local xs: { number } = table.create(N, 0.0)
+local ys: { number } = table.create(N, 0.0)
+local built = false
+
+return {
+    draw = function(_ctx: UiContext): ()
+        if not built then
+            for i = 1, N do
+                local u = ((i - 1) % 316) / 315.0
+                local v = math.floor((i - 1) / 316) / 316.0
+                xs[i] = -0.75 + 1.5 * u
+                ys[i] = -0.75 + 1.5 * v
+            end
+            built = true
+        end
+        if scene.begin("cloud100k", 360, 360, {
+            center_x = 0.0,
+            center_y = 0.0,
+            half_height = 1.0,
+            y_down = false,
+            interactive = false,
+        }) then
+            scene.points("pts", {
+                xs = xs,
+                ys = ys,
+                color = theme.rgba(255, 80, 32, 255),
+                size = 2.0,
+            })
+            scene.finish()
+        end
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("scene_100k_gpu", src);
+    piece.ui = blueprint::Ui{16.0};
+    piece.hash = pg::piece_hash(piece);
+
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "ui_prog";
+    prog.panel = "main";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, nullptr);
+        attach_metal_scene_layer(*rt, c);
+        rt->set_blueprint(bp);
+    });
+
+    const Image f1 = render_runtime_frame(c, *rt, 420, 420);
+    const auto out1 = rt->ui_panel_output("main");
+    REQUIRE(out1.has_value());
+    CHECK_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
+    CHECK_FALSE(out1->error_card);
+    REQUIRE(out1->guard_usage.count("scene_points") == 1);
+    CHECK(out1->guard_usage.at("scene_points").used == 100000u);
+
+    const auto orange = f1.count([](uint32_t rgb) {
+        const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
+        return r > 200 && g < 140 && b < 80;
+    });
+    CHECK(orange.n > 5000);
 
     c->with_context([&] { rt.reset(); });
 }

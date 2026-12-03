@@ -330,7 +330,38 @@ std::uint64_t CommandRegistry::journal_do(const CommandInvocation& inv, bool ok,
     e.ts = now_text();
     e.origin = inv.origin;
     e.name = inv.name;
-    e.args = inv.args;
+    // Every journal path, including policy refusals, omits tensor payloads.
+    if (inv.name == "run.eval" && inv.args.is_object()) {
+        e.args = json::object();
+        for (const char* key : {"request_id", "shape_count", "values_count", "buffer_bytes"}) {
+            const auto it = inv.args.find(key);
+            if (it != inv.args.end() && it->is_number_integer()) e.args[key] = *it;
+        }
+        auto record_source = [&](const json& args) {
+            const auto it = args.find("source");
+            if (it != args.end() && it->is_string() && it->get_ref<const std::string&>().size() <= 256)
+                e.args["source"] = *it;
+        };
+        record_source(inv.args);
+        if (const auto it = inv.args.find("shape"); it != inv.args.end() && it->is_array()) {
+            // Match the eight-dimension eval input contract before handler validation.
+            if (it->size() <= 8 && std::all_of(it->begin(), it->end(), [](const json& dim) {
+                    return dim.is_number_integer();
+                })) e.args["shape"] = *it;
+            else e.args["shape_count"] = it->size();
+        }
+        if (const auto it = inv.args.find("values"); it != inv.args.end()) {
+            if (it->is_array()) e.args["values_count"] = it->size();
+            else if (it->is_object()) record_source(*it);
+        }
+    } else {
+        e.args = inv.args;
+    }
+    if (!inv.buffers.empty()) {
+        json sizes = json::object();
+        for (const auto& [key, bytes] : inv.buffers) sizes[key] = bytes ? bytes->size() : 0;
+        e.args["_buffer_bytes"] = std::move(sizes);
+    }
     e.ok = ok;
     e.group = inv.group;
     e.event = "do";
@@ -580,18 +611,34 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
         CommandOutput out = call(entry, inv, false);
         if (!out.error && !out.follow_ups.empty()) return run_follow_ups(inv, entry, out);
         // What the journal and the redo record keep: the arguments as the
-        // handler completed them, when it did.
+        // handler completed them, when it did. When out-of-band binary buffers
+        // are attached and no explicit recorded_args were supplied, summarize
+        // their byte counts instead of dropping or expanding them.
         CommandInvocation recorded_inv;
+        bool use_recorded = false;
         if (!out.recorded_args.is_null()) {
             recorded_inv = inv;
             recorded_inv.args = out.recorded_args;
+            recorded_inv.buffers.clear();
+            use_recorded = true;
+        } else if (!inv.buffers.empty()) {
+            recorded_inv = inv;
+            nlohmann::json summary = nlohmann::json::object();
+            for (const auto& [k, bytes] : inv.buffers) {
+                summary[k] = bytes ? bytes->size() : std::size_t(0);
+            }
+            if (!recorded_inv.args.is_object())
+                recorded_inv.args = nlohmann::json::object();
+            recorded_inv.args["_buffer_bytes"] = std::move(summary);
+            recorded_inv.buffers.clear();
+            use_recorded = true;
         }
-        const CommandInvocation& kept = out.recorded_args.is_null() ? inv : recorded_inv;
+        const CommandInvocation& kept = use_recorded ? recorded_inv : inv;
         // An outcome that changed nothing is a read, even of a mutating command.
         const bool changed = entry.descriptor.mutates && !out.no_effect;
         const bool journal_this = changed || (journal_ && journal_->options().include_read_only);
         if (out.error) {
-            if (journal_this) journal_do(inv, false, out.error.code, allowed_by);
+            if (journal_this) journal_do(kept, false, out.error.code, allowed_by);
             return CommandResult::failure(inv.id, out.error);
         }
         const std::uint64_t seq = journal_this ? journal_do(kept, true, {}, allowed_by) : 0;

@@ -12,13 +12,27 @@ namespace caliper_ui {
 
 namespace vector_limits {
 
-inline constexpr std::size_t kVectorPrimitivesMax = 65536;
-inline constexpr std::size_t kVectorPathPointsMax = 16384;
-inline constexpr std::size_t kVectorSubpathsMax = 256;
-inline constexpr std::size_t kVectorTransformDepthMax = 64;
+inline constexpr std::size_t kVectorPrimitivesMax = 200000;
+inline constexpr std::size_t kVectorPathPointsMax = 524288;
+inline constexpr std::size_t kVectorSubpathsMax = 3072;
+inline constexpr std::size_t kVectorTransformDepthMax = 16384;
 inline constexpr std::size_t kVectorBatchTrianglesMax = 16384;
 
 }  // namespace vector_limits
+
+struct VectorLimits {
+    std::size_t max_primitives = vector_limits::kVectorPrimitivesMax;
+    std::size_t max_path_points = vector_limits::kVectorPathPointsMax;
+    std::size_t max_subpaths = vector_limits::kVectorSubpathsMax;
+    std::size_t max_transform_depth = vector_limits::kVectorTransformDepthMax;
+};
+
+struct VectorFrameUsage {
+    std::size_t primitives = 0;
+    std::size_t path_points = 0;
+    std::size_t subpaths = 0;
+    bool exceeded = false;
+};
 
 enum class FillRule {
     NonZero,
@@ -189,6 +203,7 @@ public:
     VectorCheckpoint checkpoint() const;
     void rewind_to(const VectorCheckpoint& cp);
     bool active() const { return active_; }
+    void set_frame_usage(VectorFrameUsage* usage) { frame_usage_ = usage; }
 
     // Transform stack
     bool push_transform();
@@ -346,9 +361,14 @@ public:
         const TextOptions& opts = {});
 
     // Per-frame telemetry and error reporting
+    void set_limits(const VectorLimits& limits) { limits_ = limits; }
+    const VectorLimits& limits() const { return limits_; }
     const std::string& live_hit_id() const { return live_hit_id_; }
     bool pointer_inside_clip() const { return pointer_inside_clip_; }
     std::size_t primitives_emitted() const { return primitives_; }
+    std::size_t peak_path_points() const { return peak_path_points_; }
+    std::size_t peak_subpaths() const { return peak_subpaths_; }
+    std::size_t peak_transform_depth() const { return peak_transform_depth_; }
     std::size_t vertices_emitted() const { return vertices_emitted_; }
     std::size_t triangles_emitted() const { return triangles_emitted_; }
     bool has_error() const { return !last_error_.empty(); }
@@ -481,7 +501,13 @@ private:
     std::vector<ImDrawVert> batch_verts_;
     std::vector<std::uint16_t> batch_indices_;
 
+    VectorLimits limits_{};
+    VectorFrameUsage* frame_usage_ = nullptr;
+    bool consume_frame(std::size_t& used, std::size_t limit, const char* label);
     std::size_t primitives_ = 0;
+    std::size_t peak_path_points_ = 0;
+    std::size_t peak_subpaths_ = 0;
+    std::size_t peak_transform_depth_ = 0;
     std::size_t vertices_emitted_ = 0;
     std::size_t triangles_emitted_ = 0;
     std::string last_error_;

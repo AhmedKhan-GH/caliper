@@ -36,8 +36,95 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::size_t kEvalInputElementsMax = 16384;
+constexpr std::size_t kEvalInputElementsMax = 4194304;
+constexpr std::size_t kEvalB64ElementsMax = 16384;
 constexpr std::size_t kEvalInputRankMax = 8;
+
+Error fail(std::string code, std::string message, std::string where = {}) {
+    return Error(std::move(code), std::move(message), std::move(where));
+}
+
+Error tensor_to_f32_bytes(const TensorData& tensor, std::size_t max_elements, const std::string& where,
+                          std::vector<std::uint8_t>* out_bytes, std::vector<std::int64_t>* out_shape) {
+    if (!tensor.valid() || tensor.numel() == 0) {
+        return fail(caliper_codes::kCommandInvalidArgs, "The source tensor is empty.", where);
+    }
+    if (tensor.numel() > max_elements) {
+        return fail(caliper_codes::kCommandInvalidArgs,
+                    "The source tensor holds " + std::to_string(tensor.numel()) + " elements, past the limit of " +
+                        std::to_string(max_elements) + ".",
+                    where);
+    }
+    const std::size_t numel = static_cast<std::size_t>(tensor.numel());
+    out_bytes->resize(numel * sizeof(float));
+    if (tensor.dtype() == DType::f32 && tensor.data() != nullptr) {
+        std::memcpy(out_bytes->data(), tensor.data(), out_bytes->size());
+        for (std::size_t i = 0; i < numel; ++i) {
+            float f = 0.0f;
+            std::memcpy(&f, out_bytes->data() + i * sizeof(float), sizeof(float));
+            if (!std::isfinite(f)) {
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "The source tensor contains a non-finite float32 value.", where);
+            }
+        }
+    } else {
+        for (std::size_t i = 0; i < numel; ++i) {
+            const double d = tensor.element(i);
+            if (!std::isfinite(d) || std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "The source tensor entries must fit finite float32.", where);
+            }
+            const float f = static_cast<float>(d);
+            if (!std::isfinite(f)) {
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "The source tensor entries must fit finite float32.", where);
+            }
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &f, sizeof(float));
+            const std::size_t off = i * sizeof(float);
+            (*out_bytes)[off + 0] = static_cast<std::uint8_t>(bits & 0xffu);
+            (*out_bytes)[off + 1] = static_cast<std::uint8_t>((bits >> 8) & 0xffu);
+            (*out_bytes)[off + 2] = static_cast<std::uint8_t>((bits >> 16) & 0xffu);
+            (*out_bytes)[off + 3] = static_cast<std::uint8_t>((bits >> 24) & 0xffu);
+        }
+    }
+    if (out_shape) {
+        out_shape->clear();
+        if (tensor.shape().empty()) {
+            out_shape->push_back(static_cast<std::int64_t>(numel));
+        } else {
+            *out_shape = tensor.shape();
+        }
+    }
+    return {};
+}
+
+Error validate_f32_buffer(const std::vector<std::uint8_t>& raw, std::size_t max_elements, const std::string& where) {
+    if (raw.empty() || (raw.size() % sizeof(float)) != 0) {
+        return fail(caliper_codes::kCommandInvalidArgs,
+                    "Binary buffer must contain a non-empty sequence of IEEE-754 float32 values.", where);
+    }
+    const std::size_t numel = raw.size() / sizeof(float);
+    if (numel > max_elements) {
+        return fail(caliper_codes::kCommandInvalidArgs,
+                    "Binary buffer holds " + std::to_string(numel) + " float32 values, past the limit of " +
+                        std::to_string(max_elements) + ".",
+                    where);
+    }
+    for (std::size_t i = 0; i < numel; ++i) {
+        const std::size_t off = i * sizeof(float);
+        const std::uint32_t bits =
+            std::uint32_t(raw[off]) | (std::uint32_t(raw[off + 1]) << 8) |
+            (std::uint32_t(raw[off + 2]) << 16) | (std::uint32_t(raw[off + 3]) << 24);
+        float f = 0.0f;
+        std::memcpy(&f, &bits, sizeof(float));
+        if (!std::isfinite(f)) {
+            return fail(caliper_codes::kCommandInvalidArgs,
+                        "Binary buffer entries must be finite float32 values.", where);
+        }
+    }
+    return {};
+}
 
 std::string encode_base64(const std::uint8_t* data, std::size_t len) {
     static constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -65,10 +152,6 @@ std::string encode_base64(const std::uint8_t* data, std::size_t len) {
         out.push_back('=');
     }
     return out;
-}
-
-Error fail(std::string code, std::string message, std::string where = {}) {
-    return Error(std::move(code), std::move(message), std::move(where));
 }
 
 std::string str_arg(const json& args, const char* key) {
@@ -171,18 +254,77 @@ CommandOutput list(RunControl& control) {
     return CommandOutput::ok(json{{"interventions", std::move(out)}});
 }
 
-CommandOutput set(const json& args, RunControl& control) {
+CommandOutput set(const CommandContext& context, RunControl& control, const CommandSourceContext* source_ctx) {
     const RunState state = control.state();
     if (Error e = check(state, control, true)) return CommandOutput::fail(std::move(e));
+    json args = context.invocation.args;
+    json recorded_args;
+    const auto buf_it = context.invocation.buffers.find("vector");
+    if (buf_it != context.invocation.buffers.end() && buf_it->second) {
+        if (args.contains("vector")) {
+            return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                            "Supply vector either as a buffer or as JSON, not both.", "args.vector"));
+        }
+        if (Error e = validate_f32_buffer(*buf_it->second, 16384, "args.vector"))
+            return CommandOutput::fail(std::move(e));
+        recorded_args = args;
+        recorded_args["vector_bytes"] = buf_it->second->size();
+        const std::size_t n = buf_it->second->size() / sizeof(float);
+        json vec = json::array();
+        vec.get_ref<json::array_t&>().reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            float f = 0.0f;
+            std::memcpy(&f, buf_it->second->data() + i * sizeof(float), sizeof(float));
+            vec.push_back(static_cast<double>(f));
+        }
+        args["vector"] = std::move(vec);
+    } else if (args.contains("vector") && args["vector"].is_object()) {
+        const json& ref = args["vector"];
+        if (ref.size() != 1 || !ref.contains("source") || !ref["source"].is_string()) {
+            return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
+                                            "A vector source reference must be {\"source\": \"<slot>\"}.",
+                                            "args.vector"));
+        }
+        if (!source_ctx) {
+            return CommandOutput::fail(fail(caliper_codes::kResolveUnavailable,
+                                            "This session cannot resolve source slots for intervene.set.",
+                                            "args.vector"));
+        }
+        const std::string slot = ref["source"].get<std::string>();
+        TensorResult tr = resolve_source_tensor(
+            source_ctx->blueprint, slot, source_ctx->store, source_ctx->limits, source_ctx->sources, source_ctx->chain,
+            context.invocation.source_panel);
+        if (tr.error) return CommandOutput::fail(std::move(tr.error));
+        std::vector<std::uint8_t> raw;
+        if (Error e = tensor_to_f32_bytes(tr.tensor, 16384, "args.vector", &raw, nullptr))
+            return CommandOutput::fail(std::move(e));
+        recorded_args = args;
+        const std::size_t n = raw.size() / sizeof(float);
+        json vec = json::array();
+        vec.get_ref<json::array_t&>().reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            float f = 0.0f;
+            std::memcpy(&f, raw.data() + i * sizeof(float), sizeof(float));
+            vec.push_back(static_cast<double>(f));
+        }
+        args["vector"] = std::move(vec);
+    }
     Intervention i;
     i.point = str_arg(args, "point");
     i.specification = args;
     i.from_step = step_arg(args, "from_step");
     i.until_step = step_arg(args, "until_step");
-    if (Error e = check_intervention_spec(args, "args")) return CommandOutput::fail(std::move(e));
+    if (Error e = check_intervention_spec(args, "args")) {
+        auto out = CommandOutput::fail(std::move(e));
+        if (!recorded_args.is_null()) out.recorded_args = std::move(recorded_args);
+        return out;
+    }
     i.op = intervention_op(args);
-    if (Error e = check_point(control.intervention_points(), i.point, "args.point"))
-        return CommandOutput::fail(std::move(e));
+    if (Error e = check_point(control.intervention_points(), i.point, "args.point")) {
+        auto out = CommandOutput::fail(std::move(e));
+        if (!recorded_args.is_null()) out.recorded_args = std::move(recorded_args);
+        return out;
+    }
     if (i.from_step && i.until_step && *i.until_step <= *i.from_step)
         return CommandOutput::fail(fail(kInterveneBadRange,
                                         "until_step " + std::to_string(*i.until_step) + " is not above from_step " +
@@ -195,8 +337,14 @@ CommandOutput set(const json& args, RunControl& control) {
                                             " is in the past: the script is at step " + std::to_string(*state.step) +
                                             ".",
                                         "args.until_step"));
-    if (Error e = control.intervene_set(i)) return CommandOutput::fail(std::move(e));
-    return CommandOutput::ok(json{{"point", i.point}, {"op", i.op}, {"pending", true}});
+    if (Error e = control.intervene_set(i)) {
+        auto out = CommandOutput::fail(std::move(e));
+        if (!recorded_args.is_null()) out.recorded_args = std::move(recorded_args);
+        return out;
+    }
+    auto out = CommandOutput::ok(json{{"point", i.point}, {"op", i.op}, {"pending", true}});
+    if (!recorded_args.is_null()) out.recorded_args = std::move(recorded_args);
+    return out;
 }
 
 CommandOutput clear(const json& args, RunControl& control) {
@@ -284,19 +432,72 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
     return {};
 }
 
-CommandOutput interpretation_command(const CommandContext& context, RunControl* control) {
-    if (!control)
-        return CommandOutput::fail(fail(caliper_codes::kInterpretUnsupported, "This session has no run transport."));
-    const auto state = control->state();
-    if (!state.attached) return CommandOutput::fail(fail(kRunNotAttached, "No run is attached."));
+CommandOutput interpretation_command(const CommandContext& context, RunControl* control,
+                                     const CommandSourceContext* source_ctx) {
     const auto& name = context.invocation.name;
+    json error_recorded_args;
+    if (name == "run.eval") {
+        json summary = json::object();
+        if (context.invocation.args.is_object()) {
+            const auto& raw_args = context.invocation.args;
+            if (auto it = raw_args.find("request_id"); it != raw_args.end() && it->is_number_integer())
+                summary["request_id"] = *it;
+            if (auto it = raw_args.find("source"); it != raw_args.end() && it->is_string() &&
+                it->get_ref<const std::string&>().size() <= 256) {
+                summary["source"] = *it;
+            }
+            if (auto it = raw_args.find("shape"); it != raw_args.end() && it->is_array()) {
+                bool small_int_shape = it->size() <= kEvalInputRankMax;
+                if (small_int_shape) {
+                    for (const auto& dim : *it) {
+                        if (!dim.is_number_integer()) {
+                            small_int_shape = false;
+                            break;
+                        }
+                    }
+                }
+                if (small_int_shape) summary["shape"] = *it;
+                else summary["shape_count"] = it->size();
+            }
+            if (auto it = raw_args.find("values"); it != raw_args.end()) {
+                if (it->is_array()) {
+                    summary["values_count"] = it->size();
+                } else if (it->is_object()) {
+                    if (auto sit = it->find("source"); sit != it->end() && sit->is_string() &&
+                        sit->get_ref<const std::string&>().size() <= 256) {
+                        summary["source"] = *sit;
+                    }
+                }
+            }
+        }
+        if (!context.invocation.buffers.empty()) {
+            std::size_t total_bytes = 0;
+            for (const auto& [_, bytes] : context.invocation.buffers) {
+                if (bytes) total_bytes += bytes->size();
+            }
+            summary["buffer_bytes"] = total_bytes;
+        }
+        error_recorded_args = std::move(summary);
+    }
+    auto fail_with_recorded = [&](Error e, json recorded = json()) {
+        auto out = CommandOutput::fail(std::move(e));
+        if (!recorded.is_null()) out.recorded_args = std::move(recorded);
+        else if (!error_recorded_args.is_null()) out.recorded_args = error_recorded_args;
+        return out;
+    };
+    if (!control)
+        return fail_with_recorded(fail(caliper_codes::kInterpretUnsupported, "This session has no run transport."));
+    const auto state = control->state();
+    if (!state.attached) return fail_with_recorded(fail(kRunNotAttached, "No run is attached."));
     const bool change = name == "trace.run" || name == "trace.validate" || name == "patch.sweep";
     if (change && !state.control) return CommandOutput::fail(fail(kRunControlNotAllowed, state.why_not));
     json params = context.invocation.args;
+    json recorded_args;
+    EvalBinaryPayload binary_payload;
     const auto request = params.value("request_id", std::uint32_t(0));
     params.erase("request_id");
-    if (request && !params.empty())
-        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
+    if (request && (!params.empty() || !context.invocation.buffers.empty()))
+        return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
     if (!request && (name == "feature.show" || name == "feature.examples")) {
         const bool node = params.contains("node"), layer = params.contains("layer"), feature = params.contains("feature");
         if (!((node && !layer && !feature) || (!node && layer && feature)))
@@ -324,34 +525,160 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     }
     if (!request && name == "run.eval") {
         for (auto it = params.begin(); it != params.end(); ++it) {
-            if (it.key() != "values" && it.key() != "shape")
-                return CommandOutput::fail(
+            if (it.key() != "values" && it.key() != "shape" && it.key() != "source")
+                return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
         }
-        const auto values_it = params.find("values");
-        if (values_it == params.end() || !values_it->is_array() || values_it->empty() ||
-            values_it->size() > kEvalInputElementsMax) {
-            return CommandOutput::fail(fail(
-                caliper_codes::kCommandInvalidArgs,
-                "Supply a non-empty values array of at most " + std::to_string(kEvalInputElementsMax) +
-                    " finite numbers.",
-                "args.values"));
+        for (const auto& [bkey, _] : context.invocation.buffers) {
+            if (bkey != "buffer" && bkey != "values") {
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs, "Unknown binary buffer for run.eval.", "args." + bkey));
+            }
         }
-        const json& values = *values_it;
+
+        // Identify the single input source: out-of-band buffer, source slot, or JSON values array.
+        std::shared_ptr<const std::vector<std::uint8_t>> input_buffer;
+        if (auto bit = context.invocation.buffers.find("buffer"); bit != context.invocation.buffers.end())
+            input_buffer = bit->second;
+        if (auto vit = context.invocation.buffers.find("values"); vit != context.invocation.buffers.end()) {
+            if (input_buffer) {
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "Supply only one binary buffer (buffer or values).", "args"));
+            }
+            input_buffer = vit->second;
+        }
+
+        std::string source_slot;
+        const auto source_it = params.find("source");
+        const auto values_it = params.find("values");
+        bool has_values_array = false;
+        if (source_it != params.end()) {
+            if (!source_it->is_string() || source_it->get_ref<const std::string&>().empty()) {
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "source must be a non-empty slot or source name.", "args.source"));
+            }
+            source_slot = source_it->get<std::string>();
+        }
+        if (values_it != params.end()) {
+            if (values_it->is_object()) {
+                if (!source_slot.empty()) {
+                    return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                                   "Supply only one of source, buffer, or values.", "args"));
+                }
+                if (values_it->size() != 1 || !values_it->contains("source") || !(*values_it)["source"].is_string() ||
+                    (*values_it)["source"].get_ref<const std::string&>().empty()) {
+                    return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                                   "A values source reference must be {\"source\": \"<slot>\"}.",
+                                                   "args.values"));
+                }
+                source_slot = (*values_it)["source"].get<std::string>();
+            } else if (values_it->is_array()) {
+                has_values_array = true;
+            } else {
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "values must be a number array or {\"source\": \"<slot>\"}.",
+                                               "args.values"));
+            }
+        }
+
+        const int input_kinds = int(input_buffer != nullptr) + int(!source_slot.empty()) + int(has_values_array);
+        if (input_kinds != 1) {
+            return fail_with_recorded(fail(
+                caliper_codes::kCommandInvalidArgs,
+                "Supply exactly one of values, source, or a binary buffer for run.eval.",
+                "args"));
+        }
+
+        auto raw = std::make_shared<std::vector<std::uint8_t>>();
+        std::vector<std::int64_t> inferred_shape;
+        std::size_t numel = 0;
+
+        if (input_buffer) {
+            if (Error e = validate_f32_buffer(*input_buffer, kEvalInputElementsMax, "args.buffer")) {
+                return fail_with_recorded(std::move(e), json{{"buffer_bytes", input_buffer->size()}});
+            }
+            numel = input_buffer->size() / sizeof(float);
+            inferred_shape = {static_cast<std::int64_t>(numel)};
+            // Reuse caller's immutable buffer directly without copying megabytes.
+            raw = std::const_pointer_cast<std::vector<std::uint8_t>>(input_buffer);
+            recorded_args = json{{"buffer_bytes", input_buffer->size()}};
+        } else if (!source_slot.empty()) {
+            recorded_args = json{{"source", source_slot}};
+            if (!source_ctx) {
+                return fail_with_recorded(
+                    fail(caliper_codes::kResolveUnavailable,
+                         "This session cannot resolve source slots for run.eval.", "args.source"),
+                    recorded_args);
+            }
+            TensorResult tr = resolve_source_tensor(
+                source_ctx->blueprint, source_slot, source_ctx->store, source_ctx->limits, source_ctx->sources,
+                source_ctx->chain, context.invocation.source_panel);
+            if (tr.error) return fail_with_recorded(std::move(tr.error), recorded_args);
+            if (Error e = tensor_to_f32_bytes(tr.tensor, kEvalInputElementsMax, "args.source", raw.get(), &inferred_shape)) {
+                return fail_with_recorded(std::move(e), recorded_args);
+            }
+            numel = raw->size() / sizeof(float);
+        } else {
+            const json& values = *values_it;
+            if (values.empty() || values.size() > kEvalInputElementsMax) {
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs,
+                         "Supply a non-empty values array of at most " + std::to_string(kEvalInputElementsMax) +
+                             " finite numbers.",
+                         "args.values"),
+                    json{{"values_count", values.size()}});
+            }
+            numel = values.size();
+            inferred_shape = {static_cast<std::int64_t>(numel)};
+            if (numel > 64) {
+                recorded_args = json{{"values_count", numel}};
+            }
+            raw->reserve(numel * sizeof(float));
+            static_assert(sizeof(float) == sizeof(std::uint32_t), "IEEE-754 float32 expected");
+            for (const auto& entry : values) {
+                if (!entry.is_number()) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs, "values entries must be finite numbers.", "args.values"),
+                        recorded_args);
+                }
+                const double d = entry.get<double>();
+                if (!std::isfinite(d) || std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs, "values entries must fit finite float32.", "args.values"),
+                        recorded_args);
+                }
+                const float f = static_cast<float>(d);
+                if (!std::isfinite(f)) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs, "values entries must fit finite float32.", "args.values"),
+                        recorded_args);
+                }
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &f, sizeof(float));
+                raw->push_back(static_cast<std::uint8_t>(bits & 0xffu));
+                raw->push_back(static_cast<std::uint8_t>((bits >> 8) & 0xffu));
+                raw->push_back(static_cast<std::uint8_t>((bits >> 16) & 0xffu));
+                raw->push_back(static_cast<std::uint8_t>((bits >> 24) & 0xffu));
+            }
+        }
+
+        std::vector<std::int64_t> resolved_dims;
         json resolved_shape = json::array();
         const auto shape_it = params.find("shape");
         if (shape_it != params.end()) {
             if (!shape_it->is_array() || shape_it->empty() || shape_it->size() > kEvalInputRankMax) {
-                return CommandOutput::fail(fail(
-                    caliper_codes::kCommandInvalidArgs,
-                    "shape must hold 1 to " + std::to_string(kEvalInputRankMax) + " positive integers.",
-                    "args.shape"));
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs,
+                         "shape must hold 1 to " + std::to_string(kEvalInputRankMax) + " positive integers.",
+                         "args.shape"),
+                    recorded_args);
             }
-            std::uint64_t numel = 1;
+            std::uint64_t shape_numel = 1;
             for (const auto& dim : *shape_it) {
                 if (!dim.is_number_integer()) {
-                    return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                    "shape entries must be positive integers.", "args.shape"));
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs, "shape entries must be positive integers.", "args.shape"),
+                        recorded_args);
                 }
                 std::uint64_t d = 0;
                 if (dim.is_number_unsigned()) {
@@ -359,65 +686,58 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
                 } else {
                     const std::int64_t signed_d = dim.get<std::int64_t>();
                     if (signed_d < 1) {
-                        return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                        "shape entries must be positive integers.", "args.shape"));
+                        return fail_with_recorded(
+                            fail(caliper_codes::kCommandInvalidArgs, "shape entries must be positive integers.", "args.shape"),
+                            recorded_args);
                     }
                     d = static_cast<std::uint64_t>(signed_d);
                 }
-                if (d < 1 || d > kEvalInputElementsMax || d > kEvalInputElementsMax / numel) {
-                    return CommandOutput::fail(fail(
-                        caliper_codes::kCommandInvalidArgs,
-                        "shape product must be between 1 and " + std::to_string(kEvalInputElementsMax) + ".",
-                        "args.shape"));
+                if (d < 1 || d > kEvalInputElementsMax || d > kEvalInputElementsMax / shape_numel) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs,
+                             "shape product must be between 1 and " + std::to_string(kEvalInputElementsMax) + ".",
+                             "args.shape"),
+                        recorded_args);
                 }
-                numel *= d;
+                shape_numel *= d;
+                resolved_dims.push_back(static_cast<std::int64_t>(d));
                 resolved_shape.push_back(static_cast<std::int64_t>(d));
             }
-            if (numel != values.size()) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "shape product must equal the length of values.", "args.shape"));
+            if (shape_numel != numel) {
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs,
+                         "shape product must equal the element count (" + std::to_string(numel) + ").", "args.shape"),
+                    recorded_args);
             }
         } else {
-            resolved_shape.push_back(static_cast<std::int64_t>(values.size()));
+            if (inferred_shape.size() > kEvalInputRankMax) {
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs,
+                         "Tensor rank exceeds maximum of " + std::to_string(kEvalInputRankMax) + ".", "args.shape"),
+                    recorded_args);
+            }
+            resolved_dims = inferred_shape;
+            for (std::int64_t d : resolved_dims)
+                resolved_shape.push_back(d);
         }
 
-        std::vector<std::uint8_t> raw;
-        raw.reserve(values.size() * sizeof(float));
-        static_assert(sizeof(float) == sizeof(std::uint32_t), "IEEE-754 float32 expected");
-        for (const auto& entry : values) {
-            if (!entry.is_number()) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "values entries must be finite numbers.", "args.values"));
-            }
-            const double d = entry.get<double>();
-            if (!std::isfinite(d)) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "values entries must be finite numbers.", "args.values"));
-            }
-            if (std::fabs(d) > static_cast<double>(std::numeric_limits<float>::max())) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "values entries must fit finite float32.", "args.values"));
-            }
-            const float f = static_cast<float>(d);
-            if (!std::isfinite(f)) {
-                return CommandOutput::fail(fail(caliper_codes::kCommandInvalidArgs,
-                                                "values entries must fit finite float32.", "args.values"));
-            }
-            std::uint32_t bits = 0;
-            std::memcpy(&bits, &f, sizeof(float));
-            raw.push_back(static_cast<std::uint8_t>(bits & 0xffu));
-            raw.push_back(static_cast<std::uint8_t>((bits >> 8) & 0xffu));
-            raw.push_back(static_cast<std::uint8_t>((bits >> 16) & 0xffu));
-            raw.push_back(static_cast<std::uint8_t>((bits >> 24) & 0xffu));
+        if (recorded_args.is_object()) {
+            recorded_args["shape"] = resolved_shape;
         }
 
-        constexpr std::size_t kEvalChunkRawBytes = (CALIPER_NET_INTERPRET_STRING_MAX / 4) * 3;
-        json chunks = json::array();
-        for (std::size_t offset = 0; offset < raw.size(); offset += kEvalChunkRawBytes) {
-            const std::size_t len = std::min(kEvalChunkRawBytes, raw.size() - offset);
-            chunks.push_back(encode_base64(raw.data() + offset, len));
+        if (numel > kEvalB64ElementsMax) {
+            params = json{{"shape", std::move(resolved_shape)}, {"section", "input"}};
+            binary_payload.shape = std::move(resolved_dims);
+            binary_payload.bytes = raw;
+        } else {
+            constexpr std::size_t kEvalChunkRawBytes = (CALIPER_NET_INTERPRET_STRING_MAX / 4) * 3;
+            json chunks = json::array();
+            for (std::size_t offset = 0; offset < raw->size(); offset += kEvalChunkRawBytes) {
+                const std::size_t len = std::min(kEvalChunkRawBytes, raw->size() - offset);
+                chunks.push_back(encode_base64(raw->data() + offset, len));
+            }
+            params = json{{"shape", std::move(resolved_shape)}, {"data_b64", std::move(chunks)}};
         }
-        params = json{{"shape", std::move(resolved_shape)}, {"data_b64", std::move(chunks)}};
     }
     for (const auto* key : {"prompt", "clean_prompt", "corrupted_prompt"}) {
         const auto it = params.find(key);
@@ -433,18 +753,24 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     }
     try {
         if (params.dump().size() > CALIPER_NET_INTERPRET_MAX_BYTES)
-            return CommandOutput::fail(
-                fail(caliper_codes::kCommandInvalidArgs, "Reduce the interpretation request to 256 KiB."));
+            return fail_with_recorded(
+                fail(caliper_codes::kCommandInvalidArgs, "Reduce the interpretation request to 256 KiB."),
+                recorded_args);
     } catch (const json::exception&) {
-        return CommandOutput::fail(
-            fail(caliper_codes::kCommandInvalidArgs, "The interpretation request must contain valid UTF-8."));
+        return fail_with_recorded(
+            fail(caliper_codes::kCommandInvalidArgs, "The interpretation request must contain valid UTF-8."),
+            recorded_args);
     }
-    auto output = control->interpret(name, params, request);
+    auto output = (binary_payload.bytes && !binary_payload.bytes->empty())
+        ? control->interpret_with_binary(name, params, request, binary_payload)
+        : control->interpret(name, params, request);
+    if (!recorded_args.is_null()) output.recorded_args = std::move(recorded_args);
     if (request) output.no_effect = true;
     return output;
 }
 
-CommandOutput intervene_command(const CommandContext& context, RunControl* control) {
+CommandOutput intervene_command(const CommandContext& context, RunControl* control,
+                                const CommandSourceContext* source_ctx) {
     const std::string& name = context.invocation.name;
     if (!control)
         return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
@@ -456,7 +782,7 @@ CommandOutput intervene_command(const CommandContext& context, RunControl* contr
         const json& args = context.invocation.args;
         if (name == "intervene.points") return points(args, *control);
         if (name == "intervene.list") return list(*control);
-        if (name == "intervene.set") return set(args, *control);
+        if (name == "intervene.set") return set(context, *control, source_ctx);
         if (name == "intervene.clear") return clear(args, *control);
         return CommandOutput::fail(
             fail(caliper_codes::kCommandUnknown, "This is not an intervention command.", name));

@@ -443,7 +443,8 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         host_.set_refused(id, std::move(diag));
     } else {
         caliper_ui::UiFrameLimits limits{};
-        limits.max_frame_ms = frame_ms;
+        limits.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, frame_ms);
+        limits.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
         host_.set_piece(id, hash, source, limits);
     }
 
@@ -732,6 +733,8 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"canvasPrimitivesDrawn", out ? out->canvas_primitives_drawn : std::size_t(0)},
         {"sceneViewsDrawn", out ? out->scene_views_drawn : std::size_t(0)},
         {"commandsQueued", out ? out->commands.size() : std::size_t(0)},
+        {"frameMs", out ? out->frame_ms : 0.0},
+        {"slowFrame", out ? out->slow_frame : false},
         {"errorCard", error_card},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"cursorState", cursor_info_json(cursor_)},

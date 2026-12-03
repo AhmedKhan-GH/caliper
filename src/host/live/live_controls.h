@@ -84,7 +84,12 @@ public:
     // script applies it at its next step; a refusal in its CONTROL_REPLY
     // shows in notice().
     bool intervene(const caliper_net::Json& body);
-    caliper_net::Json interpret(const std::string& method, const caliper_net::Json& params, uint32_t request);
+    caliper_net::Json interpret(
+        const std::string& method,
+        const caliper_net::Json& params,
+        uint32_t request,
+        const std::vector<int64_t>& section_shape = {},
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes = {});
 
     // What a parameter's control shows: the value set here until the script
     // confirms it, else the script's pending value, else its value.
@@ -152,6 +157,8 @@ private:
     };
     struct PendingEval {
         caliper_net::Json params;
+        std::vector<int64_t> section_shape;
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes;
         uint32_t alias_id = 0;
     };
     bool send_set(const std::string& name, Local& l);
@@ -303,6 +310,12 @@ public:
     std::string param_error(const std::string& name) const override;
     std::string control_session() const override;
     caliper_net::Json interpret(const std::string& method, const caliper_net::Json& params, uint32_t request) override;
+    caliper_net::Json interpret_with_section(
+        const std::string& method,
+        const caliper_net::Json& params,
+        uint32_t request,
+        const std::vector<int64_t>& section_shape,
+        std::shared_ptr<const std::vector<uint8_t>> section_bytes) override;
 
 private:
     const Attachment& att_;
