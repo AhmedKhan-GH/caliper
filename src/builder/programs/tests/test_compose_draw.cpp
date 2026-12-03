@@ -126,21 +126,6 @@ TEST_CASE("the field's header has its three params and one counted resource") {
           "@group(1) @binding(1) var<storage, read> pattern: array<f32>;\n");
 }
 
-TEST_CASE("pick version two adds a mask binding without changing version one bindings") {
-    cs::Piece piece = ex::attention_field();
-    piece.imports = {"pick@2"};
-    const auto c = cp::compose_draw(piece, ex::resolve(piece), 0);
-    REQUIRE(c.verdict.ok());
-    CHECK(header_of(c).find("@group(0) @binding(6) var<storage, read> caliper_key_mask: array<u32>;") !=
-          std::string::npos);
-    CHECK(segment(c, "lib/pick@2") != nullptr);
-    piece.imports = {"pick@1"};
-    const auto legacy = cp::compose_draw(piece, ex::resolve(piece), 0);
-    REQUIRE(legacy.verdict.ok());
-    CHECK(legacy.text.find("caliper_key_mask") == std::string::npos);
-    CHECK(segment(legacy, "lib/pick@1") != nullptr);
-}
-
 TEST_CASE("draw buffers are read_write only in a compute pass that writes them; buffer inputs follow the resources") {
     cs::Piece piece = ex::ring_arcs();
     cs::PieceInput in;

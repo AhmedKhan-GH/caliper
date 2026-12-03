@@ -2272,7 +2272,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     if (status.version != status.snapshot_version) return true;
                 return false;
             };
-            for (std::uint32_t frame = 0; frame < caliper_pick::kPickVersionConvergenceFramesMax && mask_pending(); ++frame) {
+            const auto mask_deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(caliper_pick::kPickSnapshotWaitMs);
+            while (mask_pending() && std::chrono::steady_clock::now() < mask_deadline) {
                 if (!run_frame(step_dt, nullptr)) {
                     teardown_rt();
                     out.error = "GPU selection snapshot could not complete: " + why;
@@ -2281,7 +2283,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             }
             if (mask_pending()) {
                 out.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintBrokenLink,
-                    "GPU selection snapshot exceeded the frame convergence limit.",
+                    "GPU selection snapshot did not complete before the wait deadline.",
                     "replay[" + std::to_string(si) + "]", 0, 0});
             }
 

@@ -143,7 +143,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `web_docs_embed_ready_deadline_ms` | `30 s` | None | Visible deadline in milliseconds before `caliper-replay` falls back to a static screenshot. | Hang guard in `web/src/docs-embed.ts` set to 75 times the measured 0.4 s SwiftShader mount time. |
 | `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper JS. | Overlay clear timer in `web/src/element.ts`. |
 | `demo_git_probe_timeout_ms` | `10000` | None | Maximum wait in milliseconds for local git revision probes in Demo Manager. | Matches the 10 s subprocess probe ceiling in `src/host/cli_setup.cpp` (`kProbeTimeoutMs`). |
-| `piece_pick_version_convergence_frames_max` | `7` | None | Maximum replay frames for a GPU selection snapshot and its CPU highlights to converge. | Gesture replay measured zero frames on Metal, up to three on hardware WebGPU with 1,000,000 rows, and four on SwiftShader with 10,000 rows. Browser CPU highlights and the selection version converged within four frames on hardware and six frames in the full SwiftShader suite. Seven frames is a replay estimate with one frame beyond the observed maximum. Every gesture frame checks both GPU views against independent expected highlights, including empty selections. See tests/gallery/gpu_mark_selection and web/test/gpu_marks.spec.ts. |
+| `piece_pick_snapshot_wait_ms` | `10000` | None | Hang guard in milliseconds for a GPU selection snapshot during replay. | Estimate. The ten-second hang guard stops an incomplete readback. Replay has no frame-count or frame-time requirement. |
 
 ## Input Safety Limits
 

@@ -1322,6 +1322,8 @@ TEST_CASE("mask exports and sparse CPU masks consume a cumulative byte guard thr
     for (bool sparse : {false, true}) {
         CAPTURE(sparse);
         caliper_ui::UiFrameLimits limits;
+        // Capacity 65 needs 12 packed word bytes or nine export bytes per call.
+        // This configured guard admits one call and refuses the second.
         limits.max_pick_mask_bytes = 16;
         caliper_ui::UiVm vm;
         REQUIRE(vm.load(sparse ? R"(
@@ -1359,6 +1361,8 @@ TEST_CASE("mask readbacks consume the byte guard without a script buffer export"
         }
     } backend;
     caliper_ui::UiFrameLimits limits;
+    // A 16-byte header plus one four-byte word needs 20 bytes per readback.
+    // This configured guard admits one readback and refuses the second.
     limits.max_pick_mask_bytes = 32;
     caliper_ui::UiVm vm;
     REQUIRE(vm.load(R"(

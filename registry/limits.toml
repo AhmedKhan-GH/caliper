@@ -7334,13 +7334,12 @@ copies = [
     { file = "src/host/pick_mask.h", pattern = 'kMaskKeysMax = (?P<value>\d+);' },
 ]
 
-[limit.piece_pick_version_convergence_frames_max]
-summary = "Maximum replay frames for a GPU selection snapshot and its CPU highlights to converge."
-source = "Gesture replay measured zero frames on Metal, up to three on hardware WebGPU with 1,000,000 rows, and four on SwiftShader with 10,000 rows. Browser CPU highlights and the selection version converged within four frames on hardware and six frames in the full SwiftShader suite. Seven frames is a replay estimate with one frame beyond the observed maximum. Every gesture frame checks both GPU views against independent expected highlights, including empty selections. See tests/gallery/gpu_mark_selection and web/test/gpu_marks.spec.ts."
+[limit.piece_pick_snapshot_wait_ms]
+summary = "Hang guard in milliseconds for a GPU selection snapshot during replay."
+source = "Estimate. The ten-second hang guard stops an incomplete readback. Replay has no frame-count or frame-time requirement."
 status = "active"
 class = "wait"
-value = 7
+value = 10000
 copies = [
-    { file = "src/host/pick_mask.h", pattern = 'kPickVersionConvergenceFramesMax = (?P<value>\d+);' },
-    { file = "web/test/gpu_marks.spec.ts", pattern = 'PICK_VERSION_CONVERGENCE_FRAMES_MAX = (?P<value>\d+);' },
+    { file = "src/host/pick_mask.h", pattern = 'kPickSnapshotWaitMs = (?P<value>\d+);' },
 ]

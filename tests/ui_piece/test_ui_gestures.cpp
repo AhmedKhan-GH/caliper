@@ -1422,6 +1422,7 @@ TEST_CASE("ui_gestures: right-button strokes retain capture through left release
 TEST_CASE("ui_gestures: lasso coordinates consume the cumulative resource guard") {
     HeadlessImGui gui;
     caliper_ui::UiFrameLimits limits;
+    // Two lasso vertices return four coordinates, one more than this configured guard.
     limits.max_resource_elements = 3;
     caliper_ui::UiVm vm;
     REQUIRE(vm.load(R"(

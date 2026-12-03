@@ -1734,6 +1734,7 @@ TEST_CASE("native mask snapshots fence CPU writes after the last GPU use") {
     masks.readback(1);
     REQUIRE_FALSE(backend.submitted().empty());
     const auto fence = backend.submitted().back().serial;
+    // Backend submission serials increase for each submitted frame.
     CHECK(fence > previous);
     CHECK(backend.completed(fence));
     REQUIRE(masks.snapshot("keys"));
@@ -1774,6 +1775,7 @@ fn mask_fs() -> @location(0) vec4<f32> {
                 in.key_mask = mask;
                 const auto prior = h.gfx.last_use(mask);
                 REQUIRE_FALSE(frame(h, *rt, in).empty());
+                // A frame that reads the host buffer advances its last-use serial.
                 CHECK(h.gfx.last_use(mask) > prior);
                 REQUIRE_FALSE(frame(h, *rt).empty());
             }
@@ -1834,7 +1836,8 @@ TEST_CASE("mask buffers retire after their last view releases its token") {
     for (std::uint64_t frame = 1; frame < 64; ++frame) {
         masks.poll(frame);
         REQUIRE(masks.ensure(std::to_string(frame), 21));
-        CHECK(masks.spaces().size() <= 3);
+        // KeyMasks retains an unused space for one complete frame for new consumers.
+        if (frame > 2) CHECK(masks.spaces().count(std::to_string(frame - 2)) == 0);
         CHECK(backend.alive(buffer));
     }
     second.reset();
