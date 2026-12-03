@@ -48,7 +48,9 @@ struct UiPieceAnalysis {
     bool has_continuous_ui_gesture = false;// host-owned canvas.drag, canvas.brush, or canvas.lasso gesture
     bool has_slider_control = false;       // ui.slider, ui.slider_int, or ui.range
     bool reads_cursor = false;             // cursor.get
-    bool reads_picks = false;              // picks.selection or picks.hovered
+    bool reads_picks = false;              // picks.selection, picks.hovered, or picks.version
+    bool reads_any_hover = false;          // picks.hovered() or picks.version() with omitted/dynamic space
+    bool reads_any_selection = false;      // picks.selection() or picks.version() with omitted/dynamic space
     std::size_t max_simultaneous_plots = 0;
 
     // State keys written by a slider/range control in this piece.
@@ -59,8 +61,14 @@ struct UiPieceAnalysis {
     std::vector<std::string> state_keys_read;
     // All blueprint source slots read via sources.* or source-bound view calls.
     std::vector<std::string> sources_read;
-    // Key spaces referenced by keyed marks or source bindings.
+    // Key spaces referenced by keyed marks, source bindings, or picks.* calls.
     std::vector<std::string> key_spaces_used;
+    // Key spaces of auto-highlighted marks (respond to both hover and selection).
+    std::vector<std::string> highlight_key_spaces;
+    // Explicit space/panel arguments passed to picks.hovered(...) or picks.version(...).
+    std::vector<std::string> hover_spaces_read;
+    // Explicit space/panel arguments passed to picks.selection(...) or picks.version(...).
+    std::vector<std::string> selection_spaces_read;
 };
 
 struct UiCheckResult {
@@ -317,6 +325,9 @@ struct UiFrameInput {
     nlohmann::json selections = nlohmann::json::object();
     nlohmann::json hovered = nullptr;
     std::map<std::string, UiKeySpaceSnapshot> key_spaces;
+    // Previous-frame implicit hovers owned by this panel, omitted from key_spaces[*].hovered
+    // to prevent stale same-panel highlights while preserving exact version diffing.
+    std::map<std::string, UiPickData> prior_implicit_hovers;
     std::uint64_t picks_global_version = 0;
     std::uint64_t picks_next_seq = 0;
     UiCursorInfo cursor;

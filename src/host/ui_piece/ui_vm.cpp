@@ -1147,17 +1147,29 @@ int l_picks_selection(lua_State* state) {
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
 
-        if (const auto it = self->working_key_spaces.find(resolved);
-            it != self->working_key_spaces.end() && it->second.selection.has_value()) {
-            push_pick_data_table_ex(state, *it->second.selection, /*ensure_keys=*/true);
-            return 1;
-        }
-        if (resolved != raw) {
-            if (const auto it = self->working_key_spaces.find(raw);
-                it != self->working_key_spaces.end() && it->second.selection.has_value()) {
+        if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
+            if (it->second.selection.has_value()) {
                 push_pick_data_table_ex(state, *it->second.selection, /*ensure_keys=*/true);
                 return 1;
             }
+            lua_pushnil(state);
+            return 1;
+        }
+        if (resolved != raw) {
+            if (const auto it = self->working_key_spaces.find(raw); it != self->working_key_spaces.end()) {
+                if (it->second.selection.has_value()) {
+                    push_pick_data_table_ex(state, *it->second.selection, /*ensure_keys=*/true);
+                    return 1;
+                }
+                lua_pushnil(state);
+                return 1;
+            }
+        }
+        if (self->cleared_all_selections ||
+            self->cleared_selection_spaces.count(resolved) > 0 ||
+            self->cleared_selection_spaces.count(raw) > 0) {
+            lua_pushnil(state);
+            return 1;
         }
         // Lookup by panel ID across key spaces (latest selection emitted by that panel).
         const UiPickData* by_panel = nullptr;
@@ -1175,16 +1187,25 @@ int l_picks_selection(lua_State* state) {
             push_pick_data_table_ex(state, *by_panel, /*ensure_keys=*/true);
             return 1;
         }
-        // Fallback to legacy per-panel selection map.
+        // Fallback to legacy per-panel selection map when that selection's space is not managed/cleared.
         if (self->working_panel_selections.is_object()) {
             const auto it = self->working_panel_selections.find(raw);
             if (it != self->working_panel_selections.end() && it->is_object()) {
                 UiPickData pk = ui_pick_data_from_json(*it);
                 if (!pk.panel.has_value())
                     pk.panel = raw;
-                normalize_ui_pick_data(pk, "default");
-                push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
-                return 1;
+                const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                    ? self->resolve_key_space(*pk.space, *pk.space)
+                    : std::string("default");
+                if (self->working_key_spaces.count(leg_space) == 0 &&
+                    self->cleared_selection_spaces.count(leg_space) == 0 &&
+                    (!pk.space.has_value() ||
+                     (self->working_key_spaces.count(*pk.space) == 0 &&
+                      self->cleared_selection_spaces.count(*pk.space) == 0))) {
+                    normalize_ui_pick_data(pk, "default");
+                    push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
+                    return 1;
+                }
             }
         }
         lua_pushnil(state);
@@ -1207,15 +1228,24 @@ int l_picks_selection(lua_State* state) {
         push_pick_data_table_ex(state, *latest, /*ensure_keys=*/true);
         return 1;
     }
-    if (self->working_panel_selections.is_object()) {
+    if (!self->cleared_all_selections && self->working_panel_selections.is_object()) {
         const auto it = self->working_panel_selections.find(self->active_input->panel_id);
         if (it != self->working_panel_selections.end() && it->is_object()) {
             UiPickData pk = ui_pick_data_from_json(*it);
             if (!pk.panel.has_value())
                 pk.panel = self->active_input->panel_id;
-            normalize_ui_pick_data(pk, "default");
-            push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
-            return 1;
+            const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                ? self->resolve_key_space(*pk.space, *pk.space)
+                : std::string("default");
+            if (self->working_key_spaces.count(leg_space) == 0 &&
+                self->cleared_selection_spaces.count(leg_space) == 0 &&
+                (!pk.space.has_value() ||
+                 (self->working_key_spaces.count(*pk.space) == 0 &&
+                  self->cleared_selection_spaces.count(*pk.space) == 0))) {
+                normalize_ui_pick_data(pk, "default");
+                push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
+                return 1;
+            }
         }
     }
     lua_pushnil(state);
@@ -1234,17 +1264,29 @@ int l_picks_hovered(lua_State* state) {
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
 
-        if (const auto it = self->working_key_spaces.find(resolved);
-            it != self->working_key_spaces.end() && it->second.hovered.has_value()) {
-            push_pick_data_table_ex(state, *it->second.hovered, /*ensure_keys=*/false);
-            return 1;
-        }
-        if (resolved != raw) {
-            if (const auto it = self->working_key_spaces.find(raw);
-                it != self->working_key_spaces.end() && it->second.hovered.has_value()) {
+        if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
+            if (it->second.hovered.has_value()) {
                 push_pick_data_table_ex(state, *it->second.hovered, /*ensure_keys=*/false);
                 return 1;
             }
+            lua_pushnil(state);
+            return 1;
+        }
+        if (resolved != raw) {
+            if (const auto it = self->working_key_spaces.find(raw); it != self->working_key_spaces.end()) {
+                if (it->second.hovered.has_value()) {
+                    push_pick_data_table_ex(state, *it->second.hovered, /*ensure_keys=*/false);
+                    return 1;
+                }
+                lua_pushnil(state);
+                return 1;
+            }
+        }
+        if (self->cleared_all_hovers ||
+            self->cleared_hover_spaces.count(resolved) > 0 ||
+            self->cleared_hover_spaces.count(raw) > 0) {
+            lua_pushnil(state);
+            return 1;
         }
         const UiPickData* by_panel = nullptr;
         std::uint64_t best_seq = 0;
@@ -1263,11 +1305,20 @@ int l_picks_hovered(lua_State* state) {
         }
         if (self->working_legacy_hovered.is_object()) {
             UiPickData pk = ui_pick_data_from_json(self->working_legacy_hovered);
-            normalize_ui_pick_data(pk, "default");
-            if (pk.space == resolved || pk.space == raw || pk.panel == raw || pk.entity == raw ||
-                raw == self->active_input->panel_id) {
-                push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
-                return 1;
+            const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                ? self->resolve_key_space(*pk.space, *pk.space)
+                : std::string("default");
+            if (self->working_key_spaces.count(leg_space) == 0 &&
+                self->cleared_hover_spaces.count(leg_space) == 0 &&
+                (!pk.space.has_value() ||
+                 (self->working_key_spaces.count(*pk.space) == 0 &&
+                  self->cleared_hover_spaces.count(*pk.space) == 0))) {
+                normalize_ui_pick_data(pk, "default");
+                if (pk.space == resolved || pk.space == raw || pk.panel == raw || pk.entity == raw ||
+                    raw == self->active_input->panel_id) {
+                    push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
+                    return 1;
+                }
             }
         }
         lua_pushnil(state);
@@ -1289,11 +1340,20 @@ int l_picks_hovered(lua_State* state) {
         push_pick_data_table_ex(state, *latest, /*ensure_keys=*/false);
         return 1;
     }
-    if (self->working_legacy_hovered.is_object()) {
+    if (!self->cleared_all_hovers && self->working_legacy_hovered.is_object()) {
         UiPickData pk = ui_pick_data_from_json(self->working_legacy_hovered);
-        normalize_ui_pick_data(pk, "default");
-        push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
-        return 1;
+        const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+            ? self->resolve_key_space(*pk.space, *pk.space)
+            : std::string("default");
+        if (self->working_key_spaces.count(leg_space) == 0 &&
+            self->cleared_hover_spaces.count(leg_space) == 0 &&
+            (!pk.space.has_value() ||
+             (self->working_key_spaces.count(*pk.space) == 0 &&
+              self->cleared_hover_spaces.count(*pk.space) == 0))) {
+            normalize_ui_pick_data(pk, "default");
+            push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
+            return 1;
+        }
     }
     lua_pushnil(state);
     return 1;
@@ -3443,6 +3503,12 @@ void UiVm::Impl::close() {
     working_panel_selections = nlohmann::json::object();
     working_legacy_hovered = nullptr;
     working_key_spaces.clear();
+    working_prior_implicit_hovers.clear();
+    active_implicit_hover_runs.clear();
+    cleared_selection_spaces.clear();
+    cleared_hover_spaces.clear();
+    cleared_all_selections = false;
+    cleared_all_hovers = false;
     working_picks_global_version = 0;
     working_picks_next_seq = 0;
     pending_commands.clear();
@@ -3504,25 +3570,51 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
                     any_cleared = true;
                 }
             }
-            if (active_input && working_panel_selections.is_object()) {
-                if (working_panel_selections.erase(active_input->panel_id) > 0)
-                    any_cleared = true;
+            if (working_panel_selections.is_object() && !working_panel_selections.empty()) {
+                working_panel_selections = nlohmann::json::object();
+                any_cleared = true;
             }
+            cleared_all_selections = true;
             if (any_cleared)
                 ++working_picks_global_version;
         } else {
-            UiKeySpaceSnapshot& snap = working_key_spaces[resolved_space];
-            if (snap.selection.has_value()) {
-                snap.selection.reset();
-                ++snap.version;
-                ++working_picks_global_version;
+            cleared_selection_spaces.insert(resolved_space);
+            bool cleared = false;
+            if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
+                if (it->second.selection.has_value()) {
+                    if (it->second.selection->panel.has_value() && working_panel_selections.is_object())
+                        working_panel_selections.erase(*it->second.selection->panel);
+                    it->second.selection.reset();
+                    ++it->second.version;
+                    ++working_picks_global_version;
+                    cleared = true;
+                }
             }
-            if (resolved_space == "default" && active_input && working_panel_selections.is_object())
-                working_panel_selections.erase(active_input->panel_id);
+            if (working_panel_selections.is_object()) {
+                std::vector<std::string> to_erase;
+                for (const auto& [pid, val] : working_panel_selections.items()) {
+                    if (!val.is_object())
+                        continue;
+                    const UiPickData lpk = ui_pick_data_from_json(val);
+                    const std::string lsp = (lpk.space.has_value() && !lpk.space->empty())
+                        ? resolve_key_space(*lpk.space, *lpk.space)
+                        : std::string("default");
+                    if (lsp == resolved_space || lpk.space == resolved_space)
+                        to_erase.push_back(pid);
+                }
+                for (const std::string& pid : to_erase) {
+                    working_panel_selections.erase(pid);
+                    if (!cleared) {
+                        ++working_picks_global_version;
+                        cleared = true;
+                    }
+                }
+            }
         }
     } else {
         const std::string eff_space = resolved_space.empty() ? std::string("default") : resolved_space;
         w.space = eff_space;
+        cleared_selection_spaces.erase(eff_space);
         UiPickData pk = ui_pick_data_from_json(w.fields);
         pk.space = eff_space;
         if (active_input && !pk.panel.has_value())
@@ -3553,51 +3645,151 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
     if (w.clear || !w.pick.has_value()) {
         w.clear = true;
         w.pick.reset();
+        active_implicit_hover_runs.clear();
         if (resolved_space.empty()) {
             bool any_cleared = false;
             for (auto& [sp, snap] : working_key_spaces) {
-                (void)sp;
-                if (snap.hovered.has_value()) {
+                const bool had_prior = working_prior_implicit_hovers.erase(sp) > 0;
+                if (snap.hovered.has_value() || had_prior) {
                     snap.hovered.reset();
                     ++snap.version;
                     any_cleared = true;
                 }
             }
+            for (const auto& [sp, prior_pk] : working_prior_implicit_hovers) {
+                (void)prior_pk;
+                ++working_key_spaces[sp].version;
+                any_cleared = true;
+            }
+            working_prior_implicit_hovers.clear();
             if (working_legacy_hovered.is_object()) {
                 working_legacy_hovered = nullptr;
                 any_cleared = true;
             }
+            cleared_all_hovers = true;
             if (any_cleared)
                 ++working_picks_global_version;
+            pending_hover_pick.reset();
         } else {
-            UiKeySpaceSnapshot& snap = working_key_spaces[resolved_space];
-            if (snap.hovered.has_value()) {
-                snap.hovered.reset();
-                ++snap.version;
+            cleared_hover_spaces.insert(resolved_space);
+            const bool had_prior = working_prior_implicit_hovers.erase(resolved_space) > 0;
+            bool cleared = false;
+            if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
+                if (it->second.hovered.has_value() || had_prior) {
+                    it->second.hovered.reset();
+                    ++it->second.version;
+                    ++working_picks_global_version;
+                    cleared = true;
+                }
+            } else if (had_prior) {
+                ++working_key_spaces[resolved_space].version;
                 ++working_picks_global_version;
+                cleared = true;
+            }
+            if (working_legacy_hovered.is_object()) {
+                const UiPickData lpk = ui_pick_data_from_json(working_legacy_hovered);
+                const std::string lsp = (lpk.space.has_value() && !lpk.space->empty())
+                    ? resolve_key_space(*lpk.space, *lpk.space)
+                    : std::string("default");
+                if (lsp == resolved_space || lpk.space == resolved_space) {
+                    working_legacy_hovered = nullptr;
+                    if (!cleared)
+                        ++working_picks_global_version;
+                }
+            }
+            if (pending_hover_pick.has_value()) {
+                const std::string psp = pending_hover_pick->space.value_or("default");
+                if (psp == resolved_space)
+                    pending_hover_pick.reset();
             }
         }
-        pending_hover_pick.reset();
-    } else {
-        const std::string eff_space = resolved_space.empty() ? std::string("default") : resolved_space;
-        w.space = eff_space;
-        UiPickData pk = *w.pick;
-        pk.space = eff_space;
-        if (active_input && !pk.panel.has_value())
-            pk.panel = active_input->panel_id;
-        normalize_ui_pick_data(pk, eff_space);
-        UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
-        const bool changed = !snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk);
-        if (changed) {
+        pending_hover_writes.push_back(std::move(w));
+        return;
+    }
+
+    const std::string eff_space = resolved_space.empty() ? std::string("default") : resolved_space;
+    w.space = eff_space;
+    UiPickData pk = *w.pick;
+    pk.space = eff_space;
+    if (active_input && !pk.panel.has_value())
+        pk.panel = active_input->panel_id;
+    normalize_ui_pick_data(pk, eff_space);
+    cleared_hover_spaces.erase(eff_space);
+
+    UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
+
+    if (!w.explicit_write) {
+        auto run_it = active_implicit_hover_runs.find(eff_space);
+        if (run_it != active_implicit_hover_runs.end() && run_it->second.write_index < pending_hover_writes.size()) {
+            ImplicitHoverRun& run = run_it->second;
+            const bool differs_from_base =
+                !run.base_hovered.has_value() || !same_pick_key_set(*run.base_hovered, pk);
+            if (differs_from_base && !run.bumped) {
+                snap.version = run.base_version + 1;
+                ++working_picks_global_version;
+                snap.hover_seq = ++working_picks_next_seq;
+                run.bumped = true;
+            } else if (!differs_from_base && run.bumped) {
+                snap.version = run.base_version;
+                if (working_picks_global_version > 0)
+                    --working_picks_global_version;
+                snap.hover_seq = run.base_hover_seq;
+                run.bumped = false;
+            }
+            pk.version = snap.version;
+            snap.hovered = pk;
+            w.pick = pk;
+            pending_hover_pick = pk;
+            pending_hover_writes[run.write_index] = std::move(w);
+            return;
+        }
+
+        ImplicitHoverRun run;
+        run.write_index = pending_hover_writes.size();
+        run.base_version = snap.version;
+        run.base_hover_seq = snap.hover_seq;
+        if (snap.hovered.has_value()) {
+            run.base_hovered = snap.hovered;
+        } else if (const auto pit = working_prior_implicit_hovers.find(eff_space);
+                   pit != working_prior_implicit_hovers.end()) {
+            run.base_hovered = pit->second;
+            working_prior_implicit_hovers.erase(pit);
+        }
+        const bool differs = !run.base_hovered.has_value() || !same_pick_key_set(*run.base_hovered, pk);
+        if (differs) {
             ++snap.version;
             ++working_picks_global_version;
             snap.hover_seq = ++working_picks_next_seq;
+            run.bumped = true;
         }
         pk.version = snap.version;
         snap.hovered = pk;
         w.pick = pk;
         pending_hover_pick = pk;
+        pending_hover_writes.push_back(std::move(w));
+        active_implicit_hover_runs[eff_space] = std::move(run);
+        return;
     }
+
+    active_implicit_hover_runs.clear();
+    std::optional<UiPickData> base_hovered = snap.hovered;
+    if (!base_hovered.has_value()) {
+        if (const auto pit = working_prior_implicit_hovers.find(eff_space);
+            pit != working_prior_implicit_hovers.end()) {
+            base_hovered = pit->second;
+            working_prior_implicit_hovers.erase(pit);
+        }
+    }
+    const bool changed = !base_hovered.has_value() || !same_pick_key_set(*base_hovered, pk);
+    if (changed) {
+        ++snap.version;
+        ++working_picks_global_version;
+        snap.hover_seq = ++working_picks_next_seq;
+    }
+    pk.version = snap.version;
+    snap.hovered = pk;
+    w.pick = pk;
+    pending_hover_pick = pk;
     pending_hover_writes.push_back(std::move(w));
 }
 
@@ -3813,6 +4005,7 @@ void UiVm::Impl::notify_scene_pre_render() {
         cws.push_back(*t_active_cursor_frame->folded_write);
     }
     active_backend->scene_pre_render_ex(state_writes, pending_pick_writes, pending_hover_writes, cws);
+    active_implicit_hover_runs.clear();
 }
 
 void UiVm::Impl::consume_command(lua_State* state) {
@@ -4123,6 +4316,12 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         input.selections.is_object() ? input.selections : nlohmann::json::object();
     impl_->working_legacy_hovered = input.hovered;
     impl_->working_key_spaces = input.key_spaces;
+    impl_->working_prior_implicit_hovers = input.prior_implicit_hovers;
+    impl_->active_implicit_hover_runs.clear();
+    impl_->cleared_selection_spaces.clear();
+    impl_->cleared_hover_spaces.clear();
+    impl_->cleared_all_selections = false;
+    impl_->cleared_all_hovers = false;
     impl_->working_picks_global_version = input.picks_global_version;
     impl_->working_picks_next_seq = input.picks_next_seq;
     impl_->active_input = &input;

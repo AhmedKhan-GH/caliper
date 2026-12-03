@@ -545,8 +545,11 @@ UiPlotSpec parse_plot_style(lua_State* state, int idx) {
     lua_rawget(state, abs_idx);
     if (!lua_isnil(state, -1)) {
         UiPickKey pk;
-        if (parse_lua_pick_key(state, -1, &pk, "plot style 'key'"))
-            out.key = std::move(pk);
+        if (!parse_lua_pick_key(state, -1, &pk, "plot style 'key'")) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot style 'key' must be a finite number or non-empty string");
+        }
+        out.key = std::move(pk);
     }
     lua_pop(state, 1);
 
@@ -2199,8 +2202,11 @@ void read_opt_mark_fields(
     if (!lua_isnil(state, -1)) {
         const std::string ctx = std::string("canvas ") + opts_name + ".key";
         UiPickKey pk;
-        if (parse_lua_pick_key(state, -1, &pk, ctx.c_str()))
-            key_out = std::move(pk);
+        if (!parse_lua_pick_key(state, -1, &pk, ctx.c_str())) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s must be a finite number or non-empty string", ctx.c_str());
+        }
+        key_out = std::move(pk);
     }
     lua_pop(state, 1);
 
@@ -5246,8 +5252,11 @@ void read_scene_mark_fields(
     if (!lua_isnil(state, -1)) {
         const std::string ctx = std::string(fn_name) + " 'key'";
         UiPickKey pk;
-        if (parse_lua_pick_key(state, -1, &pk, ctx.c_str()))
-            key_out = std::move(pk);
+        if (!parse_lua_pick_key(state, -1, &pk, ctx.c_str())) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s must be a finite number or non-empty string", ctx.c_str());
+        }
+        key_out = std::move(pk);
     }
     lua_pop(state, 1);
 
@@ -5889,8 +5898,16 @@ int l_scene_lines(lua_State* state) {
     read_scene_mark_fields(
         state, self, tbl, "scene.lines",
         lines.key, &lines.keys, lines.key_space, lines.auto_highlight, lines.selectable, "");
-    if (!lines.keys.empty() && lines.keys.size() != n)
-        luaL_error(state, "scene.lines 'keys' length must match 'xs'");
+    if (!lines.keys.empty()) {
+        const bool valid_len =
+            (lines.keys.size() == n) || (!strip && n >= 2 && lines.keys.size() == (n / 2));
+        if (!valid_len) {
+            if (strip)
+                luaL_error(state, "scene.lines 'keys' length must match 'xs'");
+            else
+                luaL_error(state, "scene.lines 'keys' length must match 'xs' or segment count (#xs / 2)");
+        }
+    }
     self->active_backend->scene_lines(std::string_view(id_raw, id_len), lines);
     return 0;
 }

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -143,12 +144,26 @@ struct UiVm::Impl {
     int disabled_depth = 0;
     int area_depth = 0;
 
+    struct ImplicitHoverRun {
+        std::size_t write_index = 0;
+        std::optional<UiPickData> base_hovered;
+        std::uint64_t base_version = 0;
+        std::uint64_t base_hover_seq = 0;
+        bool bumped = false;
+    };
+
     const UiFrameInput* active_input = nullptr;
     UiBackend* active_backend = nullptr;
     nlohmann::json working_states = nlohmann::json::object();
     nlohmann::json working_panel_selections = nlohmann::json::object();
     nlohmann::json working_legacy_hovered = nullptr;
     std::map<std::string, UiKeySpaceSnapshot> working_key_spaces;
+    std::map<std::string, UiPickData> working_prior_implicit_hovers;
+    std::map<std::string, ImplicitHoverRun> active_implicit_hover_runs;
+    std::set<std::string> cleared_selection_spaces;
+    std::set<std::string> cleared_hover_spaces;
+    bool cleared_all_selections = false;
+    bool cleared_all_hovers = false;
     std::uint64_t working_picks_global_version = 0;
     std::uint64_t working_picks_next_seq = 0;
     std::vector<UiStateWrite> state_writes;

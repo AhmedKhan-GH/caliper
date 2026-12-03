@@ -1166,7 +1166,9 @@ int l_ui_image(lua_State* state) {
         self->source_image_dims(state, raw, false, &img_w, &img_h, &channels, &chw, "ui.image");
 
         if (raw.source_id.empty())
-            raw.source_id = std::string(slot);
+            raw.source_id = self->resolve_key_space(slot, slot);
+        else
+            raw.source_id = self->resolve_key_space(raw.source_id, raw.source_id);
 
         const float default_w = img_w <= 128 ? static_cast<float>(img_w) * 4.0f : static_cast<float>(img_w);
         const float default_h = img_h <= 128 ? static_cast<float>(img_h) * 4.0f : static_cast<float>(img_h);

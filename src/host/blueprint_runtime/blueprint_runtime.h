@@ -398,6 +398,13 @@ public:
     const DrawLinkEvents& last_draw_links() const;
     // Per-key-space monotonic versions for linked hover and selection state.
     std::map<std::string, std::uint64_t> key_space_versions() const;
+    struct KeySpaceVersions {
+        std::uint64_t version = 0;
+        std::uint64_t hover_version = 0;
+        std::uint64_t selection_version = 0;
+    };
+    // Per-key-space monotonic versions split by hover vs selection channel.
+    std::map<std::string, KeySpaceVersions> key_space_channel_versions() const;
     // Global monotonic version bumped on any key-space hover or selection change.
     std::uint64_t picks_version() const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
