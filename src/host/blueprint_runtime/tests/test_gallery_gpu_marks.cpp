@@ -705,6 +705,7 @@ TEST_CASE("GPU custom position opt-in preserves hover and click without a positi
             view.set_pointer(64, 64, click ? 1 : 0, hover);
             view.set_gpu_pick_input(hover, click, region, {0, 0, 128, 128}, {}, "custom", region);
             REQUIRE_MESSAGE(view.render(128, 128, 1, 0xff000000, &why), why);
+            view.refresh_key_colors();
             masks.readback(1);
             const auto runtimes = view.draw_runtimes();
             REQUIRE(runtimes.size() == 1);
@@ -750,8 +751,23 @@ TEST_CASE("GPU custom position opt-in preserves hover and click without a positi
         CHECK(space.capacity == 1);
         masks.change(space, true);
         REQUIRE(masks.operation(space, 0));
+        // A retained image and a late draw must still show the current region.
+        const auto retained = view.retain_color_target();
+        for (auto* runtime : view.draw_runtimes()) {
+            // This exceeds DrawRuntime's kTimeoutMs (1,000 ms).
+            const_cast<caliper_draw::DrawRuntime*>(runtime)->frame_pending(1500);
+            REQUIRE(runtime->late());
+        }
         draw(false, false, 1);
         CHECK(masks.snapshot("custom")->count == (position ? 1 : 0));
+        std::vector<std::uint8_t> late;
+        REQUIRE(view.read_pixels(&late, &why));
+        CHECK(late == (position ? selected : before));
+        // The current target now has no lease. A late draw must also apply this clear.
+        draw(false, false, 3);
+        CHECK(masks.snapshot("custom")->count == 0);
+        REQUIRE(view.read_pixels(&late, &why));
+        CHECK(late == before);
     }
 }
 #endif

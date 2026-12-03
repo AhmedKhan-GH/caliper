@@ -893,7 +893,8 @@ void SceneView::draw_programs() {
         caliper_draw::HostTarget bare = target;
         bare.id = {};
         bare.depth = {};
-        if (d->runtime->encode(&frames, in, d->marks ? bare : target)) {
+        const auto& draw_target = d->marks ? bare : target;
+        if (d->runtime->encode(&frames, in, draw_target)) {
             for (caliper_gfx::Frame& f : frames) {
                 const caliper_gfx::Serial s = gfx_.submit(std::move(f));
                 if (s == 0) {
@@ -902,6 +903,11 @@ void SceneView::draw_programs() {
                 }
                 d->pending.emplace_back(s, std::chrono::steady_clock::now());
             }
+        } else if (key_masks_ && d->runtime->late()) {
+            // Preserve the last geometry without another user compute pass.
+            caliper_gfx::Frame color;
+            d->runtime->encode_color(&color, &draw_target);
+            if (!gfx_.submit(std::move(color))) d->runtime->frame_refused(gfx_.last_error());
         }
         report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
                      &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
@@ -1005,7 +1011,11 @@ bool SceneView::refresh_key_colors() {
     target.depth = depth_;
     target.clear_rgba = clear_;
     frame.render(caliper_gfx::DrawList(target));
-    for (auto& draw : draws_) if (draw->runtime) draw->runtime->encode_color(&frame);
+    caliper_draw::HostTarget current;
+    current.color = color_;
+    current.id = id_;
+    current.depth = depth_;
+    for (auto& draw : draws_) if (draw->runtime) draw->runtime->encode_color(&frame, &current);
     if (!gfx_.submit(std::move(frame))) return false;
     mask_color_version_ = key_masks_->version();
     return true;
@@ -1687,8 +1697,9 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     // is done (DrawRuntime::encode), thus a clear now would leave the target without its draw. The
     // view keeps the picture it holds and stays changed, and poll() marks it changed again when the
     // frame is done. A target without a picture takes what the other programs draw meanwhile.
+    // GPU selection replays cached color passes and applies the current gesture even while late.
     const bool late = late_programs();
-    if (late && picture_) return true;
+    if (late && picture_ && !(key_masks_ && (gpu_pick_dirty_ || gpu_hovered_))) return true;
     cost_.compile_ms = ms_since(t0);
     cost_.draws = uint32_t(draws_.size());
     caliper_gfx::Frame frame;

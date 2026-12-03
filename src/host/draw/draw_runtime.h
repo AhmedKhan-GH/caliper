@@ -325,7 +325,8 @@ public:
     void set_pick_keys(const std::vector<std::uint32_t>& keys,
                        const std::vector<std::uint32_t>& secondary_keys = {});
     // Replays only host render passes. Compute state and frame counters stay unchanged.
-    void encode_color(caliper_gfx::Frame* frame) const;
+    // A target replaces the cached attachments when the host allocates a new image.
+    void encode_color(caliper_gfx::Frame* frame, const HostTarget* target = nullptr) const;
     // Rectangle (kind 1) or polygon (kind 2), in physical viewport pixels.
     bool encode_region(caliper_gfx::Frame* frame, std::uint32_t kind, const std::array<float, 4>& bounds,
                        const std::vector<std::array<float, 2>>& polygon);

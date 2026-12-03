@@ -2034,9 +2034,23 @@ void DrawRuntime::set_pick_keys(const std::vector<std::uint32_t>& keys,
     m.groups_dirty = true;
 }
 
-void DrawRuntime::encode_color(gfx::Frame* frame) const {
+void DrawRuntime::encode_color(gfx::Frame* frame, const HostTarget* target) const {
     if (!frame) return;
-    for (auto list : impl_->color_passes) frame->render(std::move(list));
+    for (const auto& list : impl_->color_passes) {
+        if (!target) {
+            frame->render(gfx::DrawList(list));
+            continue;
+        }
+        // A retained image can force a new target while the cached draw is late.
+        // These passes use buffer uniforms and have no draw-list arena.
+        auto attachments = list.target();
+        attachments.color = target->color;
+        if (attachments.id) attachments.id = target->id;
+        if (attachments.depth) attachments.depth = target->depth;
+        gfx::DrawList replay(attachments);
+        for (const auto& record : list.records()) replay.draw(record);
+        frame->render(std::move(replay));
+    }
 }
 
 bool DrawRuntime::encode_region(gfx::Frame* frame, std::uint32_t kind, const std::array<float, 4>& bounds,
