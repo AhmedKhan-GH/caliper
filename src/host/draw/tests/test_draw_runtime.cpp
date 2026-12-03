@@ -1911,4 +1911,36 @@ TEST_CASE("retained program inputs own the displayed resource versions") {
     const auto live_revision = runtime.resource_revision("pattern");
     host.feed("panel")->frame(runtime, &input);
     CHECK(runtime.resource_revision("pattern") == live_revision);
+
+    // Retained history must select its own bytes without another GPU upload in either direction.
+    std::vector<cd::ResourceVersion> history;
+    for (std::int64_t kept_step : {1, 2, 3}) {
+        auto bytes = std::make_shared<std::vector<float>>(ex::field_pattern());
+        std::fill(bytes->begin(), bytes->end(), static_cast<float>(kept_step));
+        auto kept = version("pattern", *bytes, kept_step);
+        kept.owner = bytes;
+        kept.serial = kept_step;
+        history.push_back(std::move(kept));
+    }
+    host.set_resources([&](const std::string&, const std::string&, std::int64_t cursor,
+                          cd::ResourceVersion* out, std::uint64_t*) {
+        *out = history.at(static_cast<std::size_t>(cursor - 1));
+        return true;
+    });
+    host.set_resource_history([&](const std::string&, const std::string&) { return history; });
+    host.set_cursor({1, 3, false, 1});
+    host.feed("panel")->frame(runtime, &input);
+    for (std::int64_t cursor : {1, 2, 3, 2, 1}) {
+        h.gfx.clear_log();
+        host.set_cursor({cursor, 3, false, static_cast<std::uint64_t>(cursor)});
+        host.feed("panel")->frame(runtime, &input);
+        CHECK(runtime.resource_step("pattern") == cursor);
+        CHECK(h.gfx.count(gfx::RecordingBackend::OpKind::WriteBuffer) == 0);
+        CHECK(h.gfx.count(gfx::RecordingBackend::OpKind::WriteTexture) == 0);
+        const auto& expected = history.at(static_cast<std::size_t>(cursor - 1));
+        const auto actual = h.gfx.buffer_bytes(runtime.internals().slots.front().buffer);
+        REQUIRE(actual.size() >= expected.size);
+        CHECK(std::memcmp(actual.data(), expected.bytes, expected.size) == 0);
+        CHECK_FALSE(frame(h, runtime, input).empty());
+    }
 }

@@ -274,6 +274,9 @@ public:
     // newest version at or before the cursor. A version larger than the
     // resource's declared bytes is program.resource_too_large.
     Verdict set_resource(const ResourceVersion& version);
+    // Uploads a retained version once. The caller then selects the displayed version with set_resource().
+    Verdict prefetch_resource(const ResourceVersion& version);
+    std::uint64_t resource_uploads() const;
 
     // Records the program's passes of one frame into frames that it appends to
     // `frames`: one frame, or one for each pass while it measures its passes.

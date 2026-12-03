@@ -141,6 +141,7 @@ public:
     // step, which the host gives again.
     using Resources = std::function<bool(const std::string& program, const std::string& resource,
                                          std::int64_t cursor, ResourceVersion* out, std::uint64_t* epoch)>;
+    using ResourceHistory = std::function<std::vector<ResourceVersion>(const std::string&, const std::string&)>;
     // The value of a params' reference (a control, a selection or a state), as the session's
     // values give it; null gives each reference the parameter's default.
     using Evaluate = std::function<nlohmann::json(const caliper_builder::blueprint::Reference&)>;
@@ -157,6 +158,7 @@ public:
 
     void set_resolver(Resolver resolver);
     void set_resources(Resources resources);
+    void set_resource_history(ResourceHistory history);
     void set_attachment(std::optional<bool> attached);
     void set_evaluate(Evaluate evaluate);
     void set_events(caliper_builder::EventSink* sink);
@@ -186,6 +188,7 @@ private:
 
     Resolver resolver_;
     Resources resources_;
+    ResourceHistory resource_history_;
     std::optional<bool> attached_;
     std::set<std::string> published_;
     Evaluate evaluate_;

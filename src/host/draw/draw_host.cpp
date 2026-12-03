@@ -189,6 +189,12 @@ public:
         // Each published resource of the piece, then each buffer input from its program.
         auto give = [&](const std::string& program, const std::string& resource, const std::string& as) {
             if (!host_.resources_) return;
+            if (host_.resource_history_) {
+                for (auto& retained : host_.resource_history_(program, resource)) {
+                    retained.resource = as;
+                    if (!rt.prefetch_resource(retained).ok()) return;
+                }
+            }
             ResourceVersion v;
             std::uint64_t e = 0;
             if (!host_.resources_(program, resource, host_.cursor_.step, &v, &e)) return;
@@ -241,7 +247,11 @@ DrawHost::DrawHost() = default;
 DrawHost::~DrawHost() = default;
 
 void DrawHost::set_resolver(Resolver resolver) { resolver_ = std::move(resolver); }
-void DrawHost::set_resources(Resources resources) { resources_ = std::move(resources); }
+void DrawHost::set_resources(Resources resources) {
+    resources_ = std::move(resources);
+    resource_history_ = {};
+}
+void DrawHost::set_resource_history(ResourceHistory history) { resource_history_ = std::move(history); }
 void DrawHost::set_attachment(std::optional<bool> attached) { attached_ = attached; }
 void DrawHost::set_evaluate(Evaluate evaluate) { evaluate_ = std::move(evaluate); }
 void DrawHost::set_events(caliper_builder::EventSink* sink) { events_ = sink; }
