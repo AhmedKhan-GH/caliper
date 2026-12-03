@@ -221,6 +221,7 @@ void KeyMasks::poll(std::uint64_t frame) {
         if (space.pending_version >= space.snapshot->version &&
             bytes.size() >= 16 + ((space.pending_capacity + 31u) / 32u) * 4u) {
             decode(space, bytes.data(), space.pending_capacity, space.pending_version);
+            readback_bytes_ += bytes.size();
             space.convergence_frames = std::uint32_t(frame - space.pending_changed_frame);
         }
     }
@@ -238,6 +239,7 @@ void KeyMasks::readback(std::uint64_t frame) {
             if (!serial || !gfx_.wait(serial)) continue;
             if (const auto* bytes = static_cast<const std::uint8_t*>(gfx_.mapped(space.buffer))) {
                 decode(space, bytes, space.capacity, space.version);
+                readback_bytes_ += 16u + space.snapshot->bits.size() * 4u;
                 if (space.region_serial) gfx_.submit_gpu_ms(space.region_serial, &space.region_gpu_ms);
                 space.convergence_frames = 0;
                 space.readback_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();

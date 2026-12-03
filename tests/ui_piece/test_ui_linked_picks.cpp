@@ -54,7 +54,7 @@ struct HeadlessImGui {
     void end_frame() { ImGui::EndFrame(); }
 };
 
-class NullBackend final : public caliper_ui::UiBackend {
+class NullBackend : public caliper_ui::UiBackend {
 public:
     void text(std::string_view, bool, bool) override {}
     bool button(std::string_view, float, float) override { return false; }
@@ -1347,4 +1347,31 @@ end }
         CHECK(result.guard_usage.at("pick_mask_bytes").used == (sparse ? 24 : 18));
         CHECK(result.pick_writes.empty());
     }
+}
+
+TEST_CASE("mask readbacks consume the byte guard without a script buffer export") {
+    struct ReadbackBackend : NullBackend {
+        std::uint64_t bytes = 0;
+        std::uint64_t key_mask_readback_bytes() const override { return bytes; }
+        std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) override {
+            bytes += 20;
+            return std::make_shared<caliper_pick::MaskSnapshot>();
+        }
+    } backend;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_pick_mask_bytes = 32;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"(
+return {draw = function(_ctx)
+    pcall(function()
+        for _ = 1, 10000 do picks.count("cloud") end
+    end)
+end}
+)", limits));
+    const auto result = vm.frame({}, backend);
+    CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(result.guard_usage.at("pick_mask_bytes").used == 40);
+    CHECK(vm.collect_garbage_and_recover());
+    const auto retry = vm.frame({}, backend);
+    CHECK(retry.guard_usage.at("pick_mask_bytes").used == 40);
 }

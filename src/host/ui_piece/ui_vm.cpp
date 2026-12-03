@@ -4294,6 +4294,11 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     if (!self)
         return;
 
+    if (self->active_backend && self->pick_mask_bytes_used +
+        self->active_backend->key_mask_readback_bytes() - self->pick_mask_readback_start >
+            self->limits.max_pick_mask_bytes)
+        self->fail_guard(state, "Pick mask bytes exceeded the per-frame limit.");
+
     if (self->steps_exceeded)
         luaL_error(state, "UI piece exceeded per-frame step limit");
     if (self->time_exceeded)
@@ -4501,6 +4506,15 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         bool commit = false;
         ~MaskFrame() { backend.finish_key_mask_frame(commit); }
     } mask_frame{backend};
+    impl_->pick_mask_readback_start = backend.key_mask_readback_bytes();
+    const auto mask_bytes = [&] {
+        return impl_->pick_mask_bytes_used + backend.key_mask_readback_bytes() - impl_->pick_mask_readback_start;
+    };
+    const auto check_mask_bytes = [&] {
+        if (mask_bytes() <= impl_->limits.max_pick_mask_bytes) return;
+        impl_->limits_exceeded = true;
+        impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
+    };
 
     impl_->steps = 0;
     impl_->steps_exceeded = false;
@@ -4634,7 +4648,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
         rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
         rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
-        rec("pick_mask_bytes", impl_->pick_mask_bytes_used, impl_->limits.max_pick_mask_bytes);
+        rec("pick_mask_bytes", mask_bytes(), impl_->limits.max_pick_mask_bytes);
         rec("commands", impl_->commands_count, impl_->limits.max_commands);
         rec("cmd_array_values", dst.cmd_array_values_max_used, impl_->limits.max_cmd_array_values);
         rec("cmd_buffer_bytes", dst.cmd_buffer_bytes_used, impl_->limits.max_cmd_buffer_bytes);
@@ -4669,6 +4683,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->limits_exceeded = true;
         impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
     }
+    check_mask_bytes();
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {
@@ -4816,6 +4831,15 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         --impl_->disabled_depth;
     }
 
+    // Implicit scope closure can also read GPU masks.
+    backend.set_key_space_view(nullptr);
+    check_mask_bytes();
+    if (impl_->limits_exceeded) {
+        out.error = impl_->classify_runtime_error(LUA_OK, impl_->T);
+        impl_->diagnostic = out.error;
+        fill_guard_usage(out);
+        return out;
+    }
     out.state_writes = std::move(impl_->state_writes);
     out.pick_write = std::move(impl_->pending_pick_write);
     out.pick_writes = std::move(impl_->pending_pick_writes);

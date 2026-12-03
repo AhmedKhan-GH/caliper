@@ -65,6 +65,7 @@ struct UiVm::Impl {
     std::size_t table_rows_max_used = 0;
     std::size_t resource_elements_max_used = 0;
     std::size_t pick_mask_bytes_used = 0;
+    std::uint64_t pick_mask_readback_start = 0;
     std::size_t loaded_source_bytes = 0;
     std::uint64_t area_depth_max_used = 0;
     std::uint64_t source_texture_side_max_used = 0;

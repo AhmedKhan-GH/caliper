@@ -989,6 +989,10 @@ void ImGuiUiBackend::finish_key_mask_frame(bool commit) {
     if (scene_provider_) scene_provider_->finish_key_mask_frame(commit);
 }
 
+std::uint64_t ImGuiUiBackend::key_mask_readback_bytes() const {
+    return scene_provider_ ? scene_provider_->key_mask_readback_bytes() : 0;
+}
+
 UiSourceMarkPick ImGuiUiBackend::consume_last_mark_pick() {
     UiSourceMarkPick out = std::move(last_mark_pick_);
     last_mark_pick_ = UiSourceMarkPick{};

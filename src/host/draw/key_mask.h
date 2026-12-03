@@ -49,6 +49,7 @@ public:
     void poll(std::uint64_t frame);
     bool pending() const;
     std::uint64_t version() const { return version_; }
+    std::uint64_t readback_bytes() const { return readback_bytes_; }
     bool begin_frame();
     void finish_frame(bool commit);
 
@@ -62,6 +63,7 @@ private:
     std::map<std::string, Space> saved_spaces_;
     bool frame_active_ = false;
     std::uint64_t version_ = 0, frame_ = 0;
+    std::uint64_t readback_bytes_ = 0;
     bool blocking_ = false;
 };
 

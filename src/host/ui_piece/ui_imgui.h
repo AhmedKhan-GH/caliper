@@ -198,6 +198,7 @@ public:
     virtual void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
     virtual bool begin_key_mask_frame() { return true; }
     virtual void finish_key_mask_frame(bool) {}
+    virtual std::uint64_t key_mask_readback_bytes() const { return 0; }
 
     virtual void pre_render_writes(
         std::string_view /*panel_id*/,

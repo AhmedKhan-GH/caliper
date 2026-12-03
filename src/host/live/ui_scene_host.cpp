@@ -2015,6 +2015,13 @@ void UiSceneHost::finish_key_mask_frame(bool commit) {
 #endif
 }
 
+std::uint64_t UiSceneHost::key_mask_readback_bytes() const {
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) return impl_->masks->readback_bytes();
+#endif
+    return 0;
+}
+
 void UiSceneHost::flush_key_masks() {
 #if defined(CALIPER_HAVE_DRAW)
     if (!impl_->masks) return;

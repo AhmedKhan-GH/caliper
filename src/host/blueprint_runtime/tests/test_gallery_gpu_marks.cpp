@@ -479,6 +479,7 @@ end }
     REQUIRE(failed);
     CHECK(failed->kept_last_good_frame);
     CHECK_FALSE(failed->error.ok());
+    CHECK(failed->guard_usage.at("pick_mask_bytes").used > 3);
     const auto restored = runtime->pick_mask_status().at("sparse");
     CHECK(restored.version == before_failure.version);
     CHECK(restored.snapshot_version == before_failure.snapshot_version);

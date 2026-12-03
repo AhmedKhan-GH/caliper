@@ -3399,8 +3399,8 @@ copies = [
 ]
 
 [limit.piece_ui_pick_mask_bytes_max]
-summary = "Maximum cumulative bytes in script mask exports and CPU mask construction during one UI piece panel frame."
-source = "Estimate. The 8 MiB allowance holds sixteen full 4,194,304-key masks and leaves 56 MiB of the default VM heap for other data. It bounds repeated copies before allocation. No timing measurement establishes this allowance."
+summary = "Maximum cumulative bytes in script mask exports, GPU readbacks, and CPU mask construction during one UI piece panel frame."
+source = "Estimate. The 8 MiB allowance holds sixteen full 4,194,304-key masks and leaves 56 MiB of the default VM heap for other data. It bounds script copies and GPU readbacks across one frame. No timing measurement establishes this allowance."
 status = "active"
 class = "input_safety"
 value = 8388608
