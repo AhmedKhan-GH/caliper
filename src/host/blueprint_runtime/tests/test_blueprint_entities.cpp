@@ -997,9 +997,7 @@ struct ArcsPanel {
     ArcsPanel(BlueprintOffscreen* canvas, const blueprint::Blueprint& s, BlueprintRuntime::SceneLayer layer) : c(canvas) {
         history.configure(s);
         values.reset(s);
-        keep_version(history, "heads", res.heads, 0);
-        keep_version(history, "arcs", res.arcs, 0);
-        keep_version(history, "labels", res.labels, 0);
+        publish_step(res.arcs, 0);
         c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
         rt->set_scene_layer(std::move(layer));
         rt->set_source(&source);
@@ -1009,6 +1007,11 @@ struct ArcsPanel {
     }
     ~ArcsPanel() {
         c->with_context([&] { rt.reset(); });
+    }
+    void publish_step(const std::vector<ex::Arc>& arcs, std::int64_t step) {
+        keep_version(history, "heads", res.heads, step);
+        keep_version(history, "arcs", arcs, step);
+        keep_version(history, "labels", res.labels, step);
     }
     void draw(int frames = 1) {
         render(1200, 520, [&](const ImRect& area) { rt->draw(area, c->look()); }, frames);
@@ -1111,7 +1114,7 @@ TEST_CASE("programs: a pick gives the fields of the version its frame showed, an
     // A newer version arrives after the frame that the pick reads and before the readback answers.
     std::vector<ex::Arc> newer = p.res.arcs;
     for (ex::Arc& a : newer) a.weight += 100.0f;
-    nlohmann::json f = p.pick(*own, 1, [&] { keep_version(p.history, "arcs", newer, 1); });
+    nlohmann::json f = p.pick(*own, 1, [&] { p.publish_step(newer, 1); });
     REQUIRE(f.is_object());
     CAPTURE(f.dump());
     REQUIRE(f["item"].get<std::uint32_t>() < p.res.arcs.size());
@@ -1160,9 +1163,7 @@ TEST_CASE("programs: a runtime that goes takes its history back from the program
     for (int k = 0; k < 4; ++k) render(1200, 520, [&](const ImRect& area) { rt->draw(area, c->look()); }, 2);
     caliper_live_views::SceneView* view = rt->scene_view_of("world");
     REQUIRE(view != nullptr);
-    REQUIRE(view->draw_runtimes().size() == 1);
-    CHECK(view->draw_runtimes()[0]->status().state != caliper_draw::DrawState::running);
-    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == -1);
+    CHECK(view->draw_runtimes().empty());
     c->with_context([&] { rt.reset(); });
 }
 
@@ -1326,11 +1327,32 @@ TEST_CASE("programs: a drag in a panel of programs draws each frame with that fr
     const std::vector<DragFrame> frames = drag(p, *view, 90, [&](int k) {
         if (k % 20 != 0) return;
         for (ex::Arc& a : arcs) a.weight *= 0.99f;
-        keep_version(p.history, "arcs", arcs, ++step);
+        p.publish_step(arcs, ++step);
     });
     check_each_frame(frames, 90);
     CHECK(step == 4);
     CHECK(view->draw_runtimes()[0]->resource_step("arcs") == step);
+}
+
+TEST_CASE("programs: source gate holds program pixels until every resource reaches the new step") {
+    BlueprintOffscreen* c = canvas();
+    if (!c || !c->native_device()) return;
+    ArcsPanel p(c, arcs_blueprint(false), canvas_layer(c));
+    auto* view = p.running();
+    REQUIRE(view != nullptr);
+    std::vector<std::uint8_t> before, held;
+    std::string why;
+    REQUIRE_MESSAGE(view->read_pixels(&before, &why), why);
+    auto arcs = p.res.arcs;
+    for (auto& arc : arcs) arc.weight *= 0.5f;
+    keep_version(p.history, "arcs", arcs, 1);
+    p.draw(2);
+    REQUIRE_MESSAGE(view->read_pixels(&held, &why), why);
+    CHECK(held == before);
+    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 0);
+    p.publish_step(arcs, 1);
+    p.draw(2);
+    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 1);
 }
 
 // ---- A camera press in a scene panel (live/camera_drag.h) ----------------------------------------
@@ -1967,9 +1989,7 @@ TEST_CASE("programs: a runtime that goes takes its history back also after anoth
     for (int k = 0; k < 4; ++k) render(1200, 520, [&](const ImRect& area) { rt->draw(area, c->look()); }, 2);
     caliper_live_views::SceneView* view = rt->scene_view_of("world");
     REQUIRE(view != nullptr);
-    REQUIRE(view->draw_runtimes().size() == 1);
-    CHECK(view->draw_runtimes()[0]->status().state != caliper_draw::DrawState::running);
-    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == -1);
+    CHECK(view->draw_runtimes().empty());
     c->with_context([&] { rt.reset(); });
 }
 

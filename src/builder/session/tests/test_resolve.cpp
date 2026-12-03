@@ -202,6 +202,7 @@ public:
         }
         out.generation = gen;
         out.tensor = newest;
+        out.step = stamp;
         return out;
     }
     void put(const TensorData& t) {
@@ -209,6 +210,7 @@ public:
         ++gen;
     }
     TensorData newest;
+    std::optional<std::int64_t> stamp;
     std::uint64_t gen = 0;
 };
 
@@ -373,6 +375,40 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     empty.configure(s);
     ChainContext none{nullptr, &empty, 0, true};
     CHECK(resolve_panel(s, "trail", *opened.store, {}, &sources, &none).error.code == "resolve.unavailable");
+}
+
+TEST_CASE("the loading gate aligns a live history window with a slower snapshot") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-aligned-window"));
+    REQUIRE(opened.error.ok());
+    auto parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    auto& bp = parsed.blueprint;
+    blueprint::Panel pair;
+    pair.id = "pair";
+    pair.primitive = blueprint::Primitive::ui;
+    pair.bind["latest"] = blueprint::SlotValue{{"act"}, false};
+    pair.bind["window"] = blueprint::SlotValue{{"recent"}, false};
+    bp.panels.push_back(pair);
+    auto live = std::make_shared<LiveFake>();
+    live->stamp = 20;
+    live->put(row(20));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(bp);
+    for (int step : {10, 20, 30}) history.append("live:act", step, row(float(step)));
+    ChainContext at_live{nullptr, &history, 30, true};
+    const auto data = resolve_panel(bp, "pair", *opened.store, {}, &sources, &at_live);
+    REQUIRE(data.error.ok());
+    REQUIRE(data.slots.size() == 2);
+    CHECK(caliper::source_gate(data.sources).complete());
+    CHECK(caliper::source_gate(data.sources).step == 20);
+    CHECK(values_of(data.slots[1].steps) == std::vector<double>{10, 20});
+    CHECK_FALSE(data.slots[0].step.has_value());
+    CHECK_FALSE(data.slots[0].live_only);
+    CHECK(data.generation == panel_generation(bp, "pair", sources, &at_live));
+    CHECK(panel_data_result(bp, data, 1)["data"]["cursor"]["step"].is_null());
+    CHECK(at_live.cursor_live);
 }
 
 // A window whose steps read a state stops with resolve.out_of_range for a

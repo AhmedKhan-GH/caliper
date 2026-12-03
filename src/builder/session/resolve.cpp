@@ -1124,7 +1124,28 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
                         const ResolveLimits& limits, DataSources* sources, const ChainContext* chain) {
     try {
         PanelResolver r(s, store, limits, sources, chain);
-        return r.run(panel_id);
+        PanelData latest = r.run(panel_id);
+        if (latest.error || !chain || !chain->history || !chain->cursor_live ||
+            caliper::source_gate(latest.sources).complete()) return latest;
+        std::optional<std::int64_t> step;
+        for (const auto& source : latest.sources) {
+            if (source.state != caliper::SourceState::ready) return latest;
+            if (source.step) step = step ? std::min(*step, *source.step) : source.step;
+        }
+        if (!step) return latest;
+        // A history window can lead a slower snapshot. Resolve one candidate at
+        // the oldest current stamp, and expose it only if all sources agree.
+        ChainContext at_step = *chain;
+        at_step.cursor_live = false;
+        at_step.cursor_step = *step;
+        PanelData aligned = PanelResolver(s, store, limits, sources, &at_step).run(panel_id);
+        if (aligned.error || !caliper::source_gate(aligned.sources).complete()) return latest;
+        aligned.generation = latest.generation;
+        auto live_cursor = [](SlotData& slot) { slot.step.reset(); slot.live_only = false; };
+        for (auto& slot : aligned.slots) live_cursor(slot);
+        for (auto& entity : aligned.entities)
+            for (auto& slot : entity.slots) live_cursor(slot);
+        return aligned;
     } catch (const std::exception& e) {
         PanelData out;
         out.panel = std::string(panel_id);

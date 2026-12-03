@@ -351,7 +351,7 @@ void push_unique_str(std::vector<std::string>& dst, std::string value) {
     if (std::find(dst.begin(), dst.end(), value) == dst.end()) dst.push_back(std::move(value));
 }
 
-std::string blueprint_source_origin(const blueprint::Blueprint& bp, const std::string& source_id) {
+std::string check_source_origin(const blueprint::Blueprint& bp, const std::string& source_id) {
     std::string cur = source_id;
     const std::size_t max_hops = bp.sources.size() + 1;
     for (std::size_t hop = 0; hop < max_hops; ++hop) {
@@ -388,7 +388,7 @@ std::string slot_origin(const blueprint::Blueprint& bp, const blueprint::Panel& 
     const std::string unwrapped = unwrap_ui_source_slot(slot_name);
     const auto it = panel.bind.find(unwrapped);
     if (it == panel.bind.end() || it->second.bindings.empty()) return {};
-    return blueprint_source_origin(bp, binding_root_source(it->second.bindings.front()));
+    return check_source_origin(bp, binding_root_source(it->second.bindings.front()));
 }
 
 std::string extract_eval_identifier(const std::string& text) {
@@ -413,7 +413,7 @@ std::string eval_error_source(const blueprint::Blueprint& bp,
                               const caliper_builder::Error& err) {
     if (const std::string id = extract_eval_identifier(err.where); !id.empty()) return id;
     if (!err.where.empty()) {
-        const std::string src_origin = blueprint_source_origin(bp, err.where);
+        const std::string src_origin = check_source_origin(bp, err.where);
         if (is_eval_origin(src_origin)) return src_origin;
         const std::string bind_origin = slot_origin(bp, panel, err.where);
         if (is_eval_origin(bind_origin)) return bind_origin;
@@ -456,7 +456,7 @@ void scan_slot_data(const blueprint::Blueprint& bp,
                     std::vector<std::string>& empty_sources,
                     std::vector<std::string>& nan_sources) {
     const std::string label = !slot.binding.empty() ? slot.binding : slot.slot;
-    const std::string origin = blueprint_source_origin(bp, slot.source);
+    const std::string origin = check_source_origin(bp, slot.source);
     const bool eval_src = is_eval_origin(origin);
 
     if (slot.kind == caliper_builder::SlotData::Kind::tensor) {
@@ -1481,8 +1481,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     pr.empty_state = ui_out.empty_state;
                     pr.partial_frame = ui_out.partial_frame;
                     pr.shown_step = ui_out.shown_step;
-                    if (!ui_out.source_gate.missing.empty())
-                        push_unique_str(pr.missing_sources, ui_out.source_gate.missing);
+                    if (!ui_out.source_gate.missing.empty()) {
+                        const auto origin = check_source_origin(s, ui_out.source_gate.missing);
+                        if (is_eval_origin(origin)) push_unique_str(pr.empty_sources, origin);
+                        else push_unique_str(pr.missing_sources, ui_out.source_gate.missing);
+                    }
                     if (!ui_out.error.ok() && pr.runtime_error.empty()) {
                         pr.runtime_error = ui_out.error.code + ": " + ui_out.error.message;
                     }

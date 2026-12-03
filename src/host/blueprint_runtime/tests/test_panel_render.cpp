@@ -493,6 +493,8 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
         REQUIRE(res["panels"].size() == c.expected_panels);
         for (const auto& p : res["panels"]) {
             CAPTURE(p["id"].get<std::string>());
+            CHECK(p["partial_frame"] == false);
+            if (!c.include_eval) CHECK(p["empty_state"] == true);
             CHECK(p["runtime_error"] == "");
             CHECK(p["clipped_text"].empty());
             CHECK(p["overlapping_text"].empty());
