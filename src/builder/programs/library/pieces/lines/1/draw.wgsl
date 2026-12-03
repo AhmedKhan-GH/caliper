@@ -179,7 +179,10 @@ fn translucent_vs(@builtin(instance_index) i: u32, @builtin(vertex_index) v: u32
 @fragment
 fn line_fs(in: LineOut) -> CaliperPicked {
     var out: CaliperPicked;
-    out.color = pick::color(in.color, pick::key(in.item));
+    let a = pick::key(in.item);
+    let b = pick::secondary_key(in.item);
+    let key = select(a, b, pick::selected(b) || (!pick::selected(a) && pick::hovered(b)));
+    out.color = pick::color(in.color, key);
     out.id = pick::id(in.item);
     return out;
 }

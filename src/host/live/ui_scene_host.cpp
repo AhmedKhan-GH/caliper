@@ -3794,6 +3794,11 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                         const auto value = part.key_for(row).as_int();
                         binding.keys.push_back(value && *value >= 0 && *value < caliper_pick::kMaskKeysMax
                             ? std::uint32_t(*value) : caliper_pick::kNoKey);
+                        if (part.is_lines && !part.is_segment_keyed() && !part.single_key) {
+                            const auto end = part.key_for(row + 1).as_int();
+                            binding.secondary_keys.push_back(end && *end >= 0 && *end < caliper_pick::kMaskKeysMax
+                                ? std::uint32_t(*end) : caliper_pick::kNoKey);
+                        }
                     }
                 }
                 bindings.emplace(std::make_pair(key.path, int(part.is_lines ? caliper_scene::Primitive::Lines : caliper_scene::Primitive::Points)), std::move(binding));

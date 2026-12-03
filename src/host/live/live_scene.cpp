@@ -874,7 +874,7 @@ void SceneView::draw_programs() {
                     binding.space = d->runtime->instance().bind.begin()->second;
             }
             if (!binding.space.empty()) {
-                d->runtime->set_pick_keys(binding.keys);
+                d->runtime->set_pick_keys(binding.keys, binding.secondary_keys);
                 if (auto* space = key_masks_->ensure(binding.space, d->runtime->pick_capacity())) {
                     in.key_mask = space->buffer;
                     if (binding.highlight) {

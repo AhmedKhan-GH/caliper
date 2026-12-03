@@ -311,6 +311,7 @@ public:
     struct PickBinding {
         std::string space;
         std::vector<std::uint32_t> keys;
+        std::vector<std::uint32_t> secondary_keys;
         bool highlight = true;
         bool selectable = true;
     };

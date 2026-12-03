@@ -321,7 +321,8 @@ public:
     bool uses_key_mask() const;
     bool supports_region() const;
     std::uint32_t pick_capacity() const;
-    void set_pick_keys(const std::vector<std::uint32_t>& keys);
+    void set_pick_keys(const std::vector<std::uint32_t>& keys,
+                       const std::vector<std::uint32_t>& secondary_keys = {});
     // Replays only host render passes. Compute state and frame counters stay unchanged.
     void encode_color(caliper_gfx::Frame* frame) const;
     // Rectangle (kind 1) or polygon (kind 2), in physical viewport pixels.

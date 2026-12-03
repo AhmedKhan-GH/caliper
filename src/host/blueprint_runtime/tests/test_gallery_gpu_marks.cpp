@@ -225,7 +225,8 @@ TEST_CASE("GPU custom position opt-in preserves hover and click without a positi
         REQUIRE_MESSAGE(view.init(&why), why);
         view.set_draw_feed(&feed);
         view.set_key_masks(&masks);
-        view.set_pick_bindings({}, "custom", 0xff00ff00u, 0xff0000ffu);
+        // Focus and accent share one color in the theme, but hover and selection must differ.
+        view.set_pick_bindings({}, "custom", 0xff00ff00u, 0xff00ff00u);
         auto draw = [&](bool hover, bool click, std::uint32_t region = 0) {
             view.set_pointer(64, 64, click ? 1 : 0, hover);
             view.set_gpu_pick_input(hover, click, region, {0, 0, 128, 128}, {}, "custom", region);

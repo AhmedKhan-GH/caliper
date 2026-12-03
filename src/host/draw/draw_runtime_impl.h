@@ -110,6 +110,7 @@ struct DrawRuntime::Impl {
     std::optional<std::size_t> region_pass;
     caliper_gfx::Buffer pick_uniform, pick_polygon, pick_keys;
     std::vector<std::uint32_t> pick_key_values;
+    std::vector<std::uint32_t> pick_secondary_keys;
     struct PickUniform {
         std::array<float, 4> hover{}, selection{}, bounds{};
         std::array<std::uint32_t, 4> meta{};

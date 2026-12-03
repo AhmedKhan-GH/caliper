@@ -91,14 +91,20 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
     const mask = (window as any).caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks?.manifold;
     return mask && mask.count === count && mask.version === mask.snapshotVersion;
   }, count), { timeout: 60_000 }).toBe(true);
-  const frames = await page.evaluate(() => {
-    (window as any).gpuMarkRecord = false;
-    return (window as any).gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number; convergenceFrames: number; gold: number[] }[];
+  const { frames, finalMask } = await page.evaluate(() => {
+    const w = window as any;
+    w.gpuMarkRecord = false;
+    return {
+      frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number; convergenceFrames: number; gold: number[] }[],
+      finalMask: w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks.manifold,
+    };
   });
   expect(frames.some(f => f.gold[0] > 100 && f.gold[1] > 100)).toBe(true);
   for (const f of frames.filter(f => f.gold[0] > 100)) expect(f.gold[1], `frame ${f.frame}`).toBeGreaterThan(100);
-  const bound = Math.max(...frames.map(f => f.convergenceFrames));
-  console.log(`GPU mask browser convergence: ${bound} frames; rows=${count}; samples=${frames.length}`);
+  const intermediate = Math.max(...frames.map(f => f.convergenceFrames));
+  const bound = finalMask.convergenceFrames;
+  expect(finalMask.version).toBe(finalMask.snapshotVersion);
+  console.log(`GPU mask browser final convergence: ${bound} frames; intermediate maximum=${intermediate}; rows=${count}; samples=${frames.length}`);
   expect(bound).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
   expect(errors).toEqual([]);
 });

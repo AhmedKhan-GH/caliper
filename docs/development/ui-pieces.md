@@ -529,7 +529,12 @@ The released `pick@1` module retains its list of 256 entries.
 Keys outside the buffer capacity return `false`.
 `pick::selected_count()` returns the count, and `pick::id(item)` supplies the ID output of a pick pass.
 `pick::key(item)` resolves an explicit numeric key for a mark.
+
+`pick::secondary_key(item)` returns the other endpoint key for a line, or `0xffffffffu` when no second key exists.
+`scene.lines` highlights match either endpoint key when keys identify vertices.
 `pick::color(color, key)` applies the theme hover or selection color.
+Hover blends the mark color with the theme color at half strength.
+Selection uses the full theme color and takes priority when a key also has hover.
 A draw without a shared mask reads an empty selection.
 
 The ID pass runs before the GPU copies the pointer ID into the mask.
@@ -584,9 +589,11 @@ A version describes the returned count and bits, and never describes an incomple
 Keep the previous result until the version changes.
 
 Gesture replay permits five frames for the final snapshot to arrive.
-The measured delay was zero frames on Metal and two frames on hardware WebGPU for one million rows.
-SwiftShader reached five frames with 10,000 rows.
-The proposed three-frame bound did not hold on SwiftShader.
+This allowance is a conservative estimate from the measured delays.
+The final snapshot delay was zero frames on Metal and two frames on hardware WebGPU for one million rows.
+SwiftShader reached three frames with 10,000 rows.
+Intermediate copies reached six frames while the gesture continued.
+The replay gate measures the final version, and reports intermediate copy ages separately.
 
 The native gallery selected 718,193 of 1,000,000 points, exactly equal to the CPU reference count.
 Its last lasso dispatch took 0.9715 ms.

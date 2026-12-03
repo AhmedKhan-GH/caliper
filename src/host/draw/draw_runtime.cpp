@@ -363,7 +363,8 @@ bool read_manifest(const json& m, cs::Piece* p, std::string* why) {
             if (ok && d.contains("pick")) {
                 cs::PickMap pm;
                 const json& t = d["pick"];
-                ok = t.is_object() ? (r.str(t, "resource", &pm.resource, true) && r.strings(t, "fields", &pm.fields))
+                ok = t.is_object() ? (r.str(t, "resource", &pm.resource, true) && r.strings(t, "fields", &pm.fields) &&
+                                      r.opt_str(t, "position", &pm.position))
                                    : r.fail("the key pick is not a table");
                 if (ok) draw.pick = pm;
             }
@@ -494,6 +495,7 @@ void release_objects(DrawRuntime::Impl& m) {
     m.bound_key_mask = {};
     m.color_passes.clear();
     m.pick_key_values.clear();
+    m.pick_secondary_keys.clear();
     m.region_pass.reset();
     if (m.linear) g.release(m.linear);
     if (m.nearest) g.release(m.nearest);
@@ -1998,6 +2000,8 @@ std::uint32_t DrawRuntime::pick_capacity() const {
         std::uint32_t capacity = 0;
         for (auto key : m.pick_key_values)
             if (key < 4194304u) capacity = std::max(capacity, key + 1);
+        for (auto key : m.pick_secondary_keys)
+            if (key < 4194304u) capacity = std::max(capacity, key + 1);
         return capacity;
     }
     if (m.piece.draw && m.piece.draw->pick)
@@ -2006,12 +2010,16 @@ std::uint32_t DrawRuntime::pick_capacity() const {
     return 0;
 }
 
-void DrawRuntime::set_pick_keys(const std::vector<std::uint32_t>& keys) {
+void DrawRuntime::set_pick_keys(const std::vector<std::uint32_t>& keys,
+                                const std::vector<std::uint32_t>& secondary_keys) {
     auto& m = *impl_;
-    if (!m.uses_key_mask || keys == m.pick_key_values) return;
-    std::vector<std::uint32_t> words(1 + keys.size());
+    if (!m.uses_key_mask || (keys == m.pick_key_values && secondary_keys == m.pick_secondary_keys)) return;
+    std::vector<std::uint32_t> words(1 + keys.size() * 2, 0xffffffffu);
     words[0] = std::uint32_t(keys.size());
-    std::copy(keys.begin(), keys.end(), words.begin() + 1);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        words[1 + i * 2] = keys[i];
+        if (i < secondary_keys.size()) words[2 + i * 2] = secondary_keys[i];
+    }
     auto buffer = make_buffer(*m.gfx, std::max<std::size_t>(16, words.size() * 4),
                               gfx::kStorage | gfx::kCopyDst, "pick keys");
     if (!buffer || !m.gfx->write_buffer(buffer, 0, words.data(), words.size() * 4)) {
@@ -2021,6 +2029,7 @@ void DrawRuntime::set_pick_keys(const std::vector<std::uint32_t>& keys) {
     m.gfx->release(m.pick_keys);
     m.pick_keys = buffer;
     m.pick_key_values = keys;
+    m.pick_secondary_keys = secondary_keys;
     m.groups_dirty = true;
 }
 
