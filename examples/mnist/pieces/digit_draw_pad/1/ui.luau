@@ -374,7 +374,7 @@ return {
             if not single_row and d == 5 then
                 -- start second row cleanly aligned at left margin
             elseif d > 0 then
-                ui.same_line(0, 4)
+                ui.same_line(0, theme.space_1)
             end
             if ui.small_button(string.format("%d", d)) then
                 stamp_digit_strokes(d)

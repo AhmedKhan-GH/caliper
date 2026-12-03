@@ -51,6 +51,11 @@ inline constexpr std::size_t kLintBakedNumericLiteralsMax = 128;
 // Rendered UI layout lint thresholds (docs/agents/instrument-design.md).
 inline constexpr double kLintTextClipTolerancePx = 2.0;
 inline constexpr double kLintTextOverlapRatioMin = 0.25;
+// Warmup matches the exemplar soak. The sample window is a bounded check,
+// not a proof that every possible long-term allocation pattern is bounded.
+inline constexpr int kLintHeapSampleFrames = 20;
+inline constexpr int kLintHeapSamples = 4;
+inline constexpr std::size_t kLintHeapDriftBytes = 2048;
 
 }  // namespace limits
 }  // namespace caliper_ui

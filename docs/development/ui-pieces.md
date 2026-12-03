@@ -731,7 +731,9 @@ In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` o
 
 ### Guard Telemetry and Soak Verification
 
-`blueprint.check` renders a warmup frame, collects garbage, runs three settle frames, and collects garbage again. It reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
+`blueprint.check` collects four post-GC heap samples, 20 frames apart. The first interval supplies warmup. Sustained growth above 2 KiB emits `piece.ui_lint_heap_growth`. This bounded check does not replace the longer soak test.
+
+The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
@@ -835,6 +837,20 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
 ## Offscreen Gesture Replay and Gallery
 
 `blueprint.check` accepts an optional `gestures` array that replays pointer, wheel, and keyboard actions offscreen without a window. The replay engine clones the live `ValueStore` and `StepHistory` and runs an isolated `BlueprintRuntime` instance. As a result, `state.set`, `picks.select`, and `cursor.*` writes propagate across panels in the same frame and never mutate the open session.
+
+`expect_linked_change` checks each dependent companion `ui.area`, including when a sibling panel also changes. Replay excludes current and previous writer bounds where those areas cover the companion view. Area draw order determines which views cover others. Each affected companion area must change pixels in every changed input frame. An unrelated animation, a delayed update, or control movement alone cannot satisfy the check.
+
+Replay records state, pick, cursor, parameter, and source reads inside each area. Static analysis also follows local values that a callback uses for a unique literal area name. Earlier reads do not apply to unrelated areas. Replay retains dependencies while the area ID remains present, which covers cached inputs. For repeated area names, dynamic area names, or computed dependencies, read linked inputs inside the area.
+
+### Size and Data Probes
+
+`blueprint.check` accepts `check_sizes: true` for 960×600 and 1440×900, or an explicit `sizes` array of width-height pairs. Each dimension must fit the existing viewport limits. At most four pairs are accepted.
+
+`check_bad_data: true` adds empty, NaN, constant, and oversized source probes at each selected size. The checker replaces resolved slots in an isolated copy. Tensor probes preserve shape when possible. Oversized probes represent truncated input. Tensor payloads reach the script-copy limit with complete rows, and all slots set the truncation flag.
+
+The `checks` array contains the images and telemetry for each size and fixture. Expected empty and NaN inputs remain in those reports. Runtime errors and layout faults also enter the aggregate result and prevent reveal. Gesture replay uses real data at each selected size.
+
+The [Custom Interface Call Card](../reference/ui-call-card.md) lists every public declaration. [Instrument Design](../agents/instrument-design.md) defines the method and static token and gesture rules.
 
 ### Gesture Step Schema
 

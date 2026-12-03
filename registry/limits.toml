@@ -7279,3 +7279,33 @@ status = "retired"
 replaced_by = "hub_viewer_backpressure"
 class = "result_cap"
 copies = []
+
+[limit.piece_ui_lint_heap_sample_frames]
+summary = "Frames between post-GC heap samples in the offscreen check."
+source = "Estimate for a bounded check, with a 20-frame warmup from tests/ui_piece/test_ui_soak.cpp."
+status = "active"
+class = "tuning"
+value = 20
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintHeapSampleFrames = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_lint_heap_samples]
+summary = "Number of post-GC heap samples in the offscreen check."
+source = "Estimate of four checkpoints to distinguish initial caches from sustained growth."
+status = "active"
+class = "tuning"
+value = 4
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintHeapSamples = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_lint_heap_drift_bytes]
+summary = "Post-GC heap drift allowance in bytes."
+source = "Measured exemplar stack variation of 1360 bytes with a 2 KiB allowance in tests/ui_piece/test_ui_soak.cpp."
+status = "active"
+class = "tuning"
+value = 2048
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintHeapDriftBytes = (?P<value>\d+);' },
+]

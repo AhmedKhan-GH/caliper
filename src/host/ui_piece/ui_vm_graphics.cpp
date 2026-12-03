@@ -843,6 +843,7 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
         std::size_t slen = 0;
         const char* slot = lua_tolstring(state, 2, &slen);
         UiPlotSourcePoints req;
+        self->active_backend->area_link_read(UiLinkReadKind::source, std::string_view(slot, slen));
         if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
             return 0;
         const auto rows = req.source.shape.empty() ? 0 : std::max<std::int64_t>(0, req.source.shape[0]);
@@ -949,6 +950,7 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
 
     if (!source_slot.empty()) {
         UiRawSource raw;
+        self->active_backend->area_link_read(UiLinkReadKind::source, source_slot);
         if (!resolve_ui_raw_source(*self->active_input, source_slot, &raw)) {
             self->record_missing_source(source_slot);
             return 0;
@@ -1074,6 +1076,7 @@ int l_plot_bars(lua_State* state) {
 
     if (!source_slot.empty()) {
         UiRawSource raw;
+        self->active_backend->area_link_read(UiLinkReadKind::source, source_slot);
         if (!resolve_ui_raw_source(*self->active_input, source_slot, &raw)) {
             self->record_missing_source(source_slot);
             return 0;
@@ -1458,7 +1461,7 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
     lua_pop(state, 1);
 
     if (lookup_ui_colormap_lut(opts.colormap) == nullptr)
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     bool has_scale_min = false;
     bool has_scale_max = false;
@@ -1595,6 +1598,7 @@ int l_plot_heatmap(lua_State* state) {
         UiHeatmapOptions opts = parse_heatmap_opts(state, 3);
 
         UiRawSource raw;
+        self->active_backend->area_link_read(UiLinkReadKind::source, slot);
         if (!resolve_ui_raw_source(*self->active_input, slot, &raw)) {
             self->record_missing_source(std::string(slot));
             return 0;
@@ -4310,6 +4314,7 @@ int l_canvas_image(lua_State* state) {
         const UiImageOptions opts = parse_ui_image_opts(state, 6, "canvas.image", "greys");
 
         UiRawSource raw;
+        self->active_backend->area_link_read(UiLinkReadKind::source, slot);
         if (!resolve_ui_raw_source(*self->active_input, slot, &raw)) {
             self->record_missing_source(std::string(slot));
             return 0;
@@ -5585,7 +5590,7 @@ int l_scene_points(lua_State* state) {
             pts.colormap.assign(cs, clen);
             lua_pop(state, 1);
             if (lookup_ui_colormap_id(pts.colormap) < 0)
-                luaL_error(state, "unknown colormap '%s'", pts.colormap.c_str());
+                luaL_error(state, "unknown colormap '%s'. Valid names: %s", pts.colormap.c_str(), ui_colormap_names_text());
         } else {
             lua_pop(state, 1);
         }
@@ -5614,6 +5619,7 @@ int l_scene_points(lua_State* state) {
         read_opt_float("vmax", pts.vmax, false);
         read_opt_float("size", pts.size, true);
 
+        self->active_backend->area_link_read(UiLinkReadKind::source, slot);
         if (!resolve_ui_raw_source(*self->active_input, slot, &pts.source)) {
             self->record_missing_source(slot);
             return 0;
@@ -5839,7 +5845,7 @@ int l_scene_lines(lua_State* state) {
             lines.colormap.assign(cs, clen);
             lua_pop(state, 1);
             if (lookup_ui_colormap_id(lines.colormap) < 0)
-                luaL_error(state, "unknown colormap '%s'", lines.colormap.c_str());
+                luaL_error(state, "unknown colormap '%s'. Valid names: %s", lines.colormap.c_str(), ui_colormap_names_text());
         } else {
             lua_pop(state, 1);
         }
@@ -5879,6 +5885,7 @@ int l_scene_lines(lua_State* state) {
         }
         lua_pop(state, 1);
 
+        self->active_backend->area_link_read(UiLinkReadKind::source, slot);
         if (!resolve_ui_raw_source(*self->active_input, slot, &lines.source)) {
             self->record_missing_source(slot);
             return 0;
@@ -6244,7 +6251,7 @@ int l_theme_colormap(lua_State* state) {
         : evaluate_ui_colormap(name_sv, t, &rgba);
     if (!ok) {
         const std::string bad_name(name_sv);
-        luaL_error(state, "unknown colormap '%s'", bad_name.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", bad_name.c_str(), ui_colormap_names_text());
     }
 
     lua_pushnumber(state, static_cast<double>(rgba));

@@ -26,7 +26,7 @@ title = "Free Fractional Layout"
 [[program]]
 id = "inset_stage_ui"
 title = "Inset Scene Over Canvas UI"
-piece = { from = "workspace", hash = "sha256:7af3449430a1d50d9caa37e4c71ac7b01d1bb2ff8cec3753311c296b2915601f", name = "inset_scene_over_canvas", version = 1 }
+piece = { from = "workspace", hash = "sha256:44dab008ea282fa9b8059a5972c862653534b36462de6eb5d9ebda759a34b7ca", name = "inset_scene_over_canvas", version = 1 }
 panel = "stage"
 
 [layout]

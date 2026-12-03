@@ -86,7 +86,8 @@ const std::string& instructions_text() {
         "run.eval sweeps dynamically at runtime, and retain the last valid live:eval.* values across frames so charts "
         "never blank out during continuous drags. Keep concurrent MCP calls at 4 or fewer (max_pending = 8). Always "
         "stage new or replaced blueprints offscreen (blueprint_new or blueprint_set_text with staged: true), validate "
-        "every piece with piece_check, prime run_eval once when using live:eval.* outputs, and run blueprint_check "
+        "every piece with piece_check for token and gesture lints, prime run_eval for live:eval.* outputs, "
+        "and run blueprint_check with gestures, check_sizes true, and check_bad_data true "
         "offscreen before first display. Fix every runtime error, missing or empty source, NaN value, clipped or "
         "overlapping text item, blank render, frame-time overrun, and UI lint finding before blueprint_check reveals "
         "the instrument.";

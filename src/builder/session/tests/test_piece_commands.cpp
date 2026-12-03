@@ -925,6 +925,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         CHECK(codes == std::set<std::string>{
                            caliper_codes::kPieceUiLintStockChartStack,
                            caliper_codes::kPieceUiLintButtonPanel,
+                           caliper_codes::kPieceUiLintRawColor,
+                           caliper_codes::kPieceUiLintRawSpacing,
                        });
 #endif
     }
@@ -939,7 +941,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
             CHECK(m["line"].get<int>() >= 1);
             codes.insert(m["code"].get<std::string>());
         }
-        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable});
+        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable,
+                                              caliper_codes::kPieceUiLintRawSpacing});
 #endif
     }
 
@@ -990,6 +993,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
             caliper_codes::kPieceUiLintStockChartStack,
             caliper_codes::kPieceUiLintButtonPanel,
             caliper_codes::kPieceUiLintDiscreteFilterTable,
+            caliper_codes::kPieceUiLintRawColor,
+            caliper_codes::kPieceUiLintRawSpacing,
         };
         CHECK(warning_codes(direct) == expected);
         CHECK(lint_warning_codes_from_json(validated["warnings"]) == expected);

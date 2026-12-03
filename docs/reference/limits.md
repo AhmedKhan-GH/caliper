@@ -702,6 +702,9 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 | `web_controls_slider_steps` | `10000` | None | Maximum discrete integer range rendered as a range slider in `caliper-controls`. | Switches wider integer parameters to numeric text input in `web/src/controls.ts`. |
 | `web_docs_embed_health_poll_ms` | `200` | None | Health poll interval in milliseconds while `caliper-replay` waits for WebAssembly views. | Measured mount probe interval in `web/src/docs-embed.ts`. |
 | `web_blueprint_page_progress_poll_ms` | `250` | None | Refresh poll ceiling in milliseconds while a hosted run is active on the blueprint page. | Tightens blueprint refresh cadence during active runs in `web/src/blueprint/page.ts`. |
+| `piece_ui_lint_heap_sample_frames` | `20` | None | Frames between post-GC heap samples in the offscreen check. | Estimate for a bounded check, with a 20-frame warmup from tests/ui_piece/test_ui_soak.cpp. |
+| `piece_ui_lint_heap_samples` | `4` | None | Number of post-GC heap samples in the offscreen check. | Estimate of four checkpoints to distinguish initial caches from sustained growth. |
+| `piece_ui_lint_heap_drift_bytes` | `2048` | None | Post-GC heap drift allowance in bytes. | Measured exemplar stack variation of 1360 bytes with a 2 KiB allowance in tests/ui_piece/test_ui_soak.cpp. |
 
 ## Retired Limits
 

@@ -25,7 +25,7 @@ title = "Linked Response Readout"
 [[program]]
 id = "probe_stage_ui"
 title = "Signal Probe Stage UI"
-piece = { from = "workspace", hash = "sha256:63f4289cb2f7b80432b34e27a6b91bb0b5694ae24ce19a9dfd752385241d4e2b", name = "replay_probe_stage", version = 1 }
+piece = { from = "workspace", hash = "sha256:baeb4f0a94d2a2b00304072e82280b5fa0af1dcf71f1d1adc7a2f7919374ce8b", name = "replay_probe_stage", version = 1 }
 panel = "probe_stage"
 
 [[program]]

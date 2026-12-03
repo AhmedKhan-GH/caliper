@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -481,6 +482,7 @@ int l_state_get(lua_State* state) {
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
     const std::string key(id, len);
+    self->active_backend->area_link_read(UiLinkReadKind::state, key);
     if (self->working_states.is_object()) {
         auto it = self->working_states.find(key);
         if (it != self->working_states.end()) {
@@ -566,6 +568,8 @@ int l_state_set(lua_State* state) {
 
     if (!self->working_states.is_object())
         self->working_states = nlohmann::json::object();
+    if (!self->working_states.contains(key) || self->working_states[key] != value)
+        self->active_backend->area_link_write();
     self->working_states[key] = value;
     self->state_writes.push_back(UiStateWrite{key, std::move(value)});
     return 0;
@@ -576,6 +580,7 @@ int l_params_get(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
+    self->active_backend->area_link_read(UiLinkReadKind::param, std::string_view(name, len));
     const auto it = self->active_input->params.find(std::string(name, len));
     if (it == self->active_input->params.end()) {
         lua_pushnil(state);
@@ -591,6 +596,7 @@ int l_sources_series(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->series.find(slot_name);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series(" + slot_name + ")");
@@ -639,6 +645,7 @@ int l_sources_series_bounds(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
     const std::string slot = luaL_checkstring(state, 1);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series_bounds(" + slot + ")");
@@ -674,6 +681,7 @@ int l_sources_series_nearest(lua_State* state) {
     self->require_frame(state);
     const std::string slot = luaL_checkstring(state, 1);
     const double target = luaL_checknumber(state, 2);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series_nearest(" + slot + ")");
@@ -703,6 +711,7 @@ int l_sources_tensor(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->tensors.find(slot_name);
     UiTensorData fallback_tensor;
     const UiTensorData* entry_ptr = nullptr;
@@ -834,6 +843,7 @@ int l_sources_table(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->tables.find(slot_name);
     if (it == self->active_input->tables.end()) {
         self->record_missing_source("sources.table(" + slot_name + ")");
@@ -904,6 +914,7 @@ int l_sources_resource(lua_State* state) {
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
     const std::string res_name(name, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, res_name);
     const auto it = self->active_input->resources.find(res_name);
     if (it == self->active_input->resources.end()) {
         self->record_missing_source("sources.resource(" + res_name + ")");
@@ -1203,6 +1214,7 @@ bool parse_pick_target_arg(
 int l_picks_selection(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1211,6 +1223,7 @@ int l_picks_selection(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             if (it->second.selection.has_value()) {
@@ -1320,6 +1333,7 @@ int l_picks_selection(lua_State* state) {
 int l_picks_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1328,6 +1342,7 @@ int l_picks_hovered(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             if (it->second.hovered.has_value()) {
@@ -1463,6 +1478,8 @@ int l_picks_hover(lua_State* state) {
 int l_picks_version(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1471,6 +1488,9 @@ int l_picks_version(lua_State* state) {
         const char* s = lua_tolstring(state, 1, &len);
         const std::string raw(s, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
+        self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
+
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             lua_pushnumber(state, static_cast<double>(it->second.version));
             return 1;
@@ -1493,6 +1513,7 @@ struct CursorFrameState {
     UiVm::Impl* owner = nullptr;
     UiCursorInfo working_cursor;
     std::optional<UiCursorWrite> folded_write;
+    UiCursorWrite area_cursor;
     std::size_t write_count = 0;
 };
 
@@ -1508,6 +1529,12 @@ UiCursorWrite fold_working_cursor(const UiCursorInfo& cur) {
 }
 
 void record_cursor_write(CursorFrameState* cf, UiCursorWrite w) {
+    const auto current = fold_working_cursor(cf->working_cursor);
+    const auto& previous = cf->area_cursor;
+    if (current.step != previous.step || current.live != previous.live ||
+        current.playing != previous.playing || current.speed != previous.speed)
+        cf->owner->active_backend->area_link_write();
+    cf->area_cursor = current;
     ++cf->write_count;
     if (cf->write_count == 1) {
         cf->folded_write = std::move(w);
@@ -1543,6 +1570,7 @@ std::int64_t snap_cursor_step(const std::vector<std::int64_t>& steps, std::int64
 int l_cursor_get(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     CursorFrameState* cf = require_cursor_frame(state, self);
+    self->active_backend->area_link_read(UiLinkReadKind::cursor);
     const UiCursorInfo& cur = cf->working_cursor;
 
     lua_createtable(state, 0, 8);
@@ -1925,18 +1953,33 @@ const std::uint32_t* lookup_ui_colormap_lut(std::string_view name) {
     return lookup_colormap_lut(name);
 }
 
+namespace {
+constexpr std::string_view kUiColormapNames[] = {
+    "viridis", "magma", "rdbu", "greys",
+    "cividis", "inferno", "plasma", "turbo",
+    "twilight", "coolwarm", "batlow", "vik",
+    "roma", "oslo", "lajolla", "berlin",
+};
+}  // namespace
+
 int lookup_ui_colormap_id(std::string_view name) {
-    static constexpr std::string_view kNames[16] = {
-        "viridis", "magma", "rdbu", "greys",
-        "cividis", "inferno", "plasma", "turbo",
-        "twilight", "coolwarm", "batlow", "vik",
-        "roma", "oslo", "lajolla", "berlin",
-    };
-    for (int i = 0; i < 16; ++i) {
-        if (kNames[i] == name)
-            return i;
+    for (std::size_t i = 0; i < std::size(kUiColormapNames); ++i) {
+        if (kUiColormapNames[i] == name)
+            return static_cast<int>(i);
     }
     return -1;
+}
+
+const char* ui_colormap_names_text() {
+    static const std::string names = [] {
+        std::string text;
+        for (const auto name : kUiColormapNames) {
+            if (!text.empty()) text += ", ";
+            text += name;
+        }
+        return text;
+    }();
+    return names.c_str();
 }
 
 bool resolve_ui_raw_source(const UiFrameInput& input, std::string_view slot, UiRawSource* out) {
@@ -2918,7 +2961,7 @@ UiImageOptions parse_ui_image_opts(
     }
 
     if (!lookup_colormap_lut(opts.colormap))
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     return opts;
 }
@@ -3186,7 +3229,7 @@ DecodedUiImage parse_and_rasterize_ui_image(
 
     const std::uint32_t* lut = lookup_colormap_lut(opts.colormap);
     if (!lut)
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     const std::size_t total_elems = pixels * static_cast<std::size_t>(channels);
     const int avail_elems = lua_objlen(state, values_idx);
@@ -3628,6 +3671,10 @@ std::string UiVm::Impl::resolve_key_space(std::string_view raw, std::string_view
 }
 
 void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
+    const auto before_version = working_picks_global_version;
+    const auto record_changed_area = [&] {
+        if (active_backend && before_version != working_picks_global_version) active_backend->area_link_write();
+    };
     const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
     w.space = resolved_space;
     if (w.clear) {
@@ -3708,9 +3755,14 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
     }
     pending_pick_write = w;
     pending_pick_writes.push_back(std::move(w));
+    record_changed_area();
 }
 
 void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
+    const auto before_version = working_picks_global_version;
+    const auto record_changed_area = [&] {
+        if (active_backend && before_version != working_picks_global_version) active_backend->area_link_write();
+    };
     const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
     w.space = resolved_space;
     if (w.clear || !w.pick.has_value()) {
@@ -3775,6 +3827,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             }
         }
         pending_hover_writes.push_back(std::move(w));
+        record_changed_area();
         return;
     }
 
@@ -3812,6 +3865,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             w.pick = pk;
             pending_hover_pick = pk;
             pending_hover_writes[run.write_index] = std::move(w);
+            record_changed_area();
             return;
         }
 
@@ -3839,6 +3893,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
         pending_hover_pick = pk;
         pending_hover_writes.push_back(std::move(w));
         active_implicit_hover_runs[eff_space] = std::move(run);
+        record_changed_area();
         return;
     }
 
@@ -3862,6 +3917,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
     w.pick = pk;
     pending_hover_pick = pk;
     pending_hover_writes.push_back(std::move(w));
+    record_changed_area();
 }
 
 void UiVm::Impl::ingest_mark_pick(const UiSourceMarkPick& mp, bool selectable) {
@@ -4405,6 +4461,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
     cursor_frame.working_cursor = input.cursor;
+    cursor_frame.area_cursor = fold_working_cursor(input.cursor);
     if (cursor_frame.working_cursor.steps.size() > impl_->limits.max_resource_elements) {
         const std::size_t drop = cursor_frame.working_cursor.steps.size() - impl_->limits.max_resource_elements;
         cursor_frame.working_cursor.steps.erase(

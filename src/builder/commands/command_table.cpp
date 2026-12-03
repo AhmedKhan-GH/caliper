@@ -976,11 +976,11 @@ const Row kRows[] = {
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "The warnings, such as blueprint.not_portable for a source that cannot run in Caliper Web."}}})json",
      "{}"},
     {"blueprint.check", false, false, true,
-     "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies "
-     "runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, "
-     "UI design lint, and optional scripted gesture replay with same-frame link checks before first display "
-     "(docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes "
-     "the verified instrument onto the live display.",
+     "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-"
+     "design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture "
+     "replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms"
+     " quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every "
+     "returned image and resolve all findings before reveal.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent."},
@@ -1006,7 +1006,10 @@ const Row kRows[] = {
               "key": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Key name for key (for example Escape, Space, LeftArrow, RightArrow, Return)."},
               "frames": {"type": "integer", "minimum": 1, "maximum": 240, "description": "Interpolation frames for drag (default 4, max 32), idle frames for wait (default 1, max 32), or maximum settle frames for settle (default 60, max 240)."},
               "dt": {"type": "number", "minimum": 0.001, "maximum": 1.0, "description": "Per-frame delta time in seconds; 1/60 when absent."},
-              "expect_linked_change": {"type": "boolean", "description": "Require at least one linked sibling panel to change rendered pixels on the same frame."}}}}}})json",
+              "expect_linked_change": {"type": "boolean", "description": "Require a linked panel or companion area to change rendered pixels on the same frame."}}}},
+        "check_sizes": {"type": "boolean", "description": "Check 960x600 and 1440x900 in addition to the requested viewport. Explicit sizes replace this pair."},
+        "sizes": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 240, "maximum": 4096}}, "description": "Window sizes as [width, height]. Width is at least 320 and height is at least 240."},
+        "check_bad_data": {"type": "boolean", "description": "Probe empty, NaN, constant, and oversized sources at each selected size. Report expected source faults in checks and fail on runtime or layout faults."}}})json",
      R"json({"type": "object", "additionalProperties": false,
       "required": ["ok", "staged", "revealed", "total_frame_ms", "peak_heap_bytes", "heap_growth_bytes", "guard_usage", "panels", "replay", "runtime_errors", "missing_sources", "empty_sources", "nan_values", "clipped_text", "overlapping_text", "lint"],
       "properties": {
@@ -1045,7 +1048,7 @@ const Row kRows[] = {
               "png_base64": {"type": "string", "description": "Full-frame rendered PNG image after this step, encoded in base64."},
               "changed_panels": {"type": "array", "items": {"type": "string"}, "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame."},
               "mutated_links": {"type": "boolean", "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step."},
-              "linked_changed": {"type": "boolean", "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred."},
+              "linked_changed": {"type": "boolean", "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred."},
               "anim_settled": {"type": "boolean", "description": "True when every UI panel reports that all active host animations have reached their targets after this step."}}}},
         "runtime_errors": {"type": "array", "items": {"type": "string"}, "description": "Runtime errors aggregated across all panels."},
         "missing_sources": {"type": "array", "items": {"type": "string"}, "description": "Missing or unresolved sources aggregated across all panels."},
@@ -1061,7 +1064,217 @@ const Row kRows[] = {
               "message": {"type": "string", "description": "One plain sentence describing the finding."},
               "where": {"type": "string", "description": "Where in the blueprint or panel the finding occurred."},
               "line": {"type": "integer", "minimum": 0, "description": "Line number, from 1; 0 when not located."},
-              "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}}}})json",
+              "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}},
+        "checks": {
+          "type": "array",
+          "description": "Rendered results for each requested size and data fixture. Expected empty or NaN inputs remain visible in each report.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "panels": {
+                "description": "Per-panel render images and runtime/layout telemetry.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "description": "The panel's id.",
+                      "type": "string"
+                    },
+                    "width": {
+                      "description": "Rendered panel width in pixels.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "height": {
+                      "description": "Rendered panel height in pixels.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "png_base64": {
+                      "description": "The rendered panel PNG image encoded in base64.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "width",
+                    "height",
+                    "png_base64"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "replay": {
+                "description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "anim_settled": {
+                      "description": "True when every UI panel reports that all active host animations have reached their targets after this step.",
+                      "type": "boolean"
+                    },
+                    "changed_panels": {
+                      "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "linked_changed": {
+                      "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                      "type": "boolean"
+                    },
+                    "mutated_links": {
+                      "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step.",
+                      "type": "boolean"
+                    },
+                    "op": {
+                      "description": "Gesture operation executed on this step.",
+                      "type": "string"
+                    },
+                    "png_base64": {
+                      "description": "Full-frame rendered PNG image after this step, encoded in base64.",
+                      "type": "string"
+                    },
+                    "step": {
+                      "description": "Zero-based index of the replayed gesture step.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "step",
+                    "op",
+                    "png_base64",
+                    "changed_panels",
+                    "mutated_links",
+                    "linked_changed",
+                    "anim_settled"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "runtime_errors": {
+                "description": "Runtime errors aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "missing_sources": {
+                "description": "Missing or unresolved sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "empty_sources": {
+                "description": "Empty or unprimed sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nan_values": {
+                "description": "Non-finite value sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "clipped_text": {
+                "description": "Clipped text findings aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "overlapping_text": {
+                "description": "Overlapping text findings aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lint": {
+                "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "description": "A stable diagnostic or lint code.",
+                      "type": "string"
+                    },
+                    "column": {
+                      "description": "Column number, from 1; 0 when not located.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "description": "Line number, from 1; 0 when not located.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "description": "One plain sentence describing the finding.",
+                      "type": "string"
+                    },
+                    "where": {
+                      "description": "Where in the blueprint or panel the finding occurred.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "where",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "heap_growth_bytes": {
+                "description": "Net post-GC Luau VM heap delta across settle frames across all UI panels, in bytes.",
+                "type": "integer"
+              },
+              "peak_heap_bytes": {
+                "description": "Total peak Luau VM heap bytes across all UI panels during the check.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total_frame_ms": {
+                "description": "Sum of settle-frame render times across all panels, in milliseconds.",
+                "type": "number"
+              },
+              "fixture": {
+                "type": "string",
+                "enum": [
+                  "live",
+                  "empty",
+                  "nan",
+                  "constant",
+                  "oversized"
+                ],
+                "description": "Source fixture for this check."
+              },
+              "width": {
+                "type": "integer",
+                "description": "Window width in pixels."
+              },
+              "height": {
+                "type": "integer",
+                "description": "Window height in pixels."
+              }
+            },
+            "required": []
+          }
+        }
+      }})json",
      "{}"},
 
     // source
@@ -1991,10 +2204,11 @@ const Row kRows[] = {
 
     // pieces and programmable graphics (design/programmable-graphics.md, Commands)
     {"piece.check", false, false, false,
-     "Checks a piece on its own without saving it: its name, its manifest, its imports, each pass of the derive and draw "
-     "halves, and Luau UI syntax and design lint (docs/agents/instrument-design.md). Run piece.check on every piece while "
-     "staging a blueprint, then run blueprint.check offscreen before first display. Returns the messages with file, line and "
-     "column, the piece's hash, and the generated header of each half. It changes nothing.",
+     "Checks a piece without a save: manifest, imports, derive and draw passes, and Luau syntax and design lint."
+     " Static UI lint includes raw colors, raw spacing, and manual handle or region drag state. Freehand "
+     "painting stays legal. Follow docs/agents/instrument-design.md and docs/reference/ui-call-card.md. Check "
+     "every piece before blueprint.check with gestures, sizes, and bad-data probes. Returns messages with file, "
+     "line, column, hash, and generated headers. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["piece"], "properties": {"piece": {"$use": "piece", "description": "The piece, as piece.update takes it."}, "headers": {"type": "boolean", "description": "Whether the result carries the generated headers; true when absent."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["ok", "hash", "messages", "passes", "headers"], "properties": {"ok": {"type": "boolean", "description": "Whether the manifest and every pass pass the checks."}, "hash": {"type": ["string", "null"], "description": "The piece's hash, or null when the manifest or an import is refused."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}, "passes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["half", "index", "ok"], "properties": {"half": {"type": "string", "enum": ["derive", "draw"], "description": "The half of the pass."}, "index": {"type": "integer", "minimum": 0, "description": "The pass's index in its half."}, "ok": {"type": "boolean", "description": "Whether the pass compiled and passed its checks."}}}, "description": "One item for each pass, the derive passes first."}, "headers": {"type": "object", "additionalProperties": false, "required": ["derive", "draw"], "properties": {"derive": {"type": "string", "description": "The derive half's generated header."}, "draw": {"type": "string", "description": "The draw half's generated header for its first pass."}}, "description": "The generated headers, or empty texts when headers is false."}}})json",
      R"json({"piece": {"name": "uv_field", "draw": {"camera": "none", "passes": [{"kind": "render", "fragment": "fs"}]}, "files": {"draw": "@fragment fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(in.uv, 0.0, 1.0); }"}}})json"},

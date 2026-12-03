@@ -503,6 +503,10 @@ export const CODES = {
   "transform.no_input": "transform.no_input",
   "transform.unknown_key": "transform.unknown_key",
   "transform.unknown_op": "transform.unknown_op",
+  "piece.ui_lint_raw_color": "piece.ui_lint_raw_color",
+  "piece.ui_lint_raw_spacing": "piece.ui_lint_raw_spacing",
+  "piece.ui_lint_manual_drag": "piece.ui_lint_manual_drag",
+  "piece.ui_lint_heap_growth": "piece.ui_lint_heap_growth",
 } as const satisfies Readonly<Record<string, string>>;
 
 export const PREFIX_ACP = "acp.";
@@ -1057,3 +1061,7 @@ export const TRANSFORM_MISSING_KEY = "transform.missing_key";
 export const TRANSFORM_NO_INPUT = "transform.no_input";
 export const TRANSFORM_UNKNOWN_KEY = "transform.unknown_key";
 export const TRANSFORM_UNKNOWN_OP = "transform.unknown_op";
+export const PIECE_UI_LINT_RAW_COLOR = "piece.ui_lint_raw_color";
+export const PIECE_UI_LINT_RAW_SPACING = "piece.ui_lint_raw_spacing";
+export const PIECE_UI_LINT_MANUAL_DRAG = "piece.ui_lint_manual_drag";
+export const PIECE_UI_LINT_HEAP_GROWTH = "piece.ui_lint_heap_growth";

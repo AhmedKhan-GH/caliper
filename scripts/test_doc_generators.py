@@ -105,6 +105,8 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         )
         defs = {k: {"type": "object", "required": [], "properties": {}} for k, _, _ in gen_piece.SCHEMA_SECTIONS}
         self._write(gen_piece.SCHEMA_REL, json.dumps({"$defs": defs}))
+        self._write(gen_piece.UI_DEFS_REL, "declare canvas: {\n    drag: (id: string) -> (),\n}\n")
+        self._write(gen_piece.UI_VM_REL, 'constexpr std::string_view kUiColormapNames[] = {"greys"};\n')
 
     def tearDown(self):
         self.tmp.cleanup()

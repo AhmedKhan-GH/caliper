@@ -192,7 +192,7 @@ return {
                 state.set("selected_channel", nc)
                 ch = nc
             end
-            ui.same_line(0, 4)
+            ui.same_line(0, theme.space_1)
             if ui.small_button("+") then
                 local nc = if ch >= max_ch then 0 else ch + 1
                 state.set("selected_channel", nc)

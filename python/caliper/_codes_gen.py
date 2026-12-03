@@ -505,6 +505,10 @@ CODES: dict[str, str] = {
     "transform.no_input": "transform.no_input",
     "transform.unknown_key": "transform.unknown_key",
     "transform.unknown_op": "transform.unknown_op",
+    "piece.ui_lint_raw_color": "piece.ui_lint_raw_color",
+    "piece.ui_lint_raw_spacing": "piece.ui_lint_raw_spacing",
+    "piece.ui_lint_manual_drag": "piece.ui_lint_manual_drag",
+    "piece.ui_lint_heap_growth": "piece.ui_lint_heap_growth",
 }
 
 PREFIX_ACP = "acp."
@@ -1059,3 +1063,7 @@ TRANSFORM_MISSING_KEY = "transform.missing_key"
 TRANSFORM_NO_INPUT = "transform.no_input"
 TRANSFORM_UNKNOWN_KEY = "transform.unknown_key"
 TRANSFORM_UNKNOWN_OP = "transform.unknown_op"
+PIECE_UI_LINT_RAW_COLOR = "piece.ui_lint_raw_color"
+PIECE_UI_LINT_RAW_SPACING = "piece.ui_lint_raw_spacing"
+PIECE_UI_LINT_MANUAL_DRAG = "piece.ui_lint_manual_drag"
+PIECE_UI_LINT_HEAP_GROWTH = "piece.ui_lint_heap_growth"

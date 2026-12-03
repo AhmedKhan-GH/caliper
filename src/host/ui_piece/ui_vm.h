@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -37,8 +38,13 @@ struct UiLintFinding {
     int column = 1;        // 1-based column number
 };
 
+enum class UiLinkReadKind { state, hover, selection, cursor, source, param };
+using UiLinkReads = std::set<std::pair<UiLinkReadKind, std::string>>;
+
 struct UiPieceAnalysis {
     std::vector<UiLintFinding> lint;
+    // Dependencies used by uniquely named area callbacks, including captured locals.
+    std::map<std::string, UiLinkReads> area_reads;
 
     // Summary signals for blueprint-level cross-checking.
     bool has_visual_output = false;
@@ -834,6 +840,9 @@ public:
         return true;
     }
     virtual void area_end() {}
+    // Marks the active area as a link writer for offscreen replay.
+    virtual void area_link_write() {}
+    virtual void area_link_read(UiLinkReadKind, std::string_view = {}) {}
     virtual bool begin_table(std::string_view /*id*/, int /*cols*/, const UiTableOptions& /*opts*/) { return true; }
     virtual void table_setup_column(std::string_view /*label*/, float /*width*/) {}
     virtual void table_headers_row() {}
@@ -1508,6 +1517,8 @@ const std::uint32_t* lookup_ui_colormap_lut(std::string_view name);
 // Returns the built-in colormap id (0..15) matching caliper_gfx::cmap::builtin_lut,
 // or -1 when `name` is unknown.
 int lookup_ui_colormap_id(std::string_view name);
+// Valid names for runtime diagnostics and the generated UI call card.
+const char* ui_colormap_names_text();
 
 // Evaluates any of the 16 built-in colormaps by name at t in [0, 1] without
 // requiring Dear ImGui. Returns false when `name` is not one of the 16 names.

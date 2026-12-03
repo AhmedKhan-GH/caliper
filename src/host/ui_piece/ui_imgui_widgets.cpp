@@ -645,8 +645,23 @@ bool ImGuiUiBackend::area_begin(
         ++scroll_depth_;
 
     record_rect_item("area", id_label.empty() ? child_id : id_label, area_min, area_max);
+    const ImRect clipped = scope.child_window->ClipRect;
+    auto stack_order = area_stack_.empty() ? decltype(UiAreaLinkRegion::stack_order){}
+                                          : area_links[area_stack_.back().seq].stack_order;
+    stack_order.emplace_back(scope.order, scope.seq);
+    area_links.push_back({std::to_string(scope.child_window->ID),
+        {clipped.Min.x, clipped.Min.y, clipped.Max.x, clipped.Max.y}, false,
+        {}, std::string(id), std::move(stack_order)});
     area_stack_.push_back(std::move(scope));
     return vis;
+}
+
+void ImGuiUiBackend::area_link_write() {
+    if (!area_stack_.empty()) area_links[area_stack_.back().seq].writes_links = true;
+}
+
+void ImGuiUiBackend::area_link_read(UiLinkReadKind kind, std::string_view id) {
+    if (!area_stack_.empty()) area_links[area_stack_.back().seq].reads.emplace(kind, id);
 }
 
 void ImGuiUiBackend::area_end() {

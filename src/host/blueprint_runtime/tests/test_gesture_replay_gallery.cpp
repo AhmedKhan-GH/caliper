@@ -473,6 +473,87 @@ return {
         CHECK(lint_has_code(res["lint"], "blueprint.lint_broken_link"));
     }
 
+    // Case D: fractional areas are linked views within one panel. The four
+    // frames below are the replay API's default drag length, not a time bound.
+    for (const std::string mode : {"immediate", "lagged", "middle", "ignored", "partial"}) {
+        CAPTURE(mode);
+        const std::string area_luau = "local mode = \"" + mode + "\"\n" + R"luau(
+local cached = 0.2
+local changes = 0
+local tick = 0
+return {draw = function(ctx: UiContext)
+    tick += 1
+    ui.area("outer", 0, 0, 1, 1, function()
+        ui.area("control", 0, 0, 0.5, 1, function()
+            local w, h = ui.avail_size()
+            canvas.begin("handle", w, h)
+            local raw = state.get("target_val")
+            local v = if type(raw) == "number" then raw else 0.2
+            canvas.rect_filled(0, 0, w, h, theme.deep, {id = "handle"})
+            local x, _, drag = canvas.drag("handle", v * w, h * 0.5, {axis = "x"})
+            if drag.changed then
+                changes += 1
+                state.set("target_val", x / w)
+            end
+            canvas.rect_filled(0, 0, x, h * 0.5, theme.accent)
+            canvas.finish()
+        end)
+        local shared = state.get("target_val")
+        local companion = if type(shared) == "number" then shared else 0.2
+        ui.area("detail", 0.5, 0, 0.5, 0.4, function()
+            local raw = state.get("target_val")
+            local v = if type(raw) == "number" then raw else 0.2
+            local shown = if mode == "lagged" or (mode == "middle" and changes == 2) then cached
+                elseif mode == "ignored" then 0.2 else v
+            local w, h = ui.avail_size()
+            canvas.begin("response", w, h)
+            canvas.rect_filled(0, 0, w * shown, h * 0.5, theme.accent)
+            canvas.finish()
+            cached = v
+        end)
+        ui.area("second", 0.5, 0.4, 0.5, 0.4, function()
+            local v = companion
+            local w, h = ui.avail_size()
+            canvas.begin("second_response", w, h)
+            canvas.rect_filled(0, 0, w * (if mode == "partial" then 0.2 else v), h * 0.5, theme.accent)
+            canvas.finish()
+        end)
+        ui.area("animation", 0.5, 0.8, 0.5, 0.2, function()
+            local w, h = ui.avail_size()
+            canvas.begin("unrelated_animation", w, h)
+            canvas.rect_filled(0, 0, w * (0.2 + (tick % 20) * 0.01), h * 0.5, theme.accent)
+            canvas.finish()
+        end)
+    end)
+end}
+)luau";
+        const auto piece = make_inline_ui_piece("area_link", area_luau);
+        blueprint::Blueprint bp;
+        bp.version = blueprint::kFormatVersion;
+        bp.instrument.title = "Linked Areas";
+        bp.states.push_back(make_num_state("target_val", 0.2));
+        blueprint::Panel panel;
+        panel.id = "areas";
+        panel.primitive = blueprint::Primitive::ui;
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+        blueprint::Program program;
+        program.id = "areas_ui";
+        program.panel = panel.id;
+        program.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(program);
+        const auto gestures = json::array({{{"op", "drag"}, {"panel", "areas"},
+            {"fx", 0.1}, {"fy", 0.5}, {"fx2", 0.4}, {"fy2", 0.5}, {"expect_linked_change", true}}});
+        const auto result = invoke_ok(s, "blueprint.check", {{"text", blueprint::to_toml(bp)},
+            {"width", 760}, {"height", 420}, {"gestures", gestures}});
+        INFO(result["runtime_errors"].dump(), result["lint"].dump());
+        REQUIRE(result["runtime_errors"].empty());
+        REQUIRE(result["replay"].size() == 1);
+        CHECK(result["replay"][0]["mutated_links"] == true);
+        CHECK(result["replay"][0]["linked_changed"] == (mode == "immediate"));
+        CHECK(lint_has_code(result["lint"], "blueprint.lint_broken_link") == (mode != "immediate"));
+    }
+
     s.set_host(nullptr);
     s.close();
 }
