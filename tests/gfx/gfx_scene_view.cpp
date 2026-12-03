@@ -1271,8 +1271,20 @@ TEST_CASE("gfx/Metal scene view: an unchanged frame stays idle and a changed fra
     const uint32_t size = fx.kSize;
     std::string why;
     const uint64_t frames = view.cost().frames;
-    REQUIRE(view.render(size, size, 1, fx.kClear, &why));
-    CHECK(view.cost().frames == frames);
+    // A cached UI frame retains the color target while a GPU pick can span several frames.
+    const auto retained = view.retain_color_target();
+    const auto color = view.color();
+    REQUIRE(retained);
+    REQUIRE(view.request_pick(size * 0.5f, size * 0.5f, &why));
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(view.render(size, size, 1, fx.kClear, &why));
+        CHECK(view.cost().frames == frames);
+        CHECK(view.color() == color);
+    }
+    Hit retained_hit;
+    const auto retained_result = take_any_pick(*rig.gfx, view, &retained_hit);
+    CHECK(retained_result != PickResult::Dropped);
+    CHECK(retained_result != PickResult::Pending);
     REQUIRE(view.request_pick(size * 0.5f, size * 0.5f, &why));
     view.orbit(2, 0);
     REQUIRE(view.render(size, size, 1, fx.kClear, &why));

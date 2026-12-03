@@ -1400,8 +1400,42 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     if (width == 0 || height == 0) return true;
     apply_entity_filter();
     const bool depth = tree_.space() == Space::k3D;
-    if (!color_ || width != width_ || height != height_ || bool(depth_) != depth ||
-        (color_target_ && color_target_.use_count() > 1)) {
+    const bool resize_target = !color_ || width != width_ || height != height_ || bool(depth_) != depth;
+    if (resize_target) changed();
+    if (pixel_scale != scale_ || clear_rgba != clear_) {
+        scale_ = pixel_scale;
+        clear_ = clear_rgba;
+        changed();
+    }
+    if (tree_.revision() != drawn_revision_ || tree_.pose_revision() != drawn_pose_) changed();
+    // The feed's programs draw in every frame: their time, their draw state and their resources
+    // move. Scene pieces draw when the scene changes.
+    reconcile_programs();
+    if (active_external_draws()) changed();
+    // The piece selects the host camera even when the empty scene defaults to 3-D.
+    const bool pan_zoom = program_pan_zoom();
+    if (pan_zoom != program_camera_active_ || (pan_zoom && !std::holds_alternative<PanZoom>(camera_))) {
+        program_camera_active_ = pan_zoom;
+        if (!(pan_zoom && std::holds_alternative<PanZoom>(camera_) && moved_))
+            reset();
+    }
+    // Back on the orbit after looking through a pinhole (the view's own camera, or a camera entity
+    // looked through): the mode chosen meanwhile applies.
+    const bool through_now = std::holds_alternative<ThroughPinhole>(effective_camera());
+    if (Orbit* o = std::get_if<Orbit>(&camera_); o && !through_now) {
+        if (was_through_ && o->up != up_mode_) {
+            caliper_scene::switch_up(*o, up_mode_);
+            changed();
+        }
+        was_through_ = false;
+    } else {
+        was_through_ = through_now;
+    }
+    if (!dirty_) return true;
+
+    // Retained color targets need a new draw target only when the scene changes.
+    // An idle redraw must preserve the generation of an asynchronous pick.
+    if (resize_target || (color_target_ && color_target_.use_count() > 1)) {
         if (color_target_) spare_color_targets_.push_back(std::move(color_target_));
         for (auto it = spare_color_targets_.begin(); it != spare_color_targets_.end();) {
             if (it->use_count() == 1) {
@@ -1445,36 +1479,6 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         picture_ = false;
         changed();
     }
-    if (pixel_scale != scale_ || clear_rgba != clear_) {
-        scale_ = pixel_scale;
-        clear_ = clear_rgba;
-        changed();
-    }
-    if (tree_.revision() != drawn_revision_ || tree_.pose_revision() != drawn_pose_) changed();
-    // The feed's programs draw in every frame: their time, their draw state and their resources
-    // move. Scene pieces draw when the scene changes.
-    reconcile_programs();
-    if (active_external_draws()) changed();
-    // The piece selects the host camera even when the empty scene defaults to 3-D.
-    const bool pan_zoom = program_pan_zoom();
-    if (pan_zoom != program_camera_active_ || (pan_zoom && !std::holds_alternative<PanZoom>(camera_))) {
-        program_camera_active_ = pan_zoom;
-        if (!(pan_zoom && std::holds_alternative<PanZoom>(camera_) && moved_))
-            reset();
-    }
-    // Back on the orbit after looking through a pinhole (the view's own camera, or a camera entity
-    // looked through): the mode chosen meanwhile applies.
-    const bool through_now = std::holds_alternative<ThroughPinhole>(effective_camera());
-    if (Orbit* o = std::get_if<Orbit>(&camera_); o && !through_now) {
-        if (was_through_ && o->up != up_mode_) {
-            caliper_scene::switch_up(*o, up_mode_);
-            changed();
-        }
-        was_through_ = false;
-    } else {
-        was_through_ = through_now;
-    }
-    if (!dirty_) return true;
 
     const auto t0 = std::chrono::steady_clock::now();
     tree_.update();

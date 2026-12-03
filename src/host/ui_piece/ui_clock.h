@@ -9,7 +9,8 @@
 
 namespace caliper_ui {
 
-// One clock covers the watchdog, host draw time, and rendered quality checks.
+// This clock measures budget costs only: the watchdog, host draw time, and frame quality.
+// Input, animation, and asynchronous progress use their own clocks in native and WebAssembly builds.
 struct UiClock {
     using Clock = std::chrono::steady_clock;
     using Now = std::function<Clock::time_point()>;
