@@ -177,7 +177,7 @@ features:
     title: One Undo Step per Agent Turn
     status: planned
     scope: core
-    summary: M17 (Saved Instruments) groups edits made by an outside agent through Caliper MCP into one undo step per agent turn.
+    summary: M17 (Saved Instruments) makes the edits of one agent turn one undo step, where the side chat ends a turn on ACP turn_ended and the step of an outside agent stays open until a person acts, the connection closes, or the agent sends a group.
     depends_on: [AGT-02]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
