@@ -486,8 +486,10 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar();
         ImGui::PopID();
         const bool menu = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-        const bool over = !menu && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-                          ImGui::IsMouseHoveringRect(f.rect.Min, f.rect.Max);
+        const bool over =
+            !menu &&
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_ChildWindows) &&
+            ImGui::IsMouseHoveringRect(f.rect.Min, f.rect.Max);
         if (over || on_x) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(x.Min, x.Max, on_x ? L.plate_hover : L.plate);
