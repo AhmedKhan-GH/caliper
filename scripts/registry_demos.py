@@ -44,6 +44,9 @@ DEMOS_EXTERNAL_ONLY_KEYS: frozenset[str] = frozenset(
         "caliper_min",
         "python_version",
         "install_args",
+        "default_instrument",
+        "launch_unavailable",
+        "runs",
     }
 )
 DEMOS_ENTRY_KEYS: frozenset[str] = (
@@ -354,6 +357,53 @@ def validate_demos(data: dict[str, Any], root: pathlib.Path | None = None) -> No
             for key in sorted(DEMOS_BUILTIN_ONLY_KEYS & set(entry.keys())):
                 raise ValueError(f"{ctx}: 'external' demo must not specify {key}")
             _validate_https_url(f"{ctx}.repository", entry.get("repository"))
+            runs = entry.get("runs", [])
+            if not isinstance(runs, list):
+                raise ValueError(f"{ctx}.runs must be a list")
+            instruments: set[str] = set()
+            run_ids: set[str] = set()
+            for run in runs:
+                if not isinstance(run, dict) or set(run) - {
+                    "id", "instruments", "script", "args", "params", "fork_id", "fork_step", "fork_params"
+                }:
+                    raise ValueError(f"{ctx}.runs contains an invalid run")
+                rid = run.get("id", "")
+                if not isinstance(rid, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", rid) or rid in run_ids:
+                    raise ValueError(f"{ctx}.runs has an invalid or duplicate id")
+                run_ids.add(rid)
+                _validate_rel_posix_path(f"{ctx}.runs.script", run.get("script"))
+                bound = run.get("instruments")
+                if not isinstance(bound, list) or not bound:
+                    raise ValueError(f"{ctx}.runs.instruments must be a non-empty list")
+                for instrument in bound:
+                    if not isinstance(instrument, str) or not DEMO_ID_RE.fullmatch(instrument) or instrument in instruments:
+                        raise ValueError(f"{ctx}.runs has an invalid or duplicate instrument")
+                    instruments.add(instrument)
+                args = run.get("args", [])
+                if not isinstance(args, list) or len(args) > 64 or any(not isinstance(a, str) or len(a.encode()) > 256 for a in args):
+                    raise ValueError(f"{ctx}.runs.args exceeds the run argument limits")
+                if sum(len(a.encode()) for a in args) > 1024:
+                    raise ValueError(f"{ctx}.runs.args exceeds the run argument limits")
+                for key in ("params", "fork_params"):
+                    params = run.get(key, {})
+                    if not isinstance(params, dict) or len(params) > 64 or any(
+                        not isinstance(k, str) or not k or len(k.encode()) > 63
+                        or type(v) not in (str, int, float, bool) for k, v in params.items()
+                    ):
+                        raise ValueError(f"{ctx}.runs.{key} must contain scalar run parameters")
+                if any(key in run for key in ("fork_id", "fork_step", "fork_params")):
+                    fid = run.get("fork_id", "")
+                    if not isinstance(fid, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", fid) or fid in run_ids:
+                        raise ValueError(f"{ctx}.runs has an invalid or duplicate fork id")
+                    run_ids.add(fid)
+                    if type(run.get("fork_step")) is not int or run["fork_step"] <= 0:
+                        raise ValueError(f"{ctx}.runs.fork_step must be positive")
+            if runs and entry.get("default_instrument") not in instruments:
+                raise ValueError(f"{ctx}.default_instrument must name a run instrument")
+            if "launch_unavailable" in entry:
+                _validate_non_empty_stripped(f"{ctx}.launch_unavailable", entry["launch_unavailable"])
+                if runs:
+                    raise ValueError(f"{ctx} cannot declare runs and launch_unavailable")
 
             commit = entry.get("commit")
             if type(commit) is not str or not DEMO_COMMIT_RE.fullmatch(commit):
@@ -433,6 +483,9 @@ def _active_demo_records(data: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "caliper_min": entry.get("caliper_min", ""),
                 "python_version": entry.get("python_version", ""),
                 "install_args": list(entry.get("install_args", [])),
+                "default_instrument": entry.get("default_instrument", ""),
+                "launch_unavailable": entry.get("launch_unavailable", ""),
+                "runs": list(entry.get("runs", [])),
                 "license": entry["license"],
                 "python_features": list(entry["python_features"]),
                 "downloads": [
@@ -529,6 +582,9 @@ def render_demos_header(data: Mapping[str, Any]) -> str:
         "    std::size_t python_features_count;",
         "    const DemoDownloadDef* downloads;",
         "    std::size_t downloads_count;",
+        "    const char* default_instrument;",
+        "    const char* launch_unavailable;",
+        "    const char* runs_json;",
         "};",
     ]
 
@@ -607,6 +663,9 @@ def render_demos_header(data: Mapping[str, Any]) -> str:
                     f"        {len(rec['python_features'])},",
                     f"        {downloads_ptr},",
                     f"        {len(rec['downloads'])},",
+                    f"        {_cpp_string_literal(rec['default_instrument'])},",
+                    f"        {_cpp_string_literal(rec['launch_unavailable'])},",
+                    f"        {_cpp_string_literal(json.dumps(rec['runs'], separators=(',', ':')))},",
                     "    },",
                 ]
             )
@@ -670,6 +729,9 @@ def render_demos_python(data: Mapping[str, Any]) -> str:
                 f'        "install_args": {install_args_lit},',
                 f'        "license": {_py_string_literal(rec["license"])},',
                 f'        "python_features": {features_lit},',
+                f'        "default_instrument": {_py_string_literal(rec["default_instrument"])},',
+                f'        "launch_unavailable": {_py_string_literal(rec["launch_unavailable"])},',
+                f'        "runs": {rec["runs"]!r},',
             ]
         )
         if not rec["downloads"]:

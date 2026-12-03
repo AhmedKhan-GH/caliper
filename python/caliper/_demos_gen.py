@@ -17,6 +17,9 @@ DEMOS: tuple[dict[str, object], ...] = (
         "install_args": [],
         "license": "Apache-2.0",
         "python_features": ["examples"],
+        "default_instrument": "",
+        "launch_unavailable": "",
+        "runs": [],
         "downloads": [
             {
                 "id": "mnist-idx",
@@ -45,6 +48,9 @@ DEMOS: tuple[dict[str, object], ...] = (
         "install_args": ["-e", "."],
         "license": "Apache-2.0",
         "python_features": ["interp"],
+        "default_instrument": "",
+        "launch_unavailable": "The pinned repository creates its view through its command client. It has no instrument manifests or managed producer script. Use the repository CLI.",
+        "runs": [],
         "downloads": [
             {
                 "id": "gemma-2-2b",
@@ -78,12 +84,15 @@ DEMOS: tuple[dict[str, object], ...] = (
         "summary": "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning.",
         "bundled_path": "",
         "repository": "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
-        "commit": "463453998edb6615523e2845ad0c35d74ff18c19",
+        "commit": "4ce20872b5e57b16c826bd7211e60f14e5d8f3ce",
         "caliper_min": "c21ed085",
         "python_version": "3.12",
         "install_args": ["-e", "."],
         "license": "Apache-2.0",
         "python_features": ["torch"],
+        "default_instrument": "unet",
+        "launch_unavailable": "",
+        "runs": [{'id': 'sd-capture', 'instruments': ['unet', 'word_attribution'], 'script': 'scripts/capture.py', 'args': ['--with-daam', '--no-export'], 'params': {}}, {'id': 'finetune-1', 'instruments': ['finetune'], 'script': 'src/caliper_diffusion/finetune.py', 'args': ['--steps', '200', '--sample-every', '50'], 'params': {}, 'fork_id': 'finetune-2', 'fork_step': 100, 'fork_params': {'lr': 0.001}}],
         "downloads": [
             {
                 "id": "sd-v1-5-fp16",

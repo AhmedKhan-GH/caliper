@@ -39,6 +39,7 @@ python_version = "3.12"
 install_args = ["-e", "."]
 license = "Apache-2.0"
 python_features = ["interp"]
+launch_unavailable = "The pinned repository creates its view through its command client. It has no instrument manifests or managed producer script. Use the repository CLI."
 downloads = [
     { id = "gemma-2-2b", title = "Gemma 2 2B", kind = "huggingface", source_repo = "google/gemma-2-2b", approximate_bytes = 5000000000, estimate = true, size_source = "Estimated bf16 safetensors snapshot size for google/gemma-2-2b (2.6B parameters at 2 bytes per parameter).", license = "Gemma Terms of Use", gated = true },
     { id = "gemma-scope-2b-pt-transcoders", title = "Gemma Scope 2B Transcoders", kind = "huggingface", source_repo = "google/gemma-scope-2b-pt-transcoders", approximate_bytes = 9500000000, estimate = true, size_source = "Estimated canonical residual transcoder snapshot size for google/gemma-scope-2b-pt-transcoders.", license = "CC-BY-4.0", gated = false },
@@ -51,16 +52,21 @@ title = "Stable Diffusion"
 kind = "external"
 summary = "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning."
 menu_summary = "U-Net activations, word attribution and LoRA forks"
-source = "Published external example repository AhmedKhan-GH/caliper-stable-diffusion at commit 463453998edb6615523e2845ad0c35d74ff18c19."
+source = "Published external example repository AhmedKhan-GH/caliper-stable-diffusion at commit 4ce20872b5e57b16c826bd7211e60f14e5d8f3ce."
 status = "active"
 copies = []
 repository = "https://github.com/AhmedKhan-GH/caliper-stable-diffusion"
-commit = "463453998edb6615523e2845ad0c35d74ff18c19"
+commit = "4ce20872b5e57b16c826bd7211e60f14e5d8f3ce"
 caliper_min = "c21ed085"
 python_version = "3.12"
 install_args = ["-e", "."]
 license = "Apache-2.0"
 python_features = ["torch"]
+default_instrument = "unet"
+runs = [
+    { id = "sd-capture", instruments = ["unet", "word_attribution"], script = "scripts/capture.py", args = ["--with-daam", "--no-export"], params = {} },
+    { id = "finetune-1", instruments = ["finetune"], script = "src/caliper_diffusion/finetune.py", args = ["--steps", "200", "--sample-every", "50"], params = {}, fork_id = "finetune-2", fork_step = 100, fork_params = { lr = 0.001 } },
+]
 downloads = [
     { id = "sd-v1-5-fp16", title = "Stable Diffusion 1.5 (fp16)", kind = "diffusers", source_repo = "stable-diffusion-v1-5/stable-diffusion-v1-5", approximate_bytes = 2743164928, estimate = false, size_source = "Measured Hugging Face cache size of stable-diffusion-v1-5/stable-diffusion-v1-5 fp16 safetensors snapshot at revision 451f4fe16113bff5a5d2269ed5ad43b0592e9a14 (2,678,872 KiB).", license = "CreativeML OpenRAIL-M", gated = false },
 ]

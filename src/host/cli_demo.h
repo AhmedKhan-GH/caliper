@@ -29,6 +29,17 @@ struct DemoDownloadSpec {
     bool gated = false;
 };
 
+struct DemoRunSpec {
+    std::string id;
+    std::vector<std::string> instruments;
+    std::string script;
+    std::vector<std::string> args;
+    std::string params_json = "{}";
+    std::string fork_id;
+    std::uint64_t fork_step = 0;
+    std::string fork_params_json = "{}";
+};
+
 struct DemoSpec {
     std::string id;
     std::string example_id;
@@ -44,6 +55,9 @@ struct DemoSpec {
     std::vector<std::string> install_args;
     std::vector<std::string> python_features;
     std::vector<DemoDownloadSpec> downloads;
+    std::string default_instrument;
+    std::string launch_unavailable;
+    std::vector<DemoRunSpec> runs;
 };
 
 enum class DemoInstallStatus {
