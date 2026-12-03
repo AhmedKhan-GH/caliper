@@ -648,6 +648,10 @@ private:
             if (pass.kind == blueprint::PassKind::render && pass.target != "host") written.insert(pass.target);
         }
         if (d.pick) {
+            if (d.pick->position && (!entry_form(*d.pick->position) || host_name(*d.pick->position) ||
+                std::find(p_.imports.begin(), p_.imports.end(), "pick@2") == p_.imports.end()))
+                return fail(kProgramBadPick, "A position function needs an author function name and pick@2.",
+                            "draw.pick.position");
             const blueprint::Resource* r = find_resource(p_, d.pick->resource);
             if (!r || !r->publish)
                 return fail(kProgramUnknownResource,

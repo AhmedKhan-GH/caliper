@@ -621,7 +621,12 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
         std::vector<std::string> passes;
         for (const blueprint::DrawPass& p : d.passes) passes.push_back(pass_json(p));
         o.set("passes", array_of(passes));
-        if (d.pick) o.set("pick", Object().str("resource", d.pick->resource).set("fields", strings(d.pick->fields)).text());
+        if (d.pick) {
+            Object pick;
+            pick.str("resource", d.pick->resource).set("fields", strings(d.pick->fields));
+            if (d.pick->position) pick.str("position", *d.pick->position);
+            o.set("pick", pick.text());
+        }
         if (d.text) {
             Object t;
             t.str("anchors", d.text->anchors);

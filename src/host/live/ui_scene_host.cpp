@@ -21,6 +21,7 @@
 #if defined(CALIPER_HAVE_DRAW)
 #include "draw/draw_host.h"
 #include "draw/draw_runtime.h"
+#include "draw/key_mask.h"
 #endif
 
 #include <imgui.h>
@@ -622,6 +623,63 @@ struct UiSceneHost::Impl {
     };
 
     std::shared_ptr<const void> viewport_texture_lease;
+    bool mask_frame_active = false;
+    std::size_t saved_highlight_count = 0;
+#if defined(CALIPER_HAVE_DRAW)
+    std::unique_ptr<caliper_draw::KeyMasks> masks;
+
+    void sync_cpu_masks() {
+        if (!masks || !key_spaces) return;
+        for (const auto& [name, snapshot] : *key_spaces) {
+            const auto found = masks->spaces().find(name);
+            // A stored CPU selection alone does not allocate a GPU consumer.
+            if (found == masks->spaces().end()) continue;
+            if (found->second.cpu_hover_seq == snapshot.hover_seq * 4 + snapshot.hovered.has_value() * 2 + snapshot.hover_gpu &&
+                found->second.cpu_selection_seq == snapshot.selection_seq * 4 + snapshot.selection.has_value() * 2 + snapshot.selection_gpu) continue;
+            caliper_pick::MaskSnapshot copy;
+            const auto add = [&](const caliper_ui::UiPickKey& key) {
+                const auto value = key.as_int();
+                if (!value || *value < 0 || *value >= caliper_pick::kMaskKeysMax) return;
+                const auto k = std::uint32_t(*value);
+                copy.capacity = std::max(copy.capacity, k + 1);
+                if (copy.bits.size() <= (k >> 5u)) copy.bits.resize(1 + (k >> 5u));
+                const auto bit = 1u << (k & 31u);
+                if (!(copy.bits[k >> 5u] & bit)) { copy.bits[k >> 5u] |= bit; ++copy.count; }
+            };
+            if (snapshot.selection) {
+                if (snapshot.selection->key) add(*snapshot.selection->key);
+                for (const auto& key : snapshot.selection->keys) add(key);
+                if (snapshot.selection->index && !snapshot.selection->key && snapshot.selection->keys.empty())
+                    add(caliper_ui::UiPickKey::from_int(*snapshot.selection->index));
+            }
+            if (snapshot.hovered) {
+                const auto value = snapshot.hovered->key ? snapshot.hovered->key->as_int() : snapshot.hovered->index;
+                if (value && *value >= 0 && *value < caliper_pick::kMaskKeysMax) {
+                    copy.hovered = std::uint32_t(*value);
+                    copy.capacity = std::max(copy.capacity, copy.hovered + 1);
+                }
+            }
+            masks->mirror(name, copy, snapshot.hover_seq * 4 + snapshot.hovered.has_value() * 2 + snapshot.hover_gpu,
+                          snapshot.selection_seq * 4 + snapshot.selection.has_value() * 2 + snapshot.selection_gpu,
+                          !snapshot.hover_gpu, !snapshot.selection_gpu);
+        }
+    }
+#endif
+    struct CpuHighlight {
+        std::string space;
+        std::uint32_t key;
+        std::function<void(bool, bool)> update;
+    };
+    std::vector<CpuHighlight> cpu_highlights;
+    int highlight_frame = -1;
+    void refresh_cpu_highlights() {
+#if defined(CALIPER_HAVE_DRAW)
+        if (!masks || highlight_frame != ImGui::GetFrameCount()) return;
+        for (const auto& mark : cpu_highlights)
+            if (const auto mask = masks->snapshot(mark.space); mask && mask->version)
+                mark.update(mask->hovered == mark.key, mask->selected(mark.key));
+#endif
+    }
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
     std::map<SourceTextureKey, SourceTextureEntry> source_textures;
     std::vector<DyingSourceTexture> dying_source_textures;
@@ -1891,7 +1949,14 @@ void UiSceneHost::set_pre_render_writes_ex_hook(PreRenderWritesExHook fn) {
 }
 
 void UiSceneHost::set_key_spaces(const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) {
+#if defined(CALIPER_HAVE_DRAW)
+    // The VM clears this borrowed pointer at frame exit. Flush its final writes first.
+    if (!spaces) flush_key_masks();
+#endif
     impl_->key_spaces = spaces;
+#if defined(CALIPER_HAVE_DRAW)
+    impl_->sync_cpu_masks();
+#endif
 }
 
 void UiSceneHost::reset() {
@@ -1900,7 +1965,104 @@ void UiSceneHost::reset() {
     impl_->next_suppress_left_drag = false;
     impl_->viewport_texture_lease.reset();
     impl_->viewports.clear();
+#if defined(CALIPER_HAVE_DRAW)
+    impl_->masks.reset();
+#endif
     impl_->release_all_source_textures();
+}
+
+void UiSceneHost::track_key_highlight(std::string_view space, const caliper_ui::UiPickKey& key,
+                                     std::function<void(bool, bool)> update) {
+    const auto value = key.as_int();
+    if (!value || *value < 0 || *value >= caliper_pick::kMaskKeysMax) return;
+    if (impl_->highlight_frame != ImGui::GetFrameCount()) {
+        impl_->cpu_highlights.clear();
+        impl_->highlight_frame = ImGui::GetFrameCount();
+    }
+    impl_->cpu_highlights.push_back({std::string(space), std::uint32_t(*value), std::move(update)});
+}
+
+caliper_draw::KeyMasks* UiSceneHost::ensure_key_masks() {
+#if defined(CALIPER_HAVE_DRAW)
+    if (!impl_->masks && impl_->ensure_backend()) {
+        impl_->masks = std::make_unique<caliper_draw::KeyMasks>(*impl_->gfx, impl_->programs);
+        if (impl_->mask_frame_active) impl_->masks->begin_frame();
+    }
+#endif
+    return key_masks();
+}
+
+bool UiSceneHost::begin_key_mask_frame() {
+    impl_->saved_highlight_count = impl_->highlight_frame == ImGui::GetFrameCount()
+        ? impl_->cpu_highlights.size() : 0;
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks && !impl_->masks->begin_frame()) return false;
+#endif
+    impl_->mask_frame_active = true;
+    return true;
+}
+
+void UiSceneHost::finish_key_mask_frame(bool commit) {
+    impl_->mask_frame_active = false;
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) impl_->masks->finish_frame(commit);
+    if (!commit) {
+        impl_->cpu_highlights.resize(std::min(impl_->saved_highlight_count, impl_->cpu_highlights.size()));
+        for (auto& [key, viewport] : impl_->viewports)
+            if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+        impl_->refresh_cpu_highlights();
+    }
+#endif
+}
+
+std::uint64_t UiSceneHost::key_mask_readback_bytes() const {
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) return impl_->masks->readback_bytes();
+#endif
+    return 0;
+}
+
+void UiSceneHost::flush_key_masks() {
+#if defined(CALIPER_HAVE_DRAW)
+    if (!impl_->masks) return;
+    impl_->sync_cpu_masks();
+    for (auto& [key, viewport] : impl_->viewports)
+        if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+    impl_->masks->readback(ImGui::GetFrameCount());
+    impl_->refresh_cpu_highlights();
+#endif
+}
+
+caliper_draw::KeyMasks* UiSceneHost::key_masks() const {
+#if defined(CALIPER_HAVE_DRAW)
+    return impl_->masks.get();
+#else
+    return nullptr;
+#endif
+}
+
+std::shared_ptr<const caliper_pick::MaskSnapshot> UiSceneHost::key_mask_snapshot(std::string_view space) {
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) {
+        impl_->sync_cpu_masks();
+        impl_->masks->readback(ImGui::GetFrameCount());
+        impl_->refresh_cpu_highlights();
+        return impl_->masks->snapshot(std::string(space));
+    }
+#endif
+    return {};
+}
+
+void UiSceneHost::merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) {
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks && spaces) {
+        impl_->masks->readback(ImGui::GetFrameCount());
+        impl_->refresh_cpu_highlights();
+        for (const auto& [name, space] : impl_->masks->spaces()) (*spaces)[name].mask = space.snapshot;
+    }
+#else
+    (void)spaces;
+#endif
 }
 
 SceneView* UiSceneHost::viewport_scene(const std::string& panel_id, const std::string& viewport_id) const {
@@ -3585,6 +3747,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
     const caliper_ui::UiCanvasInput canvas_inp = impl_->active.canvas_input;
 
     out.canvas = canvas_inp;
+    bool used_gpu_pick = false;
 
     if (view) {
         // Clear any stale Luau-staged parts that were not re-emitted this frame.
@@ -3636,6 +3799,69 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             canvas_inp.hovered ? buttons : 0u,
             canvas_inp.hovered);
 
+#if defined(CALIPER_HAVE_DRAW)
+        ensure_key_masks();
+        if (impl_->masks && &view->backend() == impl_->gfx) {
+            const auto runtimes = view->draw_runtimes();
+            used_gpu_pick = !vp.staged_marks.empty() || std::any_of(runtimes.begin(), runtimes.end(),
+                [](const auto* runtime) { return runtime->uses_key_mask(); });
+            const auto numeric = [](const caliper_ui::UiPickKey& key) {
+                const auto value = key.as_int();
+                return value && *value >= 0 && *value < caliper_pick::kMaskKeysMax;
+            };
+            for (const auto& [key, part] : vp.staged_marks)
+                if ((part.single_key && !numeric(*part.single_key)) ||
+                    std::any_of(part.keys.begin(), part.keys.end(), [&](const auto& k) { return !numeric(k); }))
+                    used_gpu_pick = false;
+            impl_->sync_cpu_masks();
+            impl_->masks->poll(ImGui::GetFrameCount());
+            std::map<std::pair<std::string, int>, SceneView::PickBinding> bindings;
+            for (const auto& [key, part] : vp.staged_marks) {
+                SceneView::PickBinding binding;
+                binding.space = part.key_space;
+                binding.highlight = part.auto_highlight;
+                binding.selectable = part.selectable;
+                const auto count = part.is_lines ? (part.strip ? (part.count ? part.count - 1 : 0) : part.count / 2) : part.count;
+                if (!part.keys.empty() || part.single_key || part.is_lines) {
+                    binding.keys.reserve(count);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto row = part.is_lines && !part.is_segment_keyed() && !part.strip ? 2 * i : i;
+                        const auto value = part.key_for(row).as_int();
+                        binding.keys.push_back(value && *value >= 0 && *value < caliper_pick::kMaskKeysMax
+                            ? std::uint32_t(*value) : caliper_pick::kNoKey);
+                        if (part.is_lines && !part.is_segment_keyed() && !part.single_key) {
+                            const auto end = part.key_for(row + 1).as_int();
+                            binding.secondary_keys.push_back(end && *end >= 0 && *end < caliper_pick::kMaskKeysMax
+                                ? std::uint32_t(*end) : caliper_pick::kNoKey);
+                        }
+                    }
+                }
+                bindings.emplace(std::make_pair(key.path, int(part.is_lines ? caliper_scene::Primitive::Lines : caliper_scene::Primitive::Points)), std::move(binding));
+            }
+            view->set_key_masks(used_gpu_pick ? impl_->masks.get() : nullptr);
+            view->set_pick_bindings(std::move(bindings), impl_->active.opts.key_space,
+                sternbild::col::focus,
+                impl_->active.look.accent ? impl_->active.look.accent : sternbild::col::bronze);
+            std::uint32_t kind = 0;
+            std::array<float, 4> bounds{};
+            std::vector<std::array<float, 2>> polygon;
+            std::string space;
+            std::uint64_t seq = 0;
+            if (vp.last_region_gesture) {
+                const auto& gesture = *vp.last_region_gesture;
+                kind = gesture.kind == caliper_ui::UiRegionGestureKind::Brush ? 1 :
+                       gesture.kind == caliper_ui::UiRegionGestureKind::Lasso ? 2 :
+                       gesture.kind == caliper_ui::UiRegionGestureKind::Clear ? 3 : 0;
+                const float sx = float(pw) / rect_w, sy = float(ph) / rect_h;
+                bounds = {gesture.x0 * sx, gesture.y0 * sy, gesture.x1 * sx, gesture.y1 * sy};
+                for (const auto& point : gesture.vertices) polygon.push_back({point.first * sx, point.second * sy});
+                space = gesture.space.value_or("");
+                seq = gesture.seq;
+            }
+            view->set_gpu_pick_input(canvas_inp.hovered && !vp.gesture_captured_this_frame,
+                canvas_inp.clicked.left && !vp.gesture_captured_this_frame, kind, bounds, std::move(polygon), std::move(space), seq);
+        }
+#endif
         const std::uint32_t clear =
             (impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep) | 0xff000000u;
         const float scale = impl_->pixel_scale > 0.0f ? impl_->pixel_scale : 1.0f;
@@ -3645,8 +3871,18 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 
         impl_->viewport_texture_lease = view->retain_color_target();
 
-        // Zero-lag same-frame pick for keyed/source-bound staged parts (before drawing highlights).
-        const bool used_immediate_pick =
+#if defined(CALIPER_HAVE_DRAW)
+        if (impl_->masks) {
+            impl_->sync_cpu_masks();
+            // A later viewport can mutate a mask that an earlier viewport already drew.
+            for (auto& [key, viewport] : impl_->viewports)
+                if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+            view->refresh_key_colors();
+            impl_->masks->readback(ImGui::GetFrameCount());
+            impl_->refresh_cpu_highlights();
+        }
+#endif
+        const bool used_immediate_pick = !used_gpu_pick &&
             impl_->try_immediate_staged_pick(vp, *view, canvas_inp, p0, p1);
 
         if (dl) {
@@ -3656,8 +3892,9 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                 const ImU32 bg = impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep;
                 dl->AddRectFilled(p0, p1, bg);
             }
-            impl_->draw_staged_key_highlights(
-                dl, vp, *view, p0, p1, impl_->active.look, vp.hover_pick, vp.frame_click_pick);
+            if (!used_gpu_pick)
+                impl_->draw_staged_key_highlights(
+                    dl, vp, *view, p0, p1, impl_->active.look, vp.hover_pick, vp.frame_click_pick);
             impl_->draw_viewport_overlays(dl, *view, p0, p1, impl_->active.opts, impl_->active.look);
         }
 
@@ -3700,6 +3937,8 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 
         out.pick = vp.frame_click_pick;
         out.hover_pick = vp.hover_pick;
+        if (out.pick) out.pick->gpu_origin = used_gpu_pick;
+        if (out.hover_pick) out.hover_pick->gpu_origin = used_gpu_pick;
         vp.frame_click_pick.reset();  // 1-frame delivery guarantee for click picks
     } else if (dl) {
         const ImU32 bg = impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep;

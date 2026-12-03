@@ -230,6 +230,9 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 
 | Call or Token | Declaration |
 |---|---|
+| `picks.count()` | `(space: string?) -> (number, number)` |
+| `picks.mask()` | `(space: string?) -> (buffer?, number)` |
+| `picks.is_selected()` | `(key: PickKey, space: string?) -> boolean` |
 | `picks.selection()` | `(space_or_panel: string?) -> PickData?` |
 | `picks.hovered()` | `(space_or_panel: string?) -> PickData?` |
 | `picks.select()` | `(target: PickTarget?) -> ()` |

@@ -254,6 +254,9 @@ struct BlueprintPanelView {
     uint64_t version = 0;        // grows with each new data
     // Scene provider for stock components; null uses component_scene_provider().
     caliper_ui::UiSceneProvider* scene_provider = nullptr;
+    const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* key_spaces = nullptr;
+    std::string points_key_space;
+    uint64_t packed_points_pick_version = 0;
     // Cached zero-copy buffers for lowered panel_points@1 and panel_table@1, rebuilt when version changes.
     std::shared_ptr<const std::vector<uint8_t>> packed_points;
     uint64_t packed_points_version = 0;
@@ -404,6 +407,12 @@ public:
     std::map<std::string, KeySpaceVersions> key_space_channel_versions() const;
     // Global monotonic version bumped on any key-space hover or selection change.
     std::uint64_t picks_version() const;
+    struct PickMaskStatus {
+        std::uint64_t version = 0, snapshot_version = 0;
+        std::uint32_t count = 0, convergence_frames = 0;
+        double readback_us = 0, region_gpu_ms = -1;
+    };
+    std::map<std::string, PickMaskStatus> pick_mask_status() const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
     caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
@@ -520,6 +529,8 @@ private:
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
+    bool shared_scene_layer(caliper_gfx::Backend** backend, const caliper_gfx::ProgramDesc** programs,
+                            std::string* why);
     SceneLayer scene_layer_;
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;

@@ -13,7 +13,8 @@
 #include "live/ui_scene_host.h"      // embedded GPU scene viewports inside ui panels
 #include "blueprint_runtime/blueprint_entities.h"
 #include "scene/label_layout.h"   // fit_with_ellipsis
-#include "draw/draw_host.h"                 // the programs of the scene panels
+#include "draw/draw_host.h"
+#include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
 
 #if defined(__APPLE__)
@@ -1101,6 +1102,7 @@ void draw_panel_component(
     input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
     input.frame = static_cast<std::uint64_t>(std::max(0, ImGui::GetFrameCount()));
     input.flush_padding = true;
+    if (view.key_spaces) input.key_spaces = *view.key_spaces;
 
     nlohmann::json props = nlohmann::json::object();
 
@@ -1234,7 +1236,14 @@ void draw_panel_component(
             if (!(y1 >= y0)) { y0 = -1.0; y1 = 1.0; }
             if (!(z1 >= z0)) { z0 = -1.0; z1 = 1.0; }
 
-            if (!view.packed_points || view.packed_points_version != view.version) {
+            const caliper_ui::UiKeySpaceSnapshot* picks = nullptr;
+            if (view.key_spaces) {
+                const auto it = view.key_spaces->find(view.points_key_space);
+                if (it != view.key_spaces->end()) picks = &it->second;
+            }
+            const auto pick_version = picks ? picks->version + (picks->mask ? picks->mask->version : 0) : 0;
+            if (!view.packed_points || view.packed_points_version != view.version ||
+                view.packed_points_pick_version != pick_version) {
                 auto bytes = std::make_shared<std::vector<uint8_t>>(n * sizeof(PackedPanelPoint));
                 auto* dst = reinterpret_cast<PackedPanelPoint*>(bytes->data());
                 for (std::size_t i = 0; i < n; ++i) {
@@ -1243,6 +1252,9 @@ void draw_panel_component(
                     dst[i].z = (P.three_d && i < P.z.size()) ? P.z[i] : 0.0f;
                     dst[i].rgba = (i < P.rgba.size()) ? static_cast<std::uint32_t>(P.rgba[i])
                                                       : static_cast<std::uint32_t>(L.flat_point);
+                    const auto key = caliper_ui::UiPickKey::from_int(static_cast<std::int64_t>(i * P.stride));
+                    if (picks && picks->is_key_selected(key)) dst[i].rgba = sternbild::col::bronze;
+                    else if (picks && picks->is_key_hovered(key)) dst[i].rgba = sternbild::col::focus;
                     const float sc = (i < P.scale.size() && std::isfinite(P.scale[i]) && P.scale[i] > 0.0f)
                         ? P.scale[i]
                         : 1.0f;
@@ -1250,11 +1262,12 @@ void draw_panel_component(
                 }
                 view.packed_points = std::move(bytes);
                 view.packed_points_version = view.version;
+                view.packed_points_pick_version = pick_version;
             }
 
             if (view.packed_points && !view.packed_points->empty()) {
                 caliper_ui::UiRawSource rs;
-                rs.source_id = p.id + ".points";
+                rs.source_id = view.points_key_space.empty() ? p.id + ".points" : view.points_key_space;
                 rs.serial = view.version;
                 rs.dtype = caliper_ui::UiRawDType::f32;
                 rs.shape = {static_cast<std::int64_t>(n), 5};
@@ -1278,6 +1291,7 @@ void draw_panel_component(
             const int ci = std::clamp(P.colormap, 0, static_cast<int>(cnames.size()) - 1);
             props["three_d"] = P.three_d;
             props["has_rgba"] = !P.rgba.empty();
+            props["has_pick_colors"] = picks != nullptr;
             props["has_scale"] = !P.scale.empty();
             props["x_label"] = p.x_label;
             props["y_label"] = p.y_label;
@@ -1602,7 +1616,6 @@ bool blueprint_scene_event(const char* type, const std::string& panel_id, const 
 // runtime's scene layer, made at the first draw.
 struct EntityPanel {
     BlueprintScene scene;
-    std::unique_ptr<caliper_gfx::Backend> gfx;   // owned; null when the view borrows a backend
     std::unique_ptr<caliper_live_views::SceneView> view;
     std::vector<std::string> drawn;               // the paths written into the view
     std::vector<std::string> marks_drawn;         // the annotations' paths written into the view
@@ -1615,6 +1628,9 @@ struct EntityPanel {
 
 // The gesture and pick state of each scene panel, and the scenes of panels with entities, by id.
 struct BlueprintRuntime::SceneStates {
+    std::unique_ptr<caliper_gfx::Backend> gfx;
+    caliper_gfx::Backend* backend = nullptr;
+    const caliper_gfx::ProgramDesc* programs = nullptr;
     std::map<std::string, caliper_live_views::SceneRectState> by_panel;
     std::map<std::string, std::unique_ptr<EntityPanel>> entities;
     EntityPanel& entity(const std::string& id) {
@@ -1968,6 +1984,28 @@ std::vector<std::string> path_entities(const blueprint::Blueprint& s, const blue
 
 }  // namespace
 
+bool BlueprintRuntime::shared_scene_layer(caliper_gfx::Backend** backend,
+                                         const caliper_gfx::ProgramDesc** programs, std::string* why) {
+    if (!scenes_->backend) {
+        if (scene_layer_) {
+            if (!scene_layer_(&scenes_->gfx, &scenes_->backend, &scenes_->programs, why)) return false;
+        } else {
+            CaliperCore* core = core_ ? core_() : nullptr;
+            if (core) {
+                if (!caliper_live_views::open_layer(core, "scenes", &scenes_->gfx,
+                        &scenes_->backend, &scenes_->programs, why)) return false;
+            } else if (const ComponentBackendOpener& fallback = component_backend_opener()) {
+                if (!fallback(&scenes_->gfx, &scenes_->backend, &scenes_->programs)) return false;
+            } else {
+                return false;
+            }
+        }
+    }
+    *backend = scenes_->backend;
+    *programs = scenes_->programs;
+    return *backend && *programs;
+}
+
 caliper_live_views::SceneView* BlueprintRuntime::entity_view(const std::string& panel_id) {
     auto it = scenes_->entities.find(panel_id);
     if (it == scenes_->entities.end()) return nullptr;
@@ -1976,14 +2014,7 @@ caliper_live_views::SceneView* BlueprintRuntime::entity_view(const std::string& 
         caliper_gfx::Backend* backend = nullptr;
         const caliper_gfx::ProgramDesc* programs = nullptr;
         std::string why;
-        bool ok = false;
-        if (scene_layer_) {
-            ok = scene_layer_(&ep.gfx, &backend, &programs, &why);
-        } else {
-            CaliperCore* core = core_ ? core_() : nullptr;
-            if (!core) return nullptr;   // live session not attached yet: retry once it attaches
-            ok = caliper_live_views::open_layer(core, "scenes", &ep.gfx, &backend, &programs, &why);
-        }
+        const bool ok = shared_scene_layer(&backend, &programs, &why);
         if (ok) {
             auto view = std::make_unique<caliper_live_views::SceneView>(*backend, programs);
             if (view->init(&why)) {
@@ -1992,7 +2023,6 @@ caliper_live_views::SceneView* BlueprintRuntime::entity_view(const std::string& 
             }
         }
         if (!ep.view) {
-            ep.gfx.reset();
             ep.notice = why.empty() ? "The scene cannot start here" : why;
         }
     }
@@ -2167,9 +2197,11 @@ struct BlueprintRuntime::UiPanelStates {
                     }
                     panel_selection_space.clear();
                     for (auto& kv : snapshots) {
-                        if (kv.second.selection.has_value()) {
+                        if (kv.second.selection.has_value() || kv.second.mask) {
                             record_cleared_panel(meta[kv.first].selection_owner_panel);
                             kv.second.selection.reset();
+                            kv.second.selection_gpu = false;
+                            kv.second.selection_seq = ++next_seq;
                             ++kv.second.version;
                             ++meta[kv.first].selection_version;
                             meta[kv.first].selection_owner_panel.clear();
@@ -2188,9 +2220,11 @@ struct BlueprintRuntime::UiPanelStates {
                     }
                     if (const auto sit = snapshots.find(w.space); sit != snapshots.end()) {
                         caliper_ui::UiKeySpaceSnapshot& snap = sit->second;
-                        if (snap.selection.has_value()) {
+                        if (snap.selection.has_value() || snap.mask) {
                             record_cleared_panel(meta[w.space].selection_owner_panel);
                             snap.selection.reset();
+                            snap.selection_gpu = false;
+                            snap.selection_seq = ++next_seq;
                             ++snap.version;
                             ++meta[w.space].selection_version;
                             ++global_version;
@@ -2208,7 +2242,7 @@ struct BlueprintRuntime::UiPanelStates {
             caliper_ui::normalize_ui_pick_data(pk, sp);
             if (pk.key.has_value() && pk.keys.empty()) pk.keys.push_back(*pk.key);
             caliper_ui::UiKeySpaceSnapshot& snap = snapshots[sp];
-            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk)) {
+            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk) || snap.mask_selection_differs(pk)) {
                 ++snap.version;
                 ++meta[sp].selection_version;
                 ++global_version;
@@ -2217,6 +2251,7 @@ struct BlueprintRuntime::UiPanelStates {
             }
             pk.version = snap.version;
             snap.selection = std::move(pk);
+            snap.selection_gpu = w.gpu_origin;
             meta[sp].selection_owner_panel = panel_id;
             panel_selection_space[panel_id] = sp;
             return changed;
@@ -2264,9 +2299,12 @@ struct BlueprintRuntime::UiPanelStates {
                     if (hw.space.empty()) {
                         bool any_cleared = false;
                         for (auto& kv : snapshots) {
-                            if (kv.second.hovered.has_value()) {
+                            if (kv.second.hovered.has_value() ||
+                                (hw.explicit_write && kv.second.mask)) {
                                 record_cleared_owner(meta[kv.first].hover_owner_panel);
                                 kv.second.hovered.reset();
+                                kv.second.hover_seq = ++next_seq;
+                                if (hw.explicit_write) kv.second.hover_gpu = false;
                                 ++kv.second.version;
                                 ++meta[kv.first].hover_version;
                                 meta[kv.first].hover_owner_panel.clear();
@@ -2280,9 +2318,12 @@ struct BlueprintRuntime::UiPanelStates {
                         }
                     } else if (const auto sit = snapshots.find(hw.space); sit != snapshots.end()) {
                         caliper_ui::UiKeySpaceSnapshot& snap = sit->second;
-                        if (snap.hovered.has_value()) {
+                        if (snap.hovered.has_value() ||
+                            (hw.explicit_write && snap.mask)) {
                             record_cleared_owner(meta[hw.space].hover_owner_panel);
                             snap.hovered.reset();
+                            snap.hover_seq = ++next_seq;
+                            if (hw.explicit_write) snap.hover_gpu = false;
                             ++snap.version;
                             ++meta[hw.space].hover_version;
                             ++global_version;
@@ -2299,7 +2340,8 @@ struct BlueprintRuntime::UiPanelStates {
                 if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = panel_id;
                 caliper_ui::normalize_ui_pick_data(pk, sp);
                 caliper_ui::UiKeySpaceSnapshot& snap = snapshots[sp];
-                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk)) {
+                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk) ||
+                    (!pk.gpu_origin && snap.mask_hover_differs(pk))) {
                     ++snap.version;
                     ++meta[sp].hover_version;
                     ++global_version;
@@ -2307,6 +2349,7 @@ struct BlueprintRuntime::UiPanelStates {
                     changed = true;
                 }
                 pk.version = snap.version;
+                snap.hover_gpu = pk.gpu_origin;
                 snap.hovered = std::move(pk);
                 meta[sp].hover_owner_panel = panel_id;
                 meta[sp].hover_explicit = hw.explicit_write;
@@ -2398,11 +2441,10 @@ struct BlueprintRuntime::UiPanelStates {
             return out;
         }
     };
-    // isolated_host and scene_backend MUST be declared before scene_host so owned
+    // isolated_host MUST be declared before scene_host so owned
     // SceneViews release their DrawFeed and Backend handles before teardown.
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
-    std::unique_ptr<caliper_gfx::Backend> scene_backend;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
@@ -2431,7 +2473,6 @@ struct BlueprintRuntime::UiPanelStates {
 
     ~UiPanelStates() {
         scene_host.reset();
-        scene_backend.reset();
         isolated_host.reset();
     }
 };
@@ -2441,16 +2482,7 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
     ui_states_->scene_host.set_backend_opener(
         [this](caliper_gfx::Backend** out_gfx, const caliper_gfx::ProgramDesc** out_programs) -> bool {
             std::string why;
-            if (scene_layer_) {
-                return scene_layer_(&ui_states_->scene_backend, out_gfx, out_programs, &why);
-            }
-            if (CaliperCore* core = core_ ? core_() : nullptr) {
-                return caliper_live_views::open_layer(core, "scenes", &ui_states_->scene_backend, out_gfx, out_programs, &why);
-            }
-            if (const ComponentBackendOpener& fallback = component_backend_opener()) {
-                return fallback(&ui_states_->scene_backend, out_gfx, out_programs);
-            }
-            return false;
+            return shared_scene_layer(out_gfx, out_programs, &why);
         });
     ui_states_->scene_host.set_draw_feed_resolver([this](const std::string& panel_id) {
         return ui_states_->active_program_host().host.feed(panel_id);
@@ -2533,6 +2565,15 @@ std::map<std::string, BlueprintRuntime::KeySpaceVersions> BlueprintRuntime::key_
         }
         out[kv.first] = v;
     }
+#if defined(CALIPER_HAVE_DRAW)
+    if (const auto* masks = ui_states_->scene_host.key_masks())
+        for (const auto& [name, mask] : masks->spaces()) {
+            auto& value = out[name];
+            value.version += mask.version;
+            value.hover_version += mask.hover_version;
+            value.selection_version += mask.selection_version;
+        }
+#endif
     return out;
 }
 
@@ -2540,12 +2581,27 @@ std::uint64_t BlueprintRuntime::picks_version() const {
     return ui_states_ ? ui_states_->key_spaces.global_version : 0;
 }
 
+std::map<std::string, BlueprintRuntime::PickMaskStatus> BlueprintRuntime::pick_mask_status() const {
+    std::map<std::string, PickMaskStatus> out;
+#if defined(CALIPER_HAVE_DRAW)
+    if (ui_states_)
+        if (const auto* masks = ui_states_->scene_host.key_masks())
+            for (const auto& [name, mask] : masks->spaces())
+                out[name] = {mask.version, mask.snapshot->version, mask.snapshot->count,
+                             mask.convergence_frames, mask.readback_us, mask.region_gpu_ms};
+#endif
+    return out;
+}
+
 void BlueprintRuntime::set_scene_layer(SceneLayer layer) {
     if (ui_states_) {
         ui_states_->scene_host.reset();
         ui_states_->scene_host.set_backend(nullptr, nullptr);
-        ui_states_->scene_backend.reset();
     }
+    scenes_->entities.clear();
+    scenes_->gfx.reset();
+    scenes_->backend = nullptr;
+    scenes_->programs = nullptr;
     scene_layer_ = std::move(layer);
 }
 
@@ -2716,6 +2772,16 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
         EntityPanel& ep = scenes_->entity(panel);
         if (!view) return false;   // no backend here: the panel shows its source as offline
         view->set_all_linked(ui_states_->key_spaces.linked_int_keys());
+        if (auto* masks = ui_states_->scene_host.ensure_key_masks()) {
+            std::map<std::pair<std::string, int>, caliper_live_views::SceneView::PickBinding> bindings;
+            for (const EntityDraw& draw : blueprint_scene_content(ep.scene).draws) {
+                if (draw.key_space.empty()) continue;
+                for (const auto primitive : {caliper_scene::Primitive::Points, caliper_scene::Primitive::Lines})
+                    bindings[{draw.path, int(primitive)}].space = draw.key_space;
+            }
+            view->set_key_masks(masks);
+            view->set_pick_bindings(std::move(bindings), "", sternbild::col::focus, sternbild::col::bronze);
+        }
         caliper_live_views::SceneRectOptions so = o;
         const std::string id = "##blueprint.entities." + panel;
         auto sink = [this, &panel, &ep](const char* type, const std::string& detail) {
@@ -2818,7 +2884,6 @@ BlueprintRuntime::~BlueprintRuntime() {
     // Destroy UI scene views before scenes_ and external backend teardown.
     if (ui_states_) {
         ui_states_->scene_host.reset();
-        ui_states_->scene_backend.reset();
     }
     // The hosts of the process outlive this runtime: they stop reading its sink, values and history.
     if (!ui_states_ || !ui_states_->isolated_host) {
@@ -3209,6 +3274,7 @@ void BlueprintRuntime::clear_blueprint_preview() {
 
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     textures_.collect();
+    ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
     ui_states_->pending_cursor_writes.clear();
@@ -3482,6 +3548,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
                     std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
                     ui_states_->key_spaces.build_read_snapshot(panel_id, &read_key_spaces, &prior_implicit_hovers);
+                    ui_states_->scene_host.merge_key_masks(&read_key_spaces);
                     const nlohmann::json* hovered = nullptr;
                     if (const auto hit = ui_states_->last_hovered.find(panel_id); hit != ui_states_->last_hovered.end()) {
                         bool omit_legacy_hover = false;
@@ -3676,7 +3743,23 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
             ui_states_->scene_host.set_pixel_scale(fb_scale);
             e.view.scene_provider = &ui_states_->scene_host;
+            const bool stock = e.view.data.primitive != blueprint::Primitive::ui;
+            if (stock) {
+                ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
+                e.view.key_spaces = &ui_states_->key_spaces.snapshots;
+                e.view.points_key_space.clear();
+                for (const char* slot : {"positions", "x", "y"}) {
+                    const auto binding = e.panel.bind.find(slot);
+                    if (binding != e.panel.bind.end() && !binding->second.bindings.empty()) {
+                        e.view.points_key_space = blueprint_root_source_id(shown, binding->second.bindings.front());
+                        break;
+                    }
+                }
+                ui_states_->scene_host.set_key_spaces(e.view.key_spaces);
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
+            e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
             e.view.ui = nullptr;
             ui_states_->last_draw_links.panel_rects[lp.id] = f.rect;
@@ -3867,6 +3950,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         if (lp.control && pointer_in_control) continue;
         draw_layout_panel(lp, draw_statuses, nullptr, nullptr);
     }
+    for (const auto& [panel, entry] : scenes_->entities)
+        if (entry->view) entry->view->refresh_key_colors();
+    ui_states_->scene_host.flush_key_masks();
     if (any_mouse_released && !any_mouse_down) {
         ui_states_->last_interacted_control = false;
         ui_states_->last_interacted_ui_panel.clear();

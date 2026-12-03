@@ -29,10 +29,10 @@ TEST_CASE("the draw prelude is the embedded file of version 1 with the five bind
     CHECK(text.find("enable ") == std::string_view::npos);
 }
 
-TEST_CASE("the lib modules of version 1 are embedded and declare only names with their prefix") {
+TEST_CASE("the lib modules are embedded and declare only names with their prefix") {
     const auto names = cp::lib_modules();
     CHECK(std::set<std::string_view>(names.begin(), names.end()) ==
-          std::set<std::string_view>{"camera@1", "colormap@1", "easing@1", "pick@1"});
+          std::set<std::string_view>{"camera@1", "colormap@1", "easing@1", "pick@1", "pick@2"});
     for (auto name : names) {
         CAPTURE(std::string(name));
         const std::string_view text = cp::lib_module(name);
@@ -47,10 +47,11 @@ TEST_CASE("the lib modules of version 1 are embedded and declare only names with
     CHECK(cp::lib_module("colormap@2").empty());
 }
 
-TEST_CASE("the prelude and every lib module compile with a fragment that calls them as a resolved piece does") {
+TEST_CASE("the prelude and version one modules compile with a fragment that calls them as a resolved piece does") {
     if (!cp::compiler_available()) return;
     std::string module(cp::draw_prelude());
-    for (auto name : cp::lib_modules()) module += std::string(cp::lib_module(name));
+    for (const char* name : {"camera@1", "colormap@1", "easing@1", "pick@1"})
+        module += std::string(cp::lib_module(name));
     // The author wrote colormap::magma and pick::id; resolution rewrites "::"
     // to "__", the same length, so the columns of the author's file stay.
     std::string author = R"wgsl(

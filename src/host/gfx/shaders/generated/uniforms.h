@@ -49,4 +49,22 @@ static_assert(offsetof(FillParams, height) == 4, "FillParams::height");
 static_assert(offsetof(FillParams, base) == 8, "FillParams::base");
 static_assert(offsetof(FillParams, row) == 12, "FillParams::row");
 
+struct alignas(16) KeyMaskOp {
+    int32_t pointer[2];  // 0
+    uint32_t pick_id;  // 8
+    uint32_t operation;  // 12
+    uint32_t version;  // 16
+    uint32_t capacity;  // 20
+    uint32_t pad0;  // 24
+    uint32_t pad1;  // 28
+};
+static_assert(sizeof(KeyMaskOp) == 32, "KeyMaskOp");
+static_assert(offsetof(KeyMaskOp, pointer) == 0, "KeyMaskOp::pointer");
+static_assert(offsetof(KeyMaskOp, pick_id) == 8, "KeyMaskOp::pick_id");
+static_assert(offsetof(KeyMaskOp, operation) == 12, "KeyMaskOp::operation");
+static_assert(offsetof(KeyMaskOp, version) == 16, "KeyMaskOp::version");
+static_assert(offsetof(KeyMaskOp, capacity) == 20, "KeyMaskOp::capacity");
+static_assert(offsetof(KeyMaskOp, pad0) == 24, "KeyMaskOp::pad0");
+static_assert(offsetof(KeyMaskOp, pad1) == 28, "KeyMaskOp::pad1");
+
 }  // namespace caliper_gfx::shaders

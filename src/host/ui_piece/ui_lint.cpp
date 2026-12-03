@@ -1025,11 +1025,12 @@ struct LintVisitor : Luau::AstVisitor {
                 }
             }
         } else if (api->table == "picks") {
-            if (api->method == "selection") {
+            if (api->method == "selection" || api->method == "count" || api->method == "mask" || api->method == "is_selected") {
                 has_discrete_selection = true;
                 reads_picks = true;
-                if (call->args.size >= 1) {
-                    if (auto ks = extract_const_string(call->args.data[0]); ks && !ks->empty()) {
+                const std::size_t space_arg = api->method == "is_selected" ? 1 : 0;
+                if (call->args.size > space_arg) {
+                    if (auto ks = extract_const_string(call->args.data[space_arg]); ks && !ks->empty()) {
                         key_spaces_used.emplace(*ks);
                         selection_spaces_read.emplace(*ks);
                     } else {

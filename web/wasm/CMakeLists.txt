@@ -120,6 +120,7 @@ include("${CALIPER_ROOT}/src/builder/programs/programs_text.cmake")
 caliper_programs_text_source(_caliper_programs_text_cpp)
 target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/draw/draw_runtime.cpp
+    ${CALIPER_ROOT}/src/host/draw/key_mask.cpp
     ${CALIPER_ROOT}/src/host/draw/draw_pick.cpp
     ${CALIPER_ROOT}/src/host/draw/draw_text.cpp
     ${CALIPER_ROOT}/src/builder/programs/pieces.cpp

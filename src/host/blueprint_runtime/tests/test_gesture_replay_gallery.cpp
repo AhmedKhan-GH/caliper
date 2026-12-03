@@ -475,12 +475,25 @@ return {
 
     // Case D: fractional areas are linked views within one panel. The four
     // frames below are the replay API's default drag length, not a time bound.
+    for (const std::string reader : {"state", "count", "mask", "is_selected"})
     for (const std::string mode : {"immediate", "lagged", "middle", "ignored", "partial"}) {
+        CAPTURE(reader);
         CAPTURE(mode);
-        const std::string area_luau = "local mode = \"" + mode + "\"\n" + R"luau(
+        const std::string area_luau = "local mode = \"" + mode + "\"\nlocal reader = \"" + reader + "\"\n" + R"luau(
 local cached = 0.2
 local changes = 0
 local tick = 0
+local function read_link()
+    if reader == "count" then
+        return if picks.count("rows") == 2 then 0.8 else 0.2
+    elseif reader == "mask" then
+        local bits = picks.mask("rows")
+        return if bits ~= nil and buffer.len(bits) > 0 and buffer.readu8(bits, 0) == 6 then 0.8 else 0.2
+    elseif reader == "is_selected" then
+        return if picks.is_selected(2, "rows") then 0.8 else 0.2
+    end
+    return state.get("target_val")
+end
 return {draw = function(ctx: UiContext)
     tick += 1
     ui.area("outer", 0, 0, 1, 1, function()
@@ -494,14 +507,17 @@ return {draw = function(ctx: UiContext)
             if drag.changed then
                 changes += 1
                 state.set("target_val", x / w)
+                if reader ~= "state" then
+                    picks.select({keys = if changes % 2 == 1 then {1, 2} else {1}, space = "rows"})
+                end
             end
             canvas.rect_filled(0, 0, x, h * 0.5, theme.accent)
             canvas.finish()
         end)
-        local shared = state.get("target_val")
+        local shared = read_link()
         local companion = if type(shared) == "number" then shared else 0.2
         ui.area("detail", 0.5, 0, 0.5, 0.4, function()
-            local raw = state.get("target_val")
+            local raw = read_link()
             local v = if type(raw) == "number" then raw else 0.2
             local shown = if mode == "lagged" or (mode == "middle" and changes == 2) then cached
                 elseif mode == "ignored" then 0.2 else v

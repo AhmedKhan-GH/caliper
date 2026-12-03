@@ -1475,6 +1475,102 @@ int l_picks_hover(lua_State* state) {
     return 0;
 }
 
+std::shared_ptr<const caliper_pick::MaskSnapshot> read_mask(lua_State* state, int argument) {
+    auto* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    std::string space;
+    if (!lua_isnoneornil(state, argument)) {
+        if (lua_type(state, argument) != LUA_TSTRING) luaL_error(state, "pick space must be a string or nil");
+        std::size_t size = 0;
+        const char* raw = lua_tolstring(state, argument, &size);
+        space = self->resolve_key_space(std::string_view(raw, size), std::string_view(raw, size));
+    }
+    if (self->active_backend) {
+        self->active_backend->area_link_read(UiLinkReadKind::selection, space);
+        if (auto snapshot = self->active_backend->key_mask_snapshot(space)) return snapshot;
+    }
+    const UiKeySpaceSnapshot* selected = nullptr;
+    if (!space.empty()) {
+        const auto it = self->working_key_spaces.find(space);
+        if (it != self->working_key_spaces.end()) selected = &it->second;
+    } else {
+        for (const auto& [name, snapshot] : self->working_key_spaces)
+            if (!selected || snapshot.selection_seq > selected->selection_seq) selected = &snapshot;
+    }
+    if (!selected) return {};
+    if (selected->mask) return selected->mask;
+    std::uint32_t capacity = 0;
+    const auto measure = [&](const UiPickKey& key) {
+        const auto value = key.as_int();
+        if (value && *value >= 0 && *value < caliper_pick::kMaskKeysMax)
+            capacity = std::max(capacity, std::uint32_t(*value) + 1);
+    };
+    if (selected->selection) {
+        if (selected->selection->key) measure(*selected->selection->key);
+        for (const auto& key : selected->selection->keys) measure(key);
+    }
+    self->consume_guard(state, ((capacity + 31u) / 32u) * 4u, self->limits.max_pick_mask_bytes,
+                        self->pick_mask_bytes_used, "pick mask bytes");
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    mask->version = selected->version;
+    const auto add = [&](const UiPickKey& key) {
+        const auto value = key.as_int();
+        if (!value || *value < 0 || *value >= caliper_pick::kMaskKeysMax) return;
+        const auto k = std::uint32_t(*value), word = k >> 5u, bit = 1u << (k & 31u);
+        mask->capacity = std::max(mask->capacity, k + 1);
+        if (mask->bits.size() <= word) mask->bits.resize(word + 1);
+        if (!(mask->bits[word] & bit)) { mask->bits[word] |= bit; ++mask->count; }
+    };
+    if (selected->selection) {
+        if (selected->selection->key) add(*selected->selection->key);
+        for (const auto& key : selected->selection->keys) add(key);
+    }
+    return mask;
+}
+
+int l_picks_count(lua_State* state) {
+    const auto mask = read_mask(state, 1);
+    lua_pushnumber(state, mask ? mask->count : 0);
+    lua_pushnumber(state, mask ? double(mask->version) : 0);
+    return 2;
+}
+
+int l_picks_mask(lua_State* state) {
+    const auto mask = read_mask(state, 1);
+    if (mask) {
+        const auto bytes = (mask->capacity + 7u) / 8u;
+        auto* self = UiVm::Impl::from_state(state);
+        self->consume_guard(state, bytes, self->limits.max_pick_mask_bytes,
+                            self->pick_mask_bytes_used, "pick mask bytes");
+        auto* buffer = static_cast<std::uint8_t*>(lua_newbuffer(state, bytes));
+        for (std::size_t i = 0; i < bytes; ++i)
+            buffer[i] = i / 4 < mask->bits.size() ? std::uint8_t(mask->bits[i / 4] >> ((i & 3u) * 8u)) : 0;
+    } else lua_pushnil(state);
+    lua_pushnumber(state, mask ? double(mask->version) : 0);
+    return 2;
+}
+
+int l_picks_is_selected(lua_State* state) {
+    const auto mask = read_mask(state, 2);
+    bool selected = false;
+    if (lua_type(state, 1) == LUA_TNUMBER) {
+        const auto value = lua_tonumber(state, 1);
+        selected = mask && std::isfinite(value) && value >= 0 && value < caliper_pick::kMaskKeysMax &&
+                   std::floor(value) == value && mask->selected(std::uint32_t(value));
+    } else if (lua_type(state, 1) == LUA_TSTRING) {
+        auto* self = UiVm::Impl::from_state(state);
+        std::size_t size = 0;
+        const char* raw = lua_tolstring(state, 1, &size);
+        const auto key = UiPickKey::from_string(std::string(raw, size));
+        std::string space = lua_isnoneornil(state, 2) ? "" : lua_tostring(state, 2);
+        space = self->resolve_key_space(space, space);
+        for (const auto& [name, snapshot] : self->working_key_spaces)
+            if (space.empty() || name == space) selected = selected || snapshot.is_key_selected(key);
+    } else luaL_error(state, "picks.is_selected key must be a number or string");
+    lua_pushboolean(state, selected);
+    return 1;
+}
+
 int l_picks_version(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1871,6 +1967,9 @@ int setup_vm_protected(lua_State* state) {
         {"select", &l_picks_select},
         {"hover", &l_picks_hover},
         {"version", &l_picks_version},
+        {"count", &l_picks_count},
+        {"mask", &l_picks_mask},
+        {"is_selected", &l_picks_is_selected},
         {nullptr, nullptr},
     };
     static const luaL_Reg kCursorFuncs[] = {
@@ -3682,8 +3781,10 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
             bool any_cleared = false;
             for (auto& [sp, snap] : working_key_spaces) {
                 (void)sp;
-                if (snap.selection.has_value()) {
+                if (snap.selection.has_value() || snap.mask) {
                     snap.selection.reset();
+                    snap.selection_gpu = false;
+                    snap.selection_seq = ++working_picks_next_seq;
                     ++snap.version;
                     any_cleared = true;
                 }
@@ -3699,10 +3800,12 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
             cleared_selection_spaces.insert(resolved_space);
             bool cleared = false;
             if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
-                if (it->second.selection.has_value()) {
-                    if (it->second.selection->panel.has_value() && working_panel_selections.is_object())
+                if (it->second.selection.has_value() || it->second.mask) {
+                    if (it->second.selection && it->second.selection->panel.has_value() && working_panel_selections.is_object())
                         working_panel_selections.erase(*it->second.selection->panel);
                     it->second.selection.reset();
+                    it->second.selection_gpu = false;
+                    it->second.selection_seq = ++working_picks_next_seq;
                     ++it->second.version;
                     ++working_picks_global_version;
                     cleared = true;
@@ -3741,7 +3844,7 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
         if (pk.key.has_value() && pk.keys.empty())
             pk.keys.push_back(*pk.key);
         UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
-        const bool changed = !snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk);
+        const bool changed = !snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk) || snap.mask_selection_differs(pk);
         if (changed) {
             ++snap.version;
             ++working_picks_global_version;
@@ -3749,6 +3852,7 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
         }
         pk.version = snap.version;
         snap.selection = pk;
+        snap.selection_gpu = w.gpu_origin;
         w.fields = ui_pick_data_to_json(pk);
         if (active_input && working_panel_selections.is_object())
             working_panel_selections[active_input->panel_id] = w.fields;
@@ -3773,8 +3877,11 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             bool any_cleared = false;
             for (auto& [sp, snap] : working_key_spaces) {
                 const bool had_prior = working_prior_implicit_hovers.erase(sp) > 0;
-                if (snap.hovered.has_value() || had_prior) {
+                if (snap.hovered.has_value() || had_prior ||
+                    (w.explicit_write && snap.mask)) {
                     snap.hovered.reset();
+                    snap.hover_seq = ++working_picks_next_seq;
+                    if (w.explicit_write) snap.hover_gpu = false;
                     ++snap.version;
                     any_cleared = true;
                 }
@@ -3798,8 +3905,11 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             const bool had_prior = working_prior_implicit_hovers.erase(resolved_space) > 0;
             bool cleared = false;
             if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
-                if (it->second.hovered.has_value() || had_prior) {
+                if (it->second.hovered.has_value() || had_prior ||
+                    (w.explicit_write && it->second.mask)) {
                     it->second.hovered.reset();
+                    it->second.hover_seq = ++working_picks_next_seq;
+                    if (w.explicit_write) it->second.hover_gpu = false;
                     ++it->second.version;
                     ++working_picks_global_version;
                     cleared = true;
@@ -3841,6 +3951,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
     cleared_hover_spaces.erase(eff_space);
 
     UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
+    snap.hover_gpu = pk.gpu_origin;
 
     if (!w.explicit_write) {
         auto run_it = active_implicit_hover_runs.find(eff_space);
@@ -3906,7 +4017,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             working_prior_implicit_hovers.erase(pit);
         }
     }
-    const bool changed = !base_hovered.has_value() || !same_pick_key_set(*base_hovered, pk);
+    const bool changed = !base_hovered.has_value() || !same_pick_key_set(*base_hovered, pk) || snap.mask_hover_differs(pk);
     if (changed) {
         ++snap.version;
         ++working_picks_global_version;
@@ -3939,7 +4050,7 @@ void UiVm::Impl::ingest_mark_pick(const UiSourceMarkPick& mp, bool selectable) {
         normalize_ui_pick_data(cp, sp);
         if (cp.key.has_value() && cp.keys.empty())
             cp.keys.push_back(*cp.key);
-        apply_local_pick_write(UiPickWrite{false, ui_pick_data_to_json(cp), sp});
+        apply_local_pick_write(UiPickWrite{false, ui_pick_data_to_json(cp), sp, cp.gpu_origin});
     }
 }
 
@@ -4185,6 +4296,11 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     if (!self)
         return;
 
+    if (self->active_backend && self->pick_mask_bytes_used +
+        self->active_backend->key_mask_readback_bytes() - self->pick_mask_readback_start >
+            self->limits.max_pick_mask_bytes)
+        self->fail_guard(state, "Pick mask bytes exceeded the per-frame limit.");
+
     if (self->steps_exceeded)
         luaL_error(state, "UI piece exceeded per-frame step limit");
     if (self->time_exceeded)
@@ -4382,6 +4498,26 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         return out;
     }
 
+    if (!backend.begin_key_mask_frame()) {
+        out.error.code = caliper_codes::kProgramUiError;
+        out.error.message = "Cannot preserve GPU masks for this frame.";
+        return out;
+    }
+    struct MaskFrame {
+        UiBackend& backend;
+        bool commit = false;
+        ~MaskFrame() { backend.finish_key_mask_frame(commit); }
+    } mask_frame{backend};
+    impl_->pick_mask_readback_start = backend.key_mask_readback_bytes();
+    const auto mask_bytes = [&] {
+        return impl_->pick_mask_bytes_used + backend.key_mask_readback_bytes() - impl_->pick_mask_readback_start;
+    };
+    const auto check_mask_bytes = [&] {
+        if (mask_bytes() <= impl_->limits.max_pick_mask_bytes) return;
+        impl_->limits_exceeded = true;
+        impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
+    };
+
     impl_->steps = 0;
     impl_->steps_exceeded = false;
     impl_->time_exceeded = false;
@@ -4400,6 +4536,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->tensor_values_max_used = 0;
     impl_->table_rows_max_used = 0;
     impl_->resource_elements_max_used = 0;
+    impl_->pick_mask_bytes_used = 0;
     impl_->area_depth_max_used = 0;
     impl_->source_texture_side_max_used = 0;
     impl_->source_texture_texels_max_used = 0;
@@ -4513,6 +4650,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
         rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
         rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
+        rec("pick_mask_bytes", mask_bytes(), impl_->limits.max_pick_mask_bytes);
         rec("commands", impl_->commands_count, impl_->limits.max_commands);
         rec("cmd_array_values", dst.cmd_array_values_max_used, impl_->limits.max_cmd_array_values);
         rec("cmd_buffer_bytes", dst.cmd_buffer_bytes_used, impl_->limits.max_cmd_buffer_bytes);
@@ -4547,6 +4685,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->limits_exceeded = true;
         impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
     }
+    check_mask_bytes();
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {
@@ -4694,6 +4833,15 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         --impl_->disabled_depth;
     }
 
+    // Implicit scope closure can also read GPU masks.
+    backend.set_key_space_view(nullptr);
+    check_mask_bytes();
+    if (impl_->limits_exceeded) {
+        out.error = impl_->classify_runtime_error(LUA_OK, impl_->T);
+        impl_->diagnostic = out.error;
+        fill_guard_usage(out);
+        return out;
+    }
     out.state_writes = std::move(impl_->state_writes);
     out.pick_write = std::move(impl_->pending_pick_write);
     out.pick_writes = std::move(impl_->pending_pick_writes);
@@ -4710,6 +4858,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
                        caliper_ui::UiClock::now() - impl_->frame_start)
                        .count();
     out.anim_settled = impl_->anim.all_settled_current_frame();
+    mask_frame.commit = true;
     out.slow_frame = (impl_->limits.quality_frame_ms > 0.0 && out.frame_ms > impl_->limits.quality_frame_ms);
     fill_guard_usage(out);
     out.missing_sources = std::move(impl_->missing_sources);
@@ -4784,6 +4933,9 @@ bool UiPickKey::operator<(const UiPickKey& o) const {
 }
 
 bool UiKeySpaceSnapshot::is_key_hovered(const UiPickKey& k) const {
+    if (mask && mask->version)
+        if (auto value = k.as_int(); value && *value >= 0 && *value < caliper_pick::kMaskKeysMax)
+            return mask->hovered == std::uint32_t(*value);
     if (k.empty() || !hovered.has_value())
         return false;
     if (hovered->key.has_value() && *hovered->key == k)
@@ -4798,6 +4950,9 @@ bool UiKeySpaceSnapshot::is_key_hovered(const UiPickKey& k) const {
 }
 
 bool UiKeySpaceSnapshot::is_key_selected(const UiPickKey& k) const {
+    if (mask && mask->version)
+        if (auto value = k.as_int(); value && *value >= 0 && *value < caliper_pick::kMaskKeysMax)
+            return mask->selected(std::uint32_t(*value));
     if (k.empty() || !selection.has_value())
         return false;
     if (selection->key.has_value() && *selection->key == k)
@@ -4808,6 +4963,26 @@ bool UiKeySpaceSnapshot::is_key_selected(const UiPickKey& k) const {
     }
     if (selection->index.has_value() && k.is_int() && *selection->index == k.int_value)
         return true;
+    return false;
+}
+
+bool UiKeySpaceSnapshot::mask_hover_differs(const UiPickData& pick) const {
+    const auto value = pick.key ? pick.key->as_int() : pick.index;
+    return mask && mask->version && value && *value >= 0 && *value < caliper_pick::kMaskKeysMax &&
+           mask->hovered != std::uint32_t(*value);
+}
+
+bool UiKeySpaceSnapshot::mask_selection_differs(const UiPickData& pick) const {
+    if (!mask || !mask->version) return false;
+    std::vector<UiPickKey> keys = pick.keys;
+    if (pick.key && std::find(keys.begin(), keys.end(), *pick.key) == keys.end()) keys.push_back(*pick.key);
+    for (const auto& key : keys) {
+        const auto value = key.as_int();
+        if (!value || *value < 0 || *value >= caliper_pick::kMaskKeysMax) return false;
+    }
+    if (mask->count != keys.size()) return true;
+    for (const auto& key : keys)
+        if (!mask->selected(std::uint32_t(*key.as_int()))) return true;
     return false;
 }
 

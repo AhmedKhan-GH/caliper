@@ -193,7 +193,7 @@ std::string blank_other_entries(const std::string& text, const std::set<std::str
 
 }  // namespace
 
-Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass) {
+Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass, bool pick_region) {
     Composed c;
     const std::string where = "draw.passes[" + std::to_string(pass) + "]";
     if (!resolved.verdict.ok()) {
@@ -303,6 +303,22 @@ Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, s
 
     std::uint32_t line = 1;
     append_part(&c, "prelude", std::string(draw_prelude()), &line);
+    if (std::find(resolved.modules.begin(), resolved.modules.end(), "pick@2") != resolved.modules.end())
+        bindings += "@group(0) @binding(" + std::to_string(kBindingKeyMask) +
+                    ") var<storage, read> caliper_key_mask: array<u32>;\n";
+    if (std::find(resolved.modules.begin(), resolved.modules.end(), "pick@2") != resolved.modules.end()) {
+        bindings += R"(
+struct CaliperPick {
+    hover: vec4<f32>,
+    selection: vec4<f32>,
+    bounds: vec4<f32>,
+    region: vec4<u32>,
+}
+@group(3) @binding(0) var<uniform> caliper_pick: CaliperPick;
+@group(3) @binding(1) var<storage, read> caliper_pick_polygon: array<vec2<f32>>;
+@group(3) @binding(2) var<storage, read> caliper_pick_keys: array<u32>;
+)";
+    }
     append_part(&c, "header", params + counts + structs + bindings + accessors, &line);
     // The lib modules, with their segments moved to their place in the module.
     if (!resolved.lib_text.empty()) {
@@ -334,6 +350,18 @@ Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, s
     const auto common = resolved.files.find("common.wgsl");
     if (common != resolved.files.end()) append_part(&c, "common.wgsl", blank_other_entries(common->second, keep), &line);
     append_part(&c, "draw.wgsl", blank_other_entries(draw_file->second, keep), &line);
+    if (pick_region && draw.pick && draw.pick->position) {
+        auto replace = [&](const std::string& from, const std::string& to) {
+            if (const auto at = c.text.find(from); at != std::string::npos) c.text.replace(at, from.size(), to);
+        };
+        replace("var<storage, read> caliper_key_mask: array<u32>",
+                "var<storage, read_write> caliper_key_mask: array<atomic<u32>>");
+        replace("return caliper_key_mask[i];", "return atomicLoad(&caliper_key_mask[i]);");
+        std::string kernel(pick_region_source());
+        const std::string marker = "caliper_item_position_impl";
+        kernel.replace(kernel.find(marker), marker.size(), *draw.pick->position);
+        append_part(&c, "pick region", kernel, &line);
+    }
     return c;
 }
 

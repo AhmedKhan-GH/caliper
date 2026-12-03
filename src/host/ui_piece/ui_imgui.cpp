@@ -981,6 +981,18 @@ void ImGuiUiBackend::set_key_space_view(const std::map<std::string, UiKeySpaceSn
         scene_provider_->set_key_spaces(spaces);
 }
 
+bool ImGuiUiBackend::begin_key_mask_frame() {
+    return !scene_provider_ || scene_provider_->begin_key_mask_frame();
+}
+
+void ImGuiUiBackend::finish_key_mask_frame(bool commit) {
+    if (scene_provider_) scene_provider_->finish_key_mask_frame(commit);
+}
+
+std::uint64_t ImGuiUiBackend::key_mask_readback_bytes() const {
+    return scene_provider_ ? scene_provider_->key_mask_readback_bytes() : 0;
+}
+
 UiSourceMarkPick ImGuiUiBackend::consume_last_mark_pick() {
     UiSourceMarkPick out = std::move(last_mark_pick_);
     last_mark_pick_ = UiSourceMarkPick{};
@@ -1006,6 +1018,41 @@ void ImGuiUiBackend::mark_highlight_colors(
     }
 }
 
+std::shared_ptr<const caliper_pick::MaskSnapshot> ImGuiUiBackend::key_mask_snapshot(std::string_view space) {
+    return scene_provider_ ? scene_provider_->key_mask_snapshot(space) : nullptr;
+}
+
+void ImGuiUiBackend::draw_key_highlight(
+    ImDrawList* dl, std::string_view space, const UiPickKey& key, bool just_hovered, bool just_clicked,
+    const std::function<void(bool, bool)>& emit) const {
+    bool hovered = false, selected = false;
+    query_key_highlight(space, key, just_hovered, just_clicked, &hovered, &selected);
+    const auto number = key.as_int();
+    if (!scene_provider_ || !dl || !number || *number < 0 || *number >= caliper_pick::kMaskKeysMax) {
+        if (hovered || selected) emit(hovered, selected);
+        return;
+    }
+    // Keep both outlines in the draw list. A later GPU gesture can change their colors
+    // before ImGui submits the frame, without another script evaluation.
+    const int first = dl->VtxBuffer.Size;
+    emit(false, true);
+    const int middle = dl->VtxBuffer.Size;
+    emit(true, false);
+    const int last = dl->VtxBuffer.Size;
+    std::vector<ImU32> colors;
+    colors.reserve(last - first);
+    for (int i = first; i < last; ++i) colors.push_back(dl->VtxBuffer[i].col);
+    auto update = [dl, first, middle, last, colors = std::move(colors)](bool hov, bool sel) {
+        if (dl->VtxBuffer.Size < last) return;
+        for (int i = first; i < last; ++i) {
+            const bool visible = i < middle ? sel : hov && !sel;
+            dl->VtxBuffer[i].col = visible ? colors[i - first] : colors[i - first] & ~IM_COL32_A_MASK;
+        }
+    };
+    update(hovered, selected);
+    scene_provider_->track_key_highlight(space, key, std::move(update));
+}
+
 void ImGuiUiBackend::query_key_highlight(
     std::string_view space,
     const UiPickKey& key,
@@ -1022,6 +1069,14 @@ void ImGuiUiBackend::query_key_highlight(
                 is_hov = true;
             if (it->second.is_key_selected(key))
                 is_sel = true;
+        }
+    }
+    if (scene_provider_) {
+        if (const auto mask = scene_provider_->key_mask_snapshot(space); mask && mask->version) {
+            if (const auto value = key.as_int(); value && *value >= 0 && *value < caliper_pick::kMaskKeysMax) {
+                is_hov = just_hovered || mask->hovered == std::uint32_t(*value);
+                is_sel = just_clicked || mask->selected(std::uint32_t(*value));
+            }
         }
     }
     if (hovered_out) *hovered_out = is_hov;
@@ -1079,14 +1134,10 @@ void ImGuiUiBackend::draw_image_rect_highlights(
     if (single_key.has_value()) {
         const bool jh = just_hovered.has_value() && just_hovered->key == *single_key;
         const bool jc = just_clicked.has_value() && just_clicked->key == *single_key;
-        bool is_hov = false;
-        bool is_sel = false;
-        query_key_highlight(space, *single_key, jh, jc, &is_hov, &is_sel);
-        if (is_hov || is_sel) {
-            dl->PushClipRect(clip_min, clip_max, true);
-            draw_box(rmin, rmax, is_hov, is_sel);
-            dl->PopClipRect();
-        }
+        dl->PushClipRect(clip_min, clip_max, true);
+        draw_key_highlight(dl, space, *single_key, jh, jc,
+            [&](bool hovered, bool selected) { draw_box(rmin, rmax, hovered, selected); });
+        dl->PopClipRect();
         return;
     }
 

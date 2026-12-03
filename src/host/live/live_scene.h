@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace caliper_draw { class DrawFeed; class DrawRuntime; struct PickedItem; class ScenePieces; struct PieceBatch; }
+namespace caliper_draw { class DrawFeed; class DrawRuntime; struct PickedItem; class ScenePieces; struct PieceBatch; class KeyMasks; }
 
 namespace caliper_live_views {
 
@@ -308,6 +308,29 @@ public:
     // The camera of the last frame the view submitted, in the same words (the UI driver's drags).
     std::string drawn_camera_text() const;
     caliper_gfx::Backend& backend() { return gfx_; }
+    struct PickBinding {
+        std::string space;
+        std::vector<std::uint32_t> keys;
+        std::vector<std::uint32_t> secondary_keys;
+        bool highlight = true;
+        bool selectable = true;
+        bool operator==(const PickBinding& other) const {
+            return space == other.space && keys == other.keys && secondary_keys == other.secondary_keys &&
+                   highlight == other.highlight && selectable == other.selectable;
+        }
+    };
+    void set_key_masks(caliper_draw::KeyMasks* masks) {
+        if (key_masks_ == masks) return;
+        key_mask_consumers_.clear();
+        key_masks_ = masks;
+        changed();
+    }
+    void set_pick_bindings(std::map<std::pair<std::string, int>, PickBinding> bindings,
+                           std::string program_space, std::uint32_t hover, std::uint32_t selection);
+    void set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kind,
+                            std::array<float, 4> bounds, std::vector<std::array<float, 2>> polygon,
+                            std::string space, std::uint64_t sequence);
+    bool refresh_key_colors();
 
 private:
     // One layer of one part: its batch and CPU arrays by role.
@@ -338,9 +361,21 @@ private:
     void apply_start(double aspect);          // the camera from the starting camera and the fit
     bool start_without_bounds() const;        // the starting camera needs no fit: target and distance
     void reset_scene();
-    void changed() { dirty_ = true; }
+    void changed() { dirty_ = true; pick_dirty_ = true; }
 
     caliper_gfx::Backend& gfx_;
+    caliper_draw::KeyMasks* key_masks_ = nullptr;
+    std::vector<std::shared_ptr<const int>> key_mask_consumers_;
+    std::map<std::pair<std::string, int>, PickBinding> pick_bindings_;
+    std::string program_pick_space_;
+    std::uint32_t pick_hover_color_ = 0, pick_selection_color_ = 0;
+    bool gpu_pick_dirty_ = false, gpu_hovered_ = false, gpu_clicked_ = false;
+    float gpu_pointer_x_ = -1, gpu_pointer_y_ = -1;
+    std::uint32_t gpu_region_kind_ = 0;
+    std::array<float, 4> gpu_region_bounds_{};
+    std::vector<std::array<float, 2>> gpu_region_polygon_;
+    std::string gpu_region_space_;
+    std::uint64_t gpu_region_seq_ = 0, mask_color_version_ = 0;
     caliper_scene::SceneTree tree_;
     caliper_scene::ViewCamera camera_ = caliper_scene::Orbit{};
     std::string through_;              // the camera entity looked through, or ""
@@ -349,6 +384,8 @@ private:
     std::unique_ptr<ProgramPick> program_pick_;
     uint64_t serial_ = 0;
     uint64_t generation_ = 0;          // colour frames submitted
+    uint64_t pick_generation_ = 0;     // frames with changed geometry or pick bindings
+    bool pick_dirty_ = true;
     // Selections and their highlight: the view's own (entity path and primitive to sorted indices),
     // the linked ones (item space to sorted items), and what draws them: a 2-D scene of one quad that
     // dims the picture, and a scene of the selected items alone with the same poses and camera.
@@ -408,7 +445,7 @@ private:
     uint64_t shape_revision_ = ~0ull, marks_revision_ = ~0ull;
     std::unique_ptr<caliper_scene::FramePick> shape_pick_;
     bool shape_asked_ = false;
-    uint64_t shape_generation_ = 0;   // the frame the shapes' pick reads; a newer one drops it
+    uint64_t shape_generation_ = 0;   // the pick generation that the readback reads
     void sync_shapes();
     void refresh_piece_notes();
     bool external_draws() const;

@@ -447,8 +447,11 @@ inline bool operator==(const DrawPass& a, const DrawPass& b) {
 struct PickMap {
     std::string resource;
     std::vector<std::string> fields;         // 1 to kPickFields fields of the resource's layout
+    std::optional<std::string> position;    // fn(item: u32) -> vec4<f32>, xyz and a validity flag
 };
-inline bool operator==(const PickMap& a, const PickMap& b) { return a.resource == b.resource && a.fields == b.fields; }
+inline bool operator==(const PickMap& a, const PickMap& b) {
+    return a.resource == b.resource && a.fields == b.fields && a.position == b.position;
+}
 
 // Text that the host draws: one label at each valid element of `anchors`,
 // whose `position` field (vec4<f32>, world xyz) places it and whose `string`

@@ -92,7 +92,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_gallery_unified_draw.cpp
         tests/test_gallery_gestures.cpp
         tests/test_gallery_furniture.cpp
-        tests/test_gallery_linked_picks.cpp)
+        tests/test_gallery_linked_picks.cpp
+        tests/test_gallery_gpu_marks.cpp)
     target_link_libraries(caliper_blueprint_runtime_tests PRIVATE
         caliper_blueprint_runtime doctest::doctest caliper_builder_duckdb caliper_builder_acp
         caliper_catalog_providers)
@@ -108,7 +109,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_dependencies(caliper_blueprint_runtime_tests caliper-blueprint-shot)
     caliper_blueprint_runtime_fonts(caliper_blueprint_runtime_tests)
     # Headless: the layout and the prepared data, no GPU.
-    add_test(NAME caliper_blueprint_runtime COMMAND caliper_blueprint_runtime_tests --test-suite-exclude=gpu)
+    add_test(NAME caliper_blueprint_runtime COMMAND caliper_blueprint_runtime_tests --test-suite-exclude=gpu,gpu_nightly)
     # Offscreen: each primitive drawn and read back, the states, panel.render
     # through a fake host, and caliper-blueprint-shot as a process over a workspace.
     add_test(NAME caliper_blueprint_runtime_gpu COMMAND caliper_blueprint_runtime_tests --test-suite=gpu)
@@ -118,6 +119,10 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu")
+    add_test(NAME caliper_blueprint_runtime_gpu_nightly COMMAND caliper_blueprint_runtime_tests --test-suite=gpu_nightly)
+    set_tests_properties(caliper_blueprint_runtime_gpu_nightly PROPERTIES
+        LABELS "builder;blueprint_runtime;nightly" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
+        "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_nightly")
 
     add_executable(caliper_ui_gpu_bench EXCLUDE_FROM_ALL
         ${CMAKE_SOURCE_DIR}/tests/ui_piece/bench_ui_gpu.cpp)

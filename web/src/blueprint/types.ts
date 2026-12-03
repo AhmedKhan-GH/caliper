@@ -212,6 +212,7 @@ export interface UiPieceSeriesSlot {
 
 /** A UI panel: its UI piece descriptor, blueprint state values, bound sources, optional draw programs, and active step. */
 export interface UiPiecePayload {
+  raw_sources?: Record<string, unknown>;
   ui_piece: UiPieceDescriptor | null;
   programs?: import('./programs.js').ViewerProgram[];
   states?: Record<string, unknown>;

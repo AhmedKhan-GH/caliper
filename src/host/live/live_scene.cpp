@@ -7,6 +7,7 @@
 #if defined(CALIPER_HAVE_DRAW)
 #include "draw/draw_host.h"
 #include "draw/draw_runtime.h"
+#include "draw/key_mask.h"
 #endif
 // The shapes drawn by library pieces need the draw layer and the library's manifests, which the app
 // with the builder and the browser module have (scene_pieces.h).
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 
 namespace caliper_live_views {
 
@@ -497,7 +499,7 @@ bool SceneView::request_pick(float x, float y, std::string* why) {
     }
     if (!shape_pick_) shape_pick_ = std::make_unique<caliper_scene::FramePick>(gfx_);
     shape_asked_ = shape_pick_->request(id_, depth_, width_, height_, x, y, why);
-    shape_generation_ = generation_;
+    shape_generation_ = pick_generation_;
     return shape_asked_;
 }
 
@@ -762,7 +764,7 @@ bool SceneView::prepare_program_targets(std::string* why) {
         d.width = width_;
         d.height = height_;
         d.format = caliper_gfx::Format::RG32Uint;
-        d.usage = caliper_gfx::kRenderTarget | caliper_gfx::kCopySrcTex;
+        d.usage = caliper_gfx::kRenderTarget | caliper_gfx::kCopySrcTex | caliper_gfx::kSampled;
         d.label = "scene view program ids";
         id_ = gfx_.create_texture(d);
         id_w_ = width_;
@@ -844,19 +846,55 @@ void SceneView::draw_programs() {
     // The shapes' matrices are the scene core's, of the camera it drew with.
     if (shapes_) shapes_->set_camera(shape_cm);
 #endif
+    struct PickDraw { caliper_draw::DrawRuntime* runtime; PickBinding binding; caliper_draw::KeyMasks::Space* space; };
+    std::vector<PickDraw> pick_draws;
+    std::vector<std::shared_ptr<const int>> consumers;
+    const auto unpack = [](std::uint32_t color) {
+        return std::array<float, 4>{float(color & 255u) / 255.0f, float((color >> 8u) & 255u) / 255.0f,
+                                    float((color >> 16u) & 255u) / 255.0f, float(color >> 24u) / 255.0f};
+    };
     for (auto& d : draws_) {
         if (!d->runtime) continue;
         caliper_draw::DrawFeed* feed = slot_feed(*d);
         caliper_draw::FrameInputs in = base;
         in.time_s = std::chrono::duration<double>(now - d->installed).count();
         if (feed) feed->frame(*d->runtime, &in);
+        if (key_masks_ && !d->marks && d->runtime->uses_key_mask()) {
+            PickBinding binding;
+            #if defined(CALIPER_SCENE_PIECES)
+            if (d->shape && shapes_) {
+                if (const auto batch = shapes_->batch_of(d->program)) {
+                    const auto found = pick_bindings_.find({batch->first, int(batch->second)});
+                    if (found != pick_bindings_.end()) binding = found->second;
+                }
+            } else
+#endif
+            {
+                binding.space = program_pick_space_;
+                if (binding.space.empty() && !d->runtime->instance().bind.empty())
+                    binding.space = d->runtime->instance().bind.begin()->second;
+            }
+            if (!binding.space.empty()) {
+                d->runtime->set_pick_keys(binding.keys, binding.secondary_keys);
+                if (auto* space = key_masks_->ensure(binding.space, d->runtime->pick_capacity())) {
+                    in.key_mask = space->buffer;
+                    consumers.push_back(space->consumer);
+                    if (binding.highlight) {
+                        in.pick_hover = unpack(pick_hover_color_);
+                        in.pick_selection = unpack(pick_selection_color_);
+                    }
+                    pick_draws.push_back({d->runtime.get(), std::move(binding), space});
+                }
+            }
+        }
         std::vector<caliper_gfx::Frame> frames;
         // A mark of the highlight draws into the colour alone: no depth hides it, and the picks
         // read the shapes under it.
         caliper_draw::HostTarget bare = target;
         bare.id = {};
         bare.depth = {};
-        if (d->runtime->encode(&frames, in, d->marks ? bare : target)) {
+        const auto& draw_target = d->marks ? bare : target;
+        if (d->runtime->encode(&frames, in, draw_target)) {
             for (caliper_gfx::Frame& f : frames) {
                 const caliper_gfx::Serial s = gfx_.submit(std::move(f));
                 if (s == 0) {
@@ -865,11 +903,124 @@ void SceneView::draw_programs() {
                 }
                 d->pending.emplace_back(s, std::chrono::steady_clock::now());
             }
+        } else if (key_masks_ && d->runtime->late()) {
+            // Preserve the last geometry without another user compute pass.
+            caliper_gfx::Frame color;
+            d->runtime->encode_color(&color, &draw_target);
+            if (!gfx_.submit(std::move(color))) d->runtime->frame_refused(gfx_.last_error());
         }
         report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
                      &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
     }
+    key_mask_consumers_ = std::move(consumers);
+    if (key_masks_) {
+        for (const auto& entry : key_masks_->spaces()) {
+            const auto& name = entry.first;
+            const auto& space = entry.second;
+            if (space.hover_owner != serial_ || std::any_of(pick_draws.begin(), pick_draws.end(),
+                [&](const auto& draw) { return draw.binding.space == name; })) continue;
+            auto* unused = key_masks_->ensure(name, space.capacity);
+            key_masks_->change(*unused);
+            key_masks_->operation(*unused, 1);
+            unused->hover_owner = 0;
+        }
+    }
+    // Every new ID pass can change the hit under a stationary pointer.
+    if (key_masks_ && (gpu_pick_dirty_ || gpu_hovered_)) {
+        std::set<std::string> touched;
+        const bool region = gpu_region_kind_ != 0;
+        for (auto& draw : pick_draws) {
+            auto& space = *draw.space;
+            if (region) {
+                if (!draw.binding.selectable || !draw.runtime->supports_region() ||
+                    (!gpu_region_space_.empty() && gpu_region_space_ != draw.binding.space)) continue;
+                if (touched.insert(draw.binding.space).second) {
+                    key_masks_->change(space, true);
+                    key_masks_->operation(space, 0);
+                }
+                if (gpu_region_kind_ != 3) {
+                    caliper_gfx::Frame selection;
+                    if (draw.runtime->encode_region(&selection, gpu_region_kind_, gpu_region_bounds_, gpu_region_polygon_)) {
+                        space.region_serial = gfx_.submit(std::move(selection));
+                        if (!space.region_serial) note(gfx_.last_error());
+                    }
+                }
+            } else if (gpu_hovered_ || space.hover_owner == serial_) {
+                if (touched.insert(draw.binding.space).second) {
+                    key_masks_->change(space, gpu_clicked_ && draw.binding.selectable);
+                    key_masks_->operation(space, 1);
+                    space.hover_owner = gpu_hovered_ ? serial_ : 0;
+                }
+                if (gpu_hovered_)
+                    key_masks_->operation(space, gpu_clicked_ && draw.binding.selectable ? 3 : 2,
+                                          id_, draw.runtime->pick_id(), int(gpu_pointer_x_), int(gpu_pointer_y_),
+                                          draw.runtime->pick_keys());
+            }
+        }
+        gpu_pick_dirty_ = false;
+        gpu_clicked_ = false;
+        gpu_region_kind_ = 0;
+        if (!touched.empty()) refresh_key_colors();
+    }
     refresh_piece_notes();
+#endif
+}
+
+void SceneView::set_pick_bindings(std::map<std::pair<std::string, int>, PickBinding> bindings,
+                                   std::string program_space, std::uint32_t hover, std::uint32_t selection) {
+    if (pick_bindings_ == bindings && program_pick_space_ == program_space &&
+        pick_hover_color_ == hover && pick_selection_color_ == selection) return;
+    pick_bindings_ = std::move(bindings);
+    program_pick_space_ = std::move(program_space);
+    pick_hover_color_ = hover;
+    pick_selection_color_ = selection;
+    gpu_pick_dirty_ = true;
+    changed();
+}
+
+void SceneView::set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kind,
+                                  std::array<float, 4> bounds, std::vector<std::array<float, 2>> polygon,
+                                  std::string space, std::uint64_t sequence) {
+    const bool region_changed = kind && (sequence != gpu_region_seq_ || bounds != gpu_region_bounds_ ||
+        polygon != gpu_region_polygon_ || space != gpu_region_space_);
+    if (hovered != gpu_hovered_ || (hovered && (pointer_[0] != gpu_pointer_x_ || pointer_[1] != gpu_pointer_y_)) ||
+        clicked || region_changed) {
+        gpu_pick_dirty_ = true;
+        // Mask changes preserve the geometry of an asynchronous click.
+        dirty_ = true;
+    }
+    gpu_hovered_ = hovered;
+    gpu_pointer_x_ = pointer_[0];
+    gpu_pointer_y_ = pointer_[1];
+    gpu_clicked_ = clicked;
+    if (region_changed) {
+        gpu_region_kind_ = kind;
+        gpu_region_bounds_ = bounds;
+        gpu_region_polygon_ = std::move(polygon);
+        gpu_region_space_ = std::move(space);
+        gpu_region_seq_ = sequence;
+    }
+}
+
+bool SceneView::refresh_key_colors() {
+#if defined(CALIPER_HAVE_DRAW)
+    if (!key_masks_ || !color_ || key_masks_->version() == mask_color_version_) return false;
+    caliper_gfx::Frame frame;
+    caliper_gfx::RenderTarget target;
+    target.color = color_;
+    target.depth = depth_;
+    target.clear_rgba = clear_;
+    frame.render(caliper_gfx::DrawList(target));
+    caliper_draw::HostTarget current;
+    current.color = color_;
+    current.id = id_;
+    current.depth = depth_;
+    for (auto& draw : draws_) if (draw->runtime) draw->runtime->encode_color(&frame, &current);
+    if (!gfx_.submit(std::move(frame))) return false;
+    mask_color_version_ = key_masks_->version();
+    return true;
+#else
+    return false;
 #endif
 }
 
@@ -964,7 +1115,7 @@ PickResult SceneView::poll_pick(Hit* out) {
     }, &frame);
     if (result == PickResult::Pending) return result;
     shape_asked_ = false;
-    if (shape_generation_ != generation_) return PickResult::Dropped;
+    if (shape_generation_ != pick_generation_) return PickResult::Dropped;
 #if defined(CALIPER_SCENE_PIECES)
     if (result == PickResult::Hit && shapes_ && shapes_->hit(frame, shape_pick_->window(), out)) return PickResult::Hit;
 #endif
@@ -1477,7 +1628,8 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         height_ = height;
         ++target_creates_;
         picture_ = false;
-        changed();
+        // A retained color target can change without a geometry change.
+        dirty_ = true;
     }
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -1545,8 +1697,9 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     // is done (DrawRuntime::encode), thus a clear now would leave the target without its draw. The
     // view keeps the picture it holds and stays changed, and poll() marks it changed again when the
     // frame is done. A target without a picture takes what the other programs draw meanwhile.
+    // GPU selection replays cached color passes and applies the current gesture even while late.
     const bool late = late_programs();
-    if (late && picture_) return true;
+    if (late && picture_ && !(key_masks_ && (gpu_pick_dirty_ || gpu_hovered_))) return true;
     cost_.compile_ms = ms_since(t0);
     cost_.draws = uint32_t(draws_.size());
     caliper_gfx::Frame frame;
@@ -1573,6 +1726,8 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     }
     ++cost_.frames;
     ++generation_;
+    if (pick_dirty_) ++pick_generation_;
+    pick_dirty_ = false;
     picture_ = true;
     drawn_camera_ = effective_camera();
     draw_programs();

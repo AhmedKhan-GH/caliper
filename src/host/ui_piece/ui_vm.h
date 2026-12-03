@@ -1,4 +1,5 @@
 #pragma once
+#include "pick_mask.h"
 
 #include "ui_piece/ui_gestures.h"
 #include "ui_piece/ui_limits.h"
@@ -228,6 +229,7 @@ struct UiPickData {
     std::optional<std::string> program;
     std::optional<std::int64_t> item;
     std::map<std::string, double> fields;
+    bool gpu_origin = false;  // Metadata from an ID readback cannot replace the newer GPU mask.
 };
 
 struct UiKeySpaceSnapshot {
@@ -236,15 +238,20 @@ struct UiKeySpaceSnapshot {
     std::uint64_t version = 0;
     std::uint64_t hover_seq = 0;
     std::uint64_t selection_seq = 0;
+    std::shared_ptr<const caliper_pick::MaskSnapshot> mask;
+    bool hover_gpu = false, selection_gpu = false;
 
     bool is_key_hovered(const UiPickKey& k) const;
     bool is_key_selected(const UiPickKey& k) const;
+    bool mask_selection_differs(const UiPickData& pick) const;
+    bool mask_hover_differs(const UiPickData& pick) const;
 };
 
 struct UiPickWrite {
     bool clear = false;
     nlohmann::json fields = nlohmann::json::object();
     std::string space;
+    bool gpu_origin = false;
 };
 
 struct UiHoverWrite {
@@ -302,6 +309,7 @@ struct UiFrameLimits {
     std::size_t max_tensor_values = limits::kTensorValuesMax;
     std::size_t max_table_rows = limits::kTableRowsMax;
     std::size_t max_resource_elements = limits::kResourceElementsMax;
+    std::size_t max_pick_mask_bytes = limits::kPickMaskBytesMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
@@ -649,6 +657,7 @@ struct UiPlotLimits {
 };
 
 struct UiSceneOpts {
+    std::string key_space;
     std::string camera;                         // "", "pan_zoom", "orbit"
     std::optional<bool> interactive;
     std::optional<bool> y_down;
@@ -1425,6 +1434,10 @@ public:
 
     // Key-space hover/selection observation & same-frame hit reporting.
     virtual void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
+    virtual bool begin_key_mask_frame() { return true; }
+    virtual void finish_key_mask_frame(bool) {}
+    virtual std::uint64_t key_mask_readback_bytes() const { return 0; }
+    virtual std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) { return {}; }
     virtual UiSourceMarkPick consume_last_mark_pick() { return {}; }
 
     // Embedded GPU scene viewports.

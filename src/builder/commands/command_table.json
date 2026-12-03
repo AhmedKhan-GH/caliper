@@ -2815,6 +2815,33 @@
                 ],
                 "type": "object"
               },
+              "pick_mask_bytes": {
+                "additionalProperties": false,
+                "description": "Cumulative mask exports, GPU readbacks, and CPU mask bytes against the frame guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
               "plot_points": {
                 "additionalProperties": false,
                 "description": "Highest per-frame plot point count against the plot point guard.",
@@ -3646,6 +3673,33 @@
                     "memory_bytes": {
                       "additionalProperties": false,
                       "description": "Peak Luau VM heap bytes against the per-VM memory guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "pick_mask_bytes": {
+                      "additionalProperties": false,
+                      "description": "Cumulative mask exports, GPU readbacks, and CPU mask bytes against the frame guard.",
                       "properties": {
                         "limit": {
                           "description": "Configured runaway guard ceiling.",
@@ -15032,6 +15086,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -17539,6 +17598,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -18728,6 +18792,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -19790,6 +19859,11 @@
                         "maxItems": 8,
                         "minItems": 1,
                         "type": "array"
+                      },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
                       },
                       "resource": {
                         "description": "A buffer resource with a struct.",

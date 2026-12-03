@@ -417,6 +417,11 @@ return {
 
 ### Source-Bound Views
 
+Caliper Web receives raw tensor bytes separately from the bounded Luau arrays.
+Each raw tensor can contain up to 24 MiB before base64 encoding.
+This size follows the browser decoder limit of 32 MiB per encoded source.
+A tensor with 1,000,000 rows and three `f32` columns uses 12,000,000 bytes.
+
 Large tensors and point clouds move straight from host storage to the GPU and never enter the Luau heap. A script passes a slot name instead of a Luau array to `ui.image`, `canvas.image`, `plot.heatmap`, `scene.points`, or `scene.lines`. `UiFrameInput` exposes a `source_resolver` callback in C++ that reads `PanelData` tensors, tabular slots, and `StepHistory` resources without copy into Luau. The source-view gallery checks a `1024x1024` activation map and a `1,000,000`-point cloud with VM heap below `2 MiB`. An optional benchmark compares their frame times with the 60 Hz display period.
 
 For `scene.points` and `scene.lines`, set `opts.source` to a bound slot and omit `xs` and `ys`. Select columns by 1-based index or name through `x`, `y`, `z`, `color_col`, and `size_col` (`ColumnRef`). When a script omits `x` or `y`, `UiSceneHost` uses column `"x"` or `"y"`, or defaults to columns `1` and `2`. Pass `colormap`, `vmin`, and `vmax` to run any of the 16 built-in colormaps on the GPU. `UiSceneHost` keys the batch cache by source metadata in O(1) time and skips copies on unchanged frames. On a hit, `PickData` sets `entity` and `space` to the source ID and sets `index` and `row` to the zero-based row.
@@ -511,6 +516,117 @@ Key arrays count against the cumulative resource element guard. Each array also 
 Highlight strokes count against the vector primitive guard. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
 Furniture modules share the same VM, source aliases, and key spaces as the caller.
 
+### GPU Mask Access
+
+Mask exports, GPU readbacks, and CPU mask construction share an 8 MiB byte guard per panel frame.
+The registry marks this allowance as an estimate.
+Gesture result keys and lasso coordinates count against the cumulative resource element guard.
+A failed frame restores GPU masks and their snapshot versions before `UiPanelHost` replays the last good frame.
+`UiSceneHost` retains an immutable script snapshot and a GPU copy during each frame attempt.
+
+A draw piece imports `pick@2` to read the GPU mask for its key space.
+Each backend owns one buffer per active key space.
+Numeric keys range from zero through 4,194,303.
+Each key uses one bit after a four-word header.
+The header holds the hovered key, selected count, key capacity, and version.
+The released `pick@1` module retains its list of 256 entries.
+
+`pick::hovered(key)` tests the hovered key, and `pick::selected(key)` tests a selection bit in constant time.
+Keys outside the buffer capacity return `false`.
+`pick::selected_count()` returns the count, and `pick::id(item)` supplies the ID output of a pick pass.
+`pick::key(item)` resolves an explicit numeric key for a mark.
+
+`pick::secondary_key(item)` returns the other endpoint key for a line, or `0xffffffffu` when no second key exists.
+`scene.lines` highlights match either endpoint key when keys identify vertices.
+`pick::color(color, key)` applies the theme hover or selection color.
+Hover blends the mark color with the theme color at half strength.
+Selection uses the full theme color and takes priority when a key also has hover.
+A draw without a shared mask reads an empty selection.
+
+The ID pass runs before the GPU copies the pointer ID into the mask.
+The ID image stores item indices, and the copy maps each item to its mark key.
+Thus, sparse keys such as `10` and `20` retain their meaning through hover, selection, and script readback.
+The final color pass reads that mask on the same queue.
+Camera, tensor, and key changes refresh the hit under a stationary pointer.
+Brush and lasso passes test projected positions without a depth test.
+Thus, selection includes hidden and overlapping marks.
+Points use their centers, and lines use their midpoints.
+Positions with nonfinite coordinates or positions behind the near plane do not pass the test.
+
+All GPU views on one backend show a changed mask in the gesture frame.
+This scope includes instrument panels in Caliper App and views inside one mount in Caliper Web.
+Separate browser mounts do not share a backend.
+Cross-mount sharing belongs to the Browser Parity milestone, M22.
+Native canvas and plot highlights use a blocking snapshot in the gesture frame.
+Stock `points` panels use this snapshot and retain source row keys after sampling.
+Stock `scene` panels share the GPU mask with UI views.
+Both stock panels show linked hover and lasso results in the gesture frame.
+Browser canvas and plot highlights use the latest completed asynchronous snapshot.
+Escape restores the previous region, including an empty selection.
+Views retain their mask buffers while their draw resources reference them.
+Unused masks retire after one complete frame without a consumer.
+
+### Custom Position Function
+
+A custom draw program declares its position function in `draw.pick` and imports `pick@2`.
+The function returns world coordinates in `xyz` and a positive validity flag in `w`.
+The function can read the program resources and parameters.
+A custom program without this function supports GPU hover and click only.
+Use `scene.begin` with `key_space` to bind a custom program to a named space.
+Without that option, the draw runtime uses the first bound input.
+
+```toml
+imports = ["pick@2"]
+
+[draw]
+pick = { resource = "points", fields = ["index"], position = "item_position" }
+```
+
+```wgsl
+fn item_position(item: u32) -> vec4<f32> {
+    return vec4<f32>(points[item].position.xyz, 1.0);
+}
+```
+
+### Script Mask Snapshot
+
+`picks.count(space?)` returns the selected count and snapshot version.
+`picks.mask(space?)` returns a Luau buffer and the same version, or `nil` when no snapshot exists.
+Bit `key & 7` in byte `key >> 3` identifies a selected numeric key.
+`picks.is_selected(key, space?)` tests one numeric key or a legacy string key.
+Source slot names resolve to their shared key space.
+Omit the space to read the latest snapshot.
+
+Caliper App submits a fence after its color passes and CPU writes, then waits before it copies the mask.
+A script after `scene.finish()` can read the new selection in that frame.
+Caliper Web returns the last completed copy while the next copy remains in flight.
+A version describes the returned count and bits, and never describes an incomplete copy.
+Keep the previous result until the version changes.
+
+Gesture replay waits for the final snapshot with a ten-second hang guard.
+The checks impose no frame-count or frame-time limit.
+Native Metal published the snapshot in the gesture frame.
+The final snapshot delay reached three frames on hardware WebGPU for one million rows.
+SwiftShader reached four frames with 10,000 rows.
+
+CPU highlights and the selection version converged within four frames on hardware WebGPU and six frames in the full SwiftShader suite.
+The replay checks both GPU views against independent expected highlights on every gesture frame, including empty selections.
+These delays describe one replay measurement. They are not performance limits.
+
+The native gallery selected 715,300 of 1,000,000 points, exactly equal to the CPU reference count.
+Its last lasso dispatch took 0.962417 ms.
+The blocking readback took 8,475.62 microseconds for a 125,016-byte snapshot and includes the wait for prior color passes.
+The machine used an Apple M5 Max, with 80 percent free memory and load averages of 3.64, 4.13, and 4.28.
+These values are one replay measurement, not performance limits.
+The gallery includes CPU canvas and plot marks, and checks all four views in the gesture frame.
+
+```luau
+local count, version = picks.count("manifold")
+local mask, mask_version = picks.mask("manifold")
+assert(mask == nil or version == mask_version)
+ui.text(string.format("%d selected", count))
+```
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
@@ -531,7 +647,7 @@ Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` up
 | `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
 | `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
 | `cursor` | `cursor.get()`, `cursor.set(target)`, `cursor.step(delta)`, `cursor.follow()` | Read-only `CursorInfo` snapshot and continuous step scrub in Caliper App and Caliper Web |
-| `picks` | `picks.selection(space_or_panel?)`, `picks.hovered(space_or_panel?)`, `picks.select(target?)`, `picks.hover(target?)`, `picks.version(space?)` | Versioned linked hover and selection state across key spaces |
+| `picks` | `picks.selection(space_or_panel?)`, `picks.hovered(space_or_panel?)`, `picks.select(target?)`, `picks.hover(target?)`, `picks.version(space?)`, `picks.count(space?)`, `picks.mask(space?)`, `picks.is_selected(key, space?)` | Versioned linked hover and selection state across key spaces |
 | `anim` | `anim.value(id, target, opts?)`, `anim.vec2(id, tx, ty, opts?)`, `anim.settled(id?)` | Deterministic host-owned eased channels per VM |
 | `cmd` | `cmd.run(name, args?)` | Queues typed command-table calls into `CommandQueue` after draw completes |
 

@@ -1,0 +1,7 @@
+name = "gpu_lasso"
+version = 1
+description = "Two views of one million points share a GPU selection mask."
+hash = "sha256:032416ce8cfa98e3a9b06792b574ad64ec443f46d4eec17ca996d6773a0b94d2"
+
+[ui]
+frame_ms = 8.0

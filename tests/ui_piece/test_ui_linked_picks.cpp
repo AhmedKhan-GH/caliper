@@ -54,7 +54,7 @@ struct HeadlessImGui {
     void end_frame() { ImGui::EndFrame(); }
 };
 
-class NullBackend final : public caliper_ui::UiBackend {
+class NullBackend : public caliper_ui::UiBackend {
 public:
     void text(std::string_view, bool, bool) override {}
     bool button(std::string_view, float, float) override { return false; }
@@ -1249,4 +1249,133 @@ return {
     CHECK(an_any.reads_picks == true);
     CHECK(an_any.reads_any_hover == false);
     CHECK(an_any.reads_any_selection == true);
+}
+
+TEST_CASE("mask snapshots expose count version packed bytes and numeric membership") {
+    caliper_ui::UiVm vm;
+    const auto loaded = vm.load(R"(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local count, version = picks.count("source_slot")
+    local mask, mask_version = picks.mask("source_slot")
+    assert(count == 3 and version == 41 and mask_version == version)
+    assert(mask ~= nil and buffer.len(mask) == 9)
+    assert(buffer.readu8(mask, 0) == 129)
+    assert(buffer.readu8(mask, 8) == 1)
+    assert(picks.is_selected(0, "source_slot"))
+    assert(picks.is_selected(64, "source_slot"))
+    assert(not picks.is_selected(65, "source_slot"))
+    assert(not picks.is_selected(-1, "source_slot"))
+end }
+)");
+    REQUIRE_MESSAGE(loaded, vm.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.slot_to_source["source_slot"] = "cloud";
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    mask->count = 3;
+    mask->version = 41;
+    mask->capacity = 65;
+    mask->bits = {129, 0, 1};
+    input.key_spaces["cloud"].mask = mask;
+    NullBackend backend;
+    const auto result = vm.frame(input, backend);
+    CHECK_MESSAGE(result.ok(), result.error.message);
+}
+
+TEST_CASE("CPU selection replaces a different GPU mask even when its prior key is unchanged") {
+    caliper_ui::UiKeySpaceSnapshot snapshot;
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    mask->version = 1;
+    mask->capacity = 32;
+    mask->count = 1;
+    mask->bits = {1u << 7};
+    snapshot.mask = mask;
+    caliper_ui::UiPickData pick;
+    pick.key = caliper_ui::UiPickKey::from_int(3);
+    pick.keys = {*pick.key};
+    CHECK(snapshot.mask_selection_differs(pick));
+    pick.key = caliper_ui::UiPickKey::from_int(7);
+    pick.keys = {*pick.key};
+    CHECK_FALSE(snapshot.mask_selection_differs(pick));
+}
+
+TEST_CASE("explicit clear reaches a GPU mask before its first snapshot arrives") {
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"(
+--!strict
+return {draw = function(_ctx: UiContext): ()
+    picks.select(nil)
+    picks.hover(nil)
+    assert(picks.version("cloud") == 2)
+end}
+)"));
+    caliper_ui::UiFrameInput input;
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    input.key_spaces["cloud"].mask = mask;
+    input.key_spaces["cloud"].hover_gpu = true;
+    NullBackend backend;
+    const auto result = vm.frame(input, backend);
+    CHECK_MESSAGE(result.ok(), result.error.message);
+}
+
+TEST_CASE("mask exports and sparse CPU masks consume a cumulative byte guard through pcall") {
+    for (bool sparse : {false, true}) {
+        CAPTURE(sparse);
+        caliper_ui::UiFrameLimits limits;
+        // Capacity 65 needs 12 packed word bytes or nine export bytes per call.
+        // This configured guard admits one call and refuses the second.
+        limits.max_pick_mask_bytes = 16;
+        caliper_ui::UiVm vm;
+        REQUIRE(vm.load(sparse ? R"(
+return { draw = function(_ctx)
+    picks.select({key = 64, space = "cloud"})
+    pcall(function() picks.count("cloud"); picks.count("cloud") end)
+end }
+)" : R"(
+return { draw = function(_ctx)
+    pcall(function() picks.mask("cloud"); picks.mask("cloud") end)
+end }
+)", limits));
+        caliper_ui::UiFrameInput input;
+        if (!sparse) {
+            auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask->capacity = 65;
+            mask->bits = {0, 0, 1};
+            input.key_spaces["cloud"].mask = mask;
+        }
+        NullBackend backend;
+        const auto result = vm.frame(input, backend);
+        CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK(result.guard_usage.at("pick_mask_bytes").used == (sparse ? 24 : 18));
+        CHECK(result.pick_writes.empty());
+    }
+}
+
+TEST_CASE("mask readbacks consume the byte guard without a script buffer export") {
+    struct ReadbackBackend : NullBackend {
+        std::uint64_t bytes = 0;
+        std::uint64_t key_mask_readback_bytes() const override { return bytes; }
+        std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) override {
+            bytes += 20;
+            return std::make_shared<caliper_pick::MaskSnapshot>();
+        }
+    } backend;
+    caliper_ui::UiFrameLimits limits;
+    // A 16-byte header plus one four-byte word needs 20 bytes per readback.
+    // This configured guard admits one readback and refuses the second.
+    limits.max_pick_mask_bytes = 32;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"(
+return {draw = function(_ctx)
+    pcall(function()
+        for _ = 1, 10000 do picks.count("cloud") end
+    end)
+end}
+)", limits));
+    const auto result = vm.frame({}, backend);
+    CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(result.guard_usage.at("pick_mask_bytes").used == 40);
+    CHECK(vm.collect_garbage_and_recover());
+    const auto retry = vm.frame({}, backend);
+    CHECK(retry.guard_usage.at("pick_mask_bytes").used == 40);
 }

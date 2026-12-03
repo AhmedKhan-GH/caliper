@@ -815,10 +815,11 @@ public:
         if (auto it = o.find("pick"); it != o.end()) {
             const std::string pp = key_path(path, "pick");
             if (table(*it, pp, pp)) {
-                strict_keys(*it, pp, {"resource", "fields"}, "the item map");
+                strict_keys(*it, pp, {"resource", "fields", "position"}, "the item map");
                 PickMap m;
                 m.resource = required_string(*it, "resource", pp, "The item map");
                 m.fields = string_list(*it, "fields", pp);
+                m.position = string(*it, "position", pp);
                 d.pick = std::move(m);
             }
         }

@@ -4900,6 +4900,9 @@ UiRegionOptions parse_region_opts(
 }
 
 int push_region_result(lua_State* state, UiVm::Impl* self, UiRegionResult& res, bool is_lasso) {
+    self->consume_guard(state, res.keys.size() + (is_lasso ? 2 * res.state.points.size() : 0),
+                        self->limits.max_resource_elements, self->resource_elements_max_used,
+                        "gesture result elements");
     if (self->plot_open && (res.state.has_selection || res.state.active)) {
         const auto [px0, py0] = self->active_backend->local_pixels_to_plot(res.state.x0, res.state.y0);
         const auto [px1, py1] = self->active_backend->local_pixels_to_plot(res.state.x1, res.state.y1);
@@ -5308,6 +5311,7 @@ UiSceneOpts parse_scene_opts(lua_State* state, int idx) {
     read_opt_bool("labels", opts.labels);
     read_opt_bool("scale_bar", opts.scale_bar);
     read_opt_string("program", opts.program);
+    read_opt_string("key_space", opts.key_space);
     read_opt_string("panel", opts.panel);
     read_opt_string("live_scene", opts.live_scene);
     std::optional<bool> delegate_opt;
@@ -5332,7 +5336,8 @@ int l_scene_begin(lua_State* state) {
         luaL_error(state, "scene.begin id exceeds maximum length");
     const float w = static_cast<float>(check_finite_number(state, 2, "scene width"));
     const float h = static_cast<float>(check_finite_number(state, 3, "scene height"));
-    const UiSceneOpts opts = parse_scene_opts(state, 4);
+    UiSceneOpts opts = parse_scene_opts(state, 4);
+    if (!opts.key_space.empty()) opts.key_space = self->resolve_key_space(opts.key_space, opts.key_space);
 
     self->consume_widget(state);
     self->consume_scene_view(state);
@@ -5442,6 +5447,10 @@ void read_scene_mark_fields(
     } else if (!key_space_out.empty() || key_out.has_value() || has_keys) {
         key_space_out = self ? self->resolve_key_space(key_space_out, "default")
                              : (key_space_out.empty() ? std::string("default") : key_space_out);
+    }
+    if (self && self->active_backend && auto_highlight_out && !key_space_out.empty()) {
+        self->active_backend->area_link_read(UiLinkReadKind::hover, key_space_out);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, key_space_out);
     }
 }
 

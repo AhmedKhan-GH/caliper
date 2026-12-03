@@ -212,6 +212,7 @@ The constants in `src/builder/include/caliper_builder/programs/pieces.h` fix the
 | `kBindingNearest` | `3` | caliper_nearest: sampler |
 | `kBindingColormaps` | `4` | caliper_colormaps: texture_2d&lt;f32&gt; |
 | `kBindingParams` | `5` | var&lt;uniform&gt; params: Params, when the piece has params |
+| `kBindingKeyMask` | `6` | pick@2: shared key-space mask |
 | `kViewBytes` | `288` | the size of CaliperView |
 | `kSelectedBytes` | `32` | the size of CaliperSelected |
 | `kMaxSelected` | `256` | entries of caliper_selection |

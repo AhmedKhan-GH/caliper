@@ -621,6 +621,9 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
                         (io.MousePos.y - p0.y) * float(sc->height()) / size.y, hovered ? buttons : 0u, hovered && valid);
     }
 
+    sc->set_gpu_pick_input(hovered && valid, hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left),
+                           0, {}, {}, "", 0);
+
     // ---- GPU: the scene core compiles and submits when something changed
     const uint32_t clear = ImGui::GetColorU32(ImGuiCol_WindowBg) | 0xff000000u;
     std::string why;

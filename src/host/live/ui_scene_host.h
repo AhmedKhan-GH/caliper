@@ -21,6 +21,7 @@ struct ProgramDesc;
 
 namespace caliper_draw {
 class DrawFeed;
+class KeyMasks;
 }
 
 namespace caliper_live_views {
@@ -78,6 +79,16 @@ public:
     bool viewport_rect(const std::string& panel_id, const std::string& viewport_id, float rect[4]) const;
     // Returns true when any cached viewport has an unresolved GPU click pick in flight.
     bool has_pending_click_pick() const;
+    void track_key_highlight(std::string_view space, const caliper_ui::UiPickKey& key,
+                             std::function<void(bool, bool)> update) override;
+    caliper_draw::KeyMasks* key_masks() const;
+    caliper_draw::KeyMasks* ensure_key_masks();
+    void flush_key_masks();
+    bool begin_key_mask_frame() override;
+    void finish_key_mask_frame(bool commit) override;
+    std::uint64_t key_mask_readback_bytes() const override;
+    std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
+    void merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces);
     // Returns the latest staged region gesture (canvas.brush / canvas.lasso) for a viewport, if any.
     std::optional<caliper_ui::UiRegionGesture> viewport_region_gesture(
         const std::string& panel_id,

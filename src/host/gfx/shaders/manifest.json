@@ -43,6 +43,19 @@
       ],
       "hand_written": {},
       "pairs": []
+    },
+    {
+      "name": "key_mask",
+      "sources": [
+        "compute/key_mask.wgsl"
+      ],
+      "outputs": [
+        "wgsl",
+        "msl",
+        "spirv"
+      ],
+      "hand_written": {},
+      "pairs": []
     }
   ]
 }

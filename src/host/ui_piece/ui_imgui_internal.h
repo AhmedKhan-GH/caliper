@@ -570,6 +570,10 @@ public:
         std::string* error_out) override;
 
     void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override;
+    std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
+    bool begin_key_mask_frame() override;
+    void finish_key_mask_frame(bool commit) override;
+    std::uint64_t key_mask_readback_bytes() const override;
     UiSourceMarkPick consume_last_mark_pick() override;
 
     bool scene_begin(
@@ -681,6 +685,9 @@ public:
     UiCanvasInput capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
     bool plot_is_hovered_zero_lag() const;
     void mark_highlight_colors(bool hovered, bool selected, ImU32* ring_out, ImU32* halo_out) const;
+    void draw_key_highlight(ImDrawList* dl, std::string_view space, const UiPickKey& key,
+                            bool just_hovered, bool just_clicked,
+                            const std::function<void(bool, bool)>& emit) const;
     void query_key_highlight(
         std::string_view space,
         const UiPickKey& key,

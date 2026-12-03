@@ -115,6 +115,7 @@ inline constexpr std::uint32_t kBindingLinear = 2;      // caliper_linear: sampl
 inline constexpr std::uint32_t kBindingNearest = 3;     // caliper_nearest: sampler
 inline constexpr std::uint32_t kBindingColormaps = 4;   // caliper_colormaps: texture_2d<f32>
 inline constexpr std::uint32_t kBindingParams = 5;      // var<uniform> params: Params, when the piece has params
+inline constexpr std::uint32_t kBindingKeyMask = 6;     // pick@2: shared key-space mask
 inline constexpr std::uint32_t kViewBytes = 288;        // the size of CaliperView
 inline constexpr std::uint32_t kSelectedBytes = 32;     // the size of CaliperSelected
 inline constexpr std::uint32_t kMaxSelected = 256;      // entries of caliper_selection
@@ -122,6 +123,7 @@ inline constexpr std::uint32_t kMaxSelected = 256;      // entries of caliper_se
 // The text of src/builder/programs/draw_prelude.wgsl, which the build embeds
 // here and in the browser module from the same file.
 std::string_view draw_prelude();
+std::string_view pick_region_source();
 // The built-in lib modules, as "<name>@<version>" in order, and the text of
 // one (src/builder/programs/library/lib/<name>/<version>.wgsl), empty when
 // there is none. A released version never changes.
@@ -249,7 +251,8 @@ Resolved split_common(std::string_view common);
 // buffer inputs, read-only; group 2 the draw buffers, read_write only in a
 // compute pass that writes them, and the targets that the pass reads), the
 // lib modules, common.wgsl, draw.wgsl.
-Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass);
+Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, std::size_t pass,
+                      bool pick_region = false);
 
 // ---- checks, in the order of Check Order
 // 2. The manifest: name and version, the kinds, layouts, counts, sizes and

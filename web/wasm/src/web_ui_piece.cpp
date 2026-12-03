@@ -1,5 +1,6 @@
 // web_ui_piece.cpp: WebAssembly host controller for a single UI piece panel.
 #include "web_ui_piece.h"
+#include "draw/key_mask.h"
 
 #include "caliper_codes.gen.h"
 #include "web_programs.h"
@@ -524,6 +525,45 @@ bool WebUiPieceController::feed_data(const char* data_json) {
         tensors_ = std::move(next_tensors);
     }
 
+    if (const auto raw = j.find("raw_sources"); raw != j.end() && raw->is_object()) {
+        raw_sources_.clear();
+        for (const auto& [slot, value] : raw->items()) {
+            if (!value.is_object()) continue;
+            const auto text = value.find("base64");
+            if (text == value.end() || !text->is_string() || text->get_ref<const std::string&>().size() > kMaxBase64Bytes) continue;
+            static const std::map<std::string, caliper_ui::UiRawDType> types{
+                {"f32", caliper_ui::UiRawDType::f32}, {"f64", caliper_ui::UiRawDType::f64},
+                {"f16", caliper_ui::UiRawDType::f16}, {"i8", caliper_ui::UiRawDType::i8},
+                {"u8", caliper_ui::UiRawDType::u8}, {"i16", caliper_ui::UiRawDType::i16},
+                {"u16", caliper_ui::UiRawDType::u16}, {"i32", caliper_ui::UiRawDType::i32},
+                {"u32", caliper_ui::UiRawDType::u32}, {"i64", caliper_ui::UiRawDType::i64},
+                {"u64", caliper_ui::UiRawDType::u64}, {"bool", caliper_ui::UiRawDType::boolean}};
+            const auto type = types.find(string_field(value, "dtype"));
+            if (type == types.end() || !value.contains("shape") || !value["shape"].is_array()) continue;
+            caliper_ui::UiRawSource source;
+            source.dtype = type->second;
+            std::uint64_t bytes = caliper_ui::ui_raw_dtype_size(source.dtype);
+            bool valid = true;
+            for (const auto& dim : value["shape"]) {
+                if (!dim.is_number_integer() || dim.get<std::int64_t>() < 0) { valid = false; break; }
+                const auto n = dim.get<std::uint64_t>();
+                if (n && bytes > kMaxBase64Bytes / n) { valid = false; break; }
+                bytes *= n;
+                source.shape.push_back(std::int64_t(n));
+            }
+            if (!valid || source.shape.empty()) continue;
+            auto storage = std::make_shared<std::vector<std::uint8_t>>(decode_base64(text->get_ref<const std::string&>()));
+            if (storage->size() != bytes) continue;
+            source.source_id = string_field(value, "source", slot);
+            source.step = step_.value_or(0);
+            source.serial = ++source_serial_;
+            source.data = storage->data();
+            source.byte_len = storage->size();
+            source.owner = std::move(storage);
+            raw_sources_[slot] = std::move(source);
+        }
+    }
+
     if (const auto tab_it = j.find("tables"); tab_it != j.end() && tab_it->is_object()) {
         std::map<std::string, caliper_ui::UiTableData> next_tables;
         for (const auto& [slot, entry] : tab_it->items()) {
@@ -632,9 +672,11 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.params = params_;
     input.series = series_;
     input.tensors = tensors_;
+    input.raw_sources = raw_sources_;
     input.tables = tables_;
     input.resources = resources_;
     input.selections = selections_.is_object() ? selections_ : nlohmann::json::object();
+    scene_host_.merge_key_masks(&key_spaces_);
     input.key_spaces = key_spaces_;
     for (auto& [sp, snap] : input.key_spaces) {
         if (!snap.hovered.has_value()) continue;
@@ -687,8 +729,10 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             if (pw.space.empty()) {
                 bool any = false;
                 for (auto& kv : key_spaces_) {
-                    if (kv.second.selection.has_value()) {
+                    if (kv.second.selection.has_value() || kv.second.mask) {
                         kv.second.selection.reset();
+                        kv.second.selection_gpu = false;
+                        kv.second.selection_seq = ++picks_next_seq_;
                         ++kv.second.version;
                         any = true;
                     }
@@ -697,10 +741,12 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                 if (selections_.is_object()) selections_ = nlohmann::json::object();
             } else {
                 if (const auto sit = key_spaces_.find(pw.space); sit != key_spaces_.end()) {
-                    if (sit->second.selection.has_value()) {
-                        if (sit->second.selection->panel.has_value() && selections_.is_object())
+                    if (sit->second.selection.has_value() || sit->second.mask) {
+                        if (sit->second.selection && sit->second.selection->panel.has_value() && selections_.is_object())
                             selections_.erase(*sit->second.selection->panel);
                         sit->second.selection.reset();
+                        sit->second.selection_gpu = false;
+                        sit->second.selection_seq = ++picks_next_seq_;
                         ++sit->second.version;
                         ++picks_global_version_;
                     }
@@ -725,13 +771,14 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             caliper_ui::normalize_ui_pick_data(pk, sp);
             if (pk.key.has_value() && pk.keys.empty()) pk.keys.push_back(*pk.key);
             auto& snap = key_spaces_[sp];
-            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk)) {
+            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk) || snap.mask_selection_differs(pk)) {
                 ++snap.version;
                 ++picks_global_version_;
                 snap.selection_seq = ++picks_next_seq_;
             }
             pk.version = snap.version;
             snap.selection = pk;
+            snap.selection_gpu = pw.gpu_origin;
             if (!local_panel.empty()) {
                 if (!selections_.is_object()) selections_ = nlohmann::json::object();
                 selections_[local_panel] = caliper_ui::ui_pick_data_to_json(pk);
@@ -778,8 +825,11 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                 if (hw.space.empty()) {
                     bool any = false;
                     for (auto& kv : key_spaces_) {
-                        if (kv.second.hovered.has_value()) {
+                        if (kv.second.hovered.has_value() ||
+                            (hw.explicit_write && kv.second.mask)) {
                             kv.second.hovered.reset();
+                            kv.second.hover_seq = ++picks_next_seq_;
+                            if (hw.explicit_write) kv.second.hover_gpu = false;
                             ++kv.second.version;
                             hover_explicit_[kv.first] = false;
                             any = true;
@@ -787,8 +837,11 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                     }
                     if (any) ++picks_global_version_;
                 } else if (const auto sit = key_spaces_.find(hw.space); sit != key_spaces_.end()) {
-                    if (sit->second.hovered.has_value()) {
+                    if (sit->second.hovered.has_value() ||
+                        (hw.explicit_write && sit->second.mask)) {
                         sit->second.hovered.reset();
+                        sit->second.hover_seq = ++picks_next_seq_;
+                        if (hw.explicit_write) sit->second.hover_gpu = false;
                         ++sit->second.version;
                         ++picks_global_version_;
                         hover_explicit_[hw.space] = false;
@@ -802,12 +855,14 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                 if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = local_panel;
                 caliper_ui::normalize_ui_pick_data(pk, sp);
                 auto& snap = key_spaces_[sp];
-                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk)) {
+                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk) ||
+                    (!pk.gpu_origin && snap.mask_hover_differs(pk))) {
                     ++snap.version;
                     ++picks_global_version_;
                     snap.hover_seq = ++picks_next_seq_;
                 }
                 pk.version = snap.version;
+                snap.hover_gpu = pk.gpu_origin;
                 snap.hovered = std::move(pk);
                 hover_explicit_[sp] = hw.explicit_write;
             }
@@ -907,6 +962,12 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"selections", selections_.is_object() ? selections_ : nlohmann::json::object()},
         {"widgets", std::move(widgets)},
     };
+    s["pickMasks"] = nlohmann::json::object();
+    if (const auto* masks = scene_host_.key_masks())
+        for (const auto& [name, mask] : masks->spaces())
+            s["pickMasks"][name] = {{"version", mask.version}, {"snapshotVersion", mask.snapshot->version},
+                {"count", mask.snapshot->count}, {"convergenceFrames", mask.convergence_frames},
+                {"selectionVersion", mask.selection_version}};
     stats_json_ = s.dump();
 }
 

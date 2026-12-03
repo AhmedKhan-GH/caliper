@@ -13,6 +13,8 @@
 #include "draw/draw_host.h"
 #include "draw/draw_runtime.h"
 #include "draw/draw_runtime_impl.h"
+#include "draw/library_pieces.h"
+#include "draw/key_mask.h"
 #include "gfx/recording_backend.h"
 
 #include <caliper_builder/programs/sandbox.h>
@@ -1715,4 +1717,131 @@ fn sample_fs() -> CaliperPicked {
             CHECK(rt.internals().slots[0].count == 0);
         }
     }
+}
+
+TEST_CASE("native mask snapshots fence CPU writes after the last GPU use") {
+    gfx::RecordingBackend backend;
+    backend.set_auto_complete(false);
+    cd::KeyMasks masks(backend, nullptr);
+    auto* space = masks.ensure("keys", 21);
+    REQUIRE(space);
+    const auto previous = backend.submit(gfx::Frame{});
+    caliper_pick::MaskSnapshot copy;
+    copy.capacity = 21;
+    copy.count = 1;
+    copy.bits = {1u << 20};
+    masks.mirror("keys", copy, 1, 1);
+    masks.readback(1);
+    REQUIRE_FALSE(backend.submitted().empty());
+    const auto fence = backend.submitted().back().serial;
+    // Backend submission serials increase for each submitted frame.
+    CHECK(fence > previous);
+    CHECK(backend.completed(fence));
+    REQUIRE(masks.snapshot("keys"));
+    CHECK(masks.snapshot("keys")->selected(20));
+    CHECK(masks.snapshot("keys")->version == masks.version());
+}
+
+TEST_CASE("pick version two shares host masks and leaves their lifetime with the host") {
+    for (bool webgpu : modes()) {
+        CAPTURE(webgpu);
+        Host h;
+        cs::Piece p;
+        p.name = "key_mask_probe";
+        p.imports = {"pick@2"};
+        cs::Draw d;
+        cs::DrawPass pass;
+        pass.fragment = "mask_fs";
+        d.passes = {pass};
+        p.draw = d;
+        p.files["draw.wgsl"] = R"(
+@fragment
+fn mask_fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(f32(pick::selected_count()), select(0.0, 1.0, pick::selected(257u)),
+                     select(0.0, 1.0, pick::hovered(257u)), 1.0);
+}
+
+
+)";
+        const auto mask = h.gfx.create_buffer({64, gfx::kStorage | gfx::kCopyDst, false, "shared mask"});
+        REQUIRE(mask);
+        {
+            cd::DrawRuntime a(h.gfx, webgpu, checks()), b(h.gfx, webgpu, checks());
+            for (auto* rt : {&a, &b}) {
+                const auto installed = rt->install(p, {p.name}, 1);
+                REQUIRE_MESSAGE(installed.ok(), installed.message);
+                REQUIRE_FALSE(frame(h, *rt).empty());
+                cd::FrameInputs in;
+                in.key_mask = mask;
+                const auto prior = h.gfx.last_use(mask);
+                REQUIRE_FALSE(frame(h, *rt, in).empty());
+                // A frame that reads the host buffer advances its last-use serial.
+                CHECK(h.gfx.last_use(mask) > prior);
+                REQUIRE_FALSE(frame(h, *rt).empty());
+            }
+        }
+        CHECK(h.gfx.alive(mask));
+        h.gfx.release(mask);
+    }
+}
+
+TEST_CASE("position opt-in dispatches all marks and color replay excludes compute") {
+    const auto* builtin = cd::library_piece("points");
+    REQUIRE(builtin);
+    for (bool webgpu : modes()) {
+        for (bool opt_in : {false, true}) {
+            CAPTURE(webgpu);
+            CAPTURE(opt_in);
+            Host h;
+            auto piece = *builtin;
+            piece.hash.clear();
+            if (!opt_in) piece.draw->pick->position.reset();
+            cd::DrawRuntime runtime(h.gfx, webgpu, checks());
+            const auto installed = runtime.install(piece, {"position_probe"}, 17);
+            REQUIRE_MESSAGE(installed.ok(), installed.message);
+            CHECK(runtime.supports_region() == opt_in);
+            const std::vector<std::uint32_t> points(1000000u * 8u, 0);
+            auto resource = version("points", points, 1);
+            resource.count = 1000000;
+            REQUIRE(runtime.set_resource(resource).ok());
+            const auto mask = h.gfx.create_buffer({125016, gfx::kStorage | gfx::kCopyDst, false, "million keys"});
+            REQUIRE(mask);
+            cd::FrameInputs input;
+            input.key_mask = mask;
+            REQUIRE_FALSE(frame(h, runtime, input).empty());
+            CHECK(runtime.pick_capacity() == 1000000);
+            gfx::Frame region;
+            CHECK(runtime.encode_region(&region, 2, {}, {{0, 0}, {64, 0}, {32, 48}}) == opt_in);
+            if (opt_in) {
+                REQUIRE(region.passes().size == 1);
+                CHECK(h.gfx.submit(std::move(region)) != 0);
+            }
+            gfx::Frame color;
+            runtime.encode_color(&color);
+            REQUIRE(color.passes().size > 0);
+            for (const auto& pass : color.passes()) CHECK(std::holds_alternative<gfx::RenderPass>(pass));
+            h.gfx.release(mask);
+        }
+    }
+}
+
+TEST_CASE("mask buffers retire after their last view releases its token") {
+    gfx::RecordingBackend backend;
+    cd::KeyMasks masks(backend, nullptr);
+    auto* shared = masks.ensure("shared", 21);
+    REQUIRE(shared);
+    const auto buffer = shared->buffer;
+    auto first = shared->consumer, second = shared->consumer;
+    first.reset();
+    for (std::uint64_t frame = 1; frame < 64; ++frame) {
+        masks.poll(frame);
+        REQUIRE(masks.ensure(std::to_string(frame), 21));
+        // KeyMasks retains an unused space for one complete frame for new consumers.
+        if (frame > 2) CHECK(masks.spaces().count(std::to_string(frame - 2)) == 0);
+        CHECK(backend.alive(buffer));
+    }
+    second.reset();
+    masks.poll(65);
+    CHECK(masks.spaces().empty());
+    CHECK_FALSE(backend.alive(buffer));
 }

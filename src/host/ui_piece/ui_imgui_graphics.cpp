@@ -509,73 +509,29 @@ void ImGuiUiBackend::plot_scatter(
     if (!pdl)
         return;
 
-    std::vector<std::tuple<std::size_t, bool, bool>> highlights;
-    if (style.keys.empty() && !style.key.has_value()) {
-        std::map<std::size_t, std::pair<bool, bool>> by_idx;
-        auto mark_pk = [&](const std::optional<UiPickData>& pk, bool is_sel) {
-            if (!pk.has_value())
-                return;
-            auto add_k = [&](const UiPickKey& k) {
-                if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && static_cast<std::size_t>(*iv) < count) {
-                    auto& fl = by_idx[static_cast<std::size_t>(*iv)];
-                    if (is_sel) fl.second = true; else fl.first = true;
-                }
-            };
-            if (!pk->keys.empty()) {
-                for (const UiPickKey& k : pk->keys) add_k(k);
-            } else if (pk->key.has_value()) {
-                add_k(*pk->key);
-            } else if (pk->index.has_value()) {
-                add_k(UiPickKey::from_int(*pk->index));
-            }
-        };
-        if (key_spaces_) {
-            if (const auto it = key_spaces_->find(style.key_space); it != key_spaces_->end()) {
-                mark_pk(it->second.hovered, false);
-                mark_pk(it->second.selection, true);
-            }
-        }
-        if (just_hovered_idx.has_value()) by_idx[*just_hovered_idx].first = true;
-        if (just_clicked_idx.has_value()) by_idx[*just_clicked_idx].second = true;
-        for (const auto& [idx, fl] : by_idx)
-            highlights.emplace_back(idx, fl.first, fl.second);
-    } else {
-        for (std::size_t i = 0; i < count; ++i) {
-            bool is_hov = false;
-            bool is_sel = false;
-            query_key_highlight(
-                style.key_space,
-                key_for(i),
-                just_hovered_idx.has_value() && *just_hovered_idx == i,
-                just_clicked_idx.has_value() && *just_clicked_idx == i,
-                &is_hov,
-                &is_sel);
-            if (is_hov || is_sel)
-                highlights.emplace_back(i, is_hov, is_sel);
-        }
-    }
-
-    if (highlights.empty())
-        return;
-
     ImPlot::PushPlotClipRect();
-    for (const auto& [idx, is_hov, is_sel] : highlights) {
+    for (std::size_t idx = 0; idx < count; ++idx) {
         if (!std::isfinite(xs[idx]) || !std::isfinite(ys[idx]))
             continue;
         const ImVec2 px = ImPlot::PlotToPixels(xs[idx], ys[idx]);
         if (!std::isfinite(px.x) || !std::isfinite(px.y))
             continue;
-        ImU32 ring = 0;
-        ImU32 halo = 0;
-        mark_highlight_colors(is_hov, is_sel, &ring, &halo);
-        if (is_sel) {
-            pdl->AddCircleFilled(px, marker_r + 7.5f, halo, 24);
-            pdl->AddCircle(px, marker_r + 5.0f, ring, 24, 2.6f);
-            pdl->AddCircle(px, marker_r + 7.5f, sternbild::with_alpha(sternbild::col::parchment, 215), 24, 1.2f);
-        } else {
-            pdl->AddCircleFilled(px, marker_r + 5.0f, halo, 24);
-            pdl->AddCircle(px, marker_r + 3.0f, ring, 24, 1.8f);
-        }
+        draw_key_highlight(pdl, style.key_space, key_for(idx),
+            just_hovered_idx.has_value() && *just_hovered_idx == idx,
+            just_clicked_idx.has_value() && *just_clicked_idx == idx,
+            [&](bool is_hov, bool is_sel) {
+                ImU32 ring = 0;
+                ImU32 halo = 0;
+                mark_highlight_colors(is_hov, is_sel, &ring, &halo);
+                if (is_sel) {
+                    pdl->AddCircleFilled(px, marker_r + 7.5f, halo, 24);
+                    pdl->AddCircle(px, marker_r + 5.0f, ring, 24, 2.6f);
+                    pdl->AddCircle(px, marker_r + 7.5f, sternbild::with_alpha(sternbild::col::parchment, 215), 24, 1.2f);
+                } else {
+                    pdl->AddCircleFilled(px, marker_r + 5.0f, halo, 24);
+                    pdl->AddCircle(px, marker_r + 3.0f, ring, 24, 1.8f);
+                }
+            });
     }
     ImPlot::PopPlotClipRect();
 }
@@ -903,82 +859,38 @@ void ImGuiUiBackend::plot_bars(
     if (!pdl)
         return;
 
-    std::vector<std::tuple<std::size_t, bool, bool>> highlights;
-    if (style.keys.empty() && !style.key.has_value()) {
-        std::map<std::size_t, std::pair<bool, bool>> by_idx;
-        auto mark_pk = [&](const std::optional<UiPickData>& pk, bool is_sel) {
-            if (!pk.has_value())
-                return;
-            auto add_k = [&](const UiPickKey& k) {
-                if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && static_cast<std::size_t>(*iv) < count) {
-                    auto& fl = by_idx[static_cast<std::size_t>(*iv)];
-                    if (is_sel) fl.second = true; else fl.first = true;
-                }
-            };
-            if (!pk->keys.empty()) {
-                for (const UiPickKey& k : pk->keys) add_k(k);
-            } else if (pk->key.has_value()) {
-                add_k(*pk->key);
-            } else if (pk->index.has_value()) {
-                add_k(UiPickKey::from_int(*pk->index));
-            }
-        };
-        if (key_spaces_) {
-            if (const auto it = key_spaces_->find(style.key_space); it != key_spaces_->end()) {
-                mark_pk(it->second.hovered, false);
-                mark_pk(it->second.selection, true);
-            }
-        }
-        if (just_hovered_idx.has_value()) by_idx[*just_hovered_idx].first = true;
-        if (just_clicked_idx.has_value()) by_idx[*just_clicked_idx].second = true;
-        for (const auto& [idx, fl] : by_idx)
-            highlights.emplace_back(idx, fl.first, fl.second);
-    } else {
-        for (std::size_t i = 0; i < count; ++i) {
-            bool is_hov = false;
-            bool is_sel = false;
-            query_key_highlight(
-                style.key_space,
-                key_for(i),
-                just_hovered_idx.has_value() && *just_hovered_idx == i,
-                just_clicked_idx.has_value() && *just_clicked_idx == i,
-                &is_hov,
-                &is_sel);
-            if (is_hov || is_sel)
-                highlights.emplace_back(i, is_hov, is_sel);
-        }
-    }
-
-    if (highlights.empty())
-        return;
-
     ImPlot::PushPlotClipRect();
-    for (const auto& [idx, is_hov, is_sel] : highlights) {
+    for (std::size_t idx = 0; idx < count; ++idx) {
         ImVec2 rmin;
         ImVec2 rmax;
         if (!bar_screen_rect(idx, &rmin, &rmax))
             continue;
-        ImU32 ring = 0;
-        ImU32 halo = 0;
-        mark_highlight_colors(is_hov, is_sel, &ring, &halo);
-        const float pad = is_sel ? 2.5f : 1.5f;
-        pdl->AddRect(
-            ImVec2(rmin.x - pad, rmin.y - pad),
-            ImVec2(rmax.x + pad, rmax.y + pad),
-            halo,
-            0.0f,
-            ImDrawFlags_None,
-            is_sel ? 6.0f : 4.0f);
-        pdl->AddRect(rmin, rmax, ring, 0.0f, ImDrawFlags_None, is_sel ? 2.6f : 1.8f);
-        if (is_sel) {
-            pdl->AddRect(
-                ImVec2(rmin.x - 3.5f, rmin.y - 3.5f),
-                ImVec2(rmax.x + 3.5f, rmax.y + 3.5f),
-                sternbild::with_alpha(sternbild::col::parchment, 210),
-                0.0f,
-                ImDrawFlags_None,
-                1.2f);
-        }
+        draw_key_highlight(pdl, style.key_space, key_for(idx),
+            just_hovered_idx.has_value() && *just_hovered_idx == idx,
+            just_clicked_idx.has_value() && *just_clicked_idx == idx,
+            [&](bool is_hov, bool is_sel) {
+                ImU32 ring = 0;
+                ImU32 halo = 0;
+                mark_highlight_colors(is_hov, is_sel, &ring, &halo);
+                const float pad = is_sel ? 2.5f : 1.5f;
+                pdl->AddRect(
+                    ImVec2(rmin.x - pad, rmin.y - pad),
+                    ImVec2(rmax.x + pad, rmax.y + pad),
+                    halo,
+                    0.0f,
+                    ImDrawFlags_None,
+                    is_sel ? 6.0f : 4.0f);
+                pdl->AddRect(rmin, rmax, ring, 0.0f, ImDrawFlags_None, is_sel ? 2.6f : 1.8f);
+                if (is_sel) {
+                    pdl->AddRect(
+                        ImVec2(rmin.x - 3.5f, rmin.y - 3.5f),
+                        ImVec2(rmax.x + 3.5f, rmax.y + 3.5f),
+                        sternbild::with_alpha(sternbild::col::parchment, 210),
+                        0.0f,
+                        ImDrawFlags_None,
+                        1.2f);
+                }
+            });
     }
     ImPlot::PopPlotClipRect();
 }
@@ -1786,19 +1698,15 @@ void ImGuiUiBackend::record_canvas_mark_hit_and_highlight(
             last_mark_pick_.click_pick = std::move(pk);
     }
     if (auto_highlight) {
-        bool is_hov = false;
-        bool is_sel = false;
-        query_key_highlight(sp, *key, just_hovered, just_clicked, &is_hov, &is_sel);
-        if (is_hov || is_sel) {
-            ImU32 ring = 0;
-            ImU32 halo = 0;
-            mark_highlight_colors(is_hov, is_sel, &ring, &halo);
-            vector_surface_.emit_highlight_last(ring, halo, is_sel ? 2.8f : 1.8f, is_sel ? 7.5f : 4.8f);
-            if (is_sel) {
-                vector_surface_.emit_highlight_last(
+        vector_surface_.flush();
+        draw_key_highlight(vector_surface_.draw_list(), sp, *key, just_hovered, just_clicked,
+            [&](bool is_hov, bool is_sel) {
+                ImU32 ring = 0, halo = 0;
+                mark_highlight_colors(is_hov, is_sel, &ring, &halo);
+                vector_surface_.emit_highlight_last(ring, halo, is_sel ? 2.8f : 1.8f, is_sel ? 7.5f : 4.8f);
+                if (is_sel) vector_surface_.emit_highlight_last(
                     sternbild::with_alpha(sternbild::col::parchment, 210), 0u, 1.0f, 0.0f);
-            }
-        }
+            });
     }
 }
 

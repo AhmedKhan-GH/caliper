@@ -503,6 +503,7 @@ export type AnimOpts = {
 }
 
 export type SceneOpts = {
+    key_space: string?,
     camera: string?,
     interactive: boolean?,
     y_down: boolean?,
@@ -819,6 +820,9 @@ declare sources: {
 }
 
 declare picks: {
+    count: (space: string?) -> (number, number),
+    mask: (space: string?) -> (buffer?, number),
+    is_selected: (key: PickKey, space: string?) -> boolean,
     selection: (space_or_panel: string?) -> PickData?,
     hovered: (space_or_panel: string?) -> PickData?,
     select: (target: PickTarget?) -> (),

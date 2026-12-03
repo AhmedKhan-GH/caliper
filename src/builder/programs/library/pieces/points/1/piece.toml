@@ -2,7 +2,7 @@
 name = "points"
 version = 1
 description = "A cloud of round or square points of a size in pixels or of radii in scene units, colored by one color, by a value through a colormap, or by a packed RGBA"
-imports = ["pick@1", "camera@1"]
+imports = ["pick@2", "camera@1"]
 
 [[inputs]]
 name = "positions"
@@ -139,7 +139,7 @@ writes = ["points"]
 [draw]
 memory_mb = 160
 camera = "orbit"
-pick = { resource = "points", fields = ["index"] }
+pick = { resource = "points", fields = ["index"], position = "item_position" }
 
 [[draw.passes]]
 kind = "render"

@@ -1,0 +1,30 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "GPU Mark Selection"
+description = "Two camera views share a position-based lasso selection."
+
+[[state]]
+id = "reference_count"
+type = "number"
+default = 0
+
+[[source]]
+id = "manifold"
+catalog = "live:manifold"
+
+[[panel]]
+id = "gpu_marks"
+primitive = "ui"
+title = "Million Point Selection"
+
+[panel.bind]
+manifold = "manifold"
+
+[[program]]
+id = "gpu_marks_ui"
+piece = { from = "workspace", hash = "sha256:032416ce8cfa98e3a9b06792b574ad64ec443f46d4eec17ca996d6773a0b94d2", name = "gpu_lasso", version = 1 }
+panel = "gpu_marks"
+
+[layout]
+panel = "gpu_marks"

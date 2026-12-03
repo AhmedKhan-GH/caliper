@@ -14,6 +14,7 @@
 // pass with pick, the vec2<u32> ID of CaliperPicked at location 1.
 #include <caliper_builder/programs/pieces.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -236,7 +237,8 @@ Verdict check_piece_reflection(const blueprint::Piece& piece, Half half, std::si
     // buffer inputs are read-only.
     const std::set<std::string> writes(p.writes.begin(), p.writes.end());
     for (const ReflectedBinding& b : r.bindings) {
-        if (b.group > kGroupResources)
+        if (b.group > kGroupResources && !(b.group == 3 &&
+            std::find(piece.imports.begin(), piece.imports.end(), "pick@2") != piece.imports.end()))
             return refuse(kProgramBindingNotAllowed,
                           "The module binds " + b.name + " in group " + std::to_string(b.group) + ".", where);
         if (!b.write) continue;

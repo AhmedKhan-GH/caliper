@@ -27,6 +27,7 @@ inline constexpr std::size_t kCanvasSubpathsMax = 3072;
 inline constexpr std::size_t kTensorValuesMax = 1048576;
 inline constexpr std::size_t kTableRowsMax = 262144;
 inline constexpr std::size_t kResourceElementsMax = 131072;
+inline constexpr std::size_t kPickMaskBytesMax = 8388608;
 inline constexpr std::size_t kHeatmapCellsMax = 1048576;
 inline constexpr std::size_t kImagePixelsMax = 1048576;
 inline constexpr std::size_t kCmdArrayValuesMax = 262144;

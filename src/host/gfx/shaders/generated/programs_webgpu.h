@@ -10,6 +10,7 @@
 #include "gfx/shaders/generated/colormap_probe_wgsl.h"
 #include "gfx/shaders/generated/colormap_texture_wgsl.h"
 #include "gfx/shaders/generated/fill_texture_wgsl.h"
+#include "gfx/shaders/generated/key_mask_wgsl.h"
 
 namespace caliper_gfx::shaders {
 
@@ -20,6 +21,8 @@ inline constexpr ProgramDesc kWebgpuPrograms[kProgramCount] = {
      kProgramDescriptions[1].bindings, kProgramDescriptions[1].binding_count, kColormapTextureWgsl, nullptr, nullptr, 0, true},
     {"fill_texture", kProgramDescriptions[2].entries, kProgramDescriptions[2].entry_count,
      kProgramDescriptions[2].bindings, kProgramDescriptions[2].binding_count, kFillTextureWgsl, nullptr, nullptr, 0, false},
+    {"key_mask", kProgramDescriptions[3].entries, kProgramDescriptions[3].entry_count,
+     kProgramDescriptions[3].bindings, kProgramDescriptions[3].binding_count, kKeyMaskWgsl, nullptr, nullptr, 0, false},
 };
 
 }  // namespace caliper_gfx::shaders

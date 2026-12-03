@@ -449,7 +449,7 @@ TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbe
     SlotData big_t;
     big_t.slot = "big_weights";
     big_t.kind = SlotData::Kind::tensor;
-    TensorResult br = TensorData::allocate(DType::f32, {65600});
+    TensorResult br = TensorData::allocate(DType::f32, {1000000, 3});
     REQUIRE_FALSE(br.error);
     big_t.tensor = std::move(br.tensor);
     pd.slots.push_back(std::move(big_t));
@@ -489,6 +489,12 @@ TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbe
     REQUIRE(tensors.contains("big_weights"));
     CHECK(tensors["big_weights"]["truncated"] == true);
     CHECK(tensors["big_weights"]["values"]["shape"] == json::array({65536}));
+
+    const auto& raw = encoded["data"]["raw_sources"];
+    CHECK(raw["big_weights"]["shape"] == json::array({1000000, 3}));
+    CHECK(raw["big_weights"]["dtype"] == "f32");
+    CHECK(raw["big_weights"]["base64"].get_ref<const std::string&>().size() == 16000000);
+    CHECK(raw["weights"]["source"] == "weights");
 
     const json& tables = encoded["data"]["tables"];
     REQUIRE(tables.contains("metrics"));
