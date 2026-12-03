@@ -361,7 +361,7 @@ private:
     void apply_start(double aspect);          // the camera from the starting camera and the fit
     bool start_without_bounds() const;        // the starting camera needs no fit: target and distance
     void reset_scene();
-    void changed() { dirty_ = true; }
+    void changed() { dirty_ = true; pick_dirty_ = true; }
 
     caliper_gfx::Backend& gfx_;
     caliper_draw::KeyMasks* key_masks_ = nullptr;
@@ -384,6 +384,8 @@ private:
     std::unique_ptr<ProgramPick> program_pick_;
     uint64_t serial_ = 0;
     uint64_t generation_ = 0;          // colour frames submitted
+    uint64_t pick_generation_ = 0;     // frames with changed geometry or pick bindings
+    bool pick_dirty_ = true;
     // Selections and their highlight: the view's own (entity path and primitive to sorted indices),
     // the linked ones (item space to sorted items), and what draws them: a 2-D scene of one quad that
     // dims the picture, and a scene of the selected items alone with the same poses and camera.
@@ -443,7 +445,7 @@ private:
     uint64_t shape_revision_ = ~0ull, marks_revision_ = ~0ull;
     std::unique_ptr<caliper_scene::FramePick> shape_pick_;
     bool shape_asked_ = false;
-    uint64_t shape_generation_ = 0;   // the frame the shapes' pick reads; a newer one drops it
+    uint64_t shape_generation_ = 0;   // the pick generation that the readback reads
     void sync_shapes();
     void refresh_piece_notes();
     bool external_draws() const;

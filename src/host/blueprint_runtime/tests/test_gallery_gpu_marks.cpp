@@ -316,6 +316,13 @@ TEST_CASE("GPU sparse keys retain item readback and refresh stationary hover and
     caliper_scene::Hit hit;
     CHECK(front.poll_pick(&hit) == caliper_scene::PickResult::Hit);
     CHECK(hit.item == 0);
+    // Hover redraws can finish before a delayed click readback.
+    const auto retained_color = front.retain_color_target();
+    REQUIRE(front.request_pick(32, 64, &why));
+    draw(false);
+    REQUIRE(backend->wait(backend->submit(caliper_gfx::Frame{})));
+    CHECK(front.poll_pick(&hit) == caliper_scene::PickResult::Hit);
+    CHECK(hit.item == 0);
     draw(true, true);
     CHECK(masks.snapshot("sparse")->count == 1);
     CHECK(masks.snapshot("sparse")->selected(10));
@@ -330,10 +337,13 @@ TEST_CASE("GPU sparse keys retain item readback and refresh stationary hover and
     draw(true);
     CHECK(masks.snapshot("sparse")->hovered == 10);
     // A camera change must resolve the same pointer against the new ID pass.
+    REQUIRE(front.request_pick(32, 64, &why));
     auto camera = std::get<caliper_scene::PanZoom>(front.camera());
     camera.center[0] = 0.5;
     front.restore_camera(camera, true);
     draw(true);
+    REQUIRE(backend->wait(backend->submit(caliper_gfx::Frame{})));
+    CHECK(front.poll_pick(&hit) == caliper_scene::PickResult::Dropped);
     CHECK(masks.snapshot("sparse")->hovered == caliper_pick::kNoKey);
     camera.center[0] = 0;
     front.restore_camera(camera, true);

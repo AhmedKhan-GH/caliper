@@ -499,7 +499,7 @@ bool SceneView::request_pick(float x, float y, std::string* why) {
     }
     if (!shape_pick_) shape_pick_ = std::make_unique<caliper_scene::FramePick>(gfx_);
     shape_asked_ = shape_pick_->request(id_, depth_, width_, height_, x, y, why);
-    shape_generation_ = generation_;
+    shape_generation_ = pick_generation_;
     return shape_asked_;
 }
 
@@ -980,7 +980,8 @@ void SceneView::set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kin
     if (hovered != gpu_hovered_ || (hovered && (pointer_[0] != gpu_pointer_x_ || pointer_[1] != gpu_pointer_y_)) ||
         clicked || region_changed) {
         gpu_pick_dirty_ = true;
-        changed();
+        // Mask changes preserve the geometry of an asynchronous click.
+        dirty_ = true;
     }
     gpu_hovered_ = hovered;
     gpu_pointer_x_ = pointer_[0];
@@ -1104,7 +1105,7 @@ PickResult SceneView::poll_pick(Hit* out) {
     }, &frame);
     if (result == PickResult::Pending) return result;
     shape_asked_ = false;
-    if (shape_generation_ != generation_) return PickResult::Dropped;
+    if (shape_generation_ != pick_generation_) return PickResult::Dropped;
 #if defined(CALIPER_SCENE_PIECES)
     if (result == PickResult::Hit && shapes_ && shapes_->hit(frame, shape_pick_->window(), out)) return PickResult::Hit;
 #endif
@@ -1617,7 +1618,8 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         height_ = height;
         ++target_creates_;
         picture_ = false;
-        changed();
+        // A retained color target can change without a geometry change.
+        dirty_ = true;
     }
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -1713,6 +1715,8 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     }
     ++cost_.frames;
     ++generation_;
+    if (pick_dirty_) ++pick_generation_;
+    pick_dirty_ = false;
     picture_ = true;
     drawn_camera_ = effective_camera();
     draw_programs();
