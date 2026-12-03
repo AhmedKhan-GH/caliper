@@ -17,7 +17,7 @@ if(NOT TARGET caliper_blueprint_runtime OR NOT TARGET caliper_runner)
 endif()
 
 set(_runs_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
-add_library(caliper_runs_panel STATIC ${_runs_dir}/runs_panel.cpp)
+add_library(caliper_runs_panel STATIC ${_runs_dir}/runs_panel.cpp ${_runs_dir}/demo_launch.cpp)
 target_include_directories(caliper_runs_panel PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_runs_panel PUBLIC caliper_blueprint_runtime caliper_builder_session)
 set_target_properties(caliper_runs_panel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

@@ -48,6 +48,7 @@
 #include "host/cli_setup.h"
 #include "host/builder/agent_settings.h"
 #include "host/builder/runs_panel.h"
+#include "host/builder/demo_launch.h"
 #include "host/builder/widget_app.h"
 #include "host/runner/model_runner.h"
 #include <caliper_builder/session/piece_commands.h>
@@ -606,6 +607,18 @@ public:
             if (!builtin_demos_.empty() && agent_settings_.revision() != demo_agent_revision_) {
                 refresh_demo_python_state();
             }
+            if (page_ == AppPage::Landing && glfwGetTime() >= demo_refresh_at_) {
+                demo_refresh_at_ = glfwGetTime() + 2.0;
+                const auto previous = caliper_host::installed_demo_instrument_dirs(external_demos_);
+                refresh_external_demos();
+                if (previous != caliper_host::installed_demo_instrument_dirs(external_demos_)) {
+                    loader_->close_all();
+                    loader_ = std::make_unique<caliper_host::InstrumentLoader>(
+                        caliper_host::host_caps(), caliper::app_data_path("data"));
+                    scan_instruments();
+                    landing_.select(-1);
+                }
+            }
             frame_runner();
             // GPU programs (design/gpu-programs.md, Attachment): the attached
             // script's programs follow the open blueprint's, and its PROGRAM_STATE
@@ -617,7 +630,9 @@ public:
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
-                launch_builtin_demo_now(demo_id);
+                const std::string instrument = std::move(pending_demo_instrument_);
+                pending_demo_instrument_.clear();
+                launch_builtin_demo_now(demo_id, instrument);
             }
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
             chat_->frame(*session_);   // the side chat polls its agent
@@ -691,7 +706,7 @@ public:
                     };
 #if CALIPER_WITH_BUILDER
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
-                if (!builtin_demos_.empty()) {
+                if (!builtin_demos_.empty() || !external_demos_.empty()) {
                     ctx.demos = build_landing_demos();
                     ctx.launch_demo = [this](const std::string& id) { request_launch_demo(id); };
                     ctx.install_feature = [this](const std::string& feat) { request_install_feature(feat); };
@@ -789,6 +804,15 @@ public:
             // session's card in the panel, the same card as the tray's.
             runs_panel_.read_keys();
             runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy());
+            if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
+                session_->session()->history().retain_programs(demo_capture_.programs);
+                if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
+                    if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_))
+                        pending_demo_run_.clear();
+                }
+                const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
+                if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
+            }
             if (runs_panel_.is_open()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 runs_panel_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
@@ -1091,6 +1115,12 @@ public:
             std::error_code ec;
             ro.workspace = std::filesystem::weakly_canonical(std::filesystem::path(session_->workspace()), ec).string();
             if (ec || ro.workspace.empty()) ro.workspace = session_->workspace();
+            if (active_demo_ && !active_demo_->demo_dir.empty()) {
+                ro.python = active_demo_->python;
+                ro.environment = active_demo_->environment;
+                // The first run can download model weights before it publishes its link.
+                ro.start_limit_s = 1800.0;
+            }
             runner_ = std::make_unique<caliper_runner::ModelRunner>(ro);
             runner_->set_app_control(session_->run_control());
             session_->set_model_runner(runner_.get());
@@ -1339,11 +1369,20 @@ public:
 
 private:
     void scan_instruments() {
+#if CALIPER_WITH_BUILDER
+        refresh_external_demos();
+#endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
                  caliper::user_instruments_dir(), caliper::shipped_instruments_dir(), workspace_dir_))
             log_scan(dir, loader_->scan(dir));
+#if CALIPER_WITH_BUILDER
+        for (const auto& dir : caliper_host::installed_demo_instrument_dirs(external_demos_))
+            log_scan(dir, loader_->scan(dir));
+        for (int i = 0; i < loader_->count(); ++i)
+            if (!demo_for_instrument(loader_->at(i)).empty()) loader_->at(i).manifest.tag = "Demo";
+#endif
     }
 
     // Switches the active workspace cleanly between frames (never while an
@@ -1351,6 +1390,15 @@ private:
     // session, runner, providers, and blueprint page in cleanup() order,
     // rescans instruments for the new workspace, and opens the new session.
     void switch_workspace(const std::string& new_workspace, const std::string& from) {
+#if CALIPER_WITH_BUILDER
+        pending_demo_run_.clear();
+        if (from != "demo") {
+            active_demo_.reset();
+            demo_capture_ = {};
+            demo_forks_attempted_.clear();
+            program_host_.set_capture_blueprint({});
+        }
+#endif
         if (page_ == AppPage::Instrument && active_instrument_ >= 0) leave_instrument_page(active_instrument_);
         if (page_ == AppPage::Blueprint) leave_blueprint_page();
 
@@ -1418,7 +1466,21 @@ private:
     }
 
 #if CALIPER_WITH_BUILDER
+    void refresh_external_demos() {
+        std::vector<caliper_host::DemoSpec> catalog;
+        if (!caliper_host::load_demo_catalog(&catalog)) return;
+        external_demos_ = caliper_host::discover_external_demos(caliper::demo_workspaces_root(), catalog);
+        const std::string managed = (std::filesystem::path(caliper::managed_runtime_dir()) / "demos").string();
+        if (managed != caliper::demo_workspaces_root()) {
+            for (auto& demo : caliper_host::discover_external_demos(managed, catalog))
+                if (demo.status != "Not installed")
+                    for (auto& entry : external_demos_) if (entry.id == demo.id) entry = std::move(demo);
+        }
+    }
+
     const caliper_host::BuiltInDemo* find_builtin_demo(const std::string& id) const {
+        if (active_demo_ && active_demo_->id == id) return &*active_demo_;
+        for (const auto& d : external_demos_) if (d.id == id) return &d;
         for (const caliper_host::BuiltInDemo& d : builtin_demos_) {
             if (d.id == id) return &d;
         }
@@ -1530,6 +1592,16 @@ private:
             }
             out.push_back(std::move(item));
         }
+        for (const auto& demo : external_demos_) {
+            LandingScreen::DemoEntry item;
+            item.demo = demo;
+            if (agent_settings_.demos_busy() && agent_settings_.active_demo_id() == demo.id) {
+                item.demo.status = "Installing";
+                item.demo.launchable = false;
+            }
+            item.install_note = item.demo.launch_note;
+            out.push_back(std::move(item));
+        }
         return out;
     }
 
@@ -1544,101 +1616,81 @@ private:
         }
     }
 
-    void request_launch_demo(const std::string& demo_id) {
-        const caliper_host::BuiltInDemo* demo = find_builtin_demo(demo_id);
+    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}) {
+        const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
-        for (const LandingScreen::DemoEntry& item : build_landing_demos()) {
+        for (const auto& item : build_landing_demos()) {
             if (item.demo.id != demo_id) continue;
-            if (!item.missing_features.empty()) {
-                landing_.log("demo", demo->title,
-                             LandingScreen::demo_missing_feature_message(demo->title, item.missing_features));
+            if (!item.demo.launchable || !item.missing_features.empty()) {
+                landing_.log("demo", demo->title, item.demo.launch_note.empty()
+                    ? LandingScreen::demo_missing_feature_message(demo->title, item.missing_features) : item.demo.launch_note);
                 return;
             }
-            if (item.checking || !item.installing_feature.empty()) return;
-            break;
+            if (item.checking || !item.installing_feature.empty() || item.demo.status == "Installing") return;
         }
-        const std::filesystem::path target_ws =
-            (std::filesystem::path(caliper::demo_workspaces_root()) / demo->id / "workspace").lexically_normal();
+        const std::string part = instrument.empty() ? demo->default_instrument : instrument;
+        const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo->id / "workspace";
         std::error_code ec;
-        const bool same_ws = !workspace_dir_.empty() &&
-                             std::filesystem::equivalent(workspace_dir_, target_ws, ec) && !ec;
-        if (same_ws && !demo->default_instrument.empty()) {
-            save_prompt_.ask(
-                "open " + demo->title,
-                [this, id = demo->id] { pending_demo_launch_id_ = id; },
-                demo->default_instrument,
-                [this, id = demo->id] {
-                    open_blueprint_page();
-                    if (const caliper_host::BuiltInDemo* d = find_builtin_demo(id)) start_demo_run_if_idle(*d);
-                });
-        } else {
-            save_prompt_.ask("open " + demo->title,
-                             [this, id = demo->id] { pending_demo_launch_id_ = id; });
-        }
+        const bool same = !workspace_dir_.empty() && std::filesystem::equivalent(workspace_dir_, target, ec) && !ec;
+        save_prompt_.ask("open " + demo->title,
+            [this, demo_id, part] { pending_demo_launch_id_ = demo_id; pending_demo_instrument_ = part; },
+            same ? part : std::string(),
+            [this, part] { open_blueprint_page(); pending_demo_run_ = part; });
     }
 
-    void start_demo_run_if_idle(const caliper_host::BuiltInDemo& demo) {
-        if (demo.run_script.empty() || !runner_) return;
-        for (const caliper_builder::RunEntry& r : runner_->list()) {
-            if (r.state == "starting" || r.state == "running" || r.state == "paused") {
+    void start_demo_run_if_idle(const caliper_host::BuiltInDemo& demo, const std::string& instrument = {}) {
+        pending_demo_run_ = instrument.empty() ? demo.default_instrument : instrument;
+    }
+
+    void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {}) {
+        const auto* found = find_builtin_demo(demo_id);
+        if (!found) return;
+        caliper_host::BuiltInDemo demo = *found;
+        const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace";
+        std::error_code ec;
+        const bool same = active_demo_ && active_demo_->id == demo.id &&
+                          std::filesystem::equivalent(workspace_dir_, target, ec) && !ec;
+        if (!same) {
+            std::string workspace, error;
+            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error)) {
+                landing_.log("demo failed", demo.title, error);
                 return;
             }
-        }
-        std::error_code ec;
-        const std::filesystem::path ws_base =
-            std::filesystem::weakly_canonical(std::filesystem::path(workspace_dir_), ec);
-        const std::filesystem::path resolved_ws = ec ? std::filesystem::path(workspace_dir_) : ws_base;
-        ec.clear();
-        const std::filesystem::path script_abs =
-            std::filesystem::weakly_canonical(resolved_ws / demo.run_script, ec);
-        caliper_builder::RunStartRequest req;
-        req.kind = "script";
-        req.script = demo.run_script;
-        req.script_path = (ec ? (resolved_ws / demo.run_script) : script_abs).string();
-        req.args = demo.run_args;
-        caliper_builder::RunEntry started;
-        const caliper_builder::Error err = runner_->start(req, &started);
-        if (err.ok()) {
-            landing_.log("run", started.id, demo.run_script);
+            caliper_builder::blueprint::Blueprint capture;
+            if (!caliper_host::prepare_demo_launch(demo, workspace, &capture, &error)) {
+                landing_.log("demo failed", demo.title, error);
+                return;
+            }
+            active_demo_ = std::move(demo);
+            demo_capture_ = std::move(capture);
+            demo_forks_attempted_.clear();
+            switch_workspace(workspace, "demo");
+            program_host_.set_capture_blueprint(demo_capture_);
         } else {
-            landing_.log("run failed", demo.run_script, err.message);
-            std::cerr << "[demo] run start failed for " << demo.id << ": " << err.message << std::endl;
-        }
-    }
-
-    void launch_builtin_demo_now(const std::string& demo_id) {
-        const caliper_host::BuiltInDemo* demo = find_builtin_demo(demo_id);
-        if (!demo) return;
-
-        std::string target_workspace;
-        std::string err;
-        if (!caliper_host::materialize_demo_workspace(
-                *demo, caliper::demo_workspaces_root(), &target_workspace, &err)) {
-            landing_.log("demo failed", demo->title, err);
-            std::cerr << "[demo] materialize failed for " << demo->id << ": " << err << std::endl;
-            return;
-        }
-        landing_.log("demo", demo->title, home_relative(target_workspace));
-
-        std::error_code ec;
-        const bool same_ws = !workspace_dir_.empty() &&
-                             std::filesystem::equivalent(workspace_dir_, target_workspace, ec) && !ec;
-        if (!same_ws) {
-            switch_workspace(target_workspace, "demo");
-        } else {
-            loader_->rescan_workspace();
             session_->ensure_open();
         }
-
-        if (!demo->default_instrument.empty()) {
-            pending_blueprint_open_ = demo->default_instrument;
-            pending_blueprint_origin_ = "ui";
-            demo_open_inflight_ = true;
-        }
-        start_demo_run_if_idle(*demo);
+        const std::string part = instrument.empty() ? active_demo_->default_instrument : instrument;
+        pending_blueprint_open_ = part;
+        pending_blueprint_origin_ = "ui";
+        demo_open_inflight_ = true;
+        start_demo_run_if_idle(*active_demo_, part);
+        landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
     }
+
+    std::string demo_for_instrument(const caliper_host::InstrumentEntry& entry) const {
+        const auto folder = std::filesystem::path(entry.folder).lexically_normal();
+        auto matches = [&](const auto& demo) {
+            const auto installed = std::filesystem::path(demo.source_dir) / "instruments";
+            const auto workspace = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace/instruments";
+            return folder.parent_path() == installed || folder.parent_path() == workspace;
+        };
+        if (active_demo_ && matches(*active_demo_)) return active_demo_->id;
+        for (const auto& demo : external_demos_) if (matches(demo)) return demo.id;
+        return {};
+    }
+
 #else
-    void launch_builtin_demo_now(const std::string&) {}
+    void launch_builtin_demo_now(const std::string&, const std::string& = {}) {}
 #endif
 
     // The instrument page's teardown, run only after the frame that drew the
@@ -1749,6 +1801,12 @@ private:
     void launch_from_landing(int idx) {
         if (idx < 0 || idx >= loader_->count()) return;
         const caliper_host::InstrumentEntry& a = loader_->at(idx);
+#if CALIPER_WITH_BUILDER
+        if (const auto demo = demo_for_instrument(a); !demo.empty()) {
+            request_launch_demo(demo, std::filesystem::path(a.folder).filename().string());
+            return;
+        }
+#endif
         const std::string ws_id = a.manifest.kind == caliper_host::InstrumentKind::Blueprint ? workspace_instrument_id(a) : "";
         if (ws_id.empty()) {
             launch_instrument(idx);
@@ -1803,6 +1861,12 @@ private:
     // with the reason in Activity, when its blueprint does not validate or its file
     // does not read.
     bool launch_blueprint_instrument(int idx, std::string* why, const std::string& origin = "ui") {
+#if CALIPER_WITH_BUILDER
+        if (const auto demo = demo_for_instrument(loader_->at(idx)); !demo.empty()) {
+            request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string());
+            return true;
+        }
+#endif
         const std::string name = loader_->at(idx).manifest.name;
         landing_.log("launch", name);
         landing_.select(idx);
@@ -1841,12 +1905,18 @@ private:
             if (session_->session()) {
                 if (!blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_origin_)) {
                     demo_open_inflight_ = false;
+#if CALIPER_WITH_BUILDER
+                    pending_demo_run_.clear();
+#endif
                 }
                 pending_blueprint_open_.clear();
             } else if (!session_->open_error().empty()) {
                 landing_.log("launch failed", pending_blueprint_open_, session_->open_error());
                 pending_blueprint_open_.clear();
                 demo_open_inflight_ = false;
+#if CALIPER_WITH_BUILDER
+                pending_demo_run_.clear();
+#endif
             } else {
                 // A launch before the session started (CALIPER_AUTOLAUNCH)
                 // opens the default workspace here.
@@ -1858,6 +1928,9 @@ private:
         while (blueprint_page_->request_answered(&error, &was_new)) {
             if (!was_new) demo_open_inflight_ = false;
             if (error.empty()) continue;
+#if CALIPER_WITH_BUILDER
+            if (!was_new) pending_demo_run_.clear();
+#endif
             landing_.log(was_new ? "new failed" : "launch failed", was_new ? "blueprint.new" : "instrument.open", error);
             if (was_new) {
                 new_pending_ = false;
@@ -2865,11 +2938,18 @@ private:
     caliper_host::RunsPanel runs_panel_;           // the managed runs, a popup over any page
     caliper_live::AppProgramHost program_host_;    // the open blueprint's programs in the attached script
     caliper_live::AttachmentProgramLink program_link_{live_};
+    std::vector<caliper_host::BuiltInDemo> external_demos_;
+    std::optional<caliper_host::BuiltInDemo> active_demo_;
+    caliper_builder::blueprint::Blueprint demo_capture_;
+    std::set<std::string> demo_forks_attempted_;
+    std::string pending_demo_run_;
+    double demo_refresh_at_ = 0;
     std::vector<caliper_host::BuiltInDemo> builtin_demos_;  // discovered from shipped_examples_dir()
     std::map<std::string, DemoFeatureProbe> demo_feature_probes_;  // keyed by external runner Python path
     std::map<std::string, std::string> demo_active_pythons_;       // keyed by demo.id
     int demo_agent_revision_ = -1;                          // agent_settings_.revision() when last checked
 #endif
+    std::string pending_demo_instrument_;
     std::string pending_demo_launch_id_;                    // built-in demo id to launch after save prompt
     bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()
     caliper_host::CommandLine cl_;          // for starting Caliper API later, for the chat

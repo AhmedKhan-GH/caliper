@@ -242,6 +242,7 @@ struct StepHistory::Impl {
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
+    std::map<std::string, std::string> retained_pins;
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
@@ -590,7 +591,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     impl_->rings = std::move(next);
     // The open blueprint's instances of pieces, and the resource rings that still
     // belong to them: a removed program or another pinned piece drops a ring.
-    impl_->pins.clear();
+    impl_->pins = impl_->retained_pins;
     for (const blueprint::Program& program : blueprint.programs)
         if (program.piece) impl_->pins[program.id] = program.piece->hash;
     for (auto it = impl_->resources.begin(); it != impl_->resources.end();) {
@@ -623,6 +624,20 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
 void StepHistory::clear() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->reset();
+    for (auto it = impl_->rings.begin(); it != impl_->rings.end();)
+        if (it->second.raw_view) it = impl_->rings.erase(it);
+        else ++it;
+    impl_->publish_ids();
+}
+
+void StepHistory::retain_programs(const std::vector<blueprint::Program>& programs) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->retained_pins.clear();
+    for (const auto& program : programs)
+        if (program.piece) {
+            impl_->retained_pins[program.id] = program.piece->hash;
+            impl_->pins[program.id] = program.piece->hash;
+        }
 }
 
 void StepHistory::append(const std::string& catalog_id, std::int64_t step, const TensorData& value) {
@@ -650,10 +665,13 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
                             bool declared_only, bool retain_view) {
     if (!value.valid()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool resized = false;
     if (retain_view && catalog_id.rfind("live:", 0) == 0) {
         auto raw = impl_->rings.find(catalog_id);
-        // Bound metadata as well as payloads when a producer changes names.
-        if (raw == impl_->rings.end() && impl_->rings.size() < 1024) {
+        // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
+        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                             [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == impl_->rings.end() && raw_count < 256) {
             Impl::Ring ring;
             ring.raw_view = true;
             ring.series = declared_only;
@@ -664,9 +682,12 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
             raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
         }
         if (raw != impl_->rings.end()) {
+            raw->second.series = declared_only;
             for (const auto& [id, ring] : impl_->rings)
-                if (!ring.raw_view && ring.plan.catalog == catalog_id)
+                if (!ring.raw_view && ring.plan.catalog == catalog_id && ring.plan.requested > raw->second.plan.requested) {
                     raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
+                    resized = true;
+                }
         }
     }
     bool wanted = false;
@@ -680,7 +701,6 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     const auto seen = impl_->newest.find(catalog_id);
     if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
     impl_->newest[catalog_id] = step;
-    bool resized = false;
     for (auto& [id, r] : impl_->rings) {
         if (r.plan.catalog != catalog_id || (declared_only && !r.plan.declared)) continue;
         TensorData kept = value;
@@ -903,6 +923,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.rings = src.rings;
     dst.resources = src.resources;
     dst.pins = src.pins;
+    dst.retained_pins = src.retained_pins;
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;

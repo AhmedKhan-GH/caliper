@@ -312,6 +312,24 @@ TEST_CASE("live/programs: only a resource that the pinned piece publishes, in it
     CHECK(keys == std::vector<std::string>{"tower/arcs", "tower/heads"});
     CHECK(history.resource_at("tower/heads", 100)->step == 10);
     CHECK(history.resource_at("tower/arcs", 100)->count == 100);
+
+    // A companion instrument captures before its page opens. Its declared
+    // resources survive page changes, and still share the history budget.
+    history.retain_programs(blueprint.programs);
+    host.set_capture_blueprint(blueprint);
+    host.reconcile({});
+    history.configure({});
+    for (int step = 11; step <= 51; ++step) {
+        link.incoming = {resource("tower", "heads", 8, 4, step)};
+        host.deliver_resources(link, history);
+    }
+    CHECK(host.resources_refused() == 6);
+    REQUIRE(history.resource_at("tower/heads", 11));
+    CHECK(history.resource_at("tower/heads", 51)->step == 51);
+    history.configure(blueprint);
+    CHECK(history.resource_at("tower/heads", 10)->step == 10);
+    history.clear();
+    CHECK_FALSE(history.resource_at("tower/heads", 51));
 }
 
 TEST_CASE("live/programs: a texture's version reaches the history with its format and a size within its largest, a "

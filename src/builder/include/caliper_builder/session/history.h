@@ -145,6 +145,9 @@ public:
     // program that the blueprint no longer has, or that pins another piece, are
     // dropped.
     void configure(const blueprint::Blueprint& blueprint);
+    // Compute programs that serve other instruments of this workspace keep
+    // their published versions across blueprint changes, within the same budget.
+    void retain_programs(const std::vector<blueprint::Program>& programs);
     // Clears every source, for a new attachment.
     void clear();
 

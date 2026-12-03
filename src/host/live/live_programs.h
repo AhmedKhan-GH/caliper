@@ -527,7 +527,18 @@ public:
     // (design/instrument-interface.md, Operator Programs); the next pump()
     // sends what differs. Frame thread.
     void reconcile(const caliper_builder::blueprint::Blueprint& blueprint) override {
+        active_blueprint_ = blueprint;
         blueprint_ = blueprint;
+        for (const auto& program : capture_blueprint_.programs)
+            if (std::none_of(blueprint_.programs.begin(), blueprint_.programs.end(),
+                             [&](const auto& active) { return active.id == program.id; }))
+                blueprint_.programs.push_back(program);
+        for (const auto& panel : capture_blueprint_.panels)
+            if (!blueprint_.find_panel(panel.id)) blueprint_.panels.push_back(panel);
+        for (const auto& piece : capture_blueprint_.pieces)
+            if (std::none_of(blueprint_.pieces.begin(), blueprint_.pieces.end(),
+                             [&](const auto& active) { return active.name == piece.name && active.version == piece.version; }))
+                blueprint_.pieces.push_back(piece);
         operators_.clear();
         for (const auto& source : blueprint_.sources)
             if (caliper_builder::operator_runs_in_script(blueprint_, source, 0)) {
@@ -537,6 +548,14 @@ public:
                 operators_.push_back(std::move(op));
             }
         rebuild();
+    }
+
+    // Companion instruments share one live capture. Their compute programs
+    // stay installed before and after the person opens each view.
+    void set_capture_blueprint(const caliper_builder::blueprint::Blueprint& blueprint) {
+        capture_blueprint_ = blueprint;
+        const auto active = active_blueprint_;
+        reconcile(active);
     }
 
     // How many values of a reference the declared range of their param refused.
@@ -1088,6 +1107,7 @@ private:
 
     ProgramSync sync_;
     caliper_builder::blueprint::Blueprint blueprint_;
+    caliper_builder::blueprint::Blueprint active_blueprint_, capture_blueprint_;
     std::vector<Operator> operators_;
     std::map<std::string, std::map<std::string, ParamSlot>> params_;   // by program id, then name
     std::uint64_t frames_ = 0;

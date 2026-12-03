@@ -4,6 +4,7 @@
 
 #include "app_paths.h"
 #include "demo_workspace.h"
+#include "instrument_loader.h"
 #include "pages/landing_screen.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -633,4 +634,69 @@ TEST_CASE("landing screen: ready built-in demo launches on Launch click and doub
     launched.clear();
     ui.double_click_center(row_rect, draw);
     CHECK(launched == std::vector<std::string>{"mnist"});
+}
+
+TEST_CASE("installed demos: receipts produce Projects rows and instrument search paths") {
+    TempDir root("installed");
+    caliper_host::DemoSpec spec;
+    spec.id = "external-demo";
+    spec.kind = "external";
+    spec.title = "External Demo";
+    spec.default_instrument = "model";
+    caliper_host::DemoRunSpec run;
+    run.id = "capture";
+    run.script = "scripts/capture.py";
+    run.instruments = {"model"};
+    spec.runs = {run};
+    auto demos = caliper_host::discover_external_demos(root.path.string(), {spec});
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].status == "Not installed");
+    CHECK_FALSE(demos[0].launchable);
+    const auto demo_dir = root.path / spec.id;
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","models_downloaded":false,"accepted_licenses":[]})");
+#ifdef _WIN32
+    write_text_file(demo_dir / "venv/Scripts/python.exe", "");
+#else
+    write_text_file(demo_dir / "venv/bin/python", "");
+#endif
+    write_text_file(demo_dir / "env.sh", "export HF_HOME='/models/hf'\nexport TORCH_HOME='/models/torch'\n");
+    write_text_file(demo_dir / "repo/scripts/capture.py", "print('capture')\n");
+    write_text_file(demo_dir / "repo/instruments/model/model.caliper.toml",
+        "[instrument]\nid = 'test.external-model'\nname = 'Model'\nversion = '1.0.0'\nkind = 'blueprint'\ntag = 'Demo'\nblueprint = 'model.blueprint.toml'\n");
+    write_text_file(demo_dir / "repo/instruments/model/model.blueprint.toml", "caliper_blueprint = 4\n");
+    demos = caliper_host::discover_external_demos(root.path.string(), {spec});
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].status == "Needs model download");
+    CHECK(demos[0].launchable);
+    CHECK(demos[0].environment[0] == std::make_pair(std::string("HF_HOME"), std::string("/models/hf")));
+    CHECK(demos[0].part_names == std::vector<std::string>{"Model"});
+    auto dirs = caliper_host::installed_demo_instrument_dirs(demos);
+    REQUIRE(dirs.size() == 1);
+    caliper_host::InstrumentLoader loader({}, (root.path / "data").string());
+    CHECK(loader.scan(dirs) == 1);
+    REQUIRE(loader.count() == 1);
+    CHECK(loader.at(0).manifest.tag == "Demo");
+
+    std::string workspace, error;
+    REQUIRE_MESSAGE(materialize_demo_workspace(demos[0], (root.path / "workspaces").string(), &workspace, &error), error);
+    CHECK(fs::exists(fs::path(workspace) / "scripts/capture.py"));
+    HeadlessLandingUi ui;
+    LandingScreen landing;
+    LandingScreen::Context context;
+    LandingScreen::DemoEntry entry;
+    entry.demo = demos[0];
+    context.demos = {entry};
+    std::vector<std::string> launches;
+    context.launch_demo = [&](const auto& id) { launches.push_back(id); };
+    auto draw = [&] { landing.draw(context); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    CHECK(landing.demo_rows() == std::vector<std::string>{spec.id});
+    float rect[4] = {};
+    REQUIRE(landing.item_rect("demo:" + spec.id, rect));
+    ui.double_click_center(rect, draw);
+    CHECK(launches == std::vector<std::string>{spec.id});
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","models_downloaded":true,"accepted_licenses":[]})");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Ready");
+    write_text_file(demo_dir / "env.sh", "export HF_HOME=$(touch unsafe)\nexport TORCH_HOME='/models/torch'\n");
+    CHECK_FALSE(caliper_host::discover_external_demos(root.path.string(), {spec})[0].launchable);
 }

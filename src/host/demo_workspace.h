@@ -4,7 +4,9 @@
 // materialization for built-in demos shipped under examples/<id>/demo.toml.
 // ============================================================================
 #include <string>
+#include <utility>
 #include <vector>
+#include "cli_demo.h"
 
 namespace caliper_host {
 
@@ -20,6 +22,14 @@ struct BuiltInDemo {
     // Display names read from <source_dir>/instruments/*/*.caliper.toml
     // ([instrument].name), with default_instrument ordered first.
     std::vector<std::string> part_names;
+    // External installations use the same workspace and launch path.
+    std::string demo_dir;
+    std::string python;
+    std::vector<std::pair<std::string, std::string>> environment;
+    std::vector<DemoRunSpec> runs;
+    std::string status;
+    std::string launch_note;
+    bool launchable = true;
 };
 
 // True when `id` is a non-empty path-safe identifier of at most 64 ASCII
@@ -31,6 +41,12 @@ bool is_valid_demo_id(const std::string& id);
 // returns built-in demos sorted by title (then id). Skips symlinks and invalid
 // manifests cleanly.
 std::vector<BuiltInDemo> discover_builtin_demos(const std::string& examples_root);
+
+// Reads receipts and environment files without Python or Git subprocesses.
+// Includes unavailable catalog entries for the Projects status display.
+std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
+                                                const std::vector<DemoSpec>& catalog);
+std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltInDemo>& demos);
 
 // Materializes `demo` into <demos_root>/<demo.id>/workspace by copying bundled
 // regular files (demo.toml, demo.run_script, sibling .py and .ipynb files,
