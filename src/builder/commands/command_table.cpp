@@ -1065,7 +1065,216 @@ const Row kRows[] = {
               "where": {"type": "string", "description": "Where in the blueprint or panel the finding occurred."},
               "line": {"type": "integer", "minimum": 0, "description": "Line number, from 1; 0 when not located."},
               "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}},
-        "checks": {"type": "array", "description": "Rendered results for each requested size and data fixture. Expected empty or NaN inputs remain visible in each report.", "items": {"type": "object", "additionalProperties": false, "properties": {"panels": {"description": "Per-panel render images and runtime/layout telemetry.", "items": {"additionalProperties": false, "properties": {"id": {"description": "The panel's id.", "type": "string"}, "width": {"description": "Rendered panel width in pixels.", "minimum": 1, "type": "integer"}, "height": {"description": "Rendered panel height in pixels.", "minimum": 1, "type": "integer"}, "png_base64": {"description": "The rendered panel PNG image encoded in base64.", "type": "string"}}, "required": ["id", "width", "height", "png_base64"], "type": "object"}, "type": "array"}, "replay": {"description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.", "items": {"additionalProperties": false, "properties": {"anim_settled": {"description": "True when every UI panel reports that all active host animations have reached their targets after this step.", "type": "boolean"}, "changed_panels": {"description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.", "items": {"type": "string"}, "type": "array"}, "linked_changed": {"description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.", "type": "boolean"}, "mutated_links": {"description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step.", "type": "boolean"}, "op": {"description": "Gesture operation executed on this step.", "type": "string"}, "png_base64": {"description": "Full-frame rendered PNG image after this step, encoded in base64.", "type": "string"}, "step": {"description": "Zero-based index of the replayed gesture step.", "minimum": 0, "type": "integer"}}, "required": ["step", "op", "png_base64", "changed_panels", "mutated_links", "linked_changed", "anim_settled"], "type": "object"}, "type": "array"}, "runtime_errors": {"description": "Runtime errors aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "missing_sources": {"description": "Missing or unresolved sources aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "empty_sources": {"description": "Empty or unprimed sources aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "nan_values": {"description": "Non-finite value sources aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "clipped_text": {"description": "Clipped text findings aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "overlapping_text": {"description": "Overlapping text findings aggregated across all panels.", "items": {"type": "string"}, "type": "array"}, "lint": {"description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.", "items": {"additionalProperties": false, "properties": {"code": {"description": "A stable diagnostic or lint code.", "type": "string"}, "column": {"description": "Column number, from 1; 0 when not located.", "minimum": 0, "type": "integer"}, "line": {"description": "Line number, from 1; 0 when not located.", "minimum": 0, "type": "integer"}, "message": {"description": "One plain sentence describing the finding.", "type": "string"}, "where": {"description": "Where in the blueprint or panel the finding occurred.", "type": "string"}}, "required": ["code", "message", "where", "line", "column"], "type": "object"}, "type": "array"}, "heap_growth_bytes": {"description": "Net post-GC Luau VM heap delta across settle frames across all UI panels, in bytes.", "type": "integer"}, "peak_heap_bytes": {"description": "Total peak Luau VM heap bytes across all UI panels during the check.", "minimum": 0, "type": "integer"}, "total_frame_ms": {"description": "Sum of settle-frame render times across all panels, in milliseconds.", "type": "number"}, "fixture": {"type": "string", "enum": ["live", "empty", "nan", "constant", "oversized"], "description": "Source fixture for this check."}, "width": {"type": "integer", "description": "Window width in pixels."}, "height": {"type": "integer", "description": "Window height in pixels."}}, "required": []}}}})json",
+        "checks": {
+          "type": "array",
+          "description": "Rendered results for each requested size and data fixture. Expected empty or NaN inputs remain visible in each report.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "panels": {
+                "description": "Per-panel render images and runtime/layout telemetry.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "description": "The panel's id.",
+                      "type": "string"
+                    },
+                    "width": {
+                      "description": "Rendered panel width in pixels.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "height": {
+                      "description": "Rendered panel height in pixels.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "png_base64": {
+                      "description": "The rendered panel PNG image encoded in base64.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "width",
+                    "height",
+                    "png_base64"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "replay": {
+                "description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "anim_settled": {
+                      "description": "True when every UI panel reports that all active host animations have reached their targets after this step.",
+                      "type": "boolean"
+                    },
+                    "changed_panels": {
+                      "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "linked_changed": {
+                      "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                      "type": "boolean"
+                    },
+                    "mutated_links": {
+                      "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step.",
+                      "type": "boolean"
+                    },
+                    "op": {
+                      "description": "Gesture operation executed on this step.",
+                      "type": "string"
+                    },
+                    "png_base64": {
+                      "description": "Full-frame rendered PNG image after this step, encoded in base64.",
+                      "type": "string"
+                    },
+                    "step": {
+                      "description": "Zero-based index of the replayed gesture step.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "step",
+                    "op",
+                    "png_base64",
+                    "changed_panels",
+                    "mutated_links",
+                    "linked_changed",
+                    "anim_settled"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "runtime_errors": {
+                "description": "Runtime errors aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "missing_sources": {
+                "description": "Missing or unresolved sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "empty_sources": {
+                "description": "Empty or unprimed sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nan_values": {
+                "description": "Non-finite value sources aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "clipped_text": {
+                "description": "Clipped text findings aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "overlapping_text": {
+                "description": "Overlapping text findings aggregated across all panels.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lint": {
+                "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "description": "A stable diagnostic or lint code.",
+                      "type": "string"
+                    },
+                    "column": {
+                      "description": "Column number, from 1; 0 when not located.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "description": "Line number, from 1; 0 when not located.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "description": "One plain sentence describing the finding.",
+                      "type": "string"
+                    },
+                    "where": {
+                      "description": "Where in the blueprint or panel the finding occurred.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "where",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "heap_growth_bytes": {
+                "description": "Net post-GC Luau VM heap delta across settle frames across all UI panels, in bytes.",
+                "type": "integer"
+              },
+              "peak_heap_bytes": {
+                "description": "Total peak Luau VM heap bytes across all UI panels during the check.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "total_frame_ms": {
+                "description": "Sum of settle-frame render times across all panels, in milliseconds.",
+                "type": "number"
+              },
+              "fixture": {
+                "type": "string",
+                "enum": [
+                  "live",
+                  "empty",
+                  "nan",
+                  "constant",
+                  "oversized"
+                ],
+                "description": "Source fixture for this check."
+              },
+              "width": {
+                "type": "integer",
+                "description": "Window width in pixels."
+              },
+              "height": {
+                "type": "integer",
+                "description": "Window height in pixels."
+              }
+            },
+            "required": []
+          }
+        }
+      }})json",
      "{}"},
 
     // source

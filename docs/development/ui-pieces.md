@@ -731,7 +731,9 @@ In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` o
 
 ### Guard Telemetry and Soak Verification
 
-`blueprint.check` collects four post-GC heap samples, 20 frames apart. The first interval supplies warmup. Sustained growth above 2 KiB emits `piece.ui_lint_heap_growth`. This bounded check does not replace the longer soak test. It reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
+`blueprint.check` collects four post-GC heap samples, 20 frames apart. The first interval supplies warmup. Sustained growth above 2 KiB emits `piece.ui_lint_heap_growth`. This bounded check does not replace the longer soak test.
+
+The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
