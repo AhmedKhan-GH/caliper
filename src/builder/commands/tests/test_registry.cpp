@@ -616,6 +616,17 @@ TEST_CASE("policy refusal and canceled approval keep compact eval journal argume
         CHECK(event.args.dump().size() < 128);
     }
     CHECK(calls == 0);
+
+    r.set_approval_policy([](const auto&, const auto&) { return ApprovalDecision::deny; });
+    request.args["shape"] = std::vector<int>(4096, 1);
+    request.args["source"] = std::string(4096, 'x');
+    request.args["request_id"] = std::vector<int>(4096, 1);
+    CHECK(r.invoke(request).error.code == "command.denied");
+    const auto malformed = cb::read_journal(path);
+    REQUIRE(malformed.events.size() == 3);
+    CHECK(malformed.events.back().args["shape_count"] == 4096);
+    CHECK(malformed.events.back().args["values_count"] == 4096);
+    CHECK(malformed.events.back().args.dump().size() < 128);
 }
 
 TEST_CASE("read-only commands are journaled only when the journal asks for it") {

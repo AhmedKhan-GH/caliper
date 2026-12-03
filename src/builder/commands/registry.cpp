@@ -333,13 +333,26 @@ std::uint64_t CommandRegistry::journal_do(const CommandInvocation& inv, bool ok,
     // Every journal path, including policy refusals, omits tensor payloads.
     if (inv.name == "run.eval" && inv.args.is_object()) {
         e.args = json::object();
-        for (const char* key : {"request_id", "source", "shape", "shape_count", "values_count", "buffer_bytes"}) {
+        for (const char* key : {"request_id", "shape_count", "values_count", "buffer_bytes"}) {
             const auto it = inv.args.find(key);
-            if (it != inv.args.end()) e.args[key] = *it;
+            if (it != inv.args.end() && it->is_number_integer()) e.args[key] = *it;
+        }
+        auto record_source = [&](const json& args) {
+            const auto it = args.find("source");
+            if (it != args.end() && it->is_string() && it->get_ref<const std::string&>().size() <= 256)
+                e.args["source"] = *it;
+        };
+        record_source(inv.args);
+        if (const auto it = inv.args.find("shape"); it != inv.args.end() && it->is_array()) {
+            // Match the eight-dimension eval input contract before handler validation.
+            if (it->size() <= 8 && std::all_of(it->begin(), it->end(), [](const json& dim) {
+                    return dim.is_number_integer();
+                })) e.args["shape"] = *it;
+            else e.args["shape_count"] = it->size();
         }
         if (const auto it = inv.args.find("values"); it != inv.args.end()) {
             if (it->is_array()) e.args["values_count"] = it->size();
-            else if (it->is_object() && it->contains("source")) e.args["source"] = (*it)["source"];
+            else if (it->is_object()) record_source(*it);
         }
     } else {
         e.args = inv.args;

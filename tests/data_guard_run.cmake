@@ -42,7 +42,8 @@ endforeach()
 set(home "${WORK_DIR}/home")
 # The app-data folder the stand-in home would give: macOS, then Linux.
 set(real_folders "${home}/Library/Application Support/Caliper" "${home}/.local/share/caliper")
-set(base_env --unset=CALIPER_DATA_DIR --unset=CALIPER_TEST_RUN --unset=CALIPER_USER_INSTRUMENTS_DIR
+set(base_env --unset=CALIPER_DATA_DIR --unset=CALIPER_TEST_RUN --unset=CALIPER_TEST_UI_CLOCK
+    --unset=CALIPER_USER_INSTRUMENTS_DIR
     --unset=CALIPER_WORKSPACE --unset=CALIPER_INSTRUMENT_PATH --unset=CALIPER_HIDDEN --unset=XDG_DATA_HOME
     "HOME=${home}" "TMPDIR=${WORK_DIR}/tmp" "TMP=${WORK_DIR}/tmp" "TEMP=${WORK_DIR}/tmp"
     CALIPER_AGENT_OFFLINE=1)
