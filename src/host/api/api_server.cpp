@@ -300,8 +300,9 @@ bool token_ok(const HttpRequest& r, const std::string& token, bool query_ok) {
     return caliper_net::wire::token_equal(q, token);
 }
 
-std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* client) const {
+std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* client, std::string* turn) const {
     if (client) client->clear();
+    if (turn) turn->clear();
     // The token the request presents: the first Authorization header's
     // "Bearer <token>", else, when query_ok, the query parameter.
     std::string presented;
@@ -319,11 +320,11 @@ std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* c
     if (presented.empty()) return {};
     // Every entry is compared, in constant time each, whichever matches.
     std::string origin;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const auto& e = entries[i];
-        if (!e.first.empty() && caliper_net::wire::token_equal(presented, e.first) && origin.empty()) {
-            origin = e.second;
-            if (client && i < clients.size()) *client = clients[i];
+    for (const auto& entry : entries) {
+        if (!entry.token.empty() && caliper_net::wire::token_equal(presented, entry.token) && origin.empty()) {
+            origin = entry.origin;
+            if (client) *client = entry.client;
+            if (turn) *turn = entry.turn;
         }
     }
     return origin;
@@ -363,7 +364,7 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         return v;
     }
     std::string token_client;
-    const std::string token_origin = tokens.find(r, r.method == "GET", &token_client);
+    const std::string token_origin = tokens.find(r, r.method == "GET", &token_client, &v.agent_turn);
     if (token_origin.empty()) {
         v.status = 401;
         v.message = r.method == "GET" ? "the session token is missing or wrong"
@@ -384,11 +385,12 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     // The token decides who asks, on every route: the command table an
     // agent's token is shown, and a command's origin and client below.
     v.origin = token_origin;
+    if (token_origin == "mcp") v.agent_turn += "/" + r.header("x-caliper-turn");
     v.client = token_client;
     const std::string length = trim(r.header("content-length"));
     if (rt == Route::Command) {
         for (const char* h : {"authorization", "content-length", "content-type", "x-caliper-group",
-                              "x-caliper-preview"}) {
+                              "x-caliper-preview", "x-caliper-turn"}) {
             if (header_count(r, h) > 1) {
                 v.status = 400;
                 v.message = std::string("the ") + h + " header is repeated";
@@ -671,6 +673,7 @@ struct Server::Impl {
                 layer.request.args = r.body;
                 layer.request.origin = v.origin;
                 layer.request.client = v.client;
+                layer.request.agent_turn = v.agent_turn;
                 layer.request.group = r.header("x-caliper-group");
                 layer.request.preview = r.header("x-caliper-preview");
                 layer.request.approval_wait_ms =
@@ -697,6 +700,9 @@ struct Server::Impl {
                 call.kind = Call::Kind::Launch;
                 call.instrument_id = v.routed.instrument_id;
                 call.origin = v.origin;
+                call.client = v.client;
+                call.agent_turn = v.agent_turn;
+                call.group = r.header("x-caliper-group");
                 break;
             default:   // the stream path never reaches here (http_door.h)
                 answer_error(c, 404, "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " " CALIPER_VERSION_HTTP_API_PREFIX);
@@ -860,14 +866,10 @@ Server::Server(Options o) : opt_(std::move(o)) {}
 TokenTable Server::tokens() const {
     TokenTable t;
     t.entries.push_back({opt_.token, "api"});
-    if (!opt_.mcp_token.empty()) t.entries.push_back({opt_.mcp_token, "mcp"});
+    if (!opt_.mcp_token.empty()) t.entries.push_back({opt_.mcp_token, "mcp", {}, outside_scope_});
     if (!opt_.viewer_token.empty()) t.entries.push_back({opt_.viewer_token, "viewer"});
-    t.clients.resize(t.entries.size());
     std::lock_guard<std::mutex> g(issued_mu_);
-    for (const auto& e : issued_) {
-        t.entries.push_back({e.token, e.origin});
-        t.clients.push_back(e.client);
-    }
+    t.entries.insert(t.entries.end(), issued_.begin(), issued_.end());
     return t;
 }
 
@@ -878,7 +880,7 @@ caliper_net::HubOptions::StreamAccess Server::stream_access(const std::string& p
     const TokenTable t = tokens();
     std::string origin;
     for (const auto& e : t.entries)
-        if (!e.first.empty() && caliper_net::wire::token_equal(presented, e.first) && origin.empty()) origin = e.second;
+        if (!e.token.empty() && caliper_net::wire::token_equal(presented, e.token) && origin.empty()) origin = e.origin;
     if (origin == "api") return A::kFull;
     if (origin == "mcp" || origin == "agent") return A::kWatch;
     return A::kRefused;   // the viewer token, a revoked or an unknown one
@@ -893,9 +895,20 @@ std::string Server::issue_token(const std::string& origin, const std::string& cl
         bool taken = t == opt_.token || t == opt_.mcp_token || t == opt_.viewer_token;
         for (const auto& e : issued_) taken = taken || e.token == t;
         if (taken) continue;
-        issued_.push_back({t, origin, client});
+        issued_.push_back({t, origin, client, origin == "mcp" ? caliper_net::random_token() : ""});
         return t;
     }
+}
+
+std::string Server::set_chat_turn(const std::string& token, bool open) {
+    std::lock_guard<std::mutex> g(issued_mu_);
+    for (auto& entry : issued_) {
+        if (entry.token == token && entry.client == "chat" && entry.origin == "agent") {
+            entry.turn = open ? caliper_net::random_token() : "";
+            return entry.turn;
+        }
+    }
+    return {};
 }
 
 void Server::revoke_token(const std::string& token) {
@@ -911,6 +924,7 @@ bool Server::start(std::string* err) {
         *err = std::string(caliper_names::kProductHttpApiTitle) + " is running already";
         return false;
     }
+    outside_scope_ = caliper_net::random_token();
     if (!caliper_net::valid_token(opt_.token)) {
         *err = "the session token must be 22 to 128 characters of A-Z, a-z, 0-9, '_' and '-'";
         return false;

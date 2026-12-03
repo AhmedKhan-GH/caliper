@@ -8,8 +8,10 @@
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
+#include <caliper_builder/commands/sha256.h>
 
 #include <algorithm>
+#include <random>
 #include <string>
 
 namespace caliper_builder::mcp {
@@ -94,6 +96,9 @@ bool instrument_id_ok(const std::string& id) {
 }  // namespace
 
 AppClient::AppClient(AppClientOptions options, Log log) : options_(std::move(options)), log_(std::move(log)) {
+    std::random_device random;
+    std::uniform_int_distribution<std::uint64_t> draw;
+    connection_id_ = std::to_string(draw(random)) + "-" + std::to_string(draw(random));
     if (!log_) log_ = [](const std::string&) {};
     std::vector<CommandDescriptor> builtin = options_.builtin.empty() ? command_table() : options_.builtin;
     ToolTableBuild b = build_tool_table(std::move(builtin), "built-in");
@@ -222,7 +227,8 @@ std::shared_ptr<const ToolTable> AppClient::table(bool* changed) {
     return chosen;
 }
 
-json AppClient::call(const CommandDescriptor& d, const json& sent, const std::atomic<bool>* cancel) {
+json AppClient::call(const CommandDescriptor& d, const json& sent, const std::atomic<bool>* cancel,
+                     std::string_view turn_id) {
     // As the command layer reads it: a null or blank string on an optional argument
     // whose schema excludes it is the argument left out.
     json args = sent;
@@ -277,6 +283,8 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         }
     }
 
+    if ((route == Route::command || route == Route::launch) && options_.origin == "mcp")
+        req.headers.push_back({"X-Caliper-Turn", connection_id_ + "/" + command_sha256_hex(turn_id)});
     Sent s = send(req, limits, cancel);
     if (s.file_error) return tool_error_result(s.file_error);
     if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.read_timeout_ms));

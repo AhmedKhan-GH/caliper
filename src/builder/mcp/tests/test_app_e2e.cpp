@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -91,7 +92,7 @@ json modern_meta() {
 // One MCP request over the child's pipes, waiting for its response.
 json request(Process& p, std::string* out_log, std::string* buf, const json& id, const std::string& method,
              json params, int timeout_ms = 60000) {
-    params["_meta"] = modern_meta();
+    if (!params.contains("_meta")) params["_meta"] = modern_meta();
     const std::string line = json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump() + "\n";
     REQUIRE(p.write_stdin_all(line.data(), line.size(), 10000) == IoStatus::ok);
     const auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -264,11 +265,13 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     const fs::path data = work / "data";
     fs::create_directories(data);
     const std::string api_file = (data / "api.json").string();
+    const fs::path approvals = work / "approvals.txt";
+    std::ofstream(approvals).close();
     SpawnOptions app_opts;
     app_opts.argv = {kApp, "--hidden", "--api", "--api-port", "0"};
     app_opts.env_remove = {"CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_USER_INSTRUMENTS_DIR",
                            "CALIPER_INSTRUMENT_PATH"};
-    app_opts.env = {{"CALIPER_DATA_DIR", data.string()}, {"CALIPER_HIDDEN", "1"}, {"CALIPER_AGENT_OFFLINE", "1"}};
+    app_opts.env = {{"CALIPER_DATA_DIR", data.string()}, {"CALIPER_TEST_APPROVALS", approvals.string()}, {"CALIPER_HIDDEN", "1"}, {"CALIPER_AGENT_OFFLINE", "1"}};
     Error err;
     std::unique_ptr<Process> app = Process::spawn(app_opts, &err);
     REQUIRE_MESSAGE(app, "the app did not start: " << err.message);
@@ -307,6 +310,24 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     CHECK(call("blueprint_new", {{"title", "One"}})["isError"] == false);
     CHECK(call("instrument_save", json::object())["isError"] == false);
     CHECK(call("blueprint_new", {{"title", "Draft"}})["isError"] == false);
+    auto edit = [&](const std::string& id, const std::string& turn, Process& connection) {
+        std::ofstream(approvals, std::ios::app) << "approve panel.create mcp\n";
+        json meta = modern_meta();
+        if (!turn.empty()) meta["x-codex-turn-metadata"] = {{"turn_id", turn}};
+        const json args = {{"id", id}, {"primitive", "text"}, {"options", {{"text", id}}}};
+        const json r = request(connection, &out_log, &buf, ++n, "tools/call",
+                               {{"name", "panel_create"}, {"arguments", args}, {"_meta", meta}});
+        REQUIRE_MESSAGE(r["result"]["isError"] == false, r.dump());
+    };
+    edit("first", "one", *server);
+    edit("second", "one", *server);
+    edit("third", "two", *server);
+    edit("fourth", "", *server);
+    edit("fifth", "", *server);
+    const json turns = call("history_list", json::object())["structuredContent"]["undo"];
+    CHECK(turns[0]["count"] == 2);
+    CHECK(turns[1]["count"] == 1);
+    CHECK(turns[2]["count"] == 2);
     // The app lists One once it has read its workspace's instruments again.
     bool listed = false;
     for (const auto end = Clock::now() + std::chrono::seconds(30); !listed && Clock::now() < end;) {
@@ -341,6 +362,16 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     ExitStatus mcp_exit;
     REQUIRE(server->wait_for(10000, &mcp_exit));
     server_err.join();
+    auto next = Process::spawn(mcp_opts, &err);
+    REQUIRE(next);
+    Drain next_err(*next, true);
+    buf.clear();
+    edit("reconnected", "", *next);
+    const auto after = request(*next, &out_log, &buf, ++n, "tools/call", {{"name", "history_list"}});
+    CHECK(after["result"]["structuredContent"]["undo"][0]["count"] == 1);
+    next->close_stdin();
+    REQUIRE(next->wait_for(10000, &mcp_exit));
+    next_err.join();
     app->terminate(20000);
     app_out.join();
 }

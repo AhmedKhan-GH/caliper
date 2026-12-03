@@ -66,7 +66,7 @@ public:
     // Runs one tool call and returns its CallToolResult (without resultType).
     // `args` must be a JSON object.
     nlohmann::json call(const CommandDescriptor& descriptor, const nlohmann::json& args,
-                        const std::atomic<bool>* cancel = nullptr);
+                        const std::atomic<bool>* cancel = nullptr, std::string_view turn_id = {});
 
     // Every session token read from the API file so far.
     std::vector<std::string> known_tokens() const;
@@ -85,6 +85,7 @@ private:
 
     AppClientOptions options_;
     Log log_;
+    std::string connection_id_;   // one stdio connection, across its HTTP requests
     std::shared_ptr<const ToolTable> builtin_;
 
     mutable std::mutex mu_;   // the fields below

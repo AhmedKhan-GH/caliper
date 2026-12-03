@@ -781,13 +781,13 @@ TEST_CASE("api: a command request is checked for its headers and its body's leng
     tokens.entries = {{kToken, "api"}, {mcp, "mcp"}, {agent, "agent"}};
     for (const char* claim : {"", "api", "mcp", "agent", "ui", "builder", "viewer", "MCP", "mcp, agent"}) {
         CAPTURE(claim);
-        for (const auto& [token, origin] : tokens.entries) {
-            CAPTURE(origin);
-            std::vector<std::pair<std::string, std::string>> h = {{"authorization", "Bearer " + token}, json, len};
+        for (const auto& entry : tokens.entries) {
+            CAPTURE(entry.origin);
+            std::vector<std::pair<std::string, std::string>> h = {{"authorization", "Bearer " + entry.token}, json, len};
             if (*claim) h.push_back({"x-caliper-origin", claim});
             const caliper_api::Verdict v = check(req("POST", path, h), tokens, true);
             CHECK(v.status == 0);
-            CHECK(v.origin == origin);
+            CHECK(v.origin == entry.origin);
         }
     }
     // A token the table does not hold is 401.

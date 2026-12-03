@@ -332,6 +332,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 ImGui::Dummy(v2(w, m.button + gap));
             }
 
+            const int undo_turn_number = undoable_turn();
             auto draw_item = [&](size_t idx) {
                 ChatItem& it = items_[idx];
                 ImGui::PushID((int)idx);
@@ -359,6 +360,13 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                                 cx += cw + m.gap;
                             }
                         });
+                        if (it.turn == undo_turn_number && undo_turn_number) {
+                            place(m.button, [&](ImVec2 p) {
+                                const float width = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, "Undo").x);
+                                if (house_button("##turn.undo", ImRect(v2(p.x + w - width, p.y), v2(p.x + w, p.y + m.button)),
+                                                 "Undo", "", false, false, L)) undo_turn(it.turn);
+                            });
+                        }
                         break;
                     }
                     case ChatItem::Kind::agent: {
@@ -574,15 +582,12 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                         break;
                     }
                     case ChatItem::Kind::applied: {
-                        // A command that ran without a card: what allowed it, and Undo
-                        // while it is the newest step.
+                        // A command that ran without a card, and what allowed it.
                         place(line, [&](ImVec2 p) {
                             const bool undone = !it.answer.empty();
-                            const bool can = !undone && hooks_.can_undo && hooks_.can_undo(it.seq);
                             const float tw = draw_tag(cdl, L, p, line, undone ? L.faint : L.accent, "APPLIED");
                             float x = p.x + tw + gap;
-                            const float uw = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, "Undo").x);
-                            const float right = p.x + w - (undone ? extent(L.mono, L.mono_size, "undone").x : uw) - gap;
+                            const float right = p.x + w - (undone ? extent(L.mono, L.mono_size, "undone").x : 0.0f) - gap;
                             const std::string cmd = fit(L.mono, L.mono_size, it.command, right - x);
                             draw_str(cdl, L.mono, L.mono_size, v2(x, p.y + (line - mono_h) * 0.5f), undone ? L.secondary : L.text, cmd);
                             x += extent(L.mono, L.mono_size, cmd).x + gap;
@@ -592,10 +597,6 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                             if (undone) {
                                 const float ww = extent(L.mono, L.mono_size, "undone").x;
                                 draw_str(cdl, L.mono, L.mono_size, v2(p.x + w - ww, p.y + (line - mono_h) * 0.5f), L.faint, "undone");
-                            } else if (house_button("##applied.undo", ImRect(v2(p.x + w - uw, p.y + (line - m.button) * 0.5f),
-                                                                            v2(p.x + w, p.y + (line + m.button) * 0.5f)),
-                                                    "Undo", "", false, false, L, can)) {
-                                undo_applied(it.serial);
                             }
                         });
                         break;

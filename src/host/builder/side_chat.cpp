@@ -598,14 +598,36 @@ void SideChat::applied(std::uint64_t seq, const std::string& command, const std:
                                             : allowed_by;
 }
 
+int SideChat::undoable_turn() const {
+    if (!hooks_.top_step) return 0;
+    const auto top = hooks_.top_step();
+    if (top.agent_turn.empty()) return 0;
+    for (const auto& item : items_)
+        if (item.kind == ChatItem::Kind::person && item.history_turn == top.agent_turn) return item.turn;
+    return 0;
+}
+
+bool SideChat::undo_turn(int turn) {
+    if (!turn || !hooks_.top_step || !hooks_.undo_step) return false;
+    const auto top = hooks_.top_step();
+    const auto prompt = std::find_if(items_.begin(), items_.end(), [turn](const ChatItem& item) {
+        return item.kind == ChatItem::Kind::person && item.turn == turn;
+    });
+    if (top.agent_turn.empty() || prompt == items_.end() || prompt->history_turn != top.agent_turn ||
+        !hooks_.undo_step(top.id)) return false;
+    for (auto& item : items_)
+        if (item.kind == ChatItem::Kind::applied && std::find(top.seqs.begin(), top.seqs.end(), item.seq) != top.seqs.end())
+            item.answer = "undone";
+    return true;
+}
+
 bool SideChat::undo_applied(std::uint64_t serial) {
-    for (ChatItem& it : items_) {
-        if (it.serial != serial || it.kind != ChatItem::Kind::applied || !it.answer.empty()) continue;
-        if (!hooks_.can_undo || !hooks_.undo || !hooks_.can_undo(it.seq)) return false;
-        hooks_.undo(it.seq);
-        it.answer = "undone";
-        return true;
-    }
+    if (!hooks_.top_step) return false;
+    const auto top = hooks_.top_step();
+    for (const auto& item : items_)
+        if (item.serial == serial && item.kind == ChatItem::Kind::applied &&
+            std::find(top.seqs.begin(), top.seqs.end(), item.seq) != top.seqs.end())
+            return undo_turn(item.turn);
     return false;
 }
 
@@ -689,8 +711,14 @@ void SideChat::send_now() {
     if (!opened_ && options_.opening_prompt) blocks.insert(blocks.begin(), chat_opening_block());
     pending_send_ = false;
     pending_draft_ = {};
+    if (hooks_.set_turn) {
+        const std::string id = hooks_.set_turn(true);
+        for (auto& item : items_)
+            if (item.kind == ChatItem::Kind::person && item.turn == turn_) item.history_turn = id;
+    }
     const Error e = client_->prompt_blocks(blocks);
     if (!e.ok()) {
+        if (hooks_.set_turn) hooks_.set_turn(false);
         notice("FAILED", e);
         return;
     }
@@ -842,6 +870,7 @@ void SideChat::on_event(const acp::AcpEvent& e) {
 }
 
 void SideChat::end_turn(const acp::AcpEvent& e) {
+    if (hooks_.set_turn) hooks_.set_turn(false);
     for (ChatItem& it : items_) {
         if (it.turn != turn_) continue;
         if (it.kind == ChatItem::Kind::permission && it.answer.empty()) it.answer = "withdrawn";

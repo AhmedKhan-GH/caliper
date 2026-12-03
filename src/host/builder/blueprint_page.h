@@ -51,6 +51,8 @@
 // Frame thread only. Built with CALIPER_WITH_BUILDER; without it the page is
 // a stub that never opens, so the app builds and behaves as before.
 // ============================================================================
+#include "api/command_gateway.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -115,7 +117,7 @@ public:
     // "mcp", "agent"), whose replacement of unsaved changes then waits on an
     // approval card as its own command would. The page opens when it
     // succeeds. False when the session is not open.
-    bool request_open(AppSession& session, const std::string& id, const std::string& origin = "ui");
+    bool request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source = {"ui"});
     // What an instrument.open from `origin` would meet now, by the command
     // layer's own condition for replacing an open blueprint (review on for that
     // origin, and an open blueprint with unsaved changes): `opens` at once,

@@ -109,7 +109,8 @@ class Json;   // net/json.h
 }
 
 namespace caliper_api {
-class CommandGateway;   // api/command_gateway.h
+class CommandGateway;
+struct CommandSource;   // api/command_gateway.h
 }
 
 namespace caliper_host {
@@ -238,7 +239,7 @@ public:
         std::function<std::string()> instruments_json;   // the body of GET /v0/instruments
         // `origin` is the command origin of whoever asked ("ui", "api",
         // "mcp", "agent"), which an instrument's instrument.open is sent from.
-        std::function<LaunchOutcome(const std::string& id, const std::string& origin)> launch;
+        std::function<LaunchOutcome(const std::string& id, const caliper_api::CommandSource& source)> launch;
         std::function<bool(const std::string& id)> stop_instrument;
         // "" when the app can read its frame back; otherwise why it cannot,
         // which capture.frame answers as capture.unavailable.

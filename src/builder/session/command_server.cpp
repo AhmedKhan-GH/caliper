@@ -259,6 +259,7 @@ struct Request {
 struct CommandServer::Impl {
     CommandQueue& queue;
     CommandServerOptions options;
+    std::string outside_scope;
     int listener = -1;
     int wake[2] = {-1, -1};
     std::uint16_t port = 0;
@@ -393,7 +394,7 @@ struct CommandServer::Impl {
                 // Repeating a header that the checks read could smuggle a value past them.
                 static const char* kSingle[] = {"host", "origin", "authorization", "content-length", "content-type",
                                                 "transfer-encoding", "x-caliper-origin", "x-caliper-group",
-                                                "x-caliper-preview"};
+                                                "x-caliper-preview", "x-caliper-turn"};
                 for (const char* s : kSingle)
                     if (name == s) return 400;
             }
@@ -540,6 +541,7 @@ struct CommandServer::Impl {
             return error_response(400, std::string("This server's token is for the origin ") +
                                            command_origin_name(options.origin) +
                                            "; X-Caliper-Origin cannot name another.");
+        if (inv.origin == CommandOrigin::mcp) inv.agent_turn = outside_scope + "/" + header(req, "x-caliper-turn");
         inv.group = header(req, "x-caliper-group");
         inv.preview = header(req, "x-caliper-preview");
 
@@ -635,6 +637,7 @@ CommandServer::~CommandServer() { stop(); }
 Error CommandServer::start() {
     Impl& im = *impl_;
     if (im.listener >= 0) return Error(caliper_codes::kServerStarted, "The server is running already.");
+    im.outside_scope = generate_session_token();
     if (im.options.token.empty()) return Error(caliper_codes::kServerNoToken, "The server needs a session token.");
     if (im.options.origin != CommandOrigin::mcp && im.options.origin != CommandOrigin::agent &&
         im.options.origin != CommandOrigin::api)

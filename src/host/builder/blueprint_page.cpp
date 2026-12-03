@@ -1062,7 +1062,7 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
     return open && open->dirty ? OpenReview::waits : OpenReview::opens;
 }
 
-bool BlueprintPage::request_open(AppSession& session, const std::string& id, const std::string& origin) {
+bool BlueprintPage::request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source) {
     cb::Session* s = session.session();
     if (!s) return false;
     cb::CommandInvocation inv;
@@ -1070,7 +1070,10 @@ bool BlueprintPage::request_open(AppSession& session, const std::string& id, con
     inv.args = {{"id", id}};
     // From who asked; a name that is not an origin is a program's (api), never
     // the person's.
-    inv.origin = cb::command_origin_from_name(origin).value_or(cb::CommandOrigin::api);
+    inv.origin = cb::command_origin_from_name(source.origin).value_or(cb::CommandOrigin::api);
+    inv.agent_turn = source.agent_turn;
+    inv.group = source.group;
+    inv.client = source.client;
     impl_->request = s->queue().submit(std::move(inv));
     impl_->request_error.clear();
     return true;
@@ -1512,7 +1515,7 @@ bool BlueprintPage::built() { return false; }
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }
-bool BlueprintPage::request_open(AppSession&, const std::string&, const std::string&) { return false; }
+bool BlueprintPage::request_open(AppSession&, const std::string&, const caliper_api::CommandSource&) { return false; }
 BlueprintPage::OpenReview BlueprintPage::open_review(AppSession&, const std::string&) { return OpenReview::opens; }
 bool BlueprintPage::request_answered(std::string*, bool*) { return false; }
 bool BlueprintPage::request_new(AppSession&, const std::string&) { return false; }

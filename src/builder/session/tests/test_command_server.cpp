@@ -104,6 +104,38 @@ TEST_CASE("GET /v0/commands gives the descriptor table and POST runs a command")
     CHECK(journal.json_body()["result"]["undo"][0]["group"] == "turn-1");
 }
 
+TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
+    Served sv("server-turn");
+    sv.s->set_review(CommandOrigin::mcp, false);
+    ok(*sv.s, "blueprint.new", {{"title", "Turn"}});
+    const auto panel = [](const std::string& id) {
+        return json{{"id", id}, {"primitive", "text"}, {"options", {{"text", id}}}};
+    };
+    REQUIRE(sv.post("panel.create", panel("first")).json_body()["ok"] == true);
+    REQUIRE(sv.post("panel.create", panel("second")).json_body()["ok"] == true);
+    SUBCASE("three edits make one step") {
+        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 3);
+        CHECK(sv.s->open_blueprint()->blueprint.panels.empty());
+    }
+    SUBCASE("a person's edit splits the turn") {
+        ok(*sv.s, "panel.create", panel("person"));
+        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 1);
+        CHECK(sv.s->open_blueprint()->blueprint.panels.size() == 3);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["origin"] == "ui");
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 2);
+    }
+    SUBCASE("an explicit group ends the outside run") {
+        REQUIRE(sv.post("panel.create", panel("explicit"), {"X-Caliper-Group: named"}).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        CHECK(steps[0]["count"] == 1);
+        CHECK(steps[1]["group"] == "named");
+        CHECK(steps[2]["count"] == 2);
+    }
+}
+
 TEST_CASE("each check of a request answers with its status") {
     CommandServerOptions options;
     options.head_timeout_ms = 300;

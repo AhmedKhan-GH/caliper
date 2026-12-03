@@ -96,6 +96,7 @@ public:
     // command layer governs by that agent's mode; its path, or "" with the
     // reason when the API is not running or the file cannot be written.
     std::string issue_agent_file(std::string* why, const std::string& client);
+    std::string set_chat_turn(const std::string& path, bool open);
     // Revokes that file's token and removes the file.
     void revoke_agent_file(const std::string& path);
 

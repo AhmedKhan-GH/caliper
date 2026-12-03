@@ -66,6 +66,24 @@ void CommandHistory::edit_stacks() {
     if (stacks_.use_count() != 1) stacks_ = std::make_shared<Stacks>(*stacks_);
 }
 
+void CommandHistory::assign_turn_group(CommandInvocation& inv, bool mutates) {
+    const bool person = inv.origin == CommandOrigin::api || inv.origin == CommandOrigin::ui ||
+                        inv.origin == CommandOrigin::builder;
+    if (!inv.group.empty() || (person && !inv.view_refresh && (mutates || turn_origin_ == CommandOrigin::mcp))) {
+        if (!active_turn_.empty()) seal();
+        active_turn_.clear();
+        return;
+    }
+    if (inv.agent_turn.empty() || !mutates) return;
+    if (inv.agent_turn != active_turn_) {
+        seal();  // An explicit group can have the same public label.
+        active_turn_ = inv.agent_turn;
+        turn_origin_ = inv.origin;
+        ++turn_group_;
+    }
+    inv.group = "turn-" + std::to_string(turn_group_);
+}
+
 void CommandHistory::record(HistoryRecord rec, std::string at) {
     edit_stacks();
     stacks_->redo.clear();
@@ -178,6 +196,7 @@ void CommandHistory::clear() {
     stacks_ = std::make_shared<Stacks>();
     open_step_ = 0;
     sealed_ = false;
+    active_turn_.clear();
     bytes_ = 0;
 }
 
@@ -205,6 +224,7 @@ HistoryStepSummary CommandHistory::summarize(const HistoryStep& step) {
     s.count = step.count();
     s.group = step.group;
     s.origin = step.origin;
+    if (!step.records.empty()) s.agent_turn = step.records.back().invocation.agent_turn;
     s.at = step.at;
     for (const auto& r : step.records) s.seqs.insert(s.seqs.end(), r.seqs.begin(), r.seqs.end());
     return s;

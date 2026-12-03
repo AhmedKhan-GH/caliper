@@ -748,7 +748,7 @@ void Session::set_host(std::shared_ptr<SessionHost> host) {
     });
     im.registry->bind("app.launch", [raw](const CommandContext& ctx) {
         auto h = raw->current_host();
-        return h ? h->app_launch(str_arg(ctx.invocation.args, "id"), ctx.invocation.origin)
+        return h ? h->app_launch(str_arg(ctx.invocation.args, "id"), ctx.invocation)
                  : fail(caliper_codes::kCommandNotBound, "app.launch needs the app.");
     });
     im.registry->bind("app.stop_instrument", [raw](const CommandContext& ctx) {

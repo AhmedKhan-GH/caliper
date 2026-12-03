@@ -1113,7 +1113,7 @@ public:
         caliper_host::AppSession::Hooks h = caliper_host::app_session_hooks();
         h.stop_instrument = [this](const std::string& id) { return loader_->stop_process(id); };
         h.instruments_json = [this] { return caliper_host::instruments_json(*loader_); };
-        h.launch = [this](const std::string& id, const std::string& origin) { return launch_by_id(id, origin); };
+        h.launch = [this](const std::string& id, const caliper_api::CommandSource& source) { return launch_by_id(id, source); };
         if (!renderer_->window_capture_supported())
             h.capture_unavailable = caliper_host::WindowCaptures::unsupported(renderer_->name());
         h.request_capture = [this] { captures_.add(caliper_host::AppSession::kCaptureTicket); };
@@ -1189,6 +1189,7 @@ public:
             // this session: never the person's token, nor the API file's.
             return api_.issue_agent_file(why, "chat");
         };
+        chh.set_chat_turn = [this](const std::string& file, bool open) { return api_.set_chat_turn(file, open); };
         chh.end_api_file = [this](const std::string& file) { api_.revoke_agent_file(file); };
         chh.agent_ended = [this] {
             api_for_chat_ = false;
@@ -1698,7 +1699,7 @@ private:
         }
         const std::string part = instrument.empty() ? active_demo_->default_instrument : instrument;
         pending_blueprint_open_ = part;
-        pending_blueprint_origin_ = "ui";
+        pending_blueprint_source_ = {"ui"};
         demo_open_inflight_ = true;
         start_demo_run_if_idle(*active_demo_, part);
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
@@ -1882,7 +1883,7 @@ private:
     // elsewhere is drawn from its file without becoming the open blueprint. False,
     // with the reason in Activity, when its blueprint does not validate or its file
     // does not read.
-    bool launch_blueprint_instrument(int idx, std::string* why, const std::string& origin = "ui") {
+    bool launch_blueprint_instrument(int idx, std::string* why, const caliper_api::CommandSource& source = {"ui"}) {
 #if CALIPER_WITH_BUILDER
         if (const auto demo = demo_for_instrument(loader_->at(idx)); !demo.empty()) {
             request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string());
@@ -1901,7 +1902,7 @@ private:
         const std::string ws_id = workspace_instrument_id(loader_->at(idx));
         if (!ws_id.empty()) {
             pending_blueprint_open_ = ws_id;
-            pending_blueprint_origin_ = origin;
+            pending_blueprint_source_ = source;
             return true;
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
@@ -1925,7 +1926,7 @@ private:
     void note_blueprint_instruments() {
         if (!pending_blueprint_open_.empty()) {
             if (session_->session()) {
-                if (!blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_origin_)) {
+                if (!blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_source_)) {
                     demo_open_inflight_ = false;
 #if CALIPER_WITH_BUILDER
                     pending_demo_run_.clear();
@@ -2144,14 +2145,14 @@ private:
     // first, as Home takes it: an instrument is torn down; an attached live
     // session stays attached.
     void api_launch(const caliper_api::Call& c) {
-        const caliper_host::LaunchOutcome o = launch_by_id(c.instrument_id, c.origin.empty() ? "api" : c.origin);
+        const caliper_host::LaunchOutcome o = launch_by_id(c.instrument_id, c);
         if (o.status == 200) api_.reply(c.ticket, 200, o.body);
         else api_.reply_error(c.ticket, o.status, o.body);
     }
 
     // `origin`: who asked, "ui" for the person (and CALIPER_AUTOLAUNCH, the
     // person's own setting), else the app.launch's or the API token's.
-    caliper_host::LaunchOutcome launch_by_id(const std::string& id, const std::string& origin = "ui") {
+    caliper_host::LaunchOutcome launch_by_id(const std::string& id, const caliper_api::CommandSource& source) {
         const int i = loader_->find(id);
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
@@ -2172,9 +2173,9 @@ private:
             // reads the state now, so it claims no more than that.
             const caliper_host::BlueprintPage::OpenReview review =
                 workspace_instrument_id(a).empty() ? caliper_host::BlueprintPage::OpenReview::opens
-                                                   : caliper_host::BlueprintPage::open_review(*session_, origin);
+                                                   : caliper_host::BlueprintPage::open_review(*session_, source.origin);
             std::string why;
-            if (!launch_blueprint_instrument(i, &why, origin))
+            if (!launch_blueprint_instrument(i, &why, source))
                 return {409, id + " failed to launch: " + why, caliper_codes::kAppLaunchFailed};
             const auto& b = loader_->at(loader_->find(id));
             if (review == caliper_host::BlueprintPage::OpenReview::waits)
@@ -3000,7 +3001,7 @@ private:
     bool pending_blueprint_home_ = false;  // Home on the blueprint page: leave after render
     std::string workspace_dir_;       // the session's workspace, whose blueprint-based instruments are listed
     std::string pending_blueprint_open_;   // a workspace blueprint-based instrument to open once the session is open
-    std::string pending_blueprint_origin_ = "ui";   // ... from the origin of who asked for it
+    caliper_api::CommandSource pending_blueprint_source_{"ui"};
     std::vector<std::vector<std::string>> pending_drops_;   // files dropped on the window, in order
     bool new_requested_ = false;      // a new blueprint waits for the session
     bool new_pending_ = false;        // its blueprint.new is in the queue

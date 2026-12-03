@@ -197,6 +197,9 @@ public:
         (void)origin;
         return app_launch(id);
     }
+    virtual CommandOutput app_launch(const std::string& id, const CommandInvocation& invocation) {
+        return app_launch(id, invocation.origin);
+    }
     // Draws one panel of the open blueprint off screen. The session has found the
     // panel and resolved its data; the host draws `data` and answers
     // {"png_base64", "width", "height"} or panel.render_failed. When `data`

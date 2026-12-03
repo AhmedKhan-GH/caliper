@@ -200,7 +200,7 @@ private:
         ApprovalContent content;
     };
 
-    CommandResult run(const CommandInvocation& inv, const Entry& entry, const std::vector<std::uint64_t>& steps,
+    CommandResult run(CommandInvocation& inv, const Entry& entry, const std::vector<std::uint64_t>& steps,
                       const std::string& allowed_by = {}, const std::string* approved_digest = nullptr);
     ApprovalNote ask_notes(const CommandDescriptor& d, const CommandInvocation& inv);
     CommandResult run_follow_ups(const CommandInvocation& inv, const Entry& entry, CommandOutput& out);

@@ -115,6 +115,10 @@ struct CommandInvocation {
     // Out-of-band binary payloads (for example, a Luau buffer passed via cmd.run)
     // keyed by argument field name so JSON schema checks and CommandJournal stay tiny.
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
+    // Opaque turn identity from the authenticated transport. Never serialized.
+    std::string agent_turn;
+    // A view refresh reads data without a command from the person.
+    bool view_refresh = false;
 };
 
 // Checks the id, the name, the group and the merge key, and that `args` is an

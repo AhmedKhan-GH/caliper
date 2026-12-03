@@ -674,9 +674,10 @@ std::size_t CommandRegistry::cancel_pending() {
     return n;
 }
 
-CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& entry,
+CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
                                    const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
                                    const std::string* approved_digest) {
+    history_.assign_turn_group(inv, entry.descriptor.mutates);
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
@@ -817,6 +818,7 @@ CommandResult CommandRegistry::run_follow_ups(const CommandInvocation& inv, cons
         }
         HistoryRecord record;
         record.invocation = subs[k];
+        record.invocation.agent_turn = inv.agent_turn;
         record.destructive = false;
         record.undo = std::move(o.undo);
         if (seq) record.seqs.push_back(seq);

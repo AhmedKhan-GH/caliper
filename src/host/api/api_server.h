@@ -160,12 +160,14 @@ bool token_ok(const caliper_net::HttpRequest& r, const std::string& token, bool 
 // The tokens the server accepts, each with its origin: "api", "mcp", "agent"
 // or "viewer". find() compares the request's token with every entry in
 // constant time and answers its origin, or "" for a missing or unknown token,
-// and gives the token's client in *client: which agent the app issued it for
-// ("chat", "widget"), from `clients` at the entry's index, "" when none.
+// and gives the token's client and current turn to the caller when requested.
 struct TokenTable {
-    std::vector<std::pair<std::string, std::string>> entries;   // token, origin
-    std::vector<std::string> clients;                           // by entry; shorter means ""
-    std::string find(const caliper_net::HttpRequest& r, bool query_ok, std::string* client = nullptr) const;
+    struct Entry {
+        std::string token, origin, client, turn;
+    };
+    std::vector<Entry> entries;
+    std::string find(const caliper_net::HttpRequest& r, bool query_ok, std::string* client = nullptr,
+                     std::string* turn = nullptr) const;
 };
 
 // The checks of a plain request after the door's Host check, in this order:
@@ -187,6 +189,7 @@ struct Verdict {
     Routed routed;
     std::string origin;    // Command: "api", "mcp", "agent" or "viewer"
     std::string client;    // the token's client ("chat", "widget"), "" for none
+    std::string agent_turn;
     bool viewer = false;   // the request carries the viewer token
     // Command: the request came with the token and a Content-Length within
     // kMaxCommandBody, so its body is read even when a later check (415, the
@@ -247,12 +250,11 @@ struct Options {
 };
 
 // What the frame thread is asked to do.
-struct Call {
+struct Call : CommandSource {
     enum class Kind { Instruments, Launch, Capture };
     uint64_t ticket = 0;
     Kind kind = Kind::Instruments;
     std::string instrument_id;   // Launch
-    std::string origin;          // the origin of the request's token: "api", "mcp" or "agent"
 };
 
 struct Stats {
@@ -289,6 +291,8 @@ public:
     // carry it (CommandRequest::client), so the command layer applies that
     // agent's mode; no request can name another (0 to 32 of a-z).
     std::string issue_token(const std::string& origin, const std::string& client = {});
+    // Starts or ends an ACP turn for this chat token. Returns its current turn ID.
+    std::string set_chat_turn(const std::string& token, bool open);
     // Ends an issued token: a request that carries it is then 401.
     void revoke_token(const std::string& token);
     std::string base_url() const;      // http://127.0.0.1:<port>/v0
@@ -328,11 +332,9 @@ private:
     // for mcp and agent tokens, refused for the viewer's and any other.
     caliper_net::HubOptions::StreamAccess stream_access(const std::string& presented) const;
     Options opt_;
+    std::string outside_scope_;
     mutable std::mutex issued_mu_;
-    struct Issued {
-        std::string token, origin, client;
-    };
-    std::vector<Issued> issued_;   // issue_token()'s
+    std::vector<TokenTable::Entry> issued_;   // issue_token()'s
     std::shared_ptr<CommandGateway> gateway_;
     std::unique_ptr<Impl> impl_;
 };

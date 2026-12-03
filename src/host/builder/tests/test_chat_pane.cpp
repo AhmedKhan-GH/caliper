@@ -337,6 +337,12 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
         issued.push_back(f.string());
         return f.string();
     };
+    std::string open_turn;
+    h.set_chat_turn = [&](const std::string& file, bool open) {
+        CHECK(file == issued.back());
+        open_turn = open ? "prompt" : "";
+        return open_turn;
+    };
     h.end_api_file = [&](const std::string& f) { ended_files.push_back(f); };
     h.agent_ended = [&] { ++ended; };
     h.show_approval = [&](const std::string& id) { pointed.push_back(id); };
@@ -362,7 +368,9 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     inv.name = "panel.create";
     inv.args = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
     inv.origin = caliper_builder::CommandOrigin::agent;
-    auto held = session.queue().submit(std::move(inv));
+    REQUIRE_FALSE(open_turn.empty());
+    inv.agent_turn = open_turn;
+    auto held = session.queue().submit(inv);
     REQUIRE(a.run(pane, [&] { return pane.has_item("approval", "panel.create", "waiting"); }));
     int rows = 0;
     std::string approval;
@@ -378,9 +386,18 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     REQUIRE(a.run(pane, [&] { return pane.has_item("approval", "panel.create", "approved"); }));
     REQUIRE(held.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     CHECK(held.get().ok);
+    inv.args["id"] = "another";
+    auto second = session.invoke(inv);
+    REQUIRE_FALSE(second.approval.empty());
+    REQUIRE(session.registry().approve(second.approval).ok);
     std::ofstream(dir / "gates" / "go").close();
     REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
     CHECK(ended == 0);   // the agent is still there
+    CHECK(open_turn.empty());
+    CHECK(chat->undoable_turn() == 1);
+    REQUIRE(chat->undo_turn(1));
+    CHECK(chat->undoable_turn() == 0);
+    CHECK(session.open_blueprint()->blueprint.panels.empty());
 
     // The agent ends: the app hears it, to stop an API it started for the chat.
     chat->set_text("Compare the first and the last layer");

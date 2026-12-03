@@ -81,8 +81,8 @@
 // all it goes back to Ask. While Allow all is on, a banner under the header
 // says so with End, which sets Ask.
 // An edit that a mode or a rule let run without a card (the journal's
-// allowed_by) is an APPLIED row, with what allowed it and Undo, which undoes
-// it as the person while it is the newest step of the history.
+// allowed_by) is an APPLIED row with what allowed it. Undo on a prompt
+// reverses its newest step, including edits approved on individual cards.
 //
 // Labels are nouns, as the UI principles ask: Send, Cancel, Restart, Custom
 // command, Clear; states are tags: RUNNING, STALLED, EXITED, LOGIN, FAILED,
@@ -100,6 +100,7 @@
 #include <caliper_builder/acp/acp_client.h>
 #include <caliper_builder/acp/agents.h>
 #include <caliper_builder/commands/approval.h>
+#include <caliper_builder/commands/history.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/session/context_bundle.h>
 #include <caliper_builder/blueprint/blueprint.h>
@@ -299,6 +300,7 @@ struct ChatItem {
     enum class Kind { person, agent, thought, tool, plan, permission, approval, stop, notice, applied };
     Kind kind = Kind::agent;
     int turn = 0;
+    std::string history_turn;  // person row: the token-scoped turn of this prompt
     std::uint64_t serial = 0;   // unique in the conversation and growing, also after its oldest items go
     std::string text;      // person, agent, thought: the text; stop, notice: the tag
     std::string detail;    // stop: the error code; notice: the error code or the exit status
@@ -403,11 +405,10 @@ public:
         // another mode, what the banner says instead ("" or none otherwise);
         // the banner then stays, and End saves the chosen mode again.
         std::function<std::string()> permission_note;
-        // Whether the command journaled under `seq` is the newest step of the
-        // history, and undoing it as the person (history.undo from ui), only
-        // while it still is.
-        std::function<bool(std::uint64_t seq)> can_undo;
-        std::function<void(std::uint64_t seq)> undo;
+        // The HTTP server binds the open turn to this chat's token.
+        std::function<std::string(bool open)> set_turn;
+        std::function<caliper_builder::HistoryStepSummary()> top_step;
+        std::function<bool(std::uint64_t step_id)> undo_step;
     };
 
     SideChat(Options options, Hooks hooks = {});
@@ -445,11 +446,12 @@ public:
     // Caliper API that the app started for the chat.
     void note(const std::string& tag, const std::string& line);
     // A command of this agent that ran without a card because a mode or a
-    // rule allowed it: an APPLIED row with Undo.
+    // rule allowed it: an APPLIED row.
     void applied(std::uint64_t seq, const std::string& command, const std::string& allowed_by);
-    // Undo of the APPLIED row of that serial, as its button does; false when
-    // it is not the newest step.
+    // Undo from the input driver, by an APPLIED row in the newest step.
     bool undo_applied(std::uint64_t serial);
+    int undoable_turn() const;
+    bool undo_turn(int turn);
     // Shift-Tab: Ask, Accept edits, Read only, Ask; Allow all goes to Ask.
     void cycle_permission_mode();
     // Allow all on or off, as its menu item and the banner's End do.

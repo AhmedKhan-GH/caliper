@@ -167,6 +167,12 @@ std::string AppApi::issue_agent_file(std::string* why, const std::string& client
     return f.path;
 }
 
+std::string AppApi::set_chat_turn(const std::string& path, bool open) {
+    for (const auto& file : agent_files_)
+        if (file.path == path && server_) return server_->set_chat_turn(file.token, open);
+    return {};
+}
+
 void AppApi::revoke_agent_file(const std::string& path) {
     for (auto it = agent_files_.begin(); it != agent_files_.end(); ++it) {
         if (it->path != path) continue;

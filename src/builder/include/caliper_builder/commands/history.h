@@ -105,6 +105,7 @@ struct HistoryStepSummary {
     // which journaled command a step holds (an edit an agent's mode applied,
     // which the side chat offers to undo). Not in the JSON form.
     std::vector<std::uint64_t> seqs;
+    std::string agent_turn;  // internal identity for Undo in the side chat
 };
 
 nlohmann::json history_step_summary_to_json(const HistoryStepSummary& summary);
@@ -113,6 +114,7 @@ class CommandHistory {
 public:
     explicit CommandHistory(HistoryLimits limits = {});
 
+    void assign_turn_group(CommandInvocation& invocation, bool mutates);
     void record(HistoryRecord record, std::string at);
     void pass_by();
     void seal();
@@ -153,6 +155,9 @@ private:
     std::shared_ptr<Stacks> stacks_ = std::make_shared<Stacks>();
     std::uint64_t next_id_ = 1;
     std::uint64_t open_step_ = 0;  // the step that may still take merges
+    std::string active_turn_;
+    CommandOrigin turn_origin_ = CommandOrigin::mcp;
+    std::uint64_t turn_group_ = 0;
     bool sealed_ = false;          // the next record begins a new step
     std::size_t bytes_ = 0;
 };

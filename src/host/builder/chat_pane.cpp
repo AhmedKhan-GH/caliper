@@ -152,14 +152,10 @@ struct ChatPane::Impl {
         if (hooks.log) hooks.log(event, object, detail);
     }
 
-    // Whether the newest undo step holds the command journaled under `seq`;
-    // never while a long command holds the registry.
-    bool top_step_holds(std::uint64_t seq) const {
-        if (!session || busy) return false;
+    caliper_builder::HistoryStepSummary top_step() const {
+        if (!session || busy) return {};
         const auto state = session->registry().history_state(1);
-        if (state.undo.empty()) return false;
-        const auto& seqs = state.undo.front().seqs;
-        return std::find(seqs.begin(), seqs.end(), seq) != seqs.end();
+        return state.undo.empty() ? caliper_builder::HistoryStepSummary{} : state.undo.front();
     }
 
     void save() {
@@ -228,16 +224,18 @@ struct ChatPane::Impl {
             const caliper_builder::Error e = session->set_agent_mode(caliper_builder::AgentPrincipal::chat, *mode);
             log(e ? "mode not set" : "side chat mode", caliper_builder::agent_mode_label(*mode), e ? e.code : "");
         };
-        h.can_undo = [this](std::uint64_t seq) { return top_step_holds(seq); };
-        // Run at once on the frame thread, right after the check, so that no
-        // command queued meanwhile becomes the step it takes back.
-        h.undo = [this](std::uint64_t seq) {
-            if (!top_step_holds(seq)) return;
+        h.set_turn = [this](bool open) {
+            return hooks.set_chat_turn ? hooks.set_chat_turn(agent_file, open) : std::string{};
+        };
+        h.top_step = [this] { return top_step(); };
+        h.undo_step = [this](std::uint64_t id) {
+            if (!id || top_step().id != id) return false;
             caliper_builder::CommandInvocation inv;
             inv.name = "history.undo";
-            inv.origin = caliper_builder::CommandOrigin::ui;   // the person's own Undo
-            const caliper_builder::CommandResult r = session->invoke(std::move(inv));
+            inv.origin = caliper_builder::CommandOrigin::ui;
+            const auto r = session->invoke(std::move(inv));
             if (!r.ok) log("undo failed", "history.undo", r.error.code);
+            return r.ok;
         };
         h.before_start = [this](ChatEnvironment* env) -> caliper_builder::Error {
             if (!hooks.start_api)

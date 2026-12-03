@@ -353,7 +353,9 @@ struct Server::Impl {
             return Reply::error(kInvalidParams, "Unknown tool: " + shown, json{{"name", shown}});
         }
         const auto t0 = std::chrono::steady_clock::now();
-        json result = app->call(*d, args, &cancel);
+        const json::json_pointer turn("/_meta/x-codex-turn-metadata/turn_id");
+        const auto* turn_id = params.contains(turn) ? params.at(turn).get_ptr<const json::string_t*>() : nullptr;
+        json result = app->call(*d, args, &cancel, turn_id ? std::string_view(*turn_id) : std::string_view{});
         const auto ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         std::string outcome = "ok";
