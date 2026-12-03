@@ -482,6 +482,8 @@ Several test-only environment variables control scripted UI input, approval deci
 - `CALIPER_FRAME_LOG=<file>` records per-frame telemetry from a visible or hidden app (`src/host/frame_log.h`). It writes a header row and appends one tab-separated row per frame with frame number, timestamp, frame and work durations, waits, focus, input events, pointer state, and active scene camera drag state. Logging stops after 20,000 lines and performs zero work when unset.
 - `scripts/fetch_wasm.py` reads `GITHUB_TOKEN` or `GH_TOKEN` to download CI artifacts.
 
+The frame log includes a `sources` column with JSON for each UI panel. It reports the displayed step, cursor step, live mode, and the loading, empty, partial, and held-frame flags. These values distinguish an upload wait from a slow complete frame.
+
 ## Test Runs
 
 The `release`, `debug`, and `release-notorch` presets configure with `BUILD_TESTS=ON`:

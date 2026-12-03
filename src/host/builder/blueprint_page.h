@@ -233,6 +233,8 @@ public:
     bool scene_probe(const std::string& panel_id, ScenePanelProbe* probe);
     // The scene panel that holds a drag, else the one under (x, y) in window points; "" for none.
     std::string scene_panel_at(float x, float y) const;
+    // Per-panel cursor and source readiness for the existing frame log.
+    std::string source_frame_json() const;
     // For the hidden app's input driver: a named rectangle of the page's own
     // ("page:browser"), in window points, as the last frame drew it.
     bool item_rect(const std::string& name, float rect[4]) const;
