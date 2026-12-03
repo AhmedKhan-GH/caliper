@@ -1,0 +1,185 @@
+#include "draw/key_mask.h"
+#include "gfx/shaders/generated/programs.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+
+namespace caliper_draw {
+namespace gfx = caliper_gfx;
+namespace {
+constexpr std::uint64_t kMaskBytes = ((16ull + (caliper_pick::kMaskKeysMax / 32ull) * 4ull + 255ull) / 256ull) * 256ull;
+
+void decode(KeyMasks::Space& space, const std::uint8_t* bytes, std::uint32_t capacity,
+            std::uint64_t version) {
+    auto& snapshot = *space.snapshot;
+    std::memcpy(&snapshot.hovered, bytes, 4);
+    std::memcpy(&snapshot.count, bytes + 4, 4);
+    snapshot.capacity = capacity;
+    snapshot.bits.resize((capacity + 31u) / 32u);
+    std::memcpy(snapshot.bits.data(), bytes + 16, snapshot.bits.size() * 4);
+    snapshot.version = version;
+}
+}
+
+KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs) : gfx_(gfx) {
+    blocking_ = (gfx_.caps().bits & gfx::kCapBlockingWait) && (gfx_.caps().bits & gfx::kCapPersistentMap);
+    if (programs) {
+        program_ = gfx_.create_program(programs[std::size_t(gfx::shaders::ProgramId::key_mask)]);
+        if (program_) pipeline_ = gfx_.create_compute_pipeline({program_, "key_mask_op"});
+    }
+    empty_ids_ = gfx_.create_texture({1, 1, gfx::Format::RG32Uint, gfx::kSampled | gfx::kCopyDstTex, "empty pick IDs"});
+    const std::uint32_t zero[2] = {};
+    if (empty_ids_) gfx_.write_texture(empty_ids_, zero, sizeof(zero));
+}
+
+KeyMasks::~KeyMasks() {
+    for (auto& [name, space] : spaces_) {
+        if (space.pending) gfx_.release(space.pending);
+        if (space.staging) gfx_.release(space.staging);
+        if (space.buffer) gfx_.release(space.buffer);
+    }
+    if (empty_ids_) gfx_.release(empty_ids_);
+    if (pipeline_) gfx_.release(pipeline_);
+    if (program_) gfx_.release(program_);
+}
+
+KeyMasks::Space* KeyMasks::ensure(const std::string& name, std::uint32_t capacity) {
+    if (name.empty() || capacity > caliper_pick::kMaskKeysMax) return nullptr;
+    auto& space = spaces_[name];
+    if (!space.buffer) {
+        space.buffer = gfx_.create_buffer({kMaskBytes, gfx::kStorage | gfx::kCopyDst | gfx::kCopySrc,
+                                          blocking_, "key-space mask"});
+        if (!space.buffer) return nullptr;
+        std::vector<std::uint32_t> words(kMaskBytes / 4, 0);
+        words[0] = caliper_pick::kNoKey;
+        words[2] = capacity;
+        if (!gfx_.write_buffer(space.buffer, 0, words.data(), kMaskBytes)) return nullptr;
+        space.capacity = capacity;
+    } else if (capacity > space.capacity) {
+        if (!gfx_.write_buffer(space.buffer, 8, &capacity, 4)) return nullptr;
+        space.capacity = capacity;
+    }
+    return &space;
+}
+
+std::shared_ptr<const caliper_pick::MaskSnapshot> KeyMasks::snapshot(const std::string& name) {
+    if (name.empty()) {
+        std::shared_ptr<const caliper_pick::MaskSnapshot> latest;
+        for (const auto& [key, space] : spaces_)
+            if (!latest || space.snapshot->version > latest->version) latest = space.snapshot;
+        return latest;
+    }
+    const auto it = spaces_.find(name);
+    return it == spaces_.end() ? nullptr : it->second.snapshot;
+}
+
+std::uint64_t KeyMasks::change(Space& space, bool selection) {
+    space.version = ++version_;
+    (selection ? space.selection_version : space.hover_version) = space.version;
+    return space.version;
+}
+
+void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy,
+                      std::uint64_t hover_seq, std::uint64_t selection_seq) {
+    auto* space = ensure(name, copy.capacity);
+    if (!space) return;
+    if (space->cpu_hover_seq != hover_seq) {
+        if (gfx_.write_buffer(space->buffer, 0, &copy.hovered, 4)) {
+            space->cpu_hover_seq = hover_seq;
+            change(*space);
+        }
+    }
+    if (space->cpu_selection_seq != selection_seq) {
+        std::vector<std::uint32_t> words((space->capacity + 31u) / 32u, 0);
+        std::copy_n(copy.bits.begin(), std::min(copy.bits.size(), words.size()), words.begin());
+        if (gfx_.write_buffer(space->buffer, 4, &copy.count, 4) &&
+            (words.empty() || gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4))) {
+            space->cpu_selection_seq = selection_seq;
+            change(*space, true);
+        }
+    }
+    const auto version = std::uint32_t(space->version);
+    gfx_.write_buffer(space->buffer, 12, &version, 4);
+}
+
+bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids, std::uint32_t pick_id, int x, int y) {
+    if (!pipeline_ || !space.buffer) return false;
+    gfx::BindGroupDesc desc;
+    desc.program = program_;
+    desc.group = 0;
+    desc.entry_count = 3;
+    desc.entries[0].binding = 0;
+    desc.entries[0].buffer = gfx::kArena;
+    desc.entries[1].binding = 1;
+    desc.entries[1].buffer = space.buffer;
+    desc.entries[2].binding = 2;
+    desc.entries[2].texture = ids ? ids : empty_ids_;
+    auto group = gfx_.create_bind_group(desc);
+    if (!group) return false;
+    gfx::shaders::KeyMaskOp op{};
+    op.pointer[0] = x;
+    op.pointer[1] = y;
+    op.pick_id = pick_id;
+    op.operation = operation;
+    op.version = std::uint32_t(space.version);
+    op.capacity = space.capacity;
+    gfx::Frame frame;
+    const auto offset = frame.uniform(&op, sizeof(op));
+    const auto groups = (operation == 0 || operation == 3) ? (space.capacity + 2047u) / 2048u : 1u;
+    frame.dispatch(pipeline_, {&group, 1}, {&offset, 1}, std::max(1u, groups), 1, 1);
+    const bool ok = gfx_.submit(std::move(frame)) != 0;
+    gfx_.release(group);
+    return ok;
+}
+
+void KeyMasks::poll(std::uint64_t frame) {
+    for (auto& [name, space] : spaces_) {
+        if (!space.pending) continue;
+        std::vector<std::uint8_t> bytes;
+        if (!gfx_.take_readback(space.pending, &bytes)) continue;
+        space.pending = {};
+        if (space.pending_version >= space.snapshot->version &&
+            bytes.size() >= 16 + ((space.pending_capacity + 31u) / 32u) * 4u) {
+            decode(space, bytes.data(), space.pending_capacity, space.pending_version);
+            space.convergence_frames = std::uint32_t(frame - space.requested_frame);
+        }
+    }
+}
+
+void KeyMasks::readback(std::uint64_t frame) {
+    poll(frame);
+    for (auto& [name, space] : spaces_) {
+        if (!space.buffer || space.snapshot->version == space.version || space.pending) continue;
+        if (blocking_) {
+            const auto start = std::chrono::steady_clock::now();
+            const auto serial = gfx_.last_use(space.buffer);
+            if (serial && !gfx_.wait(serial)) continue;
+            if (const auto* bytes = static_cast<const std::uint8_t*>(gfx_.mapped(space.buffer))) {
+                decode(space, bytes, space.capacity, space.version);
+                space.convergence_frames = 0;
+                space.readback_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+            }
+            continue;
+        }
+        const auto rows = (16u + ((space.capacity + 31u) / 32u) * 4u + 255u) / 256u;
+        if (space.staging) gfx_.release(space.staging);
+        space.staging = gfx_.create_texture({64, rows, gfx::Format::R32Uint,
+                                            gfx::kCopyDstTex | gfx::kCopySrcTex, "mask readback"});
+        if (!space.staging) continue;
+        gfx::Frame copy;
+        copy.copy_buffer_to_texture(space.buffer, 0, 256, space.staging);
+        if (!gfx_.submit(std::move(copy))) continue;
+        space.pending = gfx_.read_texture(space.staging, 0, 0, 64, rows);
+        space.pending_version = space.version;
+        space.pending_capacity = space.capacity;
+        space.requested_frame = frame;
+    }
+}
+
+bool KeyMasks::pending() const {
+    for (const auto& [name, space] : spaces_)
+        if (space.pending || space.snapshot->version != space.version) return true;
+    return false;
+}
+}  // namespace caliper_draw

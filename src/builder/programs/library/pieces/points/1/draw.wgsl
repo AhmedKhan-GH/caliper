@@ -90,7 +90,12 @@ fn point_fs(in: PointOut) -> CaliperPicked {
         discard;
     }
     var out: CaliperPicked;
-    out.color = vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    let color = pick::color(in.color, pick::key(in.item));
+    out.color = vec4<f32>(color.rgb * color.a, color.a);
     out.id = pick::id(in.item);
     return out;
+}
+
+fn item_position(item: u32) -> vec4<f32> {
+    return vec4<f32>(points[item].position.xyz, 1.0);
 }

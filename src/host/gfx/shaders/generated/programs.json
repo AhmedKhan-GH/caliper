@@ -277,6 +277,92 @@
           "outputs": []
         }
       ]
+    },
+    {
+      "name": "key_mask",
+      "test_only": false,
+      "fast_math": false,
+      "sources": [
+        "compute/key_mask.wgsl"
+      ],
+      "outputs": [
+        "wgsl",
+        "msl",
+        "spirv"
+      ],
+      "hand_written": {},
+      "pairs": [],
+      "msl_version": "2.4",
+      "spirv_version": "1.3",
+      "metal_vertex_buffer_base": 16,
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 0,
+          "name": "op",
+          "type": "Uniform",
+          "stages": [
+            "compute"
+          ],
+          "size": 32,
+          "storage_format": null,
+          "msl_index": 0,
+          "dynamic": true
+        },
+        {
+          "group": 0,
+          "binding": 1,
+          "name": "mask",
+          "type": "StorageReadWrite",
+          "stages": [
+            "compute"
+          ],
+          "size": 4,
+          "storage_format": null,
+          "msl_index": 1,
+          "dynamic": false
+        },
+        {
+          "group": 0,
+          "binding": 2,
+          "name": "ids",
+          "type": "UintTexture",
+          "stages": [
+            "compute"
+          ],
+          "size": 0,
+          "storage_format": null,
+          "msl_index": 0,
+          "dynamic": false
+        }
+      ],
+      "entries": [
+        {
+          "name": "key_mask_op",
+          "stage": "compute",
+          "workgroup_size": [
+            64,
+            1,
+            1
+          ],
+          "uses": [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              2
+            ]
+          ],
+          "inputs": [],
+          "outputs": []
+        }
+      ]
     }
   ],
   "uniforms": {
@@ -417,6 +503,77 @@
         {
           "name": "row",
           "offset": 12,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        }
+      ]
+    },
+    "KeyMaskOp": {
+      "kind": "struct",
+      "name": "KeyMaskOp",
+      "size": 32,
+      "members": [
+        {
+          "name": "pointer",
+          "offset": 0,
+          "type": {
+            "kind": "vector",
+            "scalar": "i32",
+            "count": 2,
+            "size": 8
+          }
+        },
+        {
+          "name": "pick_id",
+          "offset": 8,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        },
+        {
+          "name": "operation",
+          "offset": 12,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        },
+        {
+          "name": "version",
+          "offset": 16,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        },
+        {
+          "name": "capacity",
+          "offset": 20,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        },
+        {
+          "name": "pad0",
+          "offset": 24,
+          "type": {
+            "kind": "scalar",
+            "scalar": "u32",
+            "size": 4
+          }
+        },
+        {
+          "name": "pad1",
+          "offset": 28,
           "type": {
             "kind": "scalar",
             "scalar": "u32",

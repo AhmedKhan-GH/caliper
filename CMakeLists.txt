@@ -979,7 +979,7 @@ if(CALIPER_WITH_BUILDER)
     # layer, over the composer of the builder's programs library. The browser
     # module compiles the same source (web/wasm/CMakeLists.txt).
     add_library(caliper_draw STATIC src/host/draw/draw_runtime.cpp src/host/draw/draw_pick.cpp
-                src/host/draw/draw_text.cpp)
+                src/host/draw/draw_text.cpp src/host/draw/key_mask.cpp)
     target_include_directories(caliper_draw PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
     target_link_libraries(caliper_draw PUBLIC caliper_gfx caliper_builder_programs)
     # On Metal the runtime translates each composed pass with caliper-wgsl and its bounds

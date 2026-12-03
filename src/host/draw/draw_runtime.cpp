@@ -436,7 +436,7 @@ void put_u32(std::uint8_t* at, std::uint32_t v) { std::memcpy(at, &v, 4); }
 std::uint32_t step_u32(std::int64_t s) { return s < 0 ? 0u : s > 0xffffffffll ? 0xffffffffu : std::uint32_t(s); }
 
 // One binding of a pass: what the prelude, the header or the piece names at (group, binding).
-enum class Object { view, selection, key_mask, linear, nearest, colormaps, params, counts, slot, buffer, target, none };
+enum class Object { view, selection, key_mask, linear, nearest, colormaps, params, counts, slot, buffer, target, pick_uniform, pick_polygon, pick_keys, none };
 
 }  // namespace
 
@@ -486,12 +486,15 @@ void release_objects(DrawRuntime::Impl& m) {
     for (auto& t : m.targets)
         if (t.tex) g.release(t.tex);
     m.targets.clear();
-    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts, &m.empty_key_mask})
+    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts, &m.empty_key_mask, &m.pick_uniform, &m.pick_polygon, &m.pick_keys})
         if (*b) {
             g.release(*b);
             *b = {};
         }
     m.bound_key_mask = {};
+    m.color_passes.clear();
+    m.pick_key_values.clear();
+    m.region_pass.reset();
     if (m.linear) g.release(m.linear);
     if (m.nearest) g.release(m.nearest);
     if (m.colormaps) g.release(m.colormaps);
@@ -623,7 +626,7 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
             case cp::kBindingSelection: *type = gfx::BindingType::Storage; return Object::selection;
             case cp::kBindingKeyMask:
                 if (!m.uses_key_mask) return Object::none;
-                *type = gfx::BindingType::Storage;
+                *type = p.entry == "caliper_pick_region" ? gfx::BindingType::StorageReadWrite : gfx::BindingType::Storage;
                 return Object::key_mask;
             case cp::kBindingLinear: *type = gfx::BindingType::Sampler; return Object::linear;
             case cp::kBindingNearest: *type = gfx::BindingType::Sampler; return Object::nearest;
@@ -634,6 +637,11 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
                 return Object::params;
             default: return Object::none;
         }
+    }
+    if (group == 3 && m.uses_key_mask) {
+        if (binding == 0) { *type = gfx::BindingType::Uniform; return Object::pick_uniform; }
+        if (binding == 1) { *type = gfx::BindingType::Storage; return Object::pick_polygon; }
+        if (binding == 2) { *type = gfx::BindingType::Storage; return Object::pick_keys; }
     }
     if (group == cp::kGroupInputs) {
         if (binding == 0) {
@@ -673,6 +681,8 @@ std::uint32_t storage_size(const DrawRuntime::Impl& m, Object o, std::size_t ind
     switch (o) {
         case Object::selection: return cp::kSelectedBytes;
         case Object::key_mask: return 16;
+        case Object::pick_polygon: return 8;
+        case Object::pick_keys: return 4;
         case Object::slot: return m.slots[index].texture ? 0u : m.slots[index].layout.stride;
         case Object::buffer: return m.buffers[index].stride;
         default: return 0;
@@ -784,6 +794,9 @@ Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c,
         reflection.bindings.push_back(r);
         raw.push_back(b);
     }
+    if (m.region_pass && k == *m.region_pass)
+        for (auto& binding : reflection.bindings)
+            if (binding.group == 0 && binding.binding == cp::kBindingKeyMask) binding.write = false;
     if (Verdict v = cp::check_piece_reflection(m.piece, cp::Half::draw, k, reflection); !v.ok()) return v;
 
     for (std::size_t i = 0; i < raw.size(); ++i) {
@@ -874,7 +887,12 @@ void plan_bindings(DrawRuntime::Impl& m, std::size_t k, DrawRuntime::Impl::PassS
     };
     for (std::uint32_t b = 0; b <= cp::kBindingParams; ++b)
         add(cp::kGroupPrelude, b, b == cp::kBindingView ? cp::kViewBytes : b == cp::kBindingParams ? m.params_bytes : 0);
-    if (m.uses_key_mask) add(cp::kGroupPrelude, cp::kBindingKeyMask, 16);
+    if (m.uses_key_mask) {
+        add(cp::kGroupPrelude, cp::kBindingKeyMask, 16);
+        add(3, 0, sizeof(DrawRuntime::Impl::PickUniform));
+        add(3, 1, 8);
+        add(3, 2, 4);
+    }
     add(cp::kGroupInputs, 0, m.counts_bytes);
     for (std::uint32_t b = 1; b <= m.slots.size(); ++b) add(cp::kGroupInputs, b, 0);
     for (std::uint32_t b = 0; b < 4 + m.targets.size(); ++b) add(cp::kGroupResources, b, 0);
@@ -949,7 +967,7 @@ bool rebuild_groups(DrawRuntime::Impl& m) {
     for (std::size_t k = 0; k < m.passes.size(); ++k) {
         DrawRuntime::Impl::PassSlot& s = m.passes[k];
         const cs::DrawPass& p = m.piece.draw->passes[k];
-        for (std::uint32_t g = 0; g < 3; ++g) {
+        for (std::uint32_t g = 0; g < 4; ++g) {
             if (s.groups[g]) {
                 m.gfx->release(s.groups[g]);
                 s.groups[g] = {};
@@ -968,6 +986,9 @@ bool rebuild_groups(DrawRuntime::Impl& m) {
                     case Object::view: e.buffer = m.view; break;
                     case Object::selection: e.buffer = m.selection; break;
                     case Object::key_mask: e.buffer = m.bound_key_mask; break;
+                    case Object::pick_uniform: e.buffer = m.pick_uniform; break;
+                    case Object::pick_polygon: e.buffer = m.pick_polygon; break;
+                    case Object::pick_keys: e.buffer = m.pick_keys; break;
                     case Object::linear: e.sampler = m.linear; break;
                     case Object::nearest: e.sampler = m.nearest; break;
                     case Object::colormaps: e.texture = m.bound_colormaps; break;
@@ -1264,11 +1285,19 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
     }
 
     // Check Order 6 and 7: compose and compile each pass, then make its program.
-    m.passes.resize(draw.passes.size());
-    for (std::size_t k = 0; k < draw.passes.size(); ++k) {
+    m.user_pass_count = draw.passes.size();
+    if (m.uses_key_mask && m.piece.draw->pick && m.piece.draw->pick->position) {
+        m.region_pass = m.user_pass_count;
+        cs::DrawPass region;
+        region.kind = cs::PassKind::compute;
+        region.entry = "caliper_pick_region";
+        m.piece.draw->passes.push_back(region);
+    }
+    m.passes.resize(m.piece.draw->passes.size());
+    for (std::size_t k = 0; k < m.passes.size(); ++k) {
         Impl::PassSlot& s = m.passes[k];
         s.label = instance.program + " " + pass_where(k);
-        const cp::Composed composed = cp::compose_draw(piece, resolved, k);
+        const cp::Composed composed = cp::compose_draw(m.piece, resolved, k, m.region_pass && k == *m.region_pass);
         if (!composed.verdict.ok()) return refuse(composed.verdict);
         s.wgsl = composed.text;
         if (m.webgpu) {
@@ -1305,6 +1334,12 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
             return refuse(refusal(cp::kProgramLayerRefused, "The graphics layer refused the empty key mask: " +
                                                                g.last_error()));
         m.bound_key_mask = m.empty_key_mask;
+        m.pick_uniform = make_buffer(g, sizeof(Impl::PickUniform), gfx::kUniform | gfx::kCopyDst, "pick uniform");
+        m.pick_polygon = make_buffer(g, 2048 * 8, gfx::kStorage | gfx::kCopyDst, "pick polygon");
+        m.pick_keys = make_buffer(g, 16, gfx::kStorage | gfx::kCopyDst, "pick keys");
+        const std::uint32_t keys[4] = {};
+        if (!m.pick_uniform || !m.pick_polygon || !m.pick_keys || !g.write_buffer(m.pick_keys, 0, keys, sizeof(keys)))
+            return refuse(refusal(cp::kProgramLayerRefused, "The graphics layer refused pick resources: " + g.last_error()));
     }
     if (m.params_bytes) m.params = make_buffer(g, m.params_bytes, gfx::kUniform | gfx::kCopyDst, "params");
     if (m.counts_bytes) m.counts = make_buffer(g, m.counts_bytes, gfx::kUniform | gfx::kCopyDst, "counts");
@@ -1598,6 +1633,12 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
     }
     if (m.groups_dirty && !rebuild_groups(m)) return false;
 
+    if (m.uses_key_mask) {
+        m.pick_values.hover = in.pick_hover;
+        m.pick_values.selection = in.pick_selection;
+        g.write_buffer(m.pick_uniform, 0, &m.pick_values, sizeof(m.pick_values));
+    }
+    m.color_passes.clear();
     // CaliperView, the selection, params and the counts.
     std::array<std::uint8_t, cp::kViewBytes> view{};
     const bool camera = draw.camera != cs::CameraMode::none;
@@ -1670,7 +1711,7 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
             if (m.targets[i].id == id) return i;
         return m.targets.size();
     };
-    for (std::size_t k = 0; k < draw.passes.size(); ++k) {
+    for (std::size_t k = 0; k < m.user_pass_count; ++k) {
         const cs::DrawPass& p = draw.passes[k];
         Impl::PassSlot& s = m.passes[k];
         if (p.kind == cs::PassKind::compute) {
@@ -1713,7 +1754,7 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
         if (instances > 0) {
             gfx::DrawRecord r;
             r.pipeline = s.pipelines[host ? variant : 0u];
-            for (std::size_t gi = 0; gi < 3; ++gi) r.groups[gi] = s.groups[gi];
+            for (std::size_t gi = 0; gi < 4; ++gi) r.groups[gi] = s.groups[gi];
             r.count = p.vertex ? p.vertices.value_or(3) : 3;
             if (index_slot) {
                 r.index_buffer = index_slot->buffer;
@@ -1729,6 +1770,7 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
         } else if (host || !rt.clear) {
             continue;   // a pass whose instances have no version or no valid element is skipped
         }
+        if (host) m.color_passes.push_back(list);
         frame_for(int(k)).render(std::move(list));
     }
     if (frames->size() == first_frame) return false;
@@ -1946,5 +1988,66 @@ const Instance& DrawRuntime::instance() const { return impl_->instance; }
 std::uint32_t DrawRuntime::pick_id() const { return impl_->pick_id; }
 
 DrawStatus DrawRuntime::status() const { return impl_->status; }
+
+bool DrawRuntime::uses_key_mask() const { return impl_->uses_key_mask; }
+bool DrawRuntime::supports_region() const { return impl_->region_pass.has_value(); }
+
+std::uint32_t DrawRuntime::pick_capacity() const {
+    const auto& m = *impl_;
+    if (!m.pick_key_values.empty()) {
+        std::uint32_t capacity = 0;
+        for (auto key : m.pick_key_values)
+            if (key < 4194304u) capacity = std::max(capacity, key + 1);
+        return capacity;
+    }
+    if (m.piece.draw && m.piece.draw->pick)
+        for (const auto& slot : m.slots)
+            if (slot.id == m.piece.draw->pick->resource) return slot.count;
+    return 0;
+}
+
+void DrawRuntime::set_pick_keys(const std::vector<std::uint32_t>& keys) {
+    auto& m = *impl_;
+    if (!m.uses_key_mask || keys == m.pick_key_values) return;
+    std::vector<std::uint32_t> words(1 + keys.size());
+    words[0] = std::uint32_t(keys.size());
+    std::copy(keys.begin(), keys.end(), words.begin() + 1);
+    auto buffer = make_buffer(*m.gfx, std::max<std::size_t>(16, words.size() * 4),
+                              gfx::kStorage | gfx::kCopyDst, "pick keys");
+    if (!buffer || !m.gfx->write_buffer(buffer, 0, words.data(), words.size() * 4)) {
+        if (buffer) m.gfx->release(buffer);
+        return;
+    }
+    m.gfx->release(m.pick_keys);
+    m.pick_keys = buffer;
+    m.pick_key_values = keys;
+    m.groups_dirty = true;
+}
+
+void DrawRuntime::encode_color(gfx::Frame* frame) const {
+    if (!frame) return;
+    for (auto list : impl_->color_passes) frame->render(std::move(list));
+}
+
+bool DrawRuntime::encode_region(gfx::Frame* frame, std::uint32_t kind, const std::array<float, 4>& bounds,
+                                const std::vector<std::array<float, 2>>& polygon) {
+    auto& m = *impl_;
+    if (!frame || !m.region_pass || !m.bound_key_mask || m.bound_key_mask == m.empty_key_mask ||
+        polygon.size() > 2048 || (kind != 1 && kind != 2)) return false;
+    std::uint32_t count = 0;
+    for (const auto& slot : m.slots)
+        if (slot.id == m.piece.draw->pick->resource) count = slot.count;
+    if (!count) return false;
+    auto& pass = m.passes[*m.region_pass];
+    if (!pass.pipelines[0] || (m.groups_dirty && !rebuild_groups(m))) return false;
+    const auto x = std::min(256u, (count + 63u) / 64u);
+    const auto y = (count + x * 64u - 1u) / (x * 64u);
+    m.pick_values.bounds = bounds;
+    m.pick_values.meta = {kind, std::uint32_t(polygon.size()), count, x * 64u};
+    if (!m.gfx->write_buffer(m.pick_uniform, 0, &m.pick_values, sizeof(m.pick_values))) return false;
+    if (!polygon.empty() && !m.gfx->write_buffer(m.pick_polygon, 0, polygon.data(), polygon.size() * 8)) return false;
+    frame->dispatch(pass.pipelines[0], {pass.groups.data(), pass.groups.size()}, {}, x, y, 1);
+    return true;
+}
 
 }  // namespace caliper_draw

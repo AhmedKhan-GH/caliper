@@ -4492,9 +4492,11 @@ copies = [
 ]
 
 
-# =============================================================================
+# ======================================================================]
+
 # Tuning
-# =============================================================================
+# ======================================================================]
+
 
 [limit.wire_min_speed]
 summary = "Minimum playback speed multiplier accepted for recording cursor playback."
@@ -5264,9 +5266,11 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintStockPanelsMax = (?P<value>\d+);' },
 ]
 
-# ===========================================================================
+# ====================================================================]
+
 # Caliper Py, Caliper AI, and Caliper JS Limits Slice
-# ===========================================================================
+# ====================================================================]
+
 
 # ---------------------------------------------------------------------------
 # Memory Budgets (Caliper Py)
@@ -7308,4 +7312,14 @@ class = "tuning"
 value = 2048
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintHeapDriftBytes = (?P<value>\d+);' },
+]
+
+[limit.piece_pick_mask_keys_max]
+summary = "Maximum numeric keys in one GPU selection mask."
+source = "The points@1 and lines@1 resource limit is 4,194,304 marks."
+status = "active"
+class = "input_safety"
+value = 4194304
+copies = [
+    { file = "src/host/pick_mask.h", pattern = 'kMaskKeysMax = (?P<value>\d+);' },
 ]

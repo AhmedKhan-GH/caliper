@@ -179,7 +179,14 @@ fn translucent_vs(@builtin(instance_index) i: u32, @builtin(vertex_index) v: u32
 @fragment
 fn line_fs(in: LineOut) -> CaliperPicked {
     var out: CaliperPicked;
-    out.color = in.color;
+    out.color = pick::color(in.color, pick::key(in.item));
     out.id = pick::id(in.item);
     return out;
+}
+
+fn item_position(item: u32) -> vec4<f32> {
+    let s = segments[item];
+    let a = vec3<f32>(s.ax, s.ay, s.az);
+    let b = vec3<f32>(s.bx, s.by, s.bz);
+    return vec4<f32>((a + b) * 0.5, select(1.0, 0.0, picks[item].index_b == 0xffffffffu));
 }

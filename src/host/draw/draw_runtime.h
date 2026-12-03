@@ -164,6 +164,8 @@ struct FrameInputs {
     std::vector<Selected> selection; // at most kMaxSelected
     // Shared by every draw in one key space. The caller owns this buffer.
     caliper_gfx::Buffer key_mask;
+    std::array<float, 4> pick_hover{};
+    std::array<float, 4> pick_selection{};
     std::vector<std::uint8_t> params;   // the generated struct Params, in the manifest's order
     // The scissor of the passes into the host target: x, y, width and height in pixels, clamped to
     // the target; the whole target when absent. The scene view gives its shapes the picture of a
@@ -316,6 +318,15 @@ public:
     caliper_builder::blueprint::CameraMode camera() const;
     const Instance& instance() const;
     std::uint32_t pick_id() const;
+    bool uses_key_mask() const;
+    bool supports_region() const;
+    std::uint32_t pick_capacity() const;
+    void set_pick_keys(const std::vector<std::uint32_t>& keys);
+    // Replays only host render passes. Compute state and frame counters stay unchanged.
+    void encode_color(caliper_gfx::Frame* frame) const;
+    // Rectangle (kind 1) or polygon (kind 2), in physical viewport pixels.
+    bool encode_region(caliper_gfx::Frame* frame, std::uint32_t kind, const std::array<float, 4>& bounds,
+                       const std::vector<std::array<float, 2>>& polygon);
 
     // The item map's fields of `item` in the version of the last frame, or
     // nothing when the program has no map or no such element.

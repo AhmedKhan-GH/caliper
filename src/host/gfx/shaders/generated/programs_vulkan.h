@@ -10,6 +10,7 @@
 #include "gfx/shaders/generated/colormap_probe_spv.h"
 #include "gfx/shaders/generated/colormap_texture_spv.h"
 #include "gfx/shaders/generated/fill_texture_spv.h"
+#include "gfx/shaders/generated/key_mask_spv.h"
 
 namespace caliper_gfx::shaders {
 
@@ -20,6 +21,8 @@ inline constexpr ProgramDesc kVulkanPrograms[kProgramCount] = {
      kProgramDescriptions[1].bindings, kProgramDescriptions[1].binding_count, nullptr, nullptr, kColormapTextureSpirv, uint32_t(sizeof(kColormapTextureSpirv)), true},
     {"fill_texture", kProgramDescriptions[2].entries, kProgramDescriptions[2].entry_count,
      kProgramDescriptions[2].bindings, kProgramDescriptions[2].binding_count, nullptr, nullptr, kFillTextureSpirv, uint32_t(sizeof(kFillTextureSpirv)), false},
+    {"key_mask", kProgramDescriptions[3].entries, kProgramDescriptions[3].entry_count,
+     kProgramDescriptions[3].bindings, kProgramDescriptions[3].binding_count, nullptr, nullptr, kKeyMaskSpirv, uint32_t(sizeof(kKeyMaskSpirv)), false},
 };
 
 }  // namespace caliper_gfx::shaders

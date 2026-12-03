@@ -97,7 +97,7 @@ struct DrawRuntime::Impl {
         std::vector<caliper_gfx::BindingDesc> bindings;
         caliper_gfx::Program program;
         std::array<caliper_gfx::Pipeline, 4> pipelines{};
-        std::array<caliper_gfx::BindGroup, 3> groups{};
+        std::array<caliper_gfx::BindGroup, 4> groups{};
         std::string vertex, fragment, compute;
     };
     std::vector<PassSlot> passes;
@@ -106,6 +106,15 @@ struct DrawRuntime::Impl {
     caliper_gfx::Buffer view, selection, params, counts;
     caliper_gfx::Buffer empty_key_mask, bound_key_mask;
     bool uses_key_mask = false;
+    std::size_t user_pass_count = 0;
+    std::optional<std::size_t> region_pass;
+    caliper_gfx::Buffer pick_uniform, pick_polygon, pick_keys;
+    std::vector<std::uint32_t> pick_key_values;
+    struct PickUniform {
+        std::array<float, 4> hover{}, selection{}, bounds{};
+        std::array<std::uint32_t, 4> meta{};
+    } pick_values;
+    std::vector<caliper_gfx::DrawList> color_passes;
     std::uint32_t params_bytes = 0, counts_bytes = 0;
     std::vector<std::uint8_t> params_default;
     std::vector<std::uint8_t> params_shown;  // the same packed parameters as the last encoded frame

@@ -547,6 +547,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `web_blueprint_resource_max_b64` | `256 MiB raw` | None | Maximum base64 length accepted for one published blueprint resource in Caliper Web. | Matches the 256 MiB published texture bound (`8,192` by `8,192` four-byte texels) in `docs/reference/piece-format.md`. |
 | `web_blueprint_source_max_hops` | `64` | None | Maximum `from` chain hops walked when resolving source origins in Caliper Web. | Cycle guard in `web/src/blueprint/prepare.ts` matching the 64-source blueprint bound. |
 | `demo_probe_output_cap_bytes` | `262144` | None | Maximum captured stdout byte count for local git revision probes in Demo Manager. | Matches the 256 KiB subprocess probe output ceiling in `src/host/cli_setup.cpp` (`kMaxProbeOutputBytes`). |
+| `piece_pick_mask_keys_max` | `4194304` | None | Maximum numeric keys in one GPU selection mask. | The points@1 and lines@1 resource limit is 4,194,304 marks. |
 
 ## Tuning Constants
 

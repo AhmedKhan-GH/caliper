@@ -2,7 +2,7 @@
 name = "lines"
 version = 1
 description = "Line segments, strips or index-pair edges of a width in pixels, colored by one color, by a value through a colormap, or by a packed RGBA, at each vertex, strip or edge"
-imports = ["pick@1", "camera@1"]
+imports = ["pick@2", "camera@1"]
 
 [[inputs]]
 name = "positions"
@@ -170,7 +170,7 @@ writes = ["info"]
 [draw]
 memory_mb = 176
 camera = "orbit"
-pick = { resource = "picks", fields = ["index_a", "index_b"] }
+pick = { resource = "picks", fields = ["index_a", "index_b"], position = "item_position" }
 
 # Opaque segments write depth; segments of a color with an alpha below 255 only test it, as the
 # built-in draws translucent batches. Each pass hides the segments of the other.

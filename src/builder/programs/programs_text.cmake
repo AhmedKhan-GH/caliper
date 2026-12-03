@@ -25,6 +25,8 @@ function(caliper_programs_text_source out_var)
     endforeach()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dir}/draw_prelude.wgsl" ${_lib} ${_pieces})
     file(READ "${_dir}/draw_prelude.wgsl" _prelude)
+    file(READ "${_dir}/pick_region.wgsl" _pick_region)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dir}/pick_region.wgsl")
     set(_entries "")
     foreach(_file IN LISTS _lib)
         get_filename_component(_version "${_file}" NAME_WE)
@@ -53,6 +55,11 @@ ${_files}    {nullptr, nullptr},
 
 std::string_view draw_prelude() {
     static constexpr char kText[] = R\"caliper_wgsl(${_prelude})caliper_wgsl\";
+    return std::string_view(kText, sizeof kText - 1);
+}
+
+std::string_view pick_region_source() {
+    static constexpr char kText[] = R\"caliper_wgsl(${_pick_region})caliper_wgsl\";
     return std::string_view(kText, sizeof kText - 1);
 }
 
