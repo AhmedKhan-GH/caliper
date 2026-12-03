@@ -76,7 +76,7 @@ Exactly one of the keys `control`, `selection` and `state` names the input.
 
 | Form | Reads |
 |---|---|
-| `control` | The current value of a control. A range gives `[lo, hi]`, or one end with `field`. A control bound to `param:<name>` gives the last value that the script reported. |
+| `control` | The current value of a control. A control bound to `param:<name>` gives the last value that the script reported. |
 | `selection` | One field of the last pick in the panel, as [Pick Fields](scene-entities.md#pick-fields) lists them. With `entity`, only a pick on that entity counts. |
 | `state` | The current value of a state variable. A range state takes `field` with `lo` or `hi`. The built-in state `cursor` takes the fields of the [time cursor](time-cursor.md#cursor). |
 
@@ -96,7 +96,7 @@ A reference stands only where its value changes data and never changes the shape
 | Slot binding | Any slot | Text, from a state whose choices are source ids |
 | Annotation | `value`, `range`, `at` | Number, pair or position |
 | Bound text | Each entry of `fields` | Any |
-| Control options | `min`, `max` of a slider or a range | Number |
+| Control options | `min`, `max` of a slider | Number |
 | Program | Each entry of `params` | Number |
 
 Every other key takes a literal: ids, kinds, `from`, `catalog`, the axes of a step, the parameters of an operator, `history`, poses and the layout. A reference there is `blueprint.reference_not_allowed`.
@@ -121,4 +121,4 @@ A changed program parameter goes to the script in the message `PROGRAM` with the
 | `blueprint.reference_cycle` | The options of a control read, directly or through state, the value that the control writes |
 | `blueprint.reference_in_history` | A `window` reads a source whose own steps read a reference |
 
-Evaluation writes a value in one case only: a range control with `follow` moves its value with its bounds. A cycle through such a control is `blueprint.reference_cycle`, and its message names each item on the cycle. A pick writes state only on a person's input or a command, never during evaluation.
+A cycle through a control whose bounds read its own value is `blueprint.reference_cycle`, and its message names each item on the cycle. A pick writes state only on a person's input or a command, never during evaluation.

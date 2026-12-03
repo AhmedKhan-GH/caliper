@@ -114,7 +114,8 @@ It also registers actions `run`, `apply_clamp`, `reset`, and `generate`.
 
 `caliper.param("prompt", "")` registers a free-text parameter under the `text_params` wire capability.
 Values accept up to 4,096 UTF-8 bytes without embedded NUL characters.
-Blueprint controls with `kind = "text"` bind to `param:prompt`, while read-only `kind = "readout"` controls display `param:output.baseline`, `param:output.steered`, and `param:output.status`.
+The Caliper App run bar and `ui.input_text` widgets inside `primitive = "ui"` panels edit `param:prompt`.
+Read-only `ui.text_mono` widgets or bound-text `primitive = "text"` panels display `param:output.baseline`, `param:output.steered`, and `param:output.status`.
 When you press Return or leave the prompt field, the app retraces the graph, updates output bars, regenerates continuations, and refreshes examples at the next run boundary.
 
 ## Structured Wire Metadata
