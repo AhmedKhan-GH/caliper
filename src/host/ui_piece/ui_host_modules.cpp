@@ -1427,6 +1427,7 @@ local function draw(
         or (opts == nil and (any_outside_unit or (finite_count > 1 and sum_v > 1.05)))
 
     local has_title = opts ~= nil and opts.title ~= nil and opts.title ~= ""
+    local vertical = opts ~= nil and opts.orientation == "vertical"
     local row_h = math.max(math.ceil(line_h + 4), 16)
     local row_step = row_h + 3
 
@@ -1435,7 +1436,8 @@ local function draw(
         then math.clamp(math.floor(opts.max_bars), 1, 24)
         else DEFAULTS.max_bars
     local tentative_body_h = ih - (badge_h + 4)
-    local max_fit = math.max(1, math.floor((math.max(row_h, tentative_body_h) + 3) / row_step))
+    local max_fit = if vertical then math.max(1, math.floor(iw / (line_h + theme.space_1)))
+        else math.max(1, math.floor((math.max(row_h, tentative_body_h) + 3) / row_step))
     local k_bars = math.min(total_n, max_bars_opt, max_fit)
     local oversized = total_n > k_bars or is_trunc
     local need_header = has_title or retained or (nan_count > 0) or is_constant or oversized
@@ -1516,7 +1518,7 @@ local function draw(
 
     -- Choose indices to render (direct order if all fit; Top-K descending if oversized)
     local indices: { number } = {}
-    local body_fit = math.max(1, math.floor((ih + 3) / row_step))
+    local body_fit = if vertical then max_fit else math.max(1, math.floor((ih + 3) / row_step))
     local show_k = math.min(scan_n, max_bars_opt, body_fit)
 
     if total_n <= show_k then
@@ -1560,6 +1562,33 @@ local function draw(
     local lp = canvas.local_pointer()
     local hovered_result: number? = nil
     local cy = iy
+
+    if vertical then
+        local step = iw / math.max(1, #indices)
+        local chart_h = math.max(1, ih - line_h - theme.space_1)
+        for col, idx in indices do
+            local bx = ix + (col - 1) * step
+            local bw = math.max(1, step - theme.space_1)
+            local sc, is_n = score_of(vals[idx])
+            local hovered = lp.hovered and lp.x >= bx and lp.x < bx + step and lp.y >= iy and lp.y < iy + ih
+            local color = if idx == pred_idx then theme.accent else theme.series_color(idx)
+            if idx == true_idx then color = theme.status_run
+            elseif idx == pred_idx and true_idx ~= nil then color = theme.warning end
+            if retained then color = theme.with_alpha(color, 150) end
+            canvas.rect_filled(bx, iy, bw, chart_h, theme.plate)
+            if is_n then canvas.rect(bx, iy, bw, chart_h, theme.warning, theme.rule_width)
+            else canvas.rect_filled(bx, iy + chart_h * (1 - sc), bw, chart_h * sc, color) end
+            local label = if opts and opts.labels and opts.labels[idx] then opts.labels[idx]
+                else tostring(if index_base == 0 then idx - 1 else idx)
+            local shown = fit_text(label, bw, false, sz)
+            canvas.text(bx + bw / 2, iy + chart_h + theme.space_1, shown, theme.secondary, { size = sz, align_x = 0.5 })
+            if hovered then
+                hovered_result = if index_base == 0 then idx - 1 else idx
+                ui.tooltip(label .. ": " .. (if is_n then "NaN" else string.format("%.1f%%", sc * 100)))
+            end
+        end
+        return hovered_result
+    end
 
     for r = 1, #indices do
         local idx = indices[r]

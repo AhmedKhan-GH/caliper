@@ -553,6 +553,8 @@ Every furniture module uses only Sternbild `theme` tokens and checks all numeric
 | `tensor_view` | `tensor_view.draw(id, x, y, w, h, tensor_or_values?, opts?) -> TensorViewState` | Empty hatched `"Empty tensor"` frame, diagonal-slashed NaN cell masks and `"NaN"` badge, constant `"Constant <v>"` caption, downsampled `"Truncated"` badge |
 | `state_typed` | `state_typed.number(id, fallback, min?, max?) -> number`, `state_typed.int(id, fallback, min?, max?) -> number`, `state_typed.bool(id, fallback) -> boolean`, `state_typed.str(id, fallback, max_len?) -> string`, `state_typed.numbers(id, fallback, max_len?) -> { number }` | Rejects absent, wrong-type, or non-finite values, clamps numeric bounds, rounds integers, truncates strings, and filters non-finite array entries |
 
+`class_bars.draw` uses horizontal rows by default. Set `orientation = "vertical"` for a compact chart with class labels below the bars. Hover a bar for its probability.
+
 ### Same-Frame Continuous Channel
 
 Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. In Caliper App, `BlueprintRuntime` executes `state.set` and `cursor.*` writes directly against `ValueStore` and `StepHistory` before GPU scene panels draw. Slider drags, toggles, and cursor scrubs thus update bound WGSL `params` and resource steps on the same frame. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps. A person can scrub freely across hundreds of frames without clutter or confirmation prompts.

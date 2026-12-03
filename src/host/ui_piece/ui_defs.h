@@ -875,6 +875,7 @@ export type LegendModule = {
 }
 
 export type ClassBarsOpts = {
+    read orientation: ("horizontal" | "vertical")?,
     read labels: { read [number]: string }?,
     read true_class: number?,
     read pred_class: number?,
