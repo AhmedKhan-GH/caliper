@@ -7,14 +7,14 @@ on:
     # relies on), the web package, the Python package's assets and the scripts
     # and packaging that handle them, and the colormap's C++ cases.
     paths: ['web/**', 'src/**', 'include/**', 'sdk/include/**', 'cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake',
-            'third_party/imgui', 'third_party/implot',
+            'third_party/imgui', 'third_party/implot', 'third_party/implot3d',
             'python/caliper/**', 'python/check_web_views.cmake',
             'python/tests/test_assets.py', 'python/tests/test_wasm_scripts.py',
             'scripts/build_wasm.py', 'scripts/fetch_wasm.py', 'scripts/wasm_views.py',
             'scripts/build_web.py', 'pyproject.toml', 'tests/shaders/**', '.github/workflows/web.yml']
   pull_request:
     paths: ['web/**', 'src/**', 'include/**', 'sdk/include/**', 'cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake',
-            'third_party/imgui', 'third_party/implot',
+            'third_party/imgui', 'third_party/implot', 'third_party/implot3d',
             'python/caliper/**', 'python/check_web_views.cmake',
             'python/tests/test_assets.py', 'python/tests/test_wasm_scripts.py',
             'scripts/build_wasm.py', 'scripts/fetch_wasm.py', 'scripts/wasm_views.py',
@@ -43,9 +43,9 @@ jobs:
       CALIPER_REQUIRE_WEB_VIEWS: '1'
     steps:
       - uses: actions/checkout@v7
-      # Only the two submodules the module compiles. Their pins are on their
+      # Only the three submodules the module compiles. Their pins are on their
       # remotes, so init-submodules.sh and its fallbacks are not needed here.
-      - run: git submodule update --init --depth 1 third_party/imgui third_party/implot
+      - run: git submodule update --init --depth 1 third_party/imgui third_party/implot third_party/implot3d
       - run: brew install ninja
       - id: pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
