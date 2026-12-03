@@ -537,7 +537,7 @@ def test_special_model_outputs_dtypes_and_module_cap(eval_env):
         eval_env.eval_service.submit(_eval_request(torch.ones(1, 4)), lambda *a: replies.append(a))
         eval_env.eval_service.step(1)
         assert replies[0][0] == "ok"
-        assert len(replies[0][1]["sources"]) == 63  # eval.input, eval.output, eval.probs + 60 acts
+        assert len(replies[0][1]["sources"]) == 64  # input, output, probabilities, paired classification + 60 acts
         assert len(replies[0][1]["sources"]) <= 64
 
 
@@ -598,7 +598,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             assert r1.result["output_shape"] == [1, 10]
             assert isinstance(r1.result["prediction"], int) and 0 <= r1.result["prediction"] <= 9
             expected_sources = [
-                "eval.input", "eval.output", "eval.probs",
+                "eval.input", "eval.output", "eval.probs", "eval.classification",
                 "eval.conv1.act", "eval.conv2.act", "eval.dropout1.act",
                 "eval.dropout2.act", "eval.fc1.act", "eval.fc2.act",
             ]
@@ -1283,3 +1283,28 @@ def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
         server.close()
 
 
+def test_grayscale_batch_input_view_retains_every_sample():
+    from caliper._watch_eval import _format_input_for_show
+
+    batch = torch.arange(3 * 28 * 28, dtype=torch.float32).reshape(3, 1, 28, 28)
+    view, options = _format_input_for_show(batch)
+    assert view.shape == (3, 28, 28)
+    assert torch.equal(view, batch[:, 0])
+    assert options == {"dims": ("sample", "height", "width"), "data_view": {"tile": "sample"}}
+    single, options = _format_input_for_show(batch[:1])
+    assert single.shape == (28, 28)
+    assert torch.equal(single, batch[0, 0])
+    assert options == {}
+
+
+def test_classification_snapshot_pairs_inputs_scores_and_model_step():
+    x = torch.arange(3 * 784, dtype=torch.float32).reshape(3, 1, 28, 28)
+    probabilities = torch.softmax(torch.arange(30, dtype=torch.float32).reshape(3, 10), dim=1)
+    result = WE._classification_snapshot(x, probabilities, 123)
+    assert result.shape == (3, 795)
+    assert torch.equal(result[:, 0], torch.full((3,), 123.0))
+    assert torch.equal(result[:, 1:785], x.reshape(3, -1))
+    assert torch.equal(result[:, 785:], probabilities)
+    assert WE._classification_snapshot(x, None, 123) is None
+    assert WE._classification_snapshot(x, probabilities[:1], 123) is None
+    assert torch.equal(WE._classification_snapshot(x, probabilities, None)[:, 0], torch.full((3,), -1.0))

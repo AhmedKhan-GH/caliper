@@ -637,7 +637,11 @@ Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, th
 
 `RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
 
-A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Compare both input and score generations before a piece accepts a new evaluation. Check the returned input values too, because other controls can submit evaluations.
+A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
+
+A classification evaluation also publishes `live:eval.classification` as one tensor. Each row contains the model step, flattened input, and class probabilities, in that order. A step of `-1` means that the step is unknown. The row pairs input and output in one snapshot, even when other panels submit evaluations. For MNIST, its shape is `[B, 795]`: one step, 784 normalized pixels, and ten probabilities.
+
+A grayscale evaluation batch exposes every sample in the tiled `live:eval.input` source. A single sample keeps its two-dimensional image shape.
 
 Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
 
