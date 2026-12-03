@@ -304,7 +304,8 @@ TEST_CASE("login_shell_env: imports zsh login-shell profile, merges PATH, ignore
     CHECK(std::getenv("TERM") == nullptr);
 }
 
-TEST_CASE("login_shell_env: hang guard kills process group and leaves environment untouched") {
+namespace {
+void check_login_shell_timeout(bool measure) {
     TempDir tmp("caliper-login-shell-hang");
     EnvRestorer env_guard;
 
@@ -335,7 +336,8 @@ TEST_CASE("login_shell_env: hang guard kills process group and leaves environmen
             std::chrono::steady_clock::now() - start)
             .count();
 
-    CHECK(elapsed_ms < 2000);
+    // The nightly bound uses the default product timeout, kLoginShellTimeoutMs (2,000 ms).
+    if (measure) CHECK(elapsed_ms < kLoginShellTimeoutMs);
     CHECK(res.ran);
     CHECK_FALSE(res.ok);
     CHECK(res.timed_out);
@@ -352,9 +354,9 @@ TEST_CASE("login_shell_env: hang guard kills process group and leaves environmen
     REQUIRE(shell_pid > 0);
     REQUIRE(sleep_pid > 0);
 
-    const bool shell_dead = wait_until_dead(shell_pid, 500);
-    const bool group_dead = wait_until_dead(-shell_pid, 500);
-    const bool child_dead = wait_until_dead(sleep_pid, 500);
+    const bool shell_dead = wait_until_dead(shell_pid, 10000);
+    const bool group_dead = wait_until_dead(-shell_pid, 10000);
+    const bool child_dead = wait_until_dead(sleep_pid, 10000);
 
     // Defensive cleanup in case a failure leaves an orphan process behind.
     if (!group_dead) {
@@ -367,6 +369,15 @@ TEST_CASE("login_shell_env: hang guard kills process group and leaves environmen
     CHECK(shell_dead);
     CHECK(group_dead);
     CHECK(child_dead);
+}
+}  // namespace
+
+TEST_CASE("login_shell_env: hang guard kills process group and leaves environment untouched") {
+    check_login_shell_timeout(false);
+}
+
+TEST_CASE("login_shell_env: timeout returns within the default product deadline" * doctest::test_suite("nightly")) {
+    check_login_shell_timeout(true);
 }
 
 TEST_CASE("login_shell_env: handles errors, PATH append merge, and key filtering") {

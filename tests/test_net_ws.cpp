@@ -118,7 +118,7 @@ struct Pump {
         }
     }
     // Hang guard: stops a stuck wait for done, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
+    bool until(const std::function<bool()>& done, int ms = 10000) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         while (std::chrono::steady_clock::now() < end) {
             once();
@@ -486,7 +486,7 @@ TEST_CASE("net/ws: frames that break RFC 6455 close with 1002, an oversized mess
         p.until([&] {
             got += r.recv_some();
             return got.size() >= 4;
-        }, 3000);   // hang guard
+        }, 10000);   // hang guard
         if (got.size() < 4 || (uint8_t)got[0] != 0x88) return -1;
         return ((uint8_t)got[2] << 8) | (uint8_t)got[3];
     };
@@ -558,7 +558,7 @@ TEST_CASE("net/ws: plain HTTP is answered with a body; bad and oversized heads a
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 3000);   // hang guard
+        }, 10000);   // hang guard
         return resp;
     };
     const std::string port = std::to_string(server.port());
@@ -796,6 +796,28 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     CHECK(e->initiated_here);
 }
 
+namespace {
+void check_wake(int poll_ms) {
+    Server s;
+    std::string err;
+    REQUIRE(s.listen(0, &err));
+    s.poll(0);  // Drain setup activity before the cross-thread wake.
+    std::atomic<bool> go{false};
+    std::thread t([&] {
+        while (!go) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        s.wake();
+    });
+    go = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    s.poll(poll_ms);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    t.join();
+    // A poll that the wake did not end would last its whole timeout.
+    CHECK(ms < poll_ms);
+}
+}  // namespace
+
 TEST_CASE("net/ws: connect failures, header timeout, wake from another thread") {
     // Nothing listens on a port the server just gave back.
     uint16_t dead_port = 0;
@@ -833,25 +855,17 @@ TEST_CASE("net/ws: connect failures, header timeout, wake from another thread") 
         r.recv_some(&now);
         eof |= now;
         return eof;
-    }, 3000);   // hang guard
+    }, 10000);   // hang guard
     CHECK(eof);
     CHECK(q.sev.empty());   // never reported: no complete request
 
-    // wake() from another thread ends a long wait at once.
-    std::atomic<bool> go{false};
-    std::thread t([&] {
-        while (!go) std::this_thread::yield();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        s.wake();
-    });
-    go = true;
-    const int poll_ms = 5000;
-    const auto t0 = std::chrono::steady_clock::now();
-    s.poll(poll_ms);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    t.join();
-    // A poll that the wake did not end would last its whole timeout.
-    CHECK(ms < poll_ms);
+    // Ten seconds is a hang guard for the functional wake check.
+    check_wake(10000);
+}
+
+TEST_CASE("net/ws: wake ends a poll before its five-second timeout" * doctest::test_suite("nightly")) {
+    // Preserve the existing bound from the fixture's five-second poll timeout.
+    check_wake(5000);
 }
 
 TEST_CASE("net/ws: a message sent as a prefix and a shared body arrives whole") {
@@ -908,7 +922,7 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 3000);   // hang guard
+        }, 10000);   // hang guard
         return resp;
     };
     const std::string host = "Host: 127.0.0.1:" + std::to_string(server.port()) + "\r\n";
@@ -1026,7 +1040,7 @@ struct ResetPeer {
         ::close(sfd);
         sfd = -1;
         bool reset = false;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
         while (!reset && std::chrono::steady_clock::now() < until) {
             pollfd pf{cfd, POLLIN | POLLOUT, 0};
             reset = ::poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP);

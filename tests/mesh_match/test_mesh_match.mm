@@ -410,7 +410,8 @@ TEST_CASE("mesh_match: one triangle") {
     CHECK(o.picks == 1);
 }
 
-TEST_CASE("mesh_match: no mesh draws nothing") {
+namespace {
+void check_empty_mesh(bool compare_reference) {
     Metal mt;
     if (!mt.backend) CALIPER_SKIP_NO_GPU(mt.why);
     gfx::Backend& g = *mt.backend;
@@ -418,7 +419,7 @@ TEST_CASE("mesh_match: no mesh draws nothing") {
     // gets no version of the triangles, or a version without a valid element; the piece then draws
     // nothing, as the built-in draws nothing for a mesh without vertices, which removes the batch.
     ReferenceScene bt(g, kSize, sc::Space::k3D);
-    bt.load();
+    if (compare_reference) bt.load();
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("mesh", &piece, &why), why);
@@ -429,12 +430,23 @@ TEST_CASE("mesh_match: no mesh draws nothing") {
     in.viewport = {0, 0, float(kSize), float(kSize)};
     in.params = caliper_web::pack_params(piece, caliper_net::Json::object());
     CHECK_FALSE(pd.draw(in));
-    CHECK(compare(pd.color, pd.ids, bt.image, kSize).differ == 0);
+    if (compare_reference) CHECK(compare(pd.color, pd.ids, bt.image, kSize).differ == 0);
     pd.set("faces", {}, 0);
     CHECK_FALSE(pd.draw(in));
-    const Comparison c = compare(pd.color, pd.ids, bt.image, kSize);
-    CHECK(c.differ == 0);
-    MESSAGE("mesh empty: ", c.differ, " pixels differ from the built-in's empty scene");
+    if (compare_reference) {
+        const Comparison c = compare(pd.color, pd.ids, bt.image, kSize);
+        CHECK(c.differ == 0);
+        MESSAGE("mesh empty: ", c.differ, " pixels differ from the built-in's empty scene");
+    }
+}
+}  // namespace
+
+TEST_CASE("mesh_match: no mesh draws nothing") {
+    check_empty_mesh(true);
+}
+
+TEST_CASE("mesh_match: missing and empty input refuses a draw" * doctest::test_suite("behavior")) {
+    check_empty_mesh(false);
 }
 
 TEST_CASE("mesh_match: the capacity of 98,304 vertices and 196,608 triangles, and the first of a larger mesh") {
