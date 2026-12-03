@@ -15,6 +15,8 @@ export interface ReplayOptions {
   initialStep?: 'first' | 'last' | number;
   /** Preloaded recording bytes (skips fetch when provided). */
   bytes?: Uint8Array | ArrayBuffer;
+  /** Called as recording bytes download; total is null when Content-Length is absent. */
+  onProgress?: (loaded: number, total: number | null) => void;
 }
 
 export interface RecordedSnapshot {
@@ -269,12 +271,14 @@ export class ReplaySource implements StreamClient {
   private nextReq = 1;
   private readonly initialStep: 'first' | 'last' | number;
   private readonly preloaded?: Uint8Array | ArrayBuffer;
+  private readonly onProgress?: (loaded: number, total: number | null) => void;
   private resolveReady!: () => void;
   readonly ready: Promise<void>;
 
   constructor(readonly src: string, opts: ReplayOptions = {}) {
     this.initialStep = opts.initialStep ?? 'last';
     this.preloaded = opts.bytes;
+    this.onProgress = opts.onProgress;
     this.ready = new Promise<void>((resolve) => { this.resolveReady = resolve; });
   }
 
@@ -303,6 +307,8 @@ export class ReplaySource implements StreamClient {
     if (this.started || this.closed) return;
     this.started = true;
     if (this.preloaded) {
+      const len = this.preloaded.byteLength;
+      this.onProgress?.(len, len);
       this.loadBytes(this.preloaded);
       return;
     }
@@ -553,9 +559,42 @@ export class ReplaySource implements StreamClient {
     try {
       const res = await fetch(this.src, { mode: 'cors', credentials: 'omit' });
       if (!res.ok) throw new Error(`HTTP ${res.status} loading ${this.src}`);
-      const buf = await res.arrayBuffer();
+      let bytes: Uint8Array | ArrayBuffer;
+      if (this.onProgress && res.body && typeof res.body.getReader === 'function') {
+        const rawLen = Number(res.headers.get('content-length'));
+        const total = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : null;
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let loaded = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (this.closed) {
+            void reader.cancel().catch(() => {});
+            return;
+          }
+          if (done) break;
+          if (value && value.byteLength) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            this.onProgress(loaded, total);
+          }
+        }
+        const out = new Uint8Array(loaded);
+        let off = 0;
+        for (const c of chunks) {
+          out.set(c, off);
+          off += c.byteLength;
+        }
+        this.onProgress(loaded, total ?? loaded);
+        bytes = out;
+      } else {
+        const buf = await res.arrayBuffer();
+        if (this.closed) return;
+        this.onProgress?.(buf.byteLength, buf.byteLength);
+        bytes = buf;
+      }
       if (this.closed) return;
-      this.loadBytes(buf);
+      this.loadBytes(bytes);
     } catch (e) {
       if (this.closed) return;
       this.error_ = e instanceof Error ? e.message : String(e);

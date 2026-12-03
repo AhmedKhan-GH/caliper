@@ -277,3 +277,40 @@ test('parseRecording rejects truncated or non-CALW bytes', () => {
   assert.throws(() => parseRecording(new Uint8Array([1, 2, 3, 4])), /truncated/);
   assert.throws(() => parseRecording(new Uint8Array(24)), /magic/);
 });
+
+test('ReplaySource reports streaming byte progress via onProgress', async () => {
+  const bytes = makeSampleRecording([0, 5]);
+  const mid = Math.floor(bytes.byteLength / 2);
+  const g = globalThis as unknown as { fetch: typeof fetch };
+  const savedFetch = g.fetch;
+  const events: [number, number | null][] = [];
+  g.fetch = (async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, mid));
+        controller.enqueue(bytes.subarray(mid));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-length': String(bytes.byteLength) },
+    });
+  }) as typeof fetch;
+  try {
+    const src = new ReplaySource('http://localhost/chunked.calrec', {
+      initialStep: 'first',
+      onProgress: (loaded, total) => events.push([loaded, total]),
+    });
+    src.connect();
+    await src.ready;
+    assert.equal(src.error, null);
+    assert.equal(src.views.length, 3);
+    assert.ok(events.length >= 2);
+    assert.deepEqual(events[0], [mid, bytes.byteLength]);
+    assert.deepEqual(events.at(-1), [bytes.byteLength, bytes.byteLength]);
+    src.close();
+  } finally {
+    g.fetch = savedFetch;
+  }
+});
