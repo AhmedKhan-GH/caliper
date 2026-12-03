@@ -478,7 +478,7 @@ A declared live source or program resource without its first payload has a pendi
 
 A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
 
-Borrowed scenes contribute their entity sources to the enclosing gate. The host checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
+Borrowed scenes contribute their entity sources to the enclosing gate. Caliper App checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
 
 `blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers a partial source set, a held live step, a complete replacement, and an unavailable source at 960 by 600 pixels.
 
