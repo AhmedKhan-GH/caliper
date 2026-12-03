@@ -373,6 +373,10 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         piece_state_.clear();
         piece_source_.clear();
         params_.clear();
+        key_spaces_.clear();
+        hover_explicit_.clear();
+        picks_global_version_ = 0;
+        picks_next_seq_ = 0;
         last_output_ = {};
         rendered_frames_ = 0;
         has_drawn_ = false;
@@ -630,12 +634,34 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.tables = tables_;
     input.resources = resources_;
     input.selections = selections_.is_object() ? selections_ : nlohmann::json::object();
-    input.hovered = hovered_;
+    input.key_spaces = key_spaces_;
+    for (auto& [sp, snap] : input.key_spaces) {
+        if (!snap.hovered.has_value()) continue;
+        const auto eit = hover_explicit_.find(sp);
+        const bool is_explicit = (eit != hover_explicit_.end() && eit->second);
+        if (!is_explicit) {
+            input.prior_implicit_hovers[sp] = *snap.hovered;
+            snap.hovered.reset();
+        }
+    }
+    input.hovered = nullptr;
+    if (hovered_.is_object()) {
+        const std::string hsp = (hovered_.contains("space") && hovered_["space"].is_string())
+            ? hovered_["space"].get<std::string>()
+            : std::string("default");
+        if (input.prior_implicit_hovers.count(hsp) == 0) {
+            input.hovered = hovered_;
+        }
+    }
+    input.picks_global_version = picks_global_version_;
+    input.picks_next_seq = picks_next_seq_;
     input.cursor = cursor_;
 
+    scene_host_.set_key_spaces(&input.key_spaces);
     scene_host_.set_pixel_scale(pixel_scale);
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
     caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
+    scene_host_.set_key_spaces(nullptr);
 
     if (!out.state_writes.empty()) {
         if (!states_.is_object()) states_ = nlohmann::json::object();
@@ -647,19 +673,157 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
         }
     }
 
-    if (out.pick_write.has_value()) {
-        if (!selections_.is_object()) selections_ = nlohmann::json::object();
-        const std::string key = !panel_id_.empty() ? panel_id_ : program_id_;
-        if (!key.empty()) {
-            if (out.pick_write->clear) {
-                selections_.erase(key);
+    auto same_pick_key_set = [](const caliper_ui::UiPickData& a, const caliper_ui::UiPickData& b) {
+        if (a.key != b.key || a.keys != b.keys || a.index != b.index) return false;
+        if (!a.key.has_value() && a.keys.empty() && !a.index.has_value()) {
+            return a.entity == b.entity && a.row == b.row && a.column == b.column;
+        }
+        return true;
+    };
+    const std::string local_panel = !panel_id_.empty() ? panel_id_ : program_id_;
+    auto apply_local_pick = [&](const caliper_ui::UiPickWrite& pw) {
+        if (pw.clear) {
+            if (pw.space.empty()) {
+                bool any = false;
+                for (auto& kv : key_spaces_) {
+                    if (kv.second.selection.has_value()) {
+                        kv.second.selection.reset();
+                        ++kv.second.version;
+                        any = true;
+                    }
+                }
+                if (any) ++picks_global_version_;
+                if (selections_.is_object()) selections_ = nlohmann::json::object();
             } else {
-                selections_[key] = out.pick_write->fields;
+                if (const auto sit = key_spaces_.find(pw.space); sit != key_spaces_.end()) {
+                    if (sit->second.selection.has_value()) {
+                        if (sit->second.selection->panel.has_value() && selections_.is_object())
+                            selections_.erase(*sit->second.selection->panel);
+                        sit->second.selection.reset();
+                        ++sit->second.version;
+                        ++picks_global_version_;
+                    }
+                }
+                if (selections_.is_object()) {
+                    std::vector<std::string> to_erase;
+                    for (const auto& [pid, val] : selections_.items()) {
+                        if (!val.is_object()) continue;
+                        const std::string sp = (val.contains("space") && val["space"].is_string())
+                            ? val["space"].get<std::string>()
+                            : std::string("default");
+                        if (sp == pw.space) to_erase.push_back(pid);
+                    }
+                    for (const std::string& pid : to_erase) selections_.erase(pid);
+                }
+            }
+        } else {
+            const std::string sp = pw.space.empty() ? std::string("default") : pw.space;
+            caliper_ui::UiPickData pk = caliper_ui::ui_pick_data_from_json(pw.fields);
+            pk.space = sp;
+            if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = local_panel;
+            caliper_ui::normalize_ui_pick_data(pk, sp);
+            if (pk.key.has_value() && pk.keys.empty()) pk.keys.push_back(*pk.key);
+            auto& snap = key_spaces_[sp];
+            if (!snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk)) {
+                ++snap.version;
+                ++picks_global_version_;
+                snap.selection_seq = ++picks_next_seq_;
+            }
+            pk.version = snap.version;
+            snap.selection = pk;
+            if (!local_panel.empty()) {
+                if (!selections_.is_object()) selections_ = nlohmann::json::object();
+                selections_[local_panel] = caliper_ui::ui_pick_data_to_json(pk);
             }
         }
-        if (pick_write_out) {
-            *pick_write_out = out.pick_write;
+    };
+    if (!out.pick_writes.empty()) {
+        for (const auto& pw : out.pick_writes) apply_local_pick(pw);
+        if (pick_write_out) *pick_write_out = out.pick_writes.back();
+    } else if (out.pick_write.has_value()) {
+        apply_local_pick(*out.pick_write);
+        if (pick_write_out) *pick_write_out = out.pick_write;
+    }
+
+    if (out.error.ok()) {
+        // Coalesce consecutive implicit hover writes per key space so overlapping keyed marks
+        // apply only the topmost hit without oscillating version numbers.
+        std::vector<const caliper_ui::UiHoverWrite*> ordered;
+        ordered.reserve(out.hover_writes.size());
+        for (const auto& hw : out.hover_writes) {
+            if (!hw.explicit_write && !hw.clear) {
+                const std::string sp = hw.space.empty() ? std::string("default") : hw.space;
+                bool replaced = false;
+                for (std::size_t j = ordered.size(); j > 0; --j) {
+                    const caliper_ui::UiHoverWrite* prev = ordered[j - 1];
+                    if (prev->explicit_write || prev->clear) break;
+                    const std::string prev_sp = prev->space.empty() ? std::string("default") : prev->space;
+                    if (prev_sp == sp) {
+                        ordered[j - 1] = &hw;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) ordered.push_back(&hw);
+            } else {
+                ordered.push_back(&hw);
+            }
         }
+
+        std::vector<std::string> touched_spaces;
+        for (const caliper_ui::UiHoverWrite* hwp : ordered) {
+            const auto& hw = *hwp;
+            if (hw.clear || !hw.pick.has_value()) {
+                if (hw.space.empty()) {
+                    bool any = false;
+                    for (auto& kv : key_spaces_) {
+                        if (kv.second.hovered.has_value()) {
+                            kv.second.hovered.reset();
+                            ++kv.second.version;
+                            hover_explicit_[kv.first] = false;
+                            any = true;
+                        }
+                    }
+                    if (any) ++picks_global_version_;
+                } else if (const auto sit = key_spaces_.find(hw.space); sit != key_spaces_.end()) {
+                    if (sit->second.hovered.has_value()) {
+                        sit->second.hovered.reset();
+                        ++sit->second.version;
+                        ++picks_global_version_;
+                        hover_explicit_[hw.space] = false;
+                    }
+                }
+            } else {
+                const std::string sp = hw.space.empty() ? std::string("default") : hw.space;
+                touched_spaces.push_back(sp);
+                caliper_ui::UiPickData pk = *hw.pick;
+                pk.space = sp;
+                if (!pk.panel.has_value() || pk.panel->empty()) pk.panel = local_panel;
+                caliper_ui::normalize_ui_pick_data(pk, sp);
+                auto& snap = key_spaces_[sp];
+                if (!snap.hovered.has_value() || !same_pick_key_set(*snap.hovered, pk)) {
+                    ++snap.version;
+                    ++picks_global_version_;
+                    snap.hover_seq = ++picks_next_seq_;
+                }
+                pk.version = snap.version;
+                snap.hovered = std::move(pk);
+                hover_explicit_[sp] = hw.explicit_write;
+            }
+        }
+        bool any_auto_clear = false;
+        for (auto& kv : key_spaces_) {
+            const auto eit = hover_explicit_.find(kv.first);
+            const bool is_explicit = (eit != hover_explicit_.end() && eit->second);
+            if (kv.second.hovered.has_value() && !is_explicit &&
+                std::find(touched_spaces.begin(), touched_spaces.end(), kv.first) == touched_spaces.end()) {
+                kv.second.hovered.reset();
+                ++kv.second.version;
+                any_auto_clear = true;
+            }
+        }
+        if (any_auto_clear) ++picks_global_version_;
+        hovered_ = out.hover_pick.has_value() ? caliper_ui::ui_pick_data_to_json(*out.hover_pick) : nlohmann::json(nullptr);
     }
 
     if (!out.cursor_writes.empty()) {

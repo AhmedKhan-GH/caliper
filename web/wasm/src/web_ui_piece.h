@@ -81,6 +81,10 @@ private:
     nlohmann::json states_ = nlohmann::json::object();
     nlohmann::json selections_ = nlohmann::json::object();
     nlohmann::json hovered_ = nullptr;
+    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> key_spaces_;
+    std::map<std::string, bool> hover_explicit_;
+    std::uint64_t picks_global_version_ = 0;
+    std::uint64_t picks_next_seq_ = 0;
     std::map<std::string, double> params_;
     std::map<std::string, caliper_ui::UiSeriesData> series_;
     std::map<std::string, caliper_ui::UiTensorData> tensors_;

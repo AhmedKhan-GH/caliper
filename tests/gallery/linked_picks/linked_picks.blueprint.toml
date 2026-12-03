@@ -1,0 +1,42 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Linked Key Spaces"
+description = "Keyed canvas digit tiles and a source-bound 3-D scene sharing one key space with same-frame hover and selection."
+
+[[source]]
+id = "probe"
+catalog = "live:probe_points"
+
+[[panel]]
+id = "tile_grid"
+primitive = "ui"
+title = "Probe Digit Tiles"
+
+[panel.bind]
+probe = "probe"
+
+[[panel]]
+id = "projection_scene"
+primitive = "ui"
+title = "3-D Projection Scene"
+
+[panel.bind]
+probe = "probe"
+
+[[program]]
+id = "tile_grid_ui"
+title = "Probe Digit Tiles UI"
+piece = { from = "workspace", hash = "sha256:06bb77ba5a1ff359d799c5c413de0f33a19b76cec74eaa350fb4047ea8e3ce58", name = "tile_grid", version = 1 }
+panel = "tile_grid"
+
+[[program]]
+id = "projection_scene_ui"
+title = "3-D Projection Scene UI"
+piece = { from = "workspace", hash = "sha256:9d40f6eae9504ae7e4a6ab9aea183ca09845ec54db3bf487ca10e71e79a6b46c", name = "projection_scene", version = 1 }
+panel = "projection_scene"
+
+[layout]
+split = "horizontal"
+shares = [46.0, 54.0]
+children = [{ panel = "tile_grid", min = [24, 20] }, { panel = "projection_scene", min = [24, 20] }]

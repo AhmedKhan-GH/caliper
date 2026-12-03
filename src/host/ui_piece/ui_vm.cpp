@@ -55,7 +55,18 @@ constexpr std::size_t kCmdNameMaxBytes = 64;
 constexpr std::size_t kPickAnnotationMaxBytes = 256;
 constexpr std::size_t kPickFieldsMaxKeys = 32;
 constexpr std::size_t kPickFieldKeyMaxBytes = 64;
+constexpr std::size_t kPickKeysMax = 4096;
 constexpr double kMaxSafeInt = 9007199254740991.0;
+
+bool same_pick_key_set(const UiPickData& a, const UiPickData& b) {
+    if (a.key != b.key)
+        return false;
+    if (a.keys != b.keys)
+        return false;
+    if (a.index != b.index)
+        return false;
+    return true;
+}
 
 bool is_valid_command_name(std::string_view name) {
     if (name.empty() || name.size() > kCmdNameMaxBytes)
@@ -889,33 +900,352 @@ int l_sources_resource(lua_State* state) {
     return 1;
 }
 
+bool parse_pick_target_arg(
+    lua_State* state,
+    UiVm::Impl* self,
+    const char* fn_name,
+    bool* out_clear,
+    std::string* out_space,
+    UiPickData* out_pick) {
+    *out_clear = false;
+    out_space->clear();
+    *out_pick = UiPickData{};
+
+    if (lua_isnoneornil(state, 1)) {
+        *out_clear = true;
+        return true;
+    }
+
+    const int t = lua_type(state, 1);
+    if (t == LUA_TNUMBER) {
+        const double n = lua_tonumber(state, 1);
+        if (!std::isfinite(n))
+            luaL_error(state, "%s number must be finite", fn_name);
+        *out_space = "default";
+        out_pick->entity = self->active_input->panel_id;
+        out_pick->panel = self->active_input->panel_id;
+        out_pick->space = *out_space;
+        out_pick->key = UiPickKey::from_double(n);
+        out_pick->value = n;
+        if (out_pick->key->is_int())
+            out_pick->index = out_pick->key->int_value;
+        normalize_ui_pick_data(*out_pick, *out_space);
+        return true;
+    }
+
+    if (t == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, 1, &slen);
+        if (slen == 0 || slen > limits::kInputTextBytesMax)
+            luaL_error(state, "%s string key must be 1..%zu bytes", fn_name, limits::kInputTextBytesMax);
+        *out_space = "default";
+        out_pick->entity = self->active_input->panel_id;
+        out_pick->panel = self->active_input->panel_id;
+        out_pick->space = *out_space;
+        out_pick->key = UiPickKey::from_string(std::string(s, slen));
+        normalize_ui_pick_data(*out_pick, *out_space);
+        return true;
+    }
+
+    if (t != LUA_TTABLE)
+        luaL_error(state, "%s target must be nil, a finite number, a string, or a table", fn_name);
+
+    const int tbl = lua_absindex(state, 1);
+
+    std::string explicit_space;
+    lua_pushstring(state, "space");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'space' must be a string", fn_name);
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > limits::kInputTextBytesMax) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'space' exceeds maximum byte length", fn_name);
+        }
+        explicit_space = self->resolve_key_space(std::string_view(s, slen), "");
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "clear");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'clear' must be a boolean", fn_name);
+        }
+        const bool do_clear = lua_toboolean(state, -1) != 0;
+        lua_pop(state, 1);
+        if (do_clear) {
+            *out_clear = true;
+            *out_space = explicit_space;
+            return true;
+        }
+    } else {
+        lua_pop(state, 1);
+    }
+
+    *out_space = explicit_space.empty() ? std::string("default") : explicit_space;
+    out_pick->space = *out_space;
+    out_pick->panel = self->active_input->panel_id;
+    out_pick->entity = (*out_space != "default") ? *out_space : self->active_input->panel_id;
+
+    lua_pushstring(state, "entity");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'entity' must be a string", fn_name);
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > limits::kInputTextBytesMax) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'entity' exceeds maximum byte length", fn_name);
+        }
+        out_pick->entity = std::string(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "key");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        UiPickKey pk;
+        if (!parse_lua_pick_key(state, -1, &pk, fn_name)) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'key' must be a finite number or non-empty string", fn_name);
+        }
+        out_pick->key = std::move(pk);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "keys");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        out_pick->keys = parse_lua_pick_keys_array(state, -1, fn_name);
+    }
+    lua_pop(state, 1);
+
+    auto read_opt_int = [&](const char* key, std::optional<std::int64_t>& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s field '%s' must be an integer", fn_name, key);
+            }
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d) || std::floor(d) != d || std::fabs(d) > kMaxSafeInt)
+                luaL_error(state, "%s field '%s' must be a finite integer", fn_name, key);
+            target = static_cast<std::int64_t>(d);
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_opt_num = [&](const char* key, std::optional<double>& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s field '%s' must be a finite number", fn_name, key);
+            }
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d))
+                luaL_error(state, "%s field '%s' must be a finite number", fn_name, key);
+            target = d;
+            return;
+        }
+        lua_pop(state, 1);
+    };
+
+    read_opt_int("index", out_pick->index);
+    read_opt_int("row_id", out_pick->row_id);
+    read_opt_int("row", out_pick->row);
+    read_opt_int("column", out_pick->column);
+    read_opt_num("x", out_pick->x);
+    read_opt_num("y", out_pick->y);
+    read_opt_num("z", out_pick->z);
+    read_opt_num("value", out_pick->value);
+    read_opt_int("step", out_pick->step);
+
+    lua_pushstring(state, "annotation");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'annotation' must be a string", fn_name);
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        if (slen > kPickAnnotationMaxBytes) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'annotation' exceeds %zu bytes", fn_name, kPickAnnotationMaxBytes);
+        }
+        out_pick->annotation = std::string(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "fields");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TTABLE) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s field 'fields' must be a table", fn_name);
+        }
+        const int ftbl = lua_absindex(state, -1);
+        lua_pushnil(state);
+        while (lua_next(state, ftbl) != 0) {
+            if (lua_type(state, -2) != LUA_TSTRING) {
+                lua_pop(state, 3);
+                luaL_error(state, "%s 'fields' keys must be strings", fn_name);
+            }
+            std::size_t klen = 0;
+            const char* k = lua_tolstring(state, -2, &klen);
+            if (klen == 0 || klen > kPickFieldKeyMaxBytes) {
+                lua_pop(state, 3);
+                luaL_error(state, "%s 'fields' key must be 1..%zu bytes", fn_name, kPickFieldKeyMaxBytes);
+            }
+            if (lua_type(state, -1) != LUA_TNUMBER) {
+                lua_pop(state, 3);
+                luaL_error(state, "%s 'fields' values must be finite numbers", fn_name);
+            }
+            const double v = lua_tonumber(state, -1);
+            if (!std::isfinite(v)) {
+                lua_pop(state, 3);
+                luaL_error(state, "%s 'fields' values must be finite numbers", fn_name);
+            }
+            if (out_pick->fields.size() >= kPickFieldsMaxKeys) {
+                lua_pop(state, 3);
+                luaL_error(state, "%s 'fields' exceeds maximum of %zu keys", fn_name, kPickFieldsMaxKeys);
+            }
+            out_pick->fields[std::string(k, klen)] = v;
+            lua_pop(state, 1);
+        }
+    }
+    lua_pop(state, 1);
+
+    normalize_ui_pick_data(*out_pick, *out_space);
+    return true;
+}
+
 int l_picks_selection(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
 
-    std::string target_panel = self->active_input->panel_id;
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
-            luaL_error(state, "picks.selection panel_id must be a string or nil");
+            luaL_error(state, "picks.selection space_or_panel must be a string or nil");
         std::size_t len = 0;
         const char* p = lua_tolstring(state, 1, &len);
-        target_panel.assign(p, len);
-    }
+        const std::string raw(p, len);
+        const std::string resolved = self->resolve_key_space(raw, raw);
 
-    if (self->pending_pick_write.has_value() && target_panel == self->active_input->panel_id) {
-        if (self->pending_pick_write->clear) {
+        if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
+            if (it->second.selection.has_value()) {
+                push_pick_data_table_ex(state, *it->second.selection, /*ensure_keys=*/true);
+                return 1;
+            }
             lua_pushnil(state);
-        } else {
-            push_json_value(state, self->pending_pick_write->fields);
+            return 1;
         }
+        if (resolved != raw) {
+            if (const auto it = self->working_key_spaces.find(raw); it != self->working_key_spaces.end()) {
+                if (it->second.selection.has_value()) {
+                    push_pick_data_table_ex(state, *it->second.selection, /*ensure_keys=*/true);
+                    return 1;
+                }
+                lua_pushnil(state);
+                return 1;
+            }
+        }
+        if (self->cleared_all_selections ||
+            self->cleared_selection_spaces.count(resolved) > 0 ||
+            self->cleared_selection_spaces.count(raw) > 0) {
+            lua_pushnil(state);
+            return 1;
+        }
+        // Lookup by panel ID across key spaces (latest selection emitted by that panel).
+        const UiPickData* by_panel = nullptr;
+        std::uint64_t best_seq = 0;
+        for (const auto& [sp, snap] : self->working_key_spaces) {
+            (void)sp;
+            if (snap.selection.has_value() && snap.selection->panel == raw) {
+                if (!by_panel || snap.selection_seq >= best_seq) {
+                    by_panel = &*snap.selection;
+                    best_seq = snap.selection_seq;
+                }
+            }
+        }
+        if (by_panel) {
+            push_pick_data_table_ex(state, *by_panel, /*ensure_keys=*/true);
+            return 1;
+        }
+        // Fallback to legacy per-panel selection map when that selection's space is not managed/cleared.
+        if (self->working_panel_selections.is_object()) {
+            const auto it = self->working_panel_selections.find(raw);
+            if (it != self->working_panel_selections.end() && it->is_object()) {
+                UiPickData pk = ui_pick_data_from_json(*it);
+                if (!pk.panel.has_value())
+                    pk.panel = raw;
+                const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                    ? self->resolve_key_space(*pk.space, *pk.space)
+                    : std::string("default");
+                if (self->working_key_spaces.count(leg_space) == 0 &&
+                    self->cleared_selection_spaces.count(leg_space) == 0 &&
+                    (!pk.space.has_value() ||
+                     (self->working_key_spaces.count(*pk.space) == 0 &&
+                      self->cleared_selection_spaces.count(*pk.space) == 0))) {
+                    normalize_ui_pick_data(pk, "default");
+                    push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
+                    return 1;
+                }
+            }
+        }
+        lua_pushnil(state);
         return 1;
     }
 
-    if (self->active_input->selections.is_object()) {
-        const auto it = self->active_input->selections.find(target_panel);
-        if (it != self->active_input->selections.end() && it->is_object()) {
-            push_json_value(state, *it);
-            return 1;
+    // Argument is nil: return latest active selection across key spaces, else legacy current panel.
+    const UiPickData* latest = nullptr;
+    std::uint64_t best_seq = 0;
+    for (const auto& [sp, snap] : self->working_key_spaces) {
+        (void)sp;
+        if (snap.selection.has_value()) {
+            if (!latest || snap.selection_seq >= best_seq) {
+                latest = &*snap.selection;
+                best_seq = snap.selection_seq;
+            }
+        }
+    }
+    if (latest) {
+        push_pick_data_table_ex(state, *latest, /*ensure_keys=*/true);
+        return 1;
+    }
+    if (!self->cleared_all_selections && self->working_panel_selections.is_object()) {
+        const auto it = self->working_panel_selections.find(self->active_input->panel_id);
+        if (it != self->working_panel_selections.end() && it->is_object()) {
+            UiPickData pk = ui_pick_data_from_json(*it);
+            if (!pk.panel.has_value())
+                pk.panel = self->active_input->panel_id;
+            const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                ? self->resolve_key_space(*pk.space, *pk.space)
+                : std::string("default");
+            if (self->working_key_spaces.count(leg_space) == 0 &&
+                self->cleared_selection_spaces.count(leg_space) == 0 &&
+                (!pk.space.has_value() ||
+                 (self->working_key_spaces.count(*pk.space) == 0 &&
+                  self->cleared_selection_spaces.count(*pk.space) == 0))) {
+                normalize_ui_pick_data(pk, "default");
+                push_pick_data_table_ex(state, pk, /*ensure_keys=*/true);
+                return 1;
+            }
         }
     }
     lua_pushnil(state);
@@ -925,13 +1255,105 @@ int l_picks_selection(lua_State* state) {
 int l_picks_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    if (self->pending_hover_pick.has_value()) {
-        push_pick_data_table(state, *self->pending_hover_pick);
+
+    if (!lua_isnoneornil(state, 1)) {
+        if (lua_type(state, 1) != LUA_TSTRING)
+            luaL_error(state, "picks.hovered space_or_panel must be a string or nil");
+        std::size_t len = 0;
+        const char* p = lua_tolstring(state, 1, &len);
+        const std::string raw(p, len);
+        const std::string resolved = self->resolve_key_space(raw, raw);
+
+        if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
+            if (it->second.hovered.has_value()) {
+                push_pick_data_table_ex(state, *it->second.hovered, /*ensure_keys=*/false);
+                return 1;
+            }
+            lua_pushnil(state);
+            return 1;
+        }
+        if (resolved != raw) {
+            if (const auto it = self->working_key_spaces.find(raw); it != self->working_key_spaces.end()) {
+                if (it->second.hovered.has_value()) {
+                    push_pick_data_table_ex(state, *it->second.hovered, /*ensure_keys=*/false);
+                    return 1;
+                }
+                lua_pushnil(state);
+                return 1;
+            }
+        }
+        if (self->cleared_all_hovers ||
+            self->cleared_hover_spaces.count(resolved) > 0 ||
+            self->cleared_hover_spaces.count(raw) > 0) {
+            lua_pushnil(state);
+            return 1;
+        }
+        const UiPickData* by_panel = nullptr;
+        std::uint64_t best_seq = 0;
+        for (const auto& [sp, snap] : self->working_key_spaces) {
+            (void)sp;
+            if (snap.hovered.has_value() && snap.hovered->panel == raw) {
+                if (!by_panel || snap.hover_seq >= best_seq) {
+                    by_panel = &*snap.hovered;
+                    best_seq = snap.hover_seq;
+                }
+            }
+        }
+        if (by_panel) {
+            push_pick_data_table_ex(state, *by_panel, /*ensure_keys=*/false);
+            return 1;
+        }
+        if (self->working_legacy_hovered.is_object()) {
+            UiPickData pk = ui_pick_data_from_json(self->working_legacy_hovered);
+            const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+                ? self->resolve_key_space(*pk.space, *pk.space)
+                : std::string("default");
+            if (self->working_key_spaces.count(leg_space) == 0 &&
+                self->cleared_hover_spaces.count(leg_space) == 0 &&
+                (!pk.space.has_value() ||
+                 (self->working_key_spaces.count(*pk.space) == 0 &&
+                  self->cleared_hover_spaces.count(*pk.space) == 0))) {
+                normalize_ui_pick_data(pk, "default");
+                if (pk.space == resolved || pk.space == raw || pk.panel == raw || pk.entity == raw ||
+                    raw == self->active_input->panel_id) {
+                    push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
+                    return 1;
+                }
+            }
+        }
+        lua_pushnil(state);
         return 1;
     }
-    if (self->active_input->hovered.is_object()) {
-        push_json_value(state, self->active_input->hovered);
+
+    const UiPickData* latest = nullptr;
+    std::uint64_t best_seq = 0;
+    for (const auto& [sp, snap] : self->working_key_spaces) {
+        (void)sp;
+        if (snap.hovered.has_value()) {
+            if (!latest || snap.hover_seq >= best_seq) {
+                latest = &*snap.hovered;
+                best_seq = snap.hover_seq;
+            }
+        }
+    }
+    if (latest) {
+        push_pick_data_table_ex(state, *latest, /*ensure_keys=*/false);
         return 1;
+    }
+    if (!self->cleared_all_hovers && self->working_legacy_hovered.is_object()) {
+        UiPickData pk = ui_pick_data_from_json(self->working_legacy_hovered);
+        const std::string leg_space = (pk.space.has_value() && !pk.space->empty())
+            ? self->resolve_key_space(*pk.space, *pk.space)
+            : std::string("default");
+        if (self->working_key_spaces.count(leg_space) == 0 &&
+            self->cleared_hover_spaces.count(leg_space) == 0 &&
+            (!pk.space.has_value() ||
+             (self->working_key_spaces.count(*pk.space) == 0 &&
+              self->cleared_hover_spaces.count(*pk.space) == 0))) {
+            normalize_ui_pick_data(pk, "default");
+            push_pick_data_table_ex(state, pk, /*ensure_keys=*/false);
+            return 1;
+        }
     }
     lua_pushnil(state);
     return 1;
@@ -941,190 +1363,65 @@ int l_picks_select(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
 
-    if (lua_isnoneornil(state, 1)) {
-        self->pending_pick_write = UiPickWrite{true, nlohmann::json::object()};
+    bool do_clear = false;
+    std::string space;
+    UiPickData pick;
+    parse_pick_target_arg(state, self, "picks.select", &do_clear, &space, &pick);
+
+    if (do_clear) {
+        self->apply_local_pick_write(UiPickWrite{true, nlohmann::json::object(), space});
         return 0;
     }
-
-    const int t = lua_type(state, 1);
-    if (t == LUA_TNUMBER) {
-        const double n = lua_tonumber(state, 1);
-        if (!std::isfinite(n))
-            luaL_error(state, "picks.select number must be finite");
-        nlohmann::json fields = nlohmann::json::object();
-        fields["entity"] = self->active_input->panel_id;
-        fields["value"] = n;
-        if (std::floor(n) == n && std::fabs(n) <= kMaxSafeInt)
-            fields["index"] = static_cast<std::int64_t>(n);
-        self->pending_pick_write = UiPickWrite{false, std::move(fields)};
-        return 0;
-    }
-
-    if (t != LUA_TTABLE)
-        luaL_error(state, "picks.select target must be nil, a finite number, or a table");
-
-    const int tbl = lua_absindex(state, 1);
-
-    lua_pushstring(state, "clear");
-    lua_rawget(state, tbl);
-    if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TBOOLEAN) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'clear' must be a boolean");
-        }
-        const bool do_clear = lua_toboolean(state, -1) != 0;
-        lua_pop(state, 1);
-        if (do_clear) {
-            self->pending_pick_write = UiPickWrite{true, nlohmann::json::object()};
-            return 0;
-        }
-    } else {
-        lua_pop(state, 1);
-    }
-
-    nlohmann::json fields = nlohmann::json::object();
-    fields["entity"] = self->active_input->panel_id;
-
-    lua_pushstring(state, "entity");
-    lua_rawget(state, tbl);
-    if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TSTRING) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'entity' must be a string");
-        }
-        std::size_t slen = 0;
-        const char* s = lua_tolstring(state, -1, &slen);
-        if (slen > limits::kInputTextBytesMax) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'entity' exceeds maximum byte length");
-        }
-        fields["entity"] = std::string(s, slen);
-    }
-    lua_pop(state, 1);
-
-    lua_pushstring(state, "space");
-    lua_rawget(state, tbl);
-    if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TSTRING) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'space' must be a string");
-        }
-        std::size_t slen = 0;
-        const char* s = lua_tolstring(state, -1, &slen);
-        if (slen > limits::kInputTextBytesMax) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'space' exceeds maximum byte length");
-        }
-        fields["space"] = std::string(s, slen);
-    }
-    lua_pop(state, 1);
-
-    auto read_opt_int = [&](const char* key) {
-        lua_pushstring(state, key);
-        lua_rawget(state, tbl);
-        if (!lua_isnil(state, -1)) {
-            if (lua_type(state, -1) != LUA_TNUMBER) {
-                lua_pop(state, 1);
-                luaL_error(state, "picks.select field '%s' must be an integer", key);
-            }
-            const double d = lua_tonumber(state, -1);
-            lua_pop(state, 1);
-            if (!std::isfinite(d) || std::floor(d) != d || std::fabs(d) > kMaxSafeInt)
-                luaL_error(state, "picks.select field '%s' must be a finite integer", key);
-            fields[key] = static_cast<std::int64_t>(d);
-            return;
-        }
-        lua_pop(state, 1);
-    };
-
-    auto read_opt_num = [&](const char* key) {
-        lua_pushstring(state, key);
-        lua_rawget(state, tbl);
-        if (!lua_isnil(state, -1)) {
-            if (lua_type(state, -1) != LUA_TNUMBER) {
-                lua_pop(state, 1);
-                luaL_error(state, "picks.select field '%s' must be a finite number", key);
-            }
-            const double d = lua_tonumber(state, -1);
-            lua_pop(state, 1);
-            if (!std::isfinite(d))
-                luaL_error(state, "picks.select field '%s' must be a finite number", key);
-            fields[key] = d;
-            return;
-        }
-        lua_pop(state, 1);
-    };
-
-    read_opt_int("index");
-    read_opt_int("row_id");
-    read_opt_int("row");
-    read_opt_int("column");
-    read_opt_num("x");
-    read_opt_num("y");
-    read_opt_num("z");
-    read_opt_num("value");
-    read_opt_int("step");
-
-    lua_pushstring(state, "annotation");
-    lua_rawget(state, tbl);
-    if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TSTRING) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'annotation' must be a string");
-        }
-        std::size_t slen = 0;
-        const char* s = lua_tolstring(state, -1, &slen);
-        if (slen > kPickAnnotationMaxBytes) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'annotation' exceeds %zu bytes", kPickAnnotationMaxBytes);
-        }
-        fields["annotation"] = std::string(s, slen);
-    }
-    lua_pop(state, 1);
-
-    lua_pushstring(state, "fields");
-    lua_rawget(state, tbl);
-    if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TTABLE) {
-            lua_pop(state, 1);
-            luaL_error(state, "picks.select field 'fields' must be a table");
-        }
-        const int ftbl = lua_absindex(state, -1);
-        nlohmann::json extra = nlohmann::json::object();
-        lua_pushnil(state);
-        while (lua_next(state, ftbl) != 0) {
-            if (lua_type(state, -2) != LUA_TSTRING) {
-                lua_pop(state, 3);
-                luaL_error(state, "picks.select 'fields' keys must be strings");
-            }
-            std::size_t klen = 0;
-            const char* k = lua_tolstring(state, -2, &klen);
-            if (klen == 0 || klen > kPickFieldKeyMaxBytes) {
-                lua_pop(state, 3);
-                luaL_error(state, "picks.select 'fields' key must be 1..%zu bytes", kPickFieldKeyMaxBytes);
-            }
-            if (lua_type(state, -1) != LUA_TNUMBER) {
-                lua_pop(state, 3);
-                luaL_error(state, "picks.select 'fields' values must be finite numbers");
-            }
-            const double v = lua_tonumber(state, -1);
-            if (!std::isfinite(v)) {
-                lua_pop(state, 3);
-                luaL_error(state, "picks.select 'fields' values must be finite numbers");
-            }
-            if (extra.size() >= kPickFieldsMaxKeys) {
-                lua_pop(state, 3);
-                luaL_error(state, "picks.select 'fields' exceeds maximum of %zu keys", kPickFieldsMaxKeys);
-            }
-            extra[std::string(k, klen)] = v;
-            lua_pop(state, 1);
-        }
-        fields["fields"] = std::move(extra);
-    }
-    lua_pop(state, 1);
-
-    self->pending_pick_write = UiPickWrite{false, std::move(fields)};
+    if (pick.key.has_value() && pick.keys.empty())
+        pick.keys.push_back(*pick.key);
+    self->apply_local_pick_write(UiPickWrite{false, ui_pick_data_to_json(pick), space});
     return 0;
+}
+
+int l_picks_hover(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    bool do_clear = false;
+    std::string space;
+    UiPickData pick;
+    parse_pick_target_arg(state, self, "picks.hover", &do_clear, &space, &pick);
+
+    if (do_clear) {
+        self->apply_local_hover_write(UiHoverWrite{true, space, std::nullopt, /*explicit_write=*/true});
+        return 0;
+    }
+    self->apply_local_hover_write(UiHoverWrite{false, space, std::move(pick), /*explicit_write=*/true});
+    return 0;
+}
+
+int l_picks_version(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+
+    if (!lua_isnoneornil(state, 1)) {
+        if (lua_type(state, 1) != LUA_TSTRING)
+            luaL_error(state, "picks.version space must be a string or nil");
+        std::size_t len = 0;
+        const char* s = lua_tolstring(state, 1, &len);
+        const std::string raw(s, len);
+        const std::string resolved = self->resolve_key_space(raw, raw);
+        if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
+            lua_pushnumber(state, static_cast<double>(it->second.version));
+            return 1;
+        }
+        if (resolved != raw) {
+            if (const auto it = self->working_key_spaces.find(raw); it != self->working_key_spaces.end()) {
+                lua_pushnumber(state, static_cast<double>(it->second.version));
+                return 1;
+            }
+        }
+        lua_pushnumber(state, 0.0);
+        return 1;
+    }
+
+    lua_pushnumber(state, static_cast<double>(self->working_picks_global_version));
+    return 1;
 }
 
 struct CursorFrameState {
@@ -1477,6 +1774,8 @@ int setup_vm_protected(lua_State* state) {
         {"selection", &l_picks_selection},
         {"hovered", &l_picks_hovered},
         {"select", &l_picks_select},
+        {"hover", &l_picks_hover},
+        {"version", &l_picks_version},
         {nullptr, nullptr},
     };
     static const luaL_Reg kCursorFuncs[] = {
@@ -2103,14 +2402,124 @@ void push_canvas_input_fields(
     lua_setfield(state, -2, "mods");
 }
 
-void push_pick_data_table(lua_State* state, const UiPickData& p) {
-    lua_createtable(state, 0, 15);
+void push_pick_key(lua_State* state, const UiPickKey& k) {
+    switch (k.kind) {
+        case UiPickKey::Kind::Int:
+            lua_pushnumber(state, static_cast<double>(k.int_value));
+            break;
+        case UiPickKey::Kind::Number:
+            lua_pushnumber(state, k.num_value);
+            break;
+        case UiPickKey::Kind::String:
+            lua_pushlstring(state, k.str_value.data(), k.str_value.size());
+            break;
+        case UiPickKey::Kind::None:
+        default:
+            lua_pushnil(state);
+            break;
+    }
+}
+
+bool parse_lua_pick_key(lua_State* state, int idx, UiPickKey* out, const char* /*err_ctx*/) {
+    if (!out)
+        return false;
+    const int abs_idx = lua_absindex(state, idx);
+    const int t = lua_type(state, abs_idx);
+    if (t == LUA_TNUMBER) {
+        const double d = lua_tonumber(state, abs_idx);
+        if (!std::isfinite(d))
+            return false;
+        *out = UiPickKey::from_double(d);
+        return true;
+    }
+    if (t == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, abs_idx, &slen);
+        if (slen == 0 || slen > limits::kInputTextBytesMax)
+            return false;
+        *out = UiPickKey::from_string(std::string(s, slen));
+        return true;
+    }
+    return false;
+}
+
+std::vector<UiPickKey> parse_lua_pick_keys_array(lua_State* state, int idx, const char* err_ctx) {
+    const int abs_idx = lua_absindex(state, idx);
+    if (lua_type(state, abs_idx) != LUA_TTABLE)
+        luaL_error(state, "%s field 'keys' must be an array of numbers or strings", err_ctx);
+    const std::size_t len = static_cast<std::size_t>(std::max(0, lua_objlen(state, abs_idx)));
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->consume_guard(state, len, self->limits.max_resource_elements,
+                        self->resource_elements_max_used, "pick keys");
+    if (len > kPickKeysMax)
+        self->fail_guard(state, std::string(err_ctx) + " field 'keys' exceeds maximum of " +
+            std::to_string(kPickKeysMax) + " entries");
+    std::vector<UiPickKey> out;
+    out.reserve(len);
+    for (std::size_t i = 0; i < len; ++i) {
+        lua_rawgeti(state, abs_idx, static_cast<int>(i) + 1);
+        UiPickKey pk;
+        const bool ok = parse_lua_pick_key(state, -1, &pk, err_ctx);
+        lua_pop(state, 1);
+        if (!ok) {
+            luaL_error(
+                state,
+                "%s field 'keys' element %zu must be a finite number or non-empty string",
+                err_ctx,
+                i + 1);
+        }
+        out.push_back(std::move(pk));
+    }
+    return out;
+}
+
+void push_pick_data_table_ex(lua_State* state, const UiPickData& p, bool ensure_keys) {
+    lua_createtable(state, 0, 19);
+    if (p.key.has_value() && !p.key->empty()) {
+        push_pick_key(state, *p.key);
+        lua_setfield(state, -2, "key");
+    } else if (p.index.has_value()) {
+        lua_pushnumber(state, static_cast<double>(*p.index));
+        lua_setfield(state, -2, "key");
+    }
+    if (!p.keys.empty()) {
+        lua_createtable(state, static_cast<int>(p.keys.size()), 0);
+        for (std::size_t i = 0; i < p.keys.size(); ++i) {
+            push_pick_key(state, p.keys[i]);
+            lua_rawseti(state, -2, static_cast<int>(i) + 1);
+        }
+        lua_setreadonly(state, -1, 1);
+        lua_setfield(state, -2, "keys");
+    } else if (ensure_keys) {
+        if (p.key.has_value() && !p.key->empty()) {
+            lua_createtable(state, 1, 0);
+            push_pick_key(state, *p.key);
+            lua_rawseti(state, -2, 1);
+            lua_setreadonly(state, -1, 1);
+            lua_setfield(state, -2, "keys");
+        } else if (p.index.has_value()) {
+            lua_createtable(state, 1, 0);
+            lua_pushnumber(state, static_cast<double>(*p.index));
+            lua_rawseti(state, -2, 1);
+            lua_setreadonly(state, -1, 1);
+            lua_setfield(state, -2, "keys");
+        }
+    }
+    if (p.panel.has_value() && !p.panel->empty()) {
+        lua_pushlstring(state, p.panel->data(), p.panel->size());
+        lua_setfield(state, -2, "panel");
+    }
+    lua_pushnumber(state, static_cast<double>(p.version));
+    lua_setfield(state, -2, "version");
     if (p.entity.has_value()) {
         lua_pushlstring(state, p.entity->data(), p.entity->size());
         lua_setfield(state, -2, "entity");
     }
-    if (p.space.has_value()) {
+    if (p.space.has_value() && !p.space->empty()) {
         lua_pushlstring(state, p.space->data(), p.space->size());
+        lua_setfield(state, -2, "space");
+    } else {
+        lua_pushliteral(state, "default");
         lua_setfield(state, -2, "space");
     }
     if (p.index.has_value()) {
@@ -2172,6 +2581,10 @@ void push_pick_data_table(lua_State* state, const UiPickData& p) {
         lua_setfield(state, -2, "fields");
     }
     lua_setreadonly(state, -1, 1);
+}
+
+void push_pick_data_table(lua_State* state, const UiPickData& p) {
+    push_pick_data_table_ex(state, p, /*ensure_keys=*/false);
 }
 
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex) {
@@ -2395,6 +2808,46 @@ UiImageOptions parse_ui_image_opts(
         }
 
         read_opt_double("z", opts.z);
+
+        lua_pushstring(state, "key");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            UiPickKey pk;
+            if (!parse_lua_pick_key(state, -1, &pk, fn_name)) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'key' must be a finite number or non-empty string", fn_name);
+            }
+            opts.key = std::move(pk);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "key_space");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'key_space' must be a string", fn_name);
+            }
+            std::size_t klen = 0;
+            const char* ks = lua_tolstring(state, -1, &klen);
+            if (klen > limits::kInputTextBytesMax) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'key_space' exceeds maximum byte length", fn_name);
+            }
+            opts.key_space.assign(ks, klen);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "auto_highlight");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'auto_highlight' must be a boolean", fn_name);
+            }
+            opts.auto_highlight = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
     }
 
     if (!lookup_colormap_lut(opts.colormap))
@@ -2626,44 +3079,40 @@ DecodedUiImage parse_and_rasterize_ui_image(
         lua_pushstring(state, "key");
         lua_rawget(state, oidx);
         if (!lua_isnil(state, -1)) {
-            const int kt = lua_type(state, -1);
-            if (kt == LUA_TNUMBER) {
-                const double kv = lua_tonumber(state, -1);
+            UiPickKey pk;
+            if (!parse_lua_pick_key(state, -1, &pk, fn_name)) {
                 lua_pop(state, 1);
-                if (!std::isfinite(kv))
-                    luaL_error(state, "%s option 'key' must be a finite number or string", fn_name);
-                opts.key = UiMarkKey::from_number(kv);
-            } else if (kt == LUA_TSTRING) {
-                std::size_t klen = 0;
-                const char* ks = lua_tolstring(state, -1, &klen);
-                if (klen > limits::kInputTextBytesMax) {
-                    lua_pop(state, 1);
-                    luaL_error(state, "%s option 'key' string exceeds maximum byte length", fn_name);
-                }
-                opts.key = UiMarkKey::from_string(std::string(ks, klen));
-                lua_pop(state, 1);
-            } else {
-                lua_pop(state, 1);
-                luaL_error(state, "%s option 'key' must be a finite number or string", fn_name);
+                luaL_error(state, "%s option 'key' must be a finite number or non-empty string", fn_name);
             }
-        } else {
-            lua_pop(state, 1);
+            opts.key = std::move(pk);
         }
+        lua_pop(state, 1);
 
-        lua_pushstring(state, "space_id");
+        lua_pushstring(state, "key_space");
         lua_rawget(state, oidx);
         if (!lua_isnil(state, -1)) {
             if (lua_type(state, -1) != LUA_TSTRING) {
                 lua_pop(state, 1);
-                luaL_error(state, "%s option 'space_id' must be a string", fn_name);
+                luaL_error(state, "%s option 'key_space' must be a string", fn_name);
             }
-            std::size_t slen = 0;
-            const char* ss = lua_tolstring(state, -1, &slen);
-            if (slen > limits::kInputTextBytesMax) {
+            std::size_t klen = 0;
+            const char* ks = lua_tolstring(state, -1, &klen);
+            if (klen > limits::kInputTextBytesMax) {
                 lua_pop(state, 1);
-                luaL_error(state, "%s option 'space_id' exceeds maximum byte length", fn_name);
+                luaL_error(state, "%s option 'key_space' exceeds maximum byte length", fn_name);
             }
-            opts.space_id = std::string(ss, slen);
+            opts.key_space.assign(ks, klen);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "auto_highlight");
+        lua_rawget(state, oidx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s option 'auto_highlight' must be a boolean", fn_name);
+            }
+            opts.auto_highlight = (lua_toboolean(state, -1) != 0);
         }
         lua_pop(state, 1);
     }
@@ -3052,7 +3501,20 @@ void UiVm::Impl::close() {
     scene_points_drawn = 0;
     state_writes.clear();
     pending_pick_write.reset();
+    pending_pick_writes.clear();
     pending_hover_pick.reset();
+    pending_hover_writes.clear();
+    working_panel_selections = nlohmann::json::object();
+    working_legacy_hovered = nullptr;
+    working_key_spaces.clear();
+    working_prior_implicit_hovers.clear();
+    active_implicit_hover_runs.clear();
+    cleared_selection_spaces.clear();
+    cleared_hover_spaces.clear();
+    cleared_all_selections = false;
+    cleared_all_hovers = false;
+    working_picks_global_version = 0;
+    working_picks_next_seq = 0;
     pending_commands.clear();
     missing_sources.clear();
     empty_sources.clear();
@@ -3080,6 +3542,290 @@ void UiVm::Impl::record_empty_source(std::string label) {
 
 void UiVm::Impl::record_nan_source(std::string label) {
     append_unique_bounded(nan_sources, std::move(label));
+}
+
+std::string UiVm::Impl::resolve_key_space(std::string_view raw, std::string_view fallback) const {
+    if (raw.empty())
+        return std::string(fallback);
+    if (active_input) {
+        const std::string key(raw);
+        if (const auto it = active_input->slot_to_source.find(key);
+            it != active_input->slot_to_source.end() && !it->second.empty()) {
+            return it->second;
+        }
+        UiRawSource tmp;
+        if (resolve_ui_raw_source(*active_input, raw, &tmp) && !tmp.source_id.empty())
+            return tmp.source_id;
+    }
+    return std::string(raw);
+}
+
+void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
+    const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
+    w.space = resolved_space;
+    if (w.clear) {
+        if (resolved_space.empty()) {
+            bool any_cleared = false;
+            for (auto& [sp, snap] : working_key_spaces) {
+                (void)sp;
+                if (snap.selection.has_value()) {
+                    snap.selection.reset();
+                    ++snap.version;
+                    any_cleared = true;
+                }
+            }
+            if (working_panel_selections.is_object() && !working_panel_selections.empty()) {
+                working_panel_selections = nlohmann::json::object();
+                any_cleared = true;
+            }
+            cleared_all_selections = true;
+            if (any_cleared)
+                ++working_picks_global_version;
+        } else {
+            cleared_selection_spaces.insert(resolved_space);
+            bool cleared = false;
+            if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
+                if (it->second.selection.has_value()) {
+                    if (it->second.selection->panel.has_value() && working_panel_selections.is_object())
+                        working_panel_selections.erase(*it->second.selection->panel);
+                    it->second.selection.reset();
+                    ++it->second.version;
+                    ++working_picks_global_version;
+                    cleared = true;
+                }
+            }
+            if (working_panel_selections.is_object()) {
+                std::vector<std::string> to_erase;
+                for (const auto& [pid, val] : working_panel_selections.items()) {
+                    if (!val.is_object())
+                        continue;
+                    const UiPickData lpk = ui_pick_data_from_json(val);
+                    const std::string lsp = (lpk.space.has_value() && !lpk.space->empty())
+                        ? resolve_key_space(*lpk.space, *lpk.space)
+                        : std::string("default");
+                    if (lsp == resolved_space || lpk.space == resolved_space)
+                        to_erase.push_back(pid);
+                }
+                for (const std::string& pid : to_erase) {
+                    working_panel_selections.erase(pid);
+                    if (!cleared) {
+                        ++working_picks_global_version;
+                        cleared = true;
+                    }
+                }
+            }
+        }
+    } else {
+        const std::string eff_space = resolved_space.empty() ? std::string("default") : resolved_space;
+        w.space = eff_space;
+        cleared_selection_spaces.erase(eff_space);
+        UiPickData pk = ui_pick_data_from_json(w.fields);
+        pk.space = eff_space;
+        if (active_input && !pk.panel.has_value())
+            pk.panel = active_input->panel_id;
+        normalize_ui_pick_data(pk, eff_space);
+        if (pk.key.has_value() && pk.keys.empty())
+            pk.keys.push_back(*pk.key);
+        UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
+        const bool changed = !snap.selection.has_value() || !same_pick_key_set(*snap.selection, pk);
+        if (changed) {
+            ++snap.version;
+            ++working_picks_global_version;
+            snap.selection_seq = ++working_picks_next_seq;
+        }
+        pk.version = snap.version;
+        snap.selection = pk;
+        w.fields = ui_pick_data_to_json(pk);
+        if (active_input && working_panel_selections.is_object())
+            working_panel_selections[active_input->panel_id] = w.fields;
+    }
+    pending_pick_write = w;
+    pending_pick_writes.push_back(std::move(w));
+}
+
+void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
+    const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
+    w.space = resolved_space;
+    if (w.clear || !w.pick.has_value()) {
+        w.clear = true;
+        w.pick.reset();
+        active_implicit_hover_runs.clear();
+        if (resolved_space.empty()) {
+            bool any_cleared = false;
+            for (auto& [sp, snap] : working_key_spaces) {
+                const bool had_prior = working_prior_implicit_hovers.erase(sp) > 0;
+                if (snap.hovered.has_value() || had_prior) {
+                    snap.hovered.reset();
+                    ++snap.version;
+                    any_cleared = true;
+                }
+            }
+            for (const auto& [sp, prior_pk] : working_prior_implicit_hovers) {
+                (void)prior_pk;
+                ++working_key_spaces[sp].version;
+                any_cleared = true;
+            }
+            working_prior_implicit_hovers.clear();
+            if (working_legacy_hovered.is_object()) {
+                working_legacy_hovered = nullptr;
+                any_cleared = true;
+            }
+            cleared_all_hovers = true;
+            if (any_cleared)
+                ++working_picks_global_version;
+            pending_hover_pick.reset();
+        } else {
+            cleared_hover_spaces.insert(resolved_space);
+            const bool had_prior = working_prior_implicit_hovers.erase(resolved_space) > 0;
+            bool cleared = false;
+            if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
+                if (it->second.hovered.has_value() || had_prior) {
+                    it->second.hovered.reset();
+                    ++it->second.version;
+                    ++working_picks_global_version;
+                    cleared = true;
+                }
+            } else if (had_prior) {
+                ++working_key_spaces[resolved_space].version;
+                ++working_picks_global_version;
+                cleared = true;
+            }
+            if (working_legacy_hovered.is_object()) {
+                const UiPickData lpk = ui_pick_data_from_json(working_legacy_hovered);
+                const std::string lsp = (lpk.space.has_value() && !lpk.space->empty())
+                    ? resolve_key_space(*lpk.space, *lpk.space)
+                    : std::string("default");
+                if (lsp == resolved_space || lpk.space == resolved_space) {
+                    working_legacy_hovered = nullptr;
+                    if (!cleared)
+                        ++working_picks_global_version;
+                }
+            }
+            if (pending_hover_pick.has_value()) {
+                const std::string psp = pending_hover_pick->space.value_or("default");
+                if (psp == resolved_space)
+                    pending_hover_pick.reset();
+            }
+        }
+        pending_hover_writes.push_back(std::move(w));
+        return;
+    }
+
+    const std::string eff_space = resolved_space.empty() ? std::string("default") : resolved_space;
+    w.space = eff_space;
+    UiPickData pk = *w.pick;
+    pk.space = eff_space;
+    if (active_input && !pk.panel.has_value())
+        pk.panel = active_input->panel_id;
+    normalize_ui_pick_data(pk, eff_space);
+    cleared_hover_spaces.erase(eff_space);
+
+    UiKeySpaceSnapshot& snap = working_key_spaces[eff_space];
+
+    if (!w.explicit_write) {
+        auto run_it = active_implicit_hover_runs.find(eff_space);
+        if (run_it != active_implicit_hover_runs.end() && run_it->second.write_index < pending_hover_writes.size()) {
+            ImplicitHoverRun& run = run_it->second;
+            const bool differs_from_base =
+                !run.base_hovered.has_value() || !same_pick_key_set(*run.base_hovered, pk);
+            if (differs_from_base && !run.bumped) {
+                snap.version = run.base_version + 1;
+                ++working_picks_global_version;
+                snap.hover_seq = ++working_picks_next_seq;
+                run.bumped = true;
+            } else if (!differs_from_base && run.bumped) {
+                snap.version = run.base_version;
+                if (working_picks_global_version > 0)
+                    --working_picks_global_version;
+                snap.hover_seq = run.base_hover_seq;
+                run.bumped = false;
+            }
+            pk.version = snap.version;
+            snap.hovered = pk;
+            w.pick = pk;
+            pending_hover_pick = pk;
+            pending_hover_writes[run.write_index] = std::move(w);
+            return;
+        }
+
+        ImplicitHoverRun run;
+        run.write_index = pending_hover_writes.size();
+        run.base_version = snap.version;
+        run.base_hover_seq = snap.hover_seq;
+        if (snap.hovered.has_value()) {
+            run.base_hovered = snap.hovered;
+        } else if (const auto pit = working_prior_implicit_hovers.find(eff_space);
+                   pit != working_prior_implicit_hovers.end()) {
+            run.base_hovered = pit->second;
+            working_prior_implicit_hovers.erase(pit);
+        }
+        const bool differs = !run.base_hovered.has_value() || !same_pick_key_set(*run.base_hovered, pk);
+        if (differs) {
+            ++snap.version;
+            ++working_picks_global_version;
+            snap.hover_seq = ++working_picks_next_seq;
+            run.bumped = true;
+        }
+        pk.version = snap.version;
+        snap.hovered = pk;
+        w.pick = pk;
+        pending_hover_pick = pk;
+        pending_hover_writes.push_back(std::move(w));
+        active_implicit_hover_runs[eff_space] = std::move(run);
+        return;
+    }
+
+    active_implicit_hover_runs.clear();
+    std::optional<UiPickData> base_hovered = snap.hovered;
+    if (!base_hovered.has_value()) {
+        if (const auto pit = working_prior_implicit_hovers.find(eff_space);
+            pit != working_prior_implicit_hovers.end()) {
+            base_hovered = pit->second;
+            working_prior_implicit_hovers.erase(pit);
+        }
+    }
+    const bool changed = !base_hovered.has_value() || !same_pick_key_set(*base_hovered, pk);
+    if (changed) {
+        ++snap.version;
+        ++working_picks_global_version;
+        snap.hover_seq = ++working_picks_next_seq;
+    }
+    pk.version = snap.version;
+    snap.hovered = pk;
+    w.pick = pk;
+    pending_hover_pick = pk;
+    pending_hover_writes.push_back(std::move(w));
+}
+
+void UiVm::Impl::ingest_mark_pick(const UiSourceMarkPick& mp, bool selectable) {
+    if (mp.hover_pick.has_value()) {
+        UiPickData hp = *mp.hover_pick;
+        const std::string sp = resolve_key_space(hp.space.value_or(""), "default");
+        hp.space = sp;
+        if (active_input && !hp.panel.has_value())
+            hp.panel = active_input->panel_id;
+        normalize_ui_pick_data(hp, sp);
+        apply_local_hover_write(UiHoverWrite{false, sp, std::move(hp), /*explicit_write=*/false});
+    }
+    if (mp.click_pick.has_value() && selectable) {
+        UiPickData cp = *mp.click_pick;
+        const std::string sp = resolve_key_space(cp.space.value_or(""), "default");
+        cp.space = sp;
+        if (active_input && !cp.panel.has_value())
+            cp.panel = active_input->panel_id;
+        normalize_ui_pick_data(cp, sp);
+        if (cp.key.has_value() && cp.keys.empty())
+            cp.keys.push_back(*cp.key);
+        apply_local_pick_write(UiPickWrite{false, ui_pick_data_to_json(cp), sp});
+    }
+}
+
+void UiVm::Impl::ingest_backend_mark_pick(bool selectable) {
+    if (!active_backend)
+        return;
+    const UiSourceMarkPick mp = active_backend->consume_last_mark_pick();
+    if (mp.hover_pick.has_value() || mp.click_pick.has_value())
+        ingest_mark_pick(mp, selectable);
 }
 
 void UiVm::Impl::require_frame(lua_State* state) {
@@ -3262,7 +4008,8 @@ void UiVm::Impl::notify_scene_pre_render() {
         t_active_cursor_frame->folded_write.has_value()) {
         cws.push_back(*t_active_cursor_frame->folded_write);
     }
-    active_backend->scene_pre_render(state_writes, pending_pick_write, cws);
+    active_backend->scene_pre_render_ex(state_writes, pending_pick_writes, pending_hover_writes, cws);
+    active_implicit_hover_runs.clear();
 }
 
 void UiVm::Impl::consume_command(lua_State* state) {
@@ -3561,15 +4308,30 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->area_depth = 0;
     impl_->state_writes.clear();
     impl_->pending_pick_write.reset();
+    impl_->pending_pick_writes.clear();
     impl_->pending_hover_pick.reset();
+    impl_->pending_hover_writes.clear();
     impl_->pending_commands.clear();
     impl_->missing_sources.clear();
     impl_->empty_sources.clear();
     impl_->nan_sources.clear();
     impl_->working_states = input.states.is_object() ? input.states : nlohmann::json::object();
+    impl_->working_panel_selections =
+        input.selections.is_object() ? input.selections : nlohmann::json::object();
+    impl_->working_legacy_hovered = input.hovered;
+    impl_->working_key_spaces = input.key_spaces;
+    impl_->working_prior_implicit_hovers = input.prior_implicit_hovers;
+    impl_->active_implicit_hover_runs.clear();
+    impl_->cleared_selection_spaces.clear();
+    impl_->cleared_hover_spaces.clear();
+    impl_->cleared_all_selections = false;
+    impl_->cleared_all_hovers = false;
+    impl_->working_picks_global_version = input.picks_global_version;
+    impl_->working_picks_next_seq = input.picks_next_seq;
     impl_->active_input = &input;
     impl_->active_backend = &backend;
     impl_->anim.begin_frame(static_cast<double>(input.dt));
+    backend.set_key_space_view(&impl_->working_key_spaces);
     impl_->frame_start = caliper_ui::UiClock::now();
     impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
 
@@ -3597,6 +4359,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
                 lua_callbacks(impl->L)->interrupt = nullptr;
             if (impl->T)
                 lua_settop(impl->T, top);
+            if (impl->active_backend)
+                impl->active_backend->set_key_space_view(nullptr);
             impl->active_input = nullptr;
             impl->active_backend = nullptr;
         }
@@ -3655,6 +4419,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
+    if (backend.vector_guard_exceeded() && !impl_->limits_exceeded) {
+        impl_->limits_exceeded = true;
+        impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
+    }
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {
@@ -3725,7 +4493,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             impl_->gestures.end_scope(impl_->active_scene_hit_key);
         }
         impl_->notify_scene_pre_render();
-        backend.scene_finish();
+        const UiSceneInput sinp = backend.scene_finish();
+        if (sinp.hover_pick.has_value() || sinp.pick.has_value())
+            impl_->ingest_mark_pick(UiSourceMarkPick{sinp.hover_pick, sinp.pick}, true);
         impl_->scene_open = false;
         impl_->active_scene_hit_key.clear();
         impl_->active_canvas_cached_hit.clear();
@@ -3802,7 +4572,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     out.state_writes = std::move(impl_->state_writes);
     out.pick_write = std::move(impl_->pending_pick_write);
+    out.pick_writes = std::move(impl_->pending_pick_writes);
     out.hover_pick = std::move(impl_->pending_hover_pick);
+    out.hover_writes = std::move(impl_->pending_hover_writes);
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
@@ -3822,8 +4594,146 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     return out;
 }
 
+UiPickKey UiPickKey::from_double(double v) {
+    if (!std::isfinite(v))
+        return UiPickKey{};
+    if (std::floor(v) == v && std::fabs(v) <= kMaxSafeInt)
+        return from_int(static_cast<std::int64_t>(v));
+    UiPickKey k;
+    k.kind = Kind::Number;
+    k.num_value = v;
+    return k;
+}
+
+UiPickKey UiPickKey::from_json(const nlohmann::json& j) {
+    if (j.is_number_integer())
+        return from_int(j.get<std::int64_t>());
+    if (j.is_number_unsigned()) {
+        const std::uint64_t u = j.get<std::uint64_t>();
+        if (u <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            return from_int(static_cast<std::int64_t>(u));
+        return from_double(static_cast<double>(u));
+    }
+    if (j.is_number_float())
+        return from_double(j.get<double>());
+    if (j.is_string()) {
+        const std::string& s = j.get_ref<const std::string&>();
+        if (!s.empty())
+            return from_string(s);
+    }
+    return UiPickKey{};
+}
+
+nlohmann::json UiPickKey::to_json() const {
+    switch (kind) {
+        case Kind::Int: return int_value;
+        case Kind::Number: return num_value;
+        case Kind::String: return str_value;
+        case Kind::None:
+        default:
+            return nullptr;
+    }
+}
+
+bool UiPickKey::operator==(const UiPickKey& o) const {
+    if (kind != o.kind)
+        return false;
+    switch (kind) {
+        case Kind::None: return true;
+        case Kind::Int: return int_value == o.int_value;
+        case Kind::Number: return num_value == o.num_value;
+        case Kind::String: return str_value == o.str_value;
+    }
+    return false;
+}
+
+bool UiPickKey::operator<(const UiPickKey& o) const {
+    if (kind != o.kind)
+        return static_cast<int>(kind) < static_cast<int>(o.kind);
+    switch (kind) {
+        case Kind::None: return false;
+        case Kind::Int: return int_value < o.int_value;
+        case Kind::Number: return num_value < o.num_value;
+        case Kind::String: return str_value < o.str_value;
+    }
+    return false;
+}
+
+bool UiKeySpaceSnapshot::is_key_hovered(const UiPickKey& k) const {
+    if (k.empty() || !hovered.has_value())
+        return false;
+    if (hovered->key.has_value() && *hovered->key == k)
+        return true;
+    for (const UiPickKey& hk : hovered->keys) {
+        if (hk == k)
+            return true;
+    }
+    if (hovered->index.has_value() && k.is_int() && *hovered->index == k.int_value)
+        return true;
+    return false;
+}
+
+bool UiKeySpaceSnapshot::is_key_selected(const UiPickKey& k) const {
+    if (k.empty() || !selection.has_value())
+        return false;
+    if (selection->key.has_value() && *selection->key == k)
+        return true;
+    for (const UiPickKey& sk : selection->keys) {
+        if (sk == k)
+            return true;
+    }
+    if (selection->index.has_value() && k.is_int() && *selection->index == k.int_value)
+        return true;
+    return false;
+}
+
+void normalize_ui_pick_data(UiPickData& pick, std::string_view fallback_space) {
+    // Deduplicate keys preserving order.
+    if (!pick.keys.empty()) {
+        std::vector<UiPickKey> unique;
+        unique.reserve(pick.keys.size());
+        for (const UiPickKey& k : pick.keys) {
+            if (k.empty())
+                continue;
+            if (std::find(unique.begin(), unique.end(), k) == unique.end())
+                unique.push_back(k);
+        }
+        pick.keys = std::move(unique);
+    }
+    if (!pick.key.has_value() || pick.key->empty()) {
+        if (!pick.keys.empty())
+            pick.key = pick.keys.front();
+        else if (pick.index.has_value())
+            pick.key = UiPickKey::from_int(*pick.index);
+        else if (pick.row.has_value())
+            pick.key = UiPickKey::from_int(*pick.row);
+        else if (pick.item.has_value())
+            pick.key = UiPickKey::from_int(*pick.item);
+    }
+    if (pick.key.has_value() && pick.key->is_int() && !pick.index.has_value())
+        pick.index = pick.key->int_value;
+    if ((!pick.space.has_value() || pick.space->empty()) && !fallback_space.empty())
+        pick.space = std::string(fallback_space);
+}
+
 nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
     nlohmann::json obj = nlohmann::json::object();
+    if (pick.key.has_value() && !pick.key->empty())
+        obj["key"] = pick.key->to_json();
+    else if (pick.index.has_value())
+        obj["key"] = *pick.index;
+    if (!pick.keys.empty()) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const UiPickKey& k : pick.keys) {
+            if (!k.empty())
+                arr.push_back(k.to_json());
+        }
+        if (!arr.empty())
+            obj["keys"] = std::move(arr);
+    }
+    if (pick.panel.has_value() && !pick.panel->empty())
+        obj["panel"] = *pick.panel;
+    obj["version"] = pick.version;
     if (pick.entity.has_value())
         obj["entity"] = *pick.entity;
     if (pick.space.has_value() && !pick.space->empty())
@@ -3900,6 +4810,89 @@ bool UiVm::collect_garbage_and_recover() {
     impl_->limits_error_msg.clear();
     impl_->diagnostic = UiDiagnostic{};
     return true;
+}
+
+UiPickData ui_pick_data_from_json(const nlohmann::json& obj) {
+    UiPickData out;
+    if (!obj.is_object())
+        return out;
+    auto read_str = [&](const char* k, std::optional<std::string>& dst) {
+        if (const auto it = obj.find(k); it != obj.end() && it->is_string())
+            dst = it->get<std::string>();
+    };
+    auto read_i64 = [&](const char* k, std::optional<std::int64_t>& dst) {
+        if (const auto it = obj.find(k); it != obj.end() && it->is_number()) {
+            if (it->is_number_integer()) {
+                dst = it->get<std::int64_t>();
+            } else if (it->is_number_unsigned()) {
+                const std::uint64_t u = it->get<std::uint64_t>();
+                if (u <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                    dst = static_cast<std::int64_t>(u);
+            } else {
+                const double d = it->get<double>();
+                if (std::isfinite(d) && std::floor(d) == d && std::fabs(d) <= kMaxSafeInt)
+                    dst = static_cast<std::int64_t>(d);
+            }
+        }
+    };
+    auto read_f64 = [&](const char* k, std::optional<double>& dst) {
+        if (const auto it = obj.find(k); it != obj.end() && it->is_number()) {
+            const double d = it->get<double>();
+            if (std::isfinite(d))
+                dst = d;
+        }
+    };
+
+    if (const auto it = obj.find("key"); it != obj.end() && !it->is_null()) {
+        UiPickKey pk = UiPickKey::from_json(*it);
+        if (!pk.empty())
+            out.key = std::move(pk);
+    }
+    if (const auto it = obj.find("keys"); it != obj.end() && it->is_array()) {
+        for (const auto& el : *it) {
+            UiPickKey pk = UiPickKey::from_json(el);
+            if (!pk.empty())
+                out.keys.push_back(std::move(pk));
+        }
+    }
+    read_str("panel", out.panel);
+    if (const auto it = obj.find("version"); it != obj.end() && it->is_number()) {
+        if (it->is_number_unsigned()) {
+            out.version = it->get<std::uint64_t>();
+        } else if (it->is_number_integer()) {
+            const std::int64_t v = it->get<std::int64_t>();
+            if (v >= 0)
+                out.version = static_cast<std::uint64_t>(v);
+        } else {
+            const double d = it->get<double>();
+            if (std::isfinite(d) && d >= 0.0)
+                out.version = static_cast<std::uint64_t>(d);
+        }
+    }
+    read_str("entity", out.entity);
+    read_str("space", out.space);
+    read_i64("index", out.index);
+    read_i64("row_id", out.row_id);
+    read_i64("row", out.row);
+    read_i64("column", out.column);
+    read_f64("x", out.x);
+    read_f64("y", out.y);
+    read_f64("z", out.z);
+    read_f64("value", out.value);
+    read_i64("step", out.step);
+    read_str("annotation", out.annotation);
+    read_str("program", out.program);
+    read_i64("item", out.item);
+    if (const auto it = obj.find("fields"); it != obj.end() && it->is_object()) {
+        for (const auto& [fk, fv] : it->items()) {
+            if (fv.is_number()) {
+                const double d = fv.get<double>();
+                if (std::isfinite(d))
+                    out.fields[fk] = d;
+            }
+        }
+    }
+    return out;
 }
 
 const UiDiagnostic& UiVm::diagnostic() const { return impl_->diagnostic; }

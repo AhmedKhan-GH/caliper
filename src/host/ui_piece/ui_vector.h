@@ -111,6 +111,7 @@ struct FillOptions {
     std::string id;
     bool anti_aliased = true;
     float hit_padding = 0.0f;
+    bool test_hit = false;
 };
 
 struct StrokeOptions {
@@ -121,6 +122,7 @@ struct StrokeOptions {
     std::string id;
     bool anti_aliased = true;
     float hit_padding = 0.0f;
+    bool test_hit = false;
 };
 
 struct TextOptions {
@@ -129,6 +131,7 @@ struct TextOptions {
     float align_x = 0.0f;
     float align_y = 0.0f;
     std::string id;
+    bool test_hit = false;
 };
 
 struct VectorCheckpoint {
@@ -360,6 +363,13 @@ public:
         std::uint32_t rgba8,
         const TextOptions& opts = {});
 
+    // Overlay a highlight ring and halo without a hit ID. Each stroke consumes one vector primitive.
+    void emit_highlight_last(
+        std::uint32_t ring_rgba8,
+        std::uint32_t halo_rgba8,
+        float ring_width = 2.0f,
+        float halo_width = 6.0f);
+
     // Per-frame telemetry and error reporting
     void set_limits(const VectorLimits& limits) { limits_ = limits; }
     const VectorLimits& limits() const { return limits_; }
@@ -419,6 +429,12 @@ private:
         std::uint32_t rgba8,
         float width,
         const StrokeOptions& opts);
+    void emit_stroke_geometry(
+        const std::vector<Subpath>& paths,
+        ImU32 draw_col,
+        float geom_width,
+        const StrokeOptions& opts,
+        bool force_close_polys);
 
     bool hit_test_fill(
         const std::vector<Subpath>& paths,
@@ -504,6 +520,12 @@ private:
     VectorLimits limits_{};
     VectorFrameUsage* frame_usage_ = nullptr;
     bool consume_frame(std::size_t& used, std::size_t limit, const char* label);
+
+    enum class LastEmitSource : std::uint8_t { None, Subpaths, Scratch, TextBox };
+    LastEmitSource last_emit_source_ = LastEmitSource::None;
+    bool last_emit_was_fill_ = false;
+    ImVec2 last_text_quad_[4] = {};
+
     std::size_t primitives_ = 0;
     std::size_t peak_path_points_ = 0;
     std::size_t peak_subpaths_ = 0;

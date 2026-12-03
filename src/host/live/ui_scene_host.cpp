@@ -456,6 +456,55 @@ struct UiSceneHost::Impl {
 
     enum class PickKind { None, Click, Hover };
 
+    struct StagedMarkPart {
+        std::string entity;
+        std::string key_space;
+        std::optional<caliper_ui::UiPickKey> single_key;
+        std::vector<caliper_ui::UiPickKey> keys;
+        bool is_lines = false;
+        bool strip = false;
+        bool is_source = false;
+        bool auto_highlight = true;
+        bool selectable = true;
+        float size_px = 5.0f;
+        std::size_t count = 0;
+
+        // Script-drawn geometry (when !is_source).
+        std::vector<std::array<float, 3>> positions;
+
+        // Source-bound geometry (valid for the current frame; cleared at finish_viewport end).
+        caliper_ui::UiRawSource source;
+        std::size_t ncols = 0;
+        std::size_t x_col = 0;
+        std::size_t y_col = 1;
+        bool has_z = false;
+        std::size_t z_col = 2;
+
+        std::array<double, 3> read_pos(std::size_t idx) const {
+            if (!is_source) {
+                if (idx >= positions.size())
+                    return {0.0, 0.0, 0.0};
+                return {positions[idx][0], positions[idx][1], positions[idx][2]};
+            }
+            const double px = read_source_cell(source, idx, x_col, ncols);
+            const double py = read_source_cell(source, idx, y_col, ncols);
+            const double pz = has_z ? read_source_cell(source, idx, z_col, ncols) : 0.0;
+            return {px, py, pz};
+        }
+
+        bool is_segment_keyed() const {
+            return is_lines && !strip && !keys.empty() && count >= 2u && keys.size() == (count / 2u);
+        }
+
+        caliper_ui::UiPickKey key_for(std::size_t idx) const {
+            if (idx < keys.size())
+                return keys[idx];
+            if (single_key.has_value())
+                return *single_key;
+            return caliper_ui::UiPickKey::from_int(static_cast<std::int64_t>(idx));
+        }
+    };
+
     struct ViewportEntry {
         std::unique_ptr<SceneView> owned_view;
         bool described = false;
@@ -472,6 +521,7 @@ struct UiSceneHost::Impl {
 
         // Cached Luau staged batches (owned viewports only).
         std::map<PartKey, std::uint64_t> part_digests;
+        std::map<PartKey, StagedMarkPart> staged_marks;
         std::map<std::string, std::string> path_to_part;
         std::map<std::string, std::string> path_to_source;
         std::set<PartKey> emitted_this_frame;
@@ -489,6 +539,7 @@ struct UiSceneHost::Impl {
         float pick_x_phys = 0.0f;
         float pick_y_phys = 0.0f;
         std::optional<caliper_ui::UiPickData> entity_pick;
+        bool entity_selectable = true;
         float entity_depth = 1.0f;
         std::optional<caliper_ui::UiPickData> program_pick;
         float program_depth = 1.0f;
@@ -504,6 +555,7 @@ struct UiSceneHost::Impl {
 
     struct ActiveViewport {
         bool open = false;
+        std::string panel_id;
         ViewportEntry* entry = nullptr;
         SceneView* view = nullptr;
         bool borrowed = false;
@@ -531,6 +583,8 @@ struct UiSceneHost::Impl {
     LiveSceneResolver live_scene_resolver;
     BeforeDrawHook before_draw_hook;
     PreRenderWritesHook pre_render_writes_hook;
+    PreRenderWritesExHook pre_render_writes_ex_hook;
+    const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* key_spaces = nullptr;
 
     struct SourceTextureKey {
         std::string panel_id;
@@ -957,11 +1011,21 @@ struct UiSceneHost::Impl {
     caliper_ui::UiPickData build_entity_pick_data(
         const ViewportEntry& vp,
         const SceneView& view,
-        const caliper_scene::Hit& hit) const {
+        const caliper_scene::Hit& hit,
+        bool* out_selectable = nullptr) const {
+        if (out_selectable) *out_selectable = true;
         caliper_ui::UiPickData out;
         const std::string raw_path = view.tree().path(hit.entity);
-        if (const auto sit = vp.path_to_source.find(raw_path);
-            sit != vp.path_to_source.end() && !sit->second.empty()) {
+        const bool is_lines = (hit.primitive == caliper_scene::Primitive::Lines);
+        const auto mit = vp.staged_marks.find(PartKey{raw_path, is_lines});
+        if (mit != vp.staged_marks.end() && out_selectable) {
+            *out_selectable = mit->second.selectable;
+        }
+        if (mit != vp.staged_marks.end() && !mit->second.key_space.empty()) {
+            out.entity = mit->second.entity;
+            out.space = mit->second.key_space;
+        } else if (const auto sit = vp.path_to_source.find(raw_path);
+                   sit != vp.path_to_source.end() && !sit->second.empty()) {
             out.entity = sit->second;
             out.space = sit->second;
         } else if (const auto it = vp.path_to_part.find(raw_path); it != vp.path_to_part.end()) {
@@ -973,6 +1037,8 @@ struct UiSceneHost::Impl {
         } else {
             out.entity = raw_path;
         }
+        if (active.open && !active.panel_id.empty())
+            out.panel = active.panel_id;
 
         std::int64_t idx = static_cast<std::int64_t>(hit.item);
         if (hit.primitive == caliper_scene::Primitive::Image &&
@@ -982,9 +1048,27 @@ struct UiSceneHost::Impl {
                 ? static_cast<std::int64_t>(hit.pixel[1]) * b->image_width + hit.pixel[0]
                 : 0;
         }
-        out.index = idx;
+        if (mit != vp.staged_marks.end() && !mit->second.key_space.empty()) {
+            if (mit->second.is_segment_keyed() && idx >= 0) {
+                const std::int64_t seg = idx / 2;
+                out.index = seg;
+                if (static_cast<std::size_t>(seg) < mit->second.keys.size())
+                    out.key = mit->second.key_for(static_cast<std::size_t>(seg));
+                else
+                    out.key = caliper_ui::UiPickKey::from_int(seg);
+            } else {
+                out.index = idx;
+                if (idx >= 0 && static_cast<std::size_t>(idx) < mit->second.count)
+                    out.key = mit->second.key_for(static_cast<std::size_t>(idx));
+                else
+                    out.key = caliper_ui::UiPickKey::from_int(idx);
+            }
+        } else {
+            out.index = idx;
+            out.key = caliper_ui::UiPickKey::from_int(idx);
+        }
         if (out.space.has_value() && !out.space->empty())
-            out.row = idx;
+            out.row = out.index;
         out.row_id = view.row_id(raw_path, hit.primitive, idx);
 
         if (hit.has_position) {
@@ -1039,6 +1123,7 @@ struct UiSceneHost::Impl {
         vp.pick_x_phys = mx_phys;
         vp.pick_y_phys = my_phys;
         vp.entity_pick.reset();
+        vp.entity_selectable = true;
         vp.program_pick.reset();
         vp.entity_depth = 1.0f;
         vp.program_depth = 1.0f;
@@ -1065,7 +1150,9 @@ struct UiSceneHost::Impl {
                 if (pr == caliper_scene::PickResult::Hit &&
                     hit.part != caliper_scene::DrawPart::Frustum &&
                     hit.part != caliper_scene::DrawPart::Axes) {
-                    vp.entity_pick = build_entity_pick_data(vp, view, hit);
+                    bool selectable = true;
+                    vp.entity_pick = build_entity_pick_data(vp, view, hit, &selectable);
+                    vp.entity_selectable = selectable;
                     vp.entity_depth = hit.depth;
                 }
             }
@@ -1094,20 +1181,27 @@ struct UiSceneHost::Impl {
             return;
 
         std::optional<caliper_ui::UiPickData> winner;
+        bool winner_selectable = true;
         if (vp.program_pick.has_value() &&
             (!vp.entity_pick.has_value() || !(vp.entity_depth < vp.program_depth))) {
             winner = std::move(vp.program_pick);
+            winner_selectable = true;
         } else if (vp.entity_pick.has_value()) {
             winner = std::move(vp.entity_pick);
+            winner_selectable = vp.entity_selectable;
         }
         vp.entity_pick.reset();
+        vp.entity_selectable = true;
         vp.program_pick.reset();
 
         const PickKind resolved_kind = vp.pending_kind;
         vp.pending_kind = PickKind::None;
 
         if (resolved_kind == PickKind::Click) {
-            vp.frame_click_pick = winner;
+            if (winner_selectable)
+                vp.frame_click_pick = winner;
+            else
+                vp.frame_click_pick.reset();
             if (winner.has_value())
                 vp.hover_pick = winner;
         } else if (resolved_kind == PickKind::Hover) {
@@ -1135,6 +1229,7 @@ struct UiSceneHost::Impl {
         vp.program_pending = false;
         vp.program_ticket = 0;
         vp.entity_pick.reset();
+        vp.entity_selectable = true;
         vp.program_pick.reset();
         vp.entity_depth = 1.0f;
         vp.program_depth = 1.0f;
@@ -1269,6 +1364,484 @@ struct UiSceneHost::Impl {
             }
         }
     }
+
+    static double point_seg_dist2_2d(double px, double py, double ax, double ay, double bx, double by) {
+        const double vx = bx - ax;
+        const double vy = by - ay;
+        const double l2 = vx * vx + vy * vy;
+        if (l2 <= 1e-12) {
+            const double dx = px - ax;
+            const double dy = py - ay;
+            return dx * dx + dy * dy;
+        }
+        const double t = std::clamp(((px - ax) * vx + (py - ay) * vy) / l2, 0.0, 1.0);
+        const double cx = ax + t * vx;
+        const double cy = ay + t * vy;
+        const double dx = px - cx;
+        const double dy = py - cy;
+        return dx * dx + dy * dy;
+    }
+
+    bool try_immediate_staged_pick(
+        ViewportEntry& vp,
+        const SceneView& view,
+        const caliper_ui::UiCanvasInput& canvas_inp,
+        ImVec2 p0,
+        ImVec2 p1) {
+        constexpr std::size_t kImmediatePickCap = 65536;
+        if (vp.gesture_captured_this_frame) {
+            vp.hover_pick.reset();
+            vp.frame_click_pick.reset();
+            return true;
+        }
+        if (vp.staged_marks.empty())
+            return false;
+#if defined(CALIPER_HAVE_DRAW)
+        if (!view.draw_runtimes().empty())
+            return false;
+#endif
+        std::size_t total_items = 0;
+        bool has_keyed_part = false;
+        for (const auto& [pk, part] : vp.staged_marks) {
+            (void)pk;
+            if (part.key_space.empty() || part.count == 0)
+                continue;
+            has_keyed_part = true;
+            total_items += part.count;
+            if (total_items > kImmediatePickCap)
+                return false;
+        }
+        if (!has_keyed_part)
+            return false;
+
+        if (!canvas_inp.hovered && !canvas_inp.clicked.left) {
+            vp.hover_pick.reset();
+            return true;
+        }
+        if (vp.drag_down && !canvas_inp.clicked.left)
+            return true;
+
+        caliper_scene::Mat4 clip;
+        if (!compute_viewport_clip(
+                view, active.has_pan_zoom_program, p0, p1, active.want_w, active.want_h, &clip, nullptr)) {
+            return false;
+        }
+        const double rect_w = std::max(1.0, static_cast<double>(p1.x - p0.x));
+        const double rect_h = std::max(1.0, static_cast<double>(p1.y - p0.y));
+        const double mx = static_cast<double>(canvas_inp.x);
+        const double my = static_cast<double>(canvas_inp.y);
+
+        auto proj = [&](double x, double y, double z, double* lx, double* ly, double* nz) -> bool {
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                return false;
+            double hp[4] = {};
+            caliper_scene::transform_h(clip, {x, y, z}, hp);
+            if (!std::isfinite(hp[3]) || hp[3] <= 1e-9)
+                return false;
+            const double nx = hp[0] / hp[3];
+            const double ny = hp[1] / hp[3];
+            const double ndc_z = hp[2] / hp[3];
+            if (!std::isfinite(nx) || !std::isfinite(ny) || !std::isfinite(ndc_z))
+                return false;
+            *lx = (nx + 1.0) * 0.5 * rect_w;
+            *ly = (1.0 - ny) * 0.5 * rect_h;
+            *nz = ndc_z;
+            return true;
+        };
+
+        bool found = false;
+        double best_z = std::numeric_limits<double>::infinity();
+        double best_d2 = std::numeric_limits<double>::infinity();
+        const StagedMarkPart* best_part = nullptr;
+        std::size_t best_idx = 0;
+        std::array<double, 3> best_pos{0.0, 0.0, 0.0};
+
+        for (const auto& [pk, part] : vp.staged_marks) {
+            (void)pk;
+            if (part.key_space.empty() || part.count == 0)
+                continue;
+            if (!part.is_lines) {
+                const double hr = std::max(8.0, static_cast<double>(part.size_px) * 0.5 + 5.0);
+                const double hr2 = hr * hr;
+                for (std::size_t i = 0; i < part.count; ++i) {
+                    const auto pos = part.read_pos(i);
+                    double lx = 0.0, ly = 0.0, nz = 0.0;
+                    if (!proj(pos[0], pos[1], pos[2], &lx, &ly, &nz))
+                        continue;
+                    const double dx = lx - mx;
+                    const double dy = ly - my;
+                    const double d2 = dx * dx + dy * dy;
+                    if (d2 <= hr2) {
+                        const bool better = !found ||
+                            (vp.is_3d ? (nz < best_z - 1e-4 || (std::fabs(nz - best_z) <= 1e-4 && d2 < best_d2))
+                                      : (d2 < best_d2));
+                        if (better) {
+                            found = true;
+                            best_z = nz;
+                            best_d2 = d2;
+                            best_part = &part;
+                            best_idx = i;
+                            best_pos = pos;
+                        }
+                    }
+                }
+            } else {
+                const double hr = std::max(6.0, static_cast<double>(part.size_px) * 0.5 + 4.0);
+                const double hr2 = hr * hr;
+                const std::size_t step = part.strip ? 1u : 2u;
+                for (std::size_t i = 0; i + 1 < part.count; i += step) {
+                    const auto a = part.read_pos(i);
+                    const auto b = part.read_pos(i + 1);
+                    double ax = 0.0, ay = 0.0, az = 0.0;
+                    double bx = 0.0, by = 0.0, bz = 0.0;
+                    if (!proj(a[0], a[1], a[2], &ax, &ay, &az) || !proj(b[0], b[1], b[2], &bx, &by, &bz))
+                        continue;
+                    const double d2 = point_seg_dist2_2d(mx, my, ax, ay, bx, by);
+                    if (d2 <= hr2) {
+                        const double nz = 0.5 * (az + bz);
+                        const bool better = !found ||
+                            (vp.is_3d ? (nz < best_z - 1e-4 || (std::fabs(nz - best_z) <= 1e-4 && d2 < best_d2))
+                                      : (d2 < best_d2));
+                        if (better) {
+                            found = true;
+                            best_z = nz;
+                            best_d2 = d2;
+                            best_part = &part;
+                            best_idx = part.is_segment_keyed() ? (i / 2u) : i;
+                            best_pos = a;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (found && best_part) {
+            caliper_ui::UiPickData pick;
+            pick.key = best_part->key_for(best_idx);
+            pick.space = best_part->key_space;
+            if (!active.panel_id.empty())
+                pick.panel = active.panel_id;
+            pick.entity = best_part->entity;
+            pick.index = static_cast<std::int64_t>(best_idx);
+            pick.row = static_cast<std::int64_t>(best_idx);
+            pick.x = best_pos[0];
+            pick.y = best_pos[1];
+            pick.z = best_pos[2];
+            if (canvas_inp.hovered)
+                vp.hover_pick = pick;
+            if (canvas_inp.clicked.left && best_part->selectable)
+                vp.frame_click_pick = std::move(pick);
+        } else if (canvas_inp.hovered) {
+            vp.hover_pick.reset();
+        }
+        return true;
+    }
+
+    void draw_staged_key_highlights(
+        ImDrawList* dl,
+        const ViewportEntry& vp,
+        const SceneView& view,
+        ImVec2 p0,
+        ImVec2 p1,
+        const caliper_ui::UiLookColors& look,
+        const std::optional<caliper_ui::UiPickData>& just_hovered,
+        const std::optional<caliper_ui::UiPickData>& just_clicked) const {
+        if (!dl || vp.staged_marks.empty())
+            return;
+
+        caliper_scene::Mat4 clip;
+        if (!compute_viewport_clip(
+                view, active.has_pan_zoom_program, p0, p1, active.want_w, active.want_h, &clip, nullptr)) {
+            return;
+        }
+        const double rect_w = std::max(1.0, static_cast<double>(p1.x - p0.x));
+        const double rect_h = std::max(1.0, static_cast<double>(p1.y - p0.y));
+        const ImU32 accent = look.accent ? look.accent : sternbild::col::bronze;
+        const ImU32 focus = sternbild::col::focus;
+
+        auto pick_colors = [&](bool hov, bool sel, ImU32* ring_out, ImU32* halo_out) {
+            if (sel && hov) {
+                *ring_out = accent;
+                *halo_out = sternbild::with_alpha(focus, 110);
+            } else if (sel) {
+                *ring_out = accent;
+                *halo_out = sternbild::with_alpha(accent, 84);
+            } else {
+                *ring_out = focus;
+                *halo_out = sternbild::with_alpha(focus, 88);
+            }
+        };
+
+        auto proj_screen = [&](double x, double y, double z, ImVec2* out_pt) -> bool {
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                return false;
+            double hp[4] = {};
+            caliper_scene::transform_h(clip, {x, y, z}, hp);
+            if (!std::isfinite(hp[3]) || hp[3] <= 1e-9)
+                return false;
+            const double nx = hp[0] / hp[3];
+            const double ny = hp[1] / hp[3];
+            if (!std::isfinite(nx) || !std::isfinite(ny))
+                return false;
+            out_pt->x = p0.x + static_cast<float>((nx + 1.0) * 0.5 * rect_w);
+            out_pt->y = p0.y + static_cast<float>((1.0 - ny) * 0.5 * rect_h);
+            return true;
+        };
+
+        bool pushed_clip = false;
+        auto ensure_clip = [&]() {
+            if (!pushed_clip) {
+                dl->PushClipRect(p0, p1, true);
+                pushed_clip = true;
+            }
+        };
+
+        for (const auto& kv : vp.staged_marks) {
+            const StagedMarkPart& part = kv.second;
+            if (!part.auto_highlight || part.key_space.empty() || part.count == 0)
+                continue;
+
+            const caliper_ui::UiKeySpaceSnapshot* snap = nullptr;
+            if (key_spaces) {
+                if (const auto sit = key_spaces->find(part.key_space); sit != key_spaces->end())
+                    snap = &sit->second;
+            }
+            const bool jh_match = just_hovered.has_value() && just_hovered->space.value_or("") == part.key_space;
+            const bool jc_match = just_clicked.has_value() && just_clicked->space.value_or("") == part.key_space;
+            if (!snap && !jh_match && !jc_match)
+                continue;
+
+            auto match_pick = [](const std::optional<caliper_ui::UiPickData>& d, const caliper_ui::UiPickKey& k) {
+                if (!d.has_value())
+                    return false;
+                if (!d->keys.empty()) {
+                    for (const auto& item : d->keys) {
+                        if (item == k)
+                            return true;
+                    }
+                    return false;
+                }
+                if (d->key.has_value())
+                    return *d->key == k;
+                if (d->index.has_value())
+                    return caliper_ui::UiPickKey::from_int(*d->index) == k;
+                return false;
+            };
+
+            if (part.is_lines && !part.strip) {
+                const std::size_t seg_count = part.count / 2u;
+                if (seg_count == 0)
+                    continue;
+                std::vector<std::tuple<std::size_t, bool, bool>> active_segs;
+                if (!part.single_key.has_value() && part.keys.empty()) {
+                    std::map<std::size_t, std::pair<bool, bool>> by_seg;
+                    auto collect_pk = [&](const std::optional<caliper_ui::UiPickData>& d, bool is_sel) {
+                        if (!d.has_value())
+                            return;
+                        auto add_k = [&](const caliper_ui::UiPickKey& k) {
+                            if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && static_cast<std::size_t>(*iv) < part.count) {
+                                const std::size_t seg = static_cast<std::size_t>(*iv) / 2u;
+                                if (seg < seg_count) {
+                                    auto& fl = by_seg[seg];
+                                    if (is_sel) fl.second = true; else fl.first = true;
+                                }
+                            }
+                        };
+                        if (!d->keys.empty()) {
+                            for (const auto& item : d->keys) add_k(item);
+                        } else if (d->key.has_value()) {
+                            add_k(*d->key);
+                        } else if (d->index.has_value()) {
+                            add_k(caliper_ui::UiPickKey::from_int(*d->index));
+                        }
+                    };
+                    if (snap) {
+                        collect_pk(snap->hovered, false);
+                        collect_pk(snap->selection, true);
+                    }
+                    if (jh_match) collect_pk(just_hovered, false);
+                    if (jc_match) collect_pk(just_clicked, true);
+                    for (const auto& [seg, fl] : by_seg)
+                        active_segs.emplace_back(seg, fl.first, fl.second);
+                } else if (part.single_key.has_value()) {
+                    const bool is_hov = (snap && snap->is_key_hovered(*part.single_key)) ||
+                                        (jh_match && match_pick(just_hovered, *part.single_key));
+                    const bool is_sel = (snap && snap->is_key_selected(*part.single_key)) ||
+                                        (jc_match && match_pick(just_clicked, *part.single_key));
+                    if (is_hov || is_sel) {
+                        const std::size_t lim = std::min<std::size_t>(seg_count, 4096u);
+                        for (std::size_t s = 0; s < lim; ++s)
+                            active_segs.emplace_back(s, is_hov, is_sel);
+                    }
+                } else if (part.is_segment_keyed()) {
+                    const std::size_t lim = std::min(seg_count, part.keys.size());
+                    for (std::size_t s = 0; s < lim; ++s) {
+                        const bool is_hov = (snap && snap->is_key_hovered(part.keys[s])) ||
+                                            (jh_match && match_pick(just_hovered, part.keys[s]));
+                        const bool is_sel = (snap && snap->is_key_selected(part.keys[s])) ||
+                                            (jc_match && match_pick(just_clicked, part.keys[s]));
+                        if (is_hov || is_sel)
+                            active_segs.emplace_back(s, is_hov, is_sel);
+                    }
+                } else {
+                    for (std::size_t s = 0; s < seg_count; ++s) {
+                        const std::size_t i0 = s * 2u;
+                        const std::size_t i1 = i0 + 1u;
+                        const bool h0 = i0 < part.keys.size() &&
+                            ((snap && snap->is_key_hovered(part.keys[i0])) ||
+                             (jh_match && match_pick(just_hovered, part.keys[i0])));
+                        const bool h1 = i1 < part.keys.size() &&
+                            ((snap && snap->is_key_hovered(part.keys[i1])) ||
+                             (jh_match && match_pick(just_hovered, part.keys[i1])));
+                        const bool s0 = i0 < part.keys.size() &&
+                            ((snap && snap->is_key_selected(part.keys[i0])) ||
+                             (jc_match && match_pick(just_clicked, part.keys[i0])));
+                        const bool s1 = i1 < part.keys.size() &&
+                            ((snap && snap->is_key_selected(part.keys[i1])) ||
+                             (jc_match && match_pick(just_clicked, part.keys[i1])));
+                        if (h0 || h1 || s0 || s1)
+                            active_segs.emplace_back(s, h0 || h1, s0 || s1);
+                    }
+                }
+                if (active_segs.empty())
+                    continue;
+                ensure_clip();
+                const float w = std::max(2.0f, part.size_px);
+                for (const auto& [seg, is_hov, is_sel] : active_segs) {
+                    const std::size_t i0 = seg * 2u;
+                    const std::size_t i1 = i0 + 1u;
+                    if (i1 >= part.count)
+                        continue;
+                    ImU32 ring = 0;
+                    ImU32 halo = 0;
+                    pick_colors(is_hov, is_sel, &ring, &halo);
+                    const auto a = part.read_pos(i0);
+                    const auto b = part.read_pos(i1);
+                    ImVec2 sa, sb;
+                    if (proj_screen(a[0], a[1], a[2], &sa) && proj_screen(b[0], b[1], b[2], &sb)) {
+                        dl->AddLine(sa, sb, is_sel ? sternbild::with_alpha(ring, 150) : halo,
+                                    is_sel ? (w + 8.0f) : (w + 5.5f));
+                        dl->AddLine(sa, sb, ring, is_sel ? (w + 3.0f) : (w + 1.8f));
+                        if (is_sel) {
+                            dl->AddLine(sa, sb, sternbild::with_alpha(sternbild::col::parchment, 210), 1.2f);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            std::vector<std::tuple<std::size_t, bool, bool>> active_indices;
+            if (!part.single_key.has_value() && part.keys.empty()) {
+                std::map<std::size_t, std::pair<bool, bool>> by_idx;
+                auto collect_pk = [&](const std::optional<caliper_ui::UiPickData>& d, bool is_sel) {
+                    if (!d.has_value())
+                        return;
+                    auto add_k = [&](const caliper_ui::UiPickKey& k) {
+                        if (auto iv = k.as_int(); iv.has_value() && *iv >= 0 && static_cast<std::size_t>(*iv) < part.count) {
+                            auto& fl = by_idx[static_cast<std::size_t>(*iv)];
+                            if (is_sel) fl.second = true; else fl.first = true;
+                        }
+                    };
+                    if (!d->keys.empty()) {
+                        for (const auto& item : d->keys) add_k(item);
+                    } else if (d->key.has_value()) {
+                        add_k(*d->key);
+                    } else if (d->index.has_value()) {
+                        add_k(caliper_ui::UiPickKey::from_int(*d->index));
+                    }
+                };
+                if (snap) {
+                    collect_pk(snap->hovered, false);
+                    collect_pk(snap->selection, true);
+                }
+                if (jh_match) collect_pk(just_hovered, false);
+                if (jc_match) collect_pk(just_clicked, true);
+                for (const auto& [idx, fl] : by_idx)
+                    active_indices.emplace_back(idx, fl.first, fl.second);
+            } else if (part.single_key.has_value()) {
+                const bool is_hov = (snap && snap->is_key_hovered(*part.single_key)) ||
+                                    (jh_match && match_pick(just_hovered, *part.single_key));
+                const bool is_sel = (snap && snap->is_key_selected(*part.single_key)) ||
+                                    (jc_match && match_pick(just_clicked, *part.single_key));
+                if (is_hov || is_sel) {
+                    const std::size_t lim = std::min<std::size_t>(part.count, 4096u);
+                    for (std::size_t i = 0; i < lim; ++i)
+                        active_indices.emplace_back(i, is_hov, is_sel);
+                }
+            } else {
+                const std::size_t lim = std::min(part.count, part.keys.size());
+                for (std::size_t i = 0; i < lim; ++i) {
+                    const bool is_hov = (snap && snap->is_key_hovered(part.keys[i])) ||
+                                        (jh_match && match_pick(just_hovered, part.keys[i]));
+                    const bool is_sel = (snap && snap->is_key_selected(part.keys[i])) ||
+                                        (jc_match && match_pick(just_clicked, part.keys[i]));
+                    if (is_hov || is_sel)
+                        active_indices.emplace_back(i, is_hov, is_sel);
+                }
+            }
+
+            if (active_indices.empty())
+                continue;
+
+            ensure_clip();
+            if (!part.is_lines) {
+                const float r = std::max(4.0f, part.size_px * 0.5f);
+                for (const auto& [idx, is_hov, is_sel] : active_indices) {
+                    const auto pos = part.read_pos(idx);
+                    ImVec2 sp;
+                    if (!proj_screen(pos[0], pos[1], pos[2], &sp))
+                        continue;
+                    ImU32 ring = 0;
+                    ImU32 halo = 0;
+                    pick_colors(is_hov, is_sel, &ring, &halo);
+                    if (is_sel) {
+                        dl->AddCircleFilled(sp, r + 8.5f, sternbild::with_alpha(ring, 150), 24);
+                        dl->AddCircle(sp, r + 5.5f, ring, 24, 2.8f);
+                        dl->AddCircle(sp, r + 8.0f, sternbild::with_alpha(sternbild::col::parchment, 220), 24, 1.2f);
+                    } else {
+                        dl->AddCircleFilled(sp, r + 6.0f, halo, 24);
+                        dl->AddCircle(sp, r + 3.5f, ring, 24, 2.0f);
+                    }
+                }
+            } else {
+                const float w = std::max(2.0f, part.size_px);
+                for (const auto& [idx, is_hov, is_sel] : active_indices) {
+                    ImU32 ring = 0;
+                    ImU32 halo = 0;
+                    pick_colors(is_hov, is_sel, &ring, &halo);
+                    std::size_t i0 = idx;
+                    std::size_t i1 = idx + 1;
+                    if (!part.strip) {
+                        i0 = idx * 2u;
+                        i1 = i0 + 1u;
+                    }
+                    if (i0 < part.count && i1 < part.count) {
+                        const auto a = part.read_pos(i0);
+                        const auto b = part.read_pos(i1);
+                        ImVec2 sa, sb;
+                        if (proj_screen(a[0], a[1], a[2], &sa) && proj_screen(b[0], b[1], b[2], &sb)) {
+                            dl->AddLine(sa, sb, is_sel ? sternbild::with_alpha(ring, 150) : halo,
+                                        is_sel ? (w + 8.0f) : (w + 5.5f));
+                            dl->AddLine(sa, sb, ring, is_sel ? (w + 3.0f) : (w + 1.8f));
+                            if (is_sel) {
+                                dl->AddLine(sa, sb, sternbild::with_alpha(sternbild::col::parchment, 210), 1.2f);
+                            }
+                        }
+                    } else if (idx < part.count) {
+                        const auto a = part.read_pos(idx);
+                        ImVec2 sa;
+                        if (proj_screen(a[0], a[1], a[2], &sa)) {
+                            dl->AddCircleFilled(sa, w + 5.0f, halo, 20);
+                            dl->AddCircle(sa, w + 3.0f, ring, 20, 2.0f);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pushed_clip)
+            dl->PopClipRect();
+    }
 };
 
 UiSceneHost::UiSceneHost() : impl_(std::make_unique<Impl>()) {}
@@ -1310,6 +1883,14 @@ void UiSceneHost::set_before_draw_hook(BeforeDrawHook fn) {
 
 void UiSceneHost::set_pre_render_writes_hook(PreRenderWritesHook fn) {
     impl_->pre_render_writes_hook = std::move(fn);
+}
+
+void UiSceneHost::set_pre_render_writes_ex_hook(PreRenderWritesExHook fn) {
+    impl_->pre_render_writes_ex_hook = std::move(fn);
+}
+
+void UiSceneHost::set_key_spaces(const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) {
+    impl_->key_spaces = spaces;
 }
 
 void UiSceneHost::reset() {
@@ -1552,6 +2133,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
 
     impl_->active = Impl::ActiveViewport{};
     impl_->active.open = true;
+    impl_->active.panel_id = std::string(panel_id);
     impl_->active.entry = &vp;
     impl_->active.view = view;
     impl_->active.borrowed = borrowed;
@@ -1606,6 +2188,28 @@ void UiSceneHost::stage_points(std::string_view part_id, const caliper_ui::UiSce
         impl_->active.look.flat_point ? impl_->active.look.flat_point : sternbild::col::flat_point;
     const std::uint32_t uniform_col = pts.color.value_or(default_col);
     const float size_px = std::clamp(pts.size.value_or(5.0f), 1.0f, 64.0f);
+
+    if (!pts.key_space.empty()) {
+        Impl::StagedMarkPart& mp = vp.staged_marks[pkey];
+        mp.entity = std::string(part_id);
+        mp.key_space = pts.key_space;
+        mp.single_key = pts.key;
+        mp.keys = pts.keys;
+        mp.is_lines = false;
+        mp.strip = false;
+        mp.is_source = false;
+        mp.auto_highlight = pts.auto_highlight;
+        mp.selectable = pts.selectable;
+        mp.size_px = size_px;
+        mp.count = pts.count;
+        mp.source = caliper_ui::UiRawSource{};
+        mp.positions.resize(pts.count);
+        for (std::size_t i = 0; i < pts.count; ++i) {
+            mp.positions[i] = {pts.xs[i], pts.ys[i], (is_3d && pts.zs) ? pts.zs[i] : 0.0f};
+        }
+    } else {
+        vp.staged_marks.erase(pkey);
+    }
 
     std::uint64_t digest = fnv1a_init();
     const std::uint8_t tag = 1u;
@@ -1713,6 +2317,31 @@ void UiSceneHost::stage_lines(std::string_view part_id, const caliper_ui::UiScen
         impl_->active.look.line ? impl_->active.look.line : sternbild::col::parchment;
     const std::uint32_t uniform_col = lines.color.value_or(default_col);
     const double width_px = std::clamp(static_cast<double>(lines.width.value_or(2.0f)), 0.5, 128.0);
+
+    if (!lines.key_space.empty()) {
+        Impl::StagedMarkPart& mp = vp.staged_marks[pkey];
+        mp.entity = std::string(part_id);
+        mp.key_space = lines.key_space;
+        mp.single_key = lines.key;
+        if (lines.keys.size() > n)
+            mp.keys.assign(lines.keys.begin(), lines.keys.begin() + static_cast<std::ptrdiff_t>(n));
+        else
+            mp.keys = lines.keys;
+        mp.is_lines = true;
+        mp.strip = lines.strip;
+        mp.is_source = false;
+        mp.auto_highlight = lines.auto_highlight;
+        mp.selectable = lines.selectable;
+        mp.size_px = static_cast<float>(width_px);
+        mp.count = n;
+        mp.source = caliper_ui::UiRawSource{};
+        mp.positions.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            mp.positions[i] = {lines.xs[i], lines.ys[i], (is_3d && lines.zs) ? lines.zs[i] : 0.0f};
+        }
+    } else {
+        vp.staged_marks.erase(pkey);
+    }
 
     std::uint64_t digest = fnv1a_init();
     const std::uint8_t tag = 2u;
@@ -1857,14 +2486,38 @@ void UiSceneHost::stage_points_source(
 
     const std::string resolved_source =
         pts.source.source_id.empty() ? std::string(part_id) : pts.source.source_id;
+    const std::string resolved_key_space =
+        pts.key_space.empty() ? resolved_source : pts.key_space;
     vp.path_to_part[path] = std::string(part_id);
-    vp.path_to_source[path] = resolved_source;
+    vp.path_to_source[path] = resolved_key_space;
     vp.emitted_this_frame.insert(pkey);
 
     const std::uint32_t default_col =
         impl_->active.look.flat_point ? impl_->active.look.flat_point : sternbild::col::flat_point;
     const std::uint32_t uniform_col = pts.color.value_or(default_col);
     const float size_px = std::clamp(pts.size.value_or(5.0f), 1.0f, 64.0f);
+
+    {
+        Impl::StagedMarkPart& mp = vp.staged_marks[pkey];
+        mp.entity = resolved_source;
+        mp.key_space = resolved_key_space;
+        mp.single_key = pts.key;
+        mp.keys.clear();
+        mp.is_lines = false;
+        mp.strip = false;
+        mp.is_source = true;
+        mp.auto_highlight = pts.auto_highlight;
+        mp.selectable = pts.selectable;
+        mp.size_px = size_px;
+        mp.count = n;
+        mp.positions.clear();
+        mp.source = pts.source;
+        mp.ncols = ncols;
+        mp.x_col = x_col;
+        mp.y_col = y_col;
+        mp.has_z = has_z;
+        mp.z_col = z_col;
+    }
     const int cmap_raw = pts.colormap.empty() ? 0 : caliper_ui::lookup_ui_colormap_id(pts.colormap);
     const int cmap_id = cmap_raw >= 0 ? cmap_raw : 0;
 
@@ -2261,14 +2914,38 @@ void UiSceneHost::stage_lines_source(
 
     const std::string resolved_source =
         lines.source.source_id.empty() ? std::string(part_id) : lines.source.source_id;
+    const std::string resolved_key_space =
+        lines.key_space.empty() ? resolved_source : lines.key_space;
     vp.path_to_part[path] = std::string(part_id);
-    vp.path_to_source[path] = resolved_source;
+    vp.path_to_source[path] = resolved_key_space;
     vp.emitted_this_frame.insert(pkey);
 
     const std::uint32_t default_col =
         impl_->active.look.line ? impl_->active.look.line : sternbild::col::parchment;
     const std::uint32_t uniform_col = lines.color.value_or(default_col);
     const double width_px = std::clamp(static_cast<double>(lines.width.value_or(2.0f)), 0.5, 128.0);
+
+    {
+        Impl::StagedMarkPart& mp = vp.staged_marks[pkey];
+        mp.entity = resolved_source;
+        mp.key_space = resolved_key_space;
+        mp.single_key = lines.key;
+        mp.keys.clear();
+        mp.is_lines = true;
+        mp.strip = lines.strip;
+        mp.is_source = true;
+        mp.auto_highlight = lines.auto_highlight;
+        mp.selectable = lines.selectable;
+        mp.size_px = static_cast<float>(width_px);
+        mp.count = n;
+        mp.positions.clear();
+        mp.source = lines.source;
+        mp.ncols = ncols;
+        mp.x_col = x_col;
+        mp.y_col = y_col;
+        mp.has_z = has_z;
+        mp.z_col = z_col;
+    }
     const int cmap_raw = lines.colormap.empty() ? 0 : caliper_ui::lookup_ui_colormap_id(lines.colormap);
     const int cmap_id = cmap_raw >= 0 ? cmap_raw : 0;
 
@@ -2860,6 +3537,23 @@ std::shared_ptr<const void> UiSceneHost::take_viewport_texture_lease() {
     return std::exchange(impl_->viewport_texture_lease, {});
 }
 
+void UiSceneHost::pre_render_writes_ex(
+    std::string_view panel_id,
+    const std::vector<caliper_ui::UiStateWrite>& state_writes,
+    const std::vector<caliper_ui::UiPickWrite>& pick_writes,
+    const std::vector<caliper_ui::UiHoverWrite>& hover_writes,
+    const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) {
+    if (impl_->pre_render_writes_ex_hook) {
+        impl_->pre_render_writes_ex_hook(
+            std::string(panel_id), state_writes, pick_writes, hover_writes, cursor_writes);
+    } else {
+        std::optional<caliper_ui::UiPickWrite> last_pick;
+        if (!pick_writes.empty())
+            last_pick = pick_writes.back();
+        pre_render_writes(panel_id, state_writes, last_pick, cursor_writes);
+    }
+}
+
 caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
     caliper_ui::UiSceneInput out;
     if (!impl_->active.open || !impl_->active.entry)
@@ -2888,6 +3582,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                     std::string why;
                     view->apply(c, &why);
                     const std::string cleared_path = it->first.path;
+                    vp.staged_marks.erase(it->first);
                     it = vp.part_digests.erase(it);
                     const bool still_used =
                         vp.part_digests.find(Impl::PartKey{cleared_path, false}) != vp.part_digests.end() ||
@@ -2899,6 +3594,12 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                 } else {
                     ++it;
                 }
+            }
+            for (auto mit = vp.staged_marks.begin(); mit != vp.staged_marks.end();) {
+                if (vp.emitted_this_frame.find(mit->first) == vp.emitted_this_frame.end())
+                    mit = vp.staged_marks.erase(mit);
+                else
+                    ++mit;
             }
         }
 
@@ -2926,6 +3627,11 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             view->note(why);
 
         impl_->viewport_texture_lease = view->retain_color_target();
+
+        // Zero-lag same-frame pick for keyed/source-bound staged parts (before drawing highlights).
+        const bool used_immediate_pick =
+            impl_->try_immediate_staged_pick(vp, *view, canvas_inp, p0, p1);
+
         if (dl) {
             if (const std::uint64_t tex = view->imgui_texture()) {
                 dl->AddImage(static_cast<ImTextureID>(tex), p0, p1);
@@ -2933,37 +3639,46 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                 const ImU32 bg = impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep;
                 dl->AddRectFilled(p0, p1, bg);
             }
+            impl_->draw_staged_key_highlights(
+                dl, vp, *view, p0, p1, impl_->active.look, vp.hover_pick, vp.frame_click_pick);
             impl_->draw_viewport_overlays(dl, *view, p0, p1, impl_->active.opts, impl_->active.look);
         }
 
-        // Issue GPU click or 30 Hz hover pick against the freshly rendered target.
+        // Issue GPU click or 30 Hz hover pick against the freshly rendered target when immediate pick did not handle it.
         const float kx = view->width() ? static_cast<float>(view->width()) / rect_w : 1.0f;
         const float ky = view->height() ? static_cast<float>(view->height()) / rect_h : 1.0f;
         const float mx_phys = std::clamp(canvas_inp.x * kx, 0.0f, static_cast<float>(std::max<uint32_t>(view->width(), 1)));
         const float my_phys = std::clamp(canvas_inp.y * ky, 0.0f, static_cast<float>(std::max<uint32_t>(view->height(), 1)));
 
-        if (canvas_inp.clicked.left && !vp.gesture_captured_this_frame &&
-            view->width() > 0 && view->height() > 0) {
-            impl_->request_pick_at(vp, *view, Impl::PickKind::Click, mx_phys, my_phys);
-            impl_->poll_pending_pick(vp, *view);
-        } else if (canvas_inp.hovered && !vp.drag_down && !vp.gesture_captured_this_frame &&
-                   !canvas_inp.down.left && !canvas_inp.down.right && !canvas_inp.down.middle &&
-                   vp.pending_kind != Impl::PickKind::Click &&
-                   view->width() > 0 && view->height() > 0) {
-            const auto now = std::chrono::steady_clock::now();
-            const double elapsed_ms = vp.has_hover_attempt
-                ? std::chrono::duration<double, std::milli>(now - vp.last_hover_request).count()
-                : kHoverPickIntervalMs;
-            if (vp.pending_kind == Impl::PickKind::None && elapsed_ms >= kHoverPickIntervalMs) {
-                vp.has_hover_attempt = true;
-                vp.last_hover_request = now;
-                impl_->request_pick_at(vp, *view, Impl::PickKind::Hover, mx_phys, my_phys);
+        if (!used_immediate_pick && !vp.gesture_captured_this_frame) {
+            if (canvas_inp.clicked.left && view->width() > 0 && view->height() > 0) {
+                impl_->request_pick_at(vp, *view, Impl::PickKind::Click, mx_phys, my_phys);
                 impl_->poll_pending_pick(vp, *view);
-            } else if (vp.pending_kind == Impl::PickKind::Hover) {
+            } else if (canvas_inp.hovered && !vp.drag_down &&
+                       !canvas_inp.down.left && !canvas_inp.down.right && !canvas_inp.down.middle &&
+                       vp.pending_kind != Impl::PickKind::Click &&
+                       view->width() > 0 && view->height() > 0) {
+                const auto now = std::chrono::steady_clock::now();
+                const double elapsed_ms = vp.has_hover_attempt
+                    ? std::chrono::duration<double, std::milli>(now - vp.last_hover_request).count()
+                    : kHoverPickIntervalMs;
+                if (vp.pending_kind == Impl::PickKind::None && elapsed_ms >= kHoverPickIntervalMs) {
+                    vp.has_hover_attempt = true;
+                    vp.last_hover_request = now;
+                    impl_->request_pick_at(vp, *view, Impl::PickKind::Hover, mx_phys, my_phys);
+                    impl_->poll_pending_pick(vp, *view);
+                } else if (vp.pending_kind == Impl::PickKind::Hover) {
+                    impl_->poll_pending_pick(vp, *view);
+                }
+            } else if (vp.pending_kind == Impl::PickKind::Click) {
                 impl_->poll_pending_pick(vp, *view);
             }
-        } else if (vp.pending_kind == Impl::PickKind::Click) {
-            impl_->poll_pending_pick(vp, *view);
+        }
+
+        // Release transient per-frame source handles so no raw pointers outlive this frame.
+        for (auto& [pk, part] : vp.staged_marks) {
+            (void)pk;
+            part.source = caliper_ui::UiRawSource{};
         }
 
         out.pick = vp.frame_click_pick;
@@ -2990,6 +3705,10 @@ void UiSceneHost::abort_viewport() {
         vp.gesture_captured_this_frame = false;
         if (vp.last_region_gesture.has_value() && vp.last_region_gesture->active)
             vp.last_region_gesture.reset();
+        for (auto& [pk, part] : impl_->active.entry->staged_marks) {
+            (void)pk;
+            part.source = caliper_ui::UiRawSource{};
+        }
     }
     impl_->next_suppress_left_drag = false;
     impl_->restore_borrowed_view();

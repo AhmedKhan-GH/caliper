@@ -138,21 +138,7 @@ UiMarkKey check_mark_key_at(lua_State* state, int idx, const char* what) {
     return UiMarkKey{};
 }
 
-void read_opt_mark_key_field(
-    lua_State* state,
-    int abs_idx,
-    const char* field,
-    const char* what,
-    std::optional<UiMarkKey>& out) {
-    lua_pushstring(state, field);
-    lua_rawget(state, abs_idx);
-    if (!lua_isnil(state, -1)) {
-        out = check_mark_key_at(state, -1, what);
-    }
-    lua_pop(state, 1);
-}
-
-void read_opt_space_id_field(
+void read_opt_key_space_field(
     lua_State* state,
     int abs_idx,
     const char* field,
@@ -176,18 +162,6 @@ void read_opt_space_id_field(
     lua_pop(state, 1);
 }
 
-void read_opt_space_id_field(
-    lua_State* state,
-    int abs_idx,
-    const char* field,
-    const char* what,
-    std::string& out) {
-    std::optional<std::string> opt;
-    read_opt_space_id_field(state, abs_idx, field, what, opt);
-    if (opt.has_value())
-        out = std::move(*opt);
-}
-
 void push_mark_key(lua_State* state, const UiMarkKey& key) {
     if (key.is_string)
         lua_pushlstring(state, key.text.data(), key.text.size());
@@ -198,7 +172,7 @@ void push_mark_key(lua_State* state, const UiMarkKey& key) {
 void register_mark_surface_px(
     UiVm::Impl* self,
     const UiMarkKey& key,
-    std::string_view space_id,
+    std::string_view key_space,
     float px,
     float py) {
     if (!self || !self->has_active_vector_surface())
@@ -212,20 +186,34 @@ void register_mark_surface_px(
     mark.key = key;
     mark.px = px;
     mark.py = py;
-    mark.space_id.assign(space_id.data(), space_id.size());
+    mark.key_space = self->resolve_key_space(key_space, "default");
     self->gestures.add_mark(scope_key, std::move(mark));
 }
 
 void register_mark_local_px(
     UiVm::Impl* self,
     const std::optional<UiMarkKey>& key,
-    std::string_view space_id,
+    std::string_view key_space,
     float lx,
     float ly) {
     if (!key.has_value() || !self || !self->has_active_vector_surface() || !self->active_backend)
         return;
     const auto [spx, spy] = self->active_backend->canvas_to_surface_pixels(lx, ly);
-    register_mark_surface_px(self, *key, space_id, spx, spy);
+    register_mark_surface_px(self, *key, key_space, spx, spy);
+}
+
+void register_mark_local_px(
+    UiVm::Impl* self,
+    const std::optional<UiPickKey>& key,
+    std::string_view key_space,
+    float lx,
+    float ly) {
+    if (!key.has_value())
+        return;
+    const UiMarkKey mark_key = key->is_string()
+        ? UiMarkKey::from_string(key->str_value)
+        : UiMarkKey::from_number(key->num_value);
+    register_mark_local_px(self, std::optional<UiMarkKey>{mark_key}, key_space, lx, ly);
 }
 
 void register_plot_series_marks(
@@ -242,7 +230,7 @@ void register_plot_series_marks(
             if (!std::isfinite(xs[i]) || !std::isfinite(ys[i]))
                 continue;
             const auto [px, py] = self->active_backend->plot_to_local_pixels(xs[i], ys[i]);
-            register_mark_surface_px(self, style.keys[i], style.space_id, px, py);
+            register_mark_surface_px(self, style.keys[i].is_string() ? UiMarkKey::from_string(style.keys[i].str_value) : UiMarkKey::from_number(style.keys[i].num_value), style.key_space, px, py);
         }
     } else if (style.key.has_value()) {
         double sum_x = 0.0;
@@ -259,9 +247,157 @@ void register_plot_series_marks(
             const auto [px, py] = self->active_backend->plot_to_local_pixels(
                 sum_x / static_cast<double>(valid),
                 sum_y / static_cast<double>(valid));
-            register_mark_surface_px(self, *style.key, style.space_id, px, py);
+            register_mark_surface_px(self, style.key->is_string() ? UiMarkKey::from_string(style.key->str_value) : UiMarkKey::from_number(style.key->num_value), style.key_space, px, py);
         }
     }
+}
+
+UiColumnRef parse_optional_column_ref(
+    lua_State* state,
+    int tbl,
+    const char* key,
+    const char* fn_name) {
+    UiColumnRef out;
+    lua_pushstring(state, key);
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        const int t = lua_type(state, -1);
+        if (t == LUA_TNUMBER) {
+            const double d = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            if (!std::isfinite(d) || std::floor(d) != d || d < 1.0 || d > static_cast<double>(limits::kTableColumnsMax))
+                luaL_error(state, "%s '%s' column index must be an integer in 1..%zu", fn_name, key, limits::kTableColumnsMax);
+            out.index_1based = static_cast<int>(d);
+            return out;
+        }
+        if (t == LUA_TSTRING) {
+            std::size_t slen = 0;
+            const char* s = lua_tolstring(state, -1, &slen);
+            if (slen == 0 || slen > 256) {
+                lua_pop(state, 1);
+                luaL_error(state, "%s '%s' column name must be 1..256 bytes", fn_name, key);
+            }
+            out.name.assign(s, slen);
+            lua_pop(state, 1);
+            return out;
+        }
+        lua_pop(state, 1);
+        luaL_error(state, "%s '%s' must be a column name or 1-based column index", fn_name, key);
+    }
+    lua_pop(state, 1);
+    return out;
+}
+
+bool read_source_plot_table_dims(const UiRawSource& src, std::size_t* out_rows, std::size_t* out_cols, bool allow_1d) {
+    if (!out_rows || !out_cols)
+        return false;
+    if (src.table_rows && src.table_rows->is_array()) {
+        const std::size_t rows = src.table_rows->size();
+        std::size_t cols = src.column_names.size();
+        if (cols == 0 && rows > 0 && (*src.table_rows)[0].is_array())
+            cols = (*src.table_rows)[0].size();
+        *out_rows = rows;
+        *out_cols = cols;
+        return rows > 0 && cols > 0;
+    }
+    if (!src.data || src.byte_len == 0)
+        return false;
+    if (src.row_stride > 0 && !src.field_offsets.empty()) {
+        const std::size_t max_rows = src.byte_len / src.row_stride;
+        const std::size_t shape_rows = (!src.shape.empty() && src.shape[0] > 0)
+            ? static_cast<std::size_t>(src.shape[0])
+            : max_rows;
+        *out_rows = std::min(shape_rows, max_rows);
+        *out_cols = src.field_offsets.size();
+        return *out_rows > 0 && *out_cols > 0;
+    }
+    if (src.shape.size() == 2 && src.shape[0] > 0 && src.shape[1] > 0) {
+        const std::size_t rows = static_cast<std::size_t>(src.shape[0]);
+        const std::size_t cols = static_cast<std::size_t>(src.shape[1]);
+        const std::size_t esz = ui_raw_dtype_size(src.dtype);
+        if (esz == 0)
+            return false;
+        const std::size_t stride = src.row_stride > 0 ? static_cast<std::size_t>(src.row_stride) : (cols * esz);
+        if (stride < cols * esz)
+            return false;
+        const std::size_t max_rows = src.byte_len / stride;
+        *out_rows = std::min(rows, max_rows);
+        *out_cols = cols;
+        return *out_rows > 0 && *out_cols > 0;
+    }
+    if (allow_1d && src.shape.size() == 1 && src.shape[0] > 0) {
+        const std::size_t rows = static_cast<std::size_t>(src.shape[0]);
+        const std::size_t esz = ui_raw_dtype_size(src.dtype);
+        if (esz == 0)
+            return false;
+        const std::size_t max_rows = src.byte_len / esz;
+        *out_rows = std::min(rows, max_rows);
+        *out_cols = 1;
+        return *out_rows > 0;
+    }
+    return false;
+}
+
+bool resolve_plot_source_col(
+    const UiRawSource& src,
+    const UiColumnRef& ref,
+    std::size_t ncols,
+    std::size_t* out_idx) {
+    if (!out_idx || ncols == 0)
+        return false;
+    if (ref.index_1based.has_value()) {
+        const int idx = *ref.index_1based;
+        if (idx < 1 || static_cast<std::size_t>(idx) > ncols)
+            return false;
+        *out_idx = static_cast<std::size_t>(idx - 1);
+        return true;
+    }
+    if (!ref.name.empty()) {
+        for (std::size_t i = 0; i < src.column_names.size() && i < ncols; ++i) {
+            if (src.column_names[i] == ref.name) {
+                *out_idx = i;
+                return true;
+            }
+        }
+        if (src.column_names.empty()) {
+            if (ref.name == "x" && ncols >= 1) { *out_idx = 0; return true; }
+            if (ref.name == "y" && ncols >= 2) { *out_idx = 1; return true; }
+        }
+    }
+    return false;
+}
+
+double read_plot_source_cell(const UiRawSource& src, std::size_t row, std::size_t col, std::size_t ncols) {
+    if (src.table_rows && src.table_rows->is_array()) {
+        const nlohmann::json& r = (*src.table_rows)[row];
+        if (!r.is_array() || col >= r.size())
+            return std::numeric_limits<double>::quiet_NaN();
+        const nlohmann::json& c = r[col];
+        if (c.is_number())
+            return c.get<double>();
+        if (c.is_boolean())
+            return c.get<bool>() ? 1.0 : 0.0;
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (!src.data)
+        return std::numeric_limits<double>::quiet_NaN();
+    if (src.row_stride > 0 && col < src.field_offsets.size()) {
+        const UiRawDType dt = col < src.field_dtypes.size() ? src.field_dtypes[col] : src.dtype;
+        const std::size_t esz = ui_raw_dtype_size(dt);
+        const std::size_t off = row * static_cast<std::size_t>(src.row_stride) + src.field_offsets[col];
+        if (esz == 0 || off + esz > src.byte_len)
+            return std::numeric_limits<double>::quiet_NaN();
+        return ui_raw_read_scalar(src.data + off, dt);
+    }
+    const std::size_t esz = ui_raw_dtype_size(src.dtype);
+    if (esz == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const std::size_t off = src.row_stride > 0
+        ? (row * static_cast<std::size_t>(src.row_stride) + col * esz)
+        : ((row * ncols + col) * esz);
+    if (off + esz > src.byte_len)
+        return std::numeric_limits<double>::quiet_NaN();
+    return ui_raw_read_scalar(src.data + off, src.dtype);
 }
 
 UiPlotSpec parse_plot_style(lua_State* state, int idx) {
@@ -295,6 +431,34 @@ UiPlotSpec parse_plot_style(lua_State* state, int idx) {
                 luaL_error(state, "plot style '%s' must be a finite positive number", key);
             target = static_cast<float>(v);
             return;
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_opt_bool = [&](const char* key, bool& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TBOOLEAN) {
+                lua_pop(state, 1);
+                luaL_error(state, "plot style '%s' must be a boolean", key);
+            }
+            target = (lua_toboolean(state, -1) != 0);
+        }
+        lua_pop(state, 1);
+    };
+
+    auto read_opt_str = [&](const char* key, std::string& target) {
+        lua_pushstring(state, key);
+        lua_rawget(state, abs_idx);
+        if (!lua_isnil(state, -1)) {
+            if (lua_type(state, -1) != LUA_TSTRING) {
+                lua_pop(state, 1);
+                luaL_error(state, "plot style '%s' must be a string", key);
+            }
+            std::size_t slen = 0;
+            const char* s = lua_tolstring(state, -1, &slen);
+            target.assign(s, slen);
         }
         lua_pop(state, 1);
     };
@@ -349,41 +513,33 @@ UiPlotSpec parse_plot_style(lua_State* state, int idx) {
         lua_pop(state, 1);
     }
 
-    lua_pushstring(state, "horizontal");
+    read_opt_bool("horizontal", out.horizontal);
+
+    lua_pushstring(state, "key");
     lua_rawget(state, abs_idx);
     if (!lua_isnil(state, -1)) {
-        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+        UiPickKey pk;
+        if (!parse_lua_pick_key(state, -1, &pk, "plot style 'key'")) {
             lua_pop(state, 1);
-            luaL_error(state, "plot style 'horizontal' must be a boolean");
+            luaL_error(state, "plot style 'key' must be a finite number or non-empty string");
         }
-        out.horizontal = (lua_toboolean(state, -1) != 0);
+        out.key = std::move(pk);
     }
     lua_pop(state, 1);
-
-    read_opt_mark_key_field(state, abs_idx, "key", "plot style 'key'", out.key);
-    read_opt_space_id_field(state, abs_idx, "space_id", "plot style 'space_id'", out.space_id);
 
     lua_pushstring(state, "keys");
     lua_rawget(state, abs_idx);
     if (!lua_isnil(state, -1)) {
-        if (!lua_istable(state, -1)) {
-            lua_pop(state, 1);
-            luaL_error(state, "plot style 'keys' must be an array of numbers or strings");
-        }
-        const int kidx = lua_absindex(state, -1);
-        const int kn = lua_objlen(state, kidx);
-        if (kn < 0 || static_cast<std::size_t>(kn) > limits::kPlotPointsMax) {
-            lua_pop(state, 1);
-            luaL_error(state, "plot style 'keys' exceeds maximum length");
-        }
-        out.keys.reserve(static_cast<std::size_t>(kn));
-        for (int i = 1; i <= kn; ++i) {
-            lua_rawgeti(state, kidx, i);
-            out.keys.push_back(check_mark_key_at(state, -1, "plot style 'keys' element"));
-            lua_pop(state, 1);
-        }
+        out.keys = parse_lua_pick_keys_array(state, -1, "plot style 'keys'");
     }
     lua_pop(state, 1);
+
+    read_opt_str("key_space", out.key_space);
+    read_opt_str("source", out.source);
+    out.x = parse_optional_column_ref(state, abs_idx, "x", "plot style");
+    out.y = parse_optional_column_ref(state, abs_idx, "y", "plot style");
+    read_opt_bool("auto_highlight", out.auto_highlight);
+    read_opt_bool("selectable", out.selectable);
 
     return out;
 }
@@ -635,23 +791,105 @@ int l_plot_scatter(lua_State* state) {
     self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
-    luaL_checktype(state, 2, LUA_TTABLE);
-    luaL_checktype(state, 3, LUA_TTABLE);
 
     UiPlotSpec style;
-    if (!lua_isnoneornil(state, 4))
-        style = parse_plot_style(state, 4);
-
-    const int nx = lua_objlen(state, 2);
-    const int ny = lua_objlen(state, 3);
-    const std::size_t count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
-    self->consume_plot_points(state, count);
-
-    const std::string nan_tag = "plot.scatter(" + std::string(label, len) + ")";
     std::vector<double> xs;
     std::vector<double> ys;
-    read_number_array(state, 2, count, xs, "plot scatter x array", false, self, nan_tag);
-    read_number_array(state, 3, count, ys, "plot scatter y array", false, self, nan_tag);
+    std::size_t count = 0;
+
+    std::string source_slot;
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, 2, &slen);
+        source_slot.assign(s, slen);
+        if (!lua_isnoneornil(state, 3))
+            style = parse_plot_style(state, 3);
+    } else if (is_plot_style_table(state, 2)) {
+        style = parse_plot_style(state, 2);
+        source_slot = style.source;
+        if (source_slot.empty())
+            luaL_error(state, "plot.scatter options table requires 'source'");
+    }
+
+    if (!source_slot.empty()) {
+        UiRawSource raw;
+        if (!resolve_ui_raw_source(*self->active_input, source_slot, &raw)) {
+            self->record_missing_source(source_slot);
+            return 0;
+        }
+        std::size_t rows = 0;
+        std::size_t ncols = 0;
+        if (!read_source_plot_table_dims(raw, &rows, &ncols, /*allow_1d=*/false) || ncols < 2) {
+            if (rows == 0) {
+                self->record_empty_source(source_slot);
+                return 0;
+            }
+            luaL_error(state, "plot.scatter source '%s' must have at least 2 columns", source_slot.c_str());
+        }
+
+        std::size_t x_col = 0;
+        std::size_t y_col = 1;
+        if (style.x.present()) {
+            if (!resolve_plot_source_col(raw, style.x, ncols, &x_col))
+                luaL_error(state, "plot.scatter 'x' column not found in source '%s'", source_slot.c_str());
+        } else {
+            UiColumnRef def_x;
+            def_x.name = "x";
+            if (!resolve_plot_source_col(raw, def_x, ncols, &x_col))
+                x_col = 0;
+        }
+        if (style.y.present()) {
+            if (!resolve_plot_source_col(raw, style.y, ncols, &y_col))
+                luaL_error(state, "plot.scatter 'y' column not found in source '%s'", source_slot.c_str());
+        } else {
+            UiColumnRef def_y;
+            def_y.name = "y";
+            if (!resolve_plot_source_col(raw, def_y, ncols, &y_col))
+                y_col = (x_col == 0 && ncols >= 2) ? 1 : 0;
+        }
+
+        count = std::min(rows, limits::kPlotPointsMax);
+        self->consume_plot_points(state, count);
+        xs.resize(count);
+        ys.resize(count);
+        bool saw_nan = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            xs[i] = read_plot_source_cell(raw, i, x_col, ncols);
+            ys[i] = read_plot_source_cell(raw, i, y_col, ncols);
+            if (!std::isfinite(xs[i]) || !std::isfinite(ys[i]))
+                saw_nan = true;
+        }
+        if (saw_nan)
+            self->record_nan_source("plot.scatter(" + std::string(label, len) + ")");
+
+        const std::string def_space = !raw.source_id.empty()
+            ? self->resolve_key_space(raw.source_id, raw.source_id)
+            : self->resolve_key_space(source_slot, source_slot);
+        style.key_space = self->resolve_key_space(style.key_space, def_space);
+    } else {
+        luaL_checktype(state, 2, LUA_TTABLE);
+        luaL_checktype(state, 3, LUA_TTABLE);
+        if (!lua_isnoneornil(state, 4))
+            style = parse_plot_style(state, 4);
+
+        const int nx = lua_objlen(state, 2);
+        const int ny = lua_objlen(state, 3);
+        count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
+        self->consume_plot_points(state, count);
+
+        const std::string nan_tag = "plot.scatter(" + std::string(label, len) + ")";
+        read_number_array(state, 2, count, xs, "plot scatter x array", false, self, nan_tag);
+        read_number_array(state, 3, count, ys, "plot scatter y array", false, self, nan_tag);
+
+        if (!style.key_space.empty()) {
+            style.key_space = self->resolve_key_space(style.key_space, "default");
+        } else if (style.key.has_value() || !style.keys.empty()) {
+            style.key_space = "default";
+        }
+    }
+
+    if (!style.keys.empty() && style.keys.size() != count)
+        luaL_error(state, "plot.scatter 'keys' length must match point count");
 
     const std::string_view label_sv(label, len);
     if (!self->plot_open) {
@@ -659,11 +897,13 @@ int l_plot_scatter(lua_State* state) {
         UiPlotOptions default_opts;
         if (self->active_backend->plot_begin(label_sv, default_opts)) {
             self->active_backend->plot_scatter(label_sv, xs.data(), ys.data(), count, style);
+            self->ingest_backend_mark_pick(style.selectable);
             self->active_backend->plot_finish();
         }
     } else {
         self->active_backend->plot_scatter(label_sv, xs.data(), ys.data(), count, style);
         register_plot_series_marks(self, xs, ys, count, style);
+        self->ingest_backend_mark_pick(style.selectable);
     }
     return 0;
 }
@@ -674,53 +914,141 @@ int l_plot_bars(lua_State* state) {
     self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
-    luaL_checktype(state, 2, LUA_TTABLE);
 
-    bool has_two_arrays = false;
     UiPlotSpec style;
+    std::vector<double> xs;
+    std::vector<double> ys;
+    std::size_t count = 0;
 
-    if (!lua_isnoneornil(state, 4)) {
-        has_two_arrays = true;
-        luaL_checktype(state, 3, LUA_TTABLE);
-        style = parse_plot_style(state, 4);
-    } else if (!lua_isnoneornil(state, 3)) {
-        if (is_plot_style_table(state, 3)) {
+    std::string source_slot;
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, 2, &slen);
+        source_slot.assign(s, slen);
+        if (!lua_isnoneornil(state, 3))
             style = parse_plot_style(state, 3);
+    } else if (is_plot_style_table(state, 2)) {
+        style = parse_plot_style(state, 2);
+        source_slot = style.source;
+        if (source_slot.empty())
+            luaL_error(state, "plot.bars options table requires 'source'");
+    }
+
+    if (!source_slot.empty()) {
+        UiRawSource raw;
+        if (!resolve_ui_raw_source(*self->active_input, source_slot, &raw)) {
+            self->record_missing_source(source_slot);
+            return 0;
+        }
+        std::size_t rows = 0;
+        std::size_t ncols = 0;
+        if (!read_source_plot_table_dims(raw, &rows, &ncols, /*allow_1d=*/true)) {
+            self->record_empty_source(source_slot);
+            return 0;
+        }
+
+        bool use_index_x = false;
+        std::size_t x_col = 0;
+        std::size_t y_col = 0;
+        if (style.x.present()) {
+            if (!resolve_plot_source_col(raw, style.x, ncols, &x_col))
+                luaL_error(state, "plot.bars 'x' column not found in source '%s'", source_slot.c_str());
+        } else if (style.y.present() || ncols == 1) {
+            use_index_x = true;
         } else {
+            UiColumnRef def_x;
+            def_x.name = "x";
+            if (!resolve_plot_source_col(raw, def_x, ncols, &x_col))
+                x_col = 0;
+            if (!std::isfinite(read_plot_source_cell(raw, 0, x_col, ncols)))
+                use_index_x = true;
+        }
+
+        if (style.y.present()) {
+            if (!resolve_plot_source_col(raw, style.y, ncols, &y_col))
+                luaL_error(state, "plot.bars 'y' column not found in source '%s'", source_slot.c_str());
+        } else if (ncols == 1) {
+            y_col = 0;
+        } else {
+            UiColumnRef def_y;
+            def_y.name = "y";
+            if (!resolve_plot_source_col(raw, def_y, ncols, &y_col))
+                y_col = (!use_index_x && x_col == 0) ? 1 : (ncols >= 2 ? 1 : 0);
+        }
+
+        count = std::min(rows, limits::kPlotPointsMax);
+        self->consume_plot_points(state, count);
+        xs.resize(count);
+        ys.resize(count);
+        bool saw_nan = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            xs[i] = use_index_x ? static_cast<double>(i) : read_plot_source_cell(raw, i, x_col, ncols);
+            ys[i] = read_plot_source_cell(raw, i, y_col, ncols);
+            if (!std::isfinite(xs[i]) || !std::isfinite(ys[i]))
+                saw_nan = true;
+        }
+        if (saw_nan)
+            self->record_nan_source("plot.bars(" + std::string(label, len) + ")");
+
+        const std::string def_space = !raw.source_id.empty()
+            ? self->resolve_key_space(raw.source_id, raw.source_id)
+            : self->resolve_key_space(source_slot, source_slot);
+        style.key_space = self->resolve_key_space(style.key_space, def_space);
+    } else {
+        luaL_checktype(state, 2, LUA_TTABLE);
+        bool has_two_arrays = false;
+        if (!lua_isnoneornil(state, 4)) {
             has_two_arrays = true;
             luaL_checktype(state, 3, LUA_TTABLE);
+            style = parse_plot_style(state, 4);
+        } else if (!lua_isnoneornil(state, 3)) {
+            if (is_plot_style_table(state, 3)) {
+                style = parse_plot_style(state, 3);
+            } else {
+                has_two_arrays = true;
+                luaL_checktype(state, 3, LUA_TTABLE);
+            }
+        }
+
+        const std::string nan_tag = "plot.bars(" + std::string(label, len) + ")";
+        if (has_two_arrays) {
+            const int nx = lua_objlen(state, 2);
+            const int ny = lua_objlen(state, 3);
+            count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
+            self->consume_plot_points(state, count);
+            read_number_array(state, 2, count, xs, "plot bars x array", false, self, nan_tag);
+            read_number_array(state, 3, count, ys, "plot bars y array", false, self, nan_tag);
+        } else {
+            const int ny = lua_objlen(state, 2);
+            count = static_cast<std::size_t>(std::max(0, ny));
+            self->consume_plot_points(state, count);
+            fill_index_xs(count, xs);
+            read_number_array(state, 2, count, ys, "plot bars value array", false, self, nan_tag);
+        }
+
+        if (!style.key_space.empty()) {
+            style.key_space = self->resolve_key_space(style.key_space, "default");
+        } else if (style.key.has_value() || !style.keys.empty()) {
+            style.key_space = "default";
         }
     }
 
-    const std::string nan_tag = "plot.bars(" + std::string(label, len) + ")";
-    std::vector<double> xs;
-    std::vector<double> ys;
-    if (has_two_arrays) {
-        const int nx = lua_objlen(state, 2);
-        const int ny = lua_objlen(state, 3);
-        const std::size_t count = static_cast<std::size_t>(std::max(0, std::min(nx, ny)));
-        self->consume_plot_points(state, count);
-        read_number_array(state, 2, count, xs, "plot bars x array", false, self, nan_tag);
-        read_number_array(state, 3, count, ys, "plot bars y array", false, self, nan_tag);
-    } else {
-        const int ny = lua_objlen(state, 2);
-        const std::size_t count = static_cast<std::size_t>(std::max(0, ny));
-        self->consume_plot_points(state, count);
-        fill_index_xs(count, xs);
-        read_number_array(state, 2, count, ys, "plot bars value array", false, self, nan_tag);
-    }
+    if (!style.keys.empty() && style.keys.size() != count)
+        luaL_error(state, "plot.bars 'keys' length must match bar count");
 
     const std::string_view label_sv(label, len);
     if (!self->plot_open) {
         self->consume_widget(state);
         UiPlotOptions default_opts;
         if (self->active_backend->plot_begin(label_sv, default_opts)) {
-            self->active_backend->plot_bars(label_sv, xs.data(), ys.data(), ys.size(), style);
+            self->active_backend->plot_bars(label_sv, xs.data(), ys.data(), count, style);
+            self->ingest_backend_mark_pick(style.selectable);
             self->active_backend->plot_finish();
         }
     } else {
-        self->active_backend->plot_bars(label_sv, xs.data(), ys.data(), ys.size(), style);
-        register_plot_series_marks(self, xs, ys, ys.size(), style);
+        self->active_backend->plot_bars(label_sv, xs.data(), ys.data(), count, style);
+        self->ingest_backend_mark_pick(style.selectable);
+        register_plot_series_marks(self, xs, ys, count, style);
     }
     return 0;
 }
@@ -1087,6 +1415,30 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
     }
     lua_pop(state, 1);
 
+    lua_pushstring(state, "key_space");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'key_space' must be a string");
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        opts.key_space.assign(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "auto_highlight");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "plot.heatmap option 'auto_highlight' must be a boolean");
+        }
+        opts.auto_highlight = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
     return opts;
 }
 
@@ -1126,7 +1478,7 @@ int l_plot_heatmap(lua_State* state) {
         self->source_image_dims(state, raw, true, &img_w, &img_h, &channels, &chw, "plot.heatmap");
 
         if (raw.source_id.empty())
-            raw.source_id = std::string(slot);
+            raw.source_id = self->resolve_key_space(slot, slot);
 
         UiSourceImageRequest req;
         req.source = std::move(raw);
@@ -1136,6 +1488,8 @@ int l_plot_heatmap(lua_State* state) {
         req.col_major = opts.col_major;
         req.border = false;
         req.selectable = opts.selectable;
+        req.key_space = self->resolve_key_space(opts.key_space, req.source.source_id);
+        req.auto_highlight = opts.auto_highlight;
 
         const std::string_view label_sv(label, len);
         UiSourceMarkPick mark_pick;
@@ -1153,10 +1507,7 @@ int l_plot_heatmap(lua_State* state) {
         } else {
             mark_pick = self->active_backend->plot_heatmap_source(label_sv, req, opts);
         }
-        if (mark_pick.hover_pick.has_value())
-            self->pending_hover_pick = std::move(mark_pick.hover_pick);
-        if (mark_pick.click_pick.has_value() && req.selectable)
-            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*mark_pick.click_pick)};
+        self->ingest_mark_pick(mark_pick, req.selectable);
         return 0;
     }
 
@@ -1811,6 +2162,69 @@ void read_opt_space_and_z(
     }
 }
 
+void read_opt_mark_fields(
+    lua_State* state,
+    UiVm::Impl* self,
+    int abs_idx,
+    const char* opts_name,
+    std::optional<UiPickKey>& key_out,
+    std::string& key_space_out,
+    bool& auto_highlight_out,
+    bool& selectable_out) {
+    lua_pushstring(state, "key");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        const std::string ctx = std::string("canvas ") + opts_name + ".key";
+        UiPickKey pk;
+        if (!parse_lua_pick_key(state, -1, &pk, ctx.c_str())) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s must be a finite number or non-empty string", ctx.c_str());
+        }
+        key_out = std::move(pk);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "key_space");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "canvas %s.key_space must be a string", opts_name);
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        key_space_out.assign(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "auto_highlight");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "canvas %s.auto_highlight must be a boolean", opts_name);
+        }
+        auto_highlight_out = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "selectable");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "canvas %s.selectable must be a boolean", opts_name);
+        }
+        selectable_out = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
+    if (key_out.has_value() || !key_space_out.empty()) {
+        key_space_out = self ? self->resolve_key_space(key_space_out, "default")
+                             : (key_space_out.empty() ? std::string("default") : key_space_out);
+    }
+}
+
 void parse_canvas_fill_opts(
     lua_State* state,
     int idx,
@@ -1828,7 +2242,8 @@ void parse_canvas_fill_opts(
         state,
         abs_idx,
         "FillOpts",
-        {"rule", "id", "hit_padding", "space", "z", "screen_space", "key", "space_id"});
+        {"rule", "id", "hit_padding", "space", "z", "screen_space",
+         "key", "key_space", "auto_highlight", "selectable"});
 
     lua_pushstring(state, "rule");
     lua_rawget(state, abs_idx);
@@ -1890,8 +2305,9 @@ void parse_canvas_fill_opts(
     lua_pop(state, 1);
 
     read_opt_space_and_z(state, abs_idx, "FillOpts", out->space, out->z);
-    read_opt_mark_key_field(state, abs_idx, "key", "canvas FillOpts.key", out->key);
-    read_opt_space_id_field(state, abs_idx, "space_id", "canvas FillOpts.space_id", out->space_id);
+    read_opt_mark_fields(
+        state, UiVm::Impl::from_state(state), abs_idx, "FillOpts",
+        out->key, out->key_space, out->auto_highlight, out->selectable);
 }
 
 void parse_canvas_stroke_opts(
@@ -1911,7 +2327,8 @@ void parse_canvas_stroke_opts(
         state,
         abs_idx,
         "StrokeOpts",
-        {"join", "cap", "miter_limit", "screen_space", "id", "hit_padding", "space", "z", "key", "space_id"});
+        {"join", "cap", "miter_limit", "screen_space", "id", "hit_padding", "space", "z",
+         "key", "key_space", "auto_highlight", "selectable"});
 
     lua_pushstring(state, "join");
     lua_rawget(state, abs_idx);
@@ -2018,8 +2435,9 @@ void parse_canvas_stroke_opts(
     }
 
     read_opt_space_and_z(state, abs_idx, "StrokeOpts", out->space, out->z);
-    read_opt_mark_key_field(state, abs_idx, "key", "canvas StrokeOpts.key", out->key);
-    read_opt_space_id_field(state, abs_idx, "space_id", "canvas StrokeOpts.space_id", out->space_id);
+    read_opt_mark_fields(
+        state, UiVm::Impl::from_state(state), abs_idx, "StrokeOpts",
+        out->key, out->key_space, out->auto_highlight, out->selectable);
 }
 
 void parse_canvas_text_opts(
@@ -2047,7 +2465,8 @@ void parse_canvas_text_opts(
         state,
         abs_idx,
         "CanvasTextOpts",
-        {"mono", "size", "align_x", "align_y", "id", "space", "z", "key", "space_id"});
+        {"mono", "size", "align_x", "align_y", "id", "space", "z",
+         "key", "key_space", "auto_highlight", "selectable"});
 
     lua_pushstring(state, "mono");
     lua_rawget(state, abs_idx);
@@ -2113,8 +2532,9 @@ void parse_canvas_text_opts(
     lua_pop(state, 1);
 
     read_opt_space_and_z(state, abs_idx, "CanvasTextOpts", out->space, out->z);
-    read_opt_mark_key_field(state, abs_idx, "key", "canvas CanvasTextOpts.key", out->key);
-    read_opt_space_id_field(state, abs_idx, "space_id", "canvas CanvasTextOpts.space_id", out->space_id);
+    read_opt_mark_fields(
+        state, UiVm::Impl::from_state(state), abs_idx, "CanvasTextOpts",
+        out->key, out->key_space, out->auto_highlight, out->selectable);
 }
 
 struct CanvasPoint3D {
@@ -2975,10 +3395,12 @@ int l_canvas_fill(lua_State* state) {
         register_mark_local_px(
             self,
             opts.key,
-            opts.space_id,
+            opts.key_space,
             0.5f * (self->path_min_x + self->path_max_x),
             0.5f * (self->path_min_y + self->path_max_y));
     }
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3001,10 +3423,12 @@ int l_canvas_stroke(lua_State* state) {
         register_mark_local_px(
             self,
             opts.key,
-            opts.space_id,
+            opts.key_space,
             0.5f * (self->path_min_x + self->path_max_x),
             0.5f * (self->path_min_y + self->path_max_y));
     }
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3034,8 +3458,10 @@ int l_canvas_polygon(lua_State* state) {
             min_y = std::min(min_y, pts[i].second);
             max_y = std::max(max_y, pts[i].second);
         }
-        register_mark_local_px(self, opts.key, opts.space_id, 0.5f * (min_x + max_x), 0.5f * (min_y + max_y));
+        register_mark_local_px(self, opts.key, opts.key_space, 0.5f * (min_x + max_x), 0.5f * (min_y + max_y));
     }
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3075,8 +3501,10 @@ int l_canvas_polyline(lua_State* state) {
             min_y = std::min(min_y, pts[i].second);
             max_y = std::max(max_y, pts[i].second);
         }
-        register_mark_local_px(self, opts.key, opts.space_id, 0.5f * (min_x + max_x), 0.5f * (min_y + max_y));
+        register_mark_local_px(self, opts.key, opts.key_space, 0.5f * (min_x + max_x), 0.5f * (min_y + max_y));
     }
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3104,7 +3532,9 @@ int l_canvas_line(lua_State* state) {
     const bool ok = self->active_backend->canvas_line_ex(
         px1, py1, px2, py2, color, thickness, opts, has_opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.line failed");
-    register_mark_local_px(self, opts.key, opts.space_id, 0.5f * (px1 + px2), 0.5f * (py1 + py2));
+    register_mark_local_px(self, opts.key, opts.key_space, 0.5f * (px1 + px2), 0.5f * (py1 + py2));
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3141,9 +3571,11 @@ int l_canvas_bezier_cubic(lua_State* state) {
     register_mark_local_px(
         self,
         opts.key,
-        opts.space_id,
+        opts.key_space,
         0.125f * px0 + 0.375f * pc1x + 0.375f * pc2x + 0.125f * px3,
         0.125f * py0 + 0.375f * pc1y + 0.375f * pc2y + 0.125f * py3);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3177,9 +3609,11 @@ int l_canvas_bezier_quad(lua_State* state) {
     register_mark_local_px(
         self,
         opts.key,
-        opts.space_id,
+        opts.key_space,
         0.25f * px0 + 0.5f * pcx + 0.25f * px2,
         0.25f * py0 + 0.5f * pcy + 0.25f * py2);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3258,7 +3692,9 @@ int l_canvas_rect(lua_State* state) {
         }
     }
     check_canvas_backend_ok(state, ok, err, "canvas.rect failed");
-    register_mark_local_px(self, opts.key, opts.space_id, mark_cx, mark_cy);
+    register_mark_local_px(self, opts.key, opts.key_space, mark_cx, mark_cy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3333,7 +3769,9 @@ int l_canvas_rect_filled(lua_State* state) {
         }
     }
     check_canvas_backend_ok(state, ok, err, "canvas.rect_filled failed");
-    register_mark_local_px(self, opts.key, opts.space_id, mark_cx, mark_cy);
+    register_mark_local_px(self, opts.key, opts.key_space, mark_cx, mark_cy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3381,7 +3819,9 @@ int l_canvas_rounded_rect(lua_State* state) {
     const bool ok = self->active_backend->canvas_rounded_rect(
         rx, ry, rw, rh, r, color, thickness, opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.rounded_rect failed");
-    register_mark_local_px(self, opts.key, opts.space_id, rx + 0.5f * rw, ry + 0.5f * rh);
+    register_mark_local_px(self, opts.key, opts.key_space, rx + 0.5f * rw, ry + 0.5f * rh);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3427,7 +3867,9 @@ int l_canvas_rounded_rect_filled(lua_State* state) {
     const bool ok = self->active_backend->canvas_rounded_rect_filled(
         rx, ry, rw, rh, r, color, opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.rounded_rect_filled failed");
-    register_mark_local_px(self, opts.key, opts.space_id, rx + 0.5f * rw, ry + 0.5f * rh);
+    register_mark_local_px(self, opts.key, opts.key_space, rx + 0.5f * rw, ry + 0.5f * rh);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3483,7 +3925,9 @@ int l_canvas_circle(lua_State* state) {
         }
     }
     check_canvas_backend_ok(state, ok, err, "canvas.circle failed");
-    register_mark_local_px(self, opts.key, opts.space_id, mark_cx, mark_cy);
+    register_mark_local_px(self, opts.key, opts.key_space, mark_cx, mark_cy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3536,7 +3980,9 @@ int l_canvas_circle_filled(lua_State* state) {
         }
     }
     check_canvas_backend_ok(state, ok, err, "canvas.circle_filled failed");
-    register_mark_local_px(self, opts.key, opts.space_id, mark_cx, mark_cy);
+    register_mark_local_px(self, opts.key, opts.key_space, mark_cx, mark_cy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3599,7 +4045,9 @@ int l_canvas_ellipse(lua_State* state) {
     const bool ok = self->active_backend->canvas_ellipse(
         pcx, pcy, prx, pry, color, thickness, opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.ellipse failed");
-    register_mark_local_px(self, opts.key, opts.space_id, pcx, pcy);
+    register_mark_local_px(self, opts.key, opts.key_space, pcx, pcy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3660,7 +4108,9 @@ int l_canvas_ellipse_filled(lua_State* state) {
     const bool ok = self->active_backend->canvas_ellipse_filled(
         pcx, pcy, prx, pry, color, opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.ellipse_filled failed");
-    register_mark_local_px(self, opts.key, opts.space_id, pcx, pcy);
+    register_mark_local_px(self, opts.key, opts.key_space, pcx, pcy);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3684,7 +4134,9 @@ int l_canvas_text(lua_State* state) {
     const bool ok = self->active_backend->canvas_text_ex(
         px, py, std::string_view(text, len), color, opts, has_table_opts, &err);
     check_canvas_backend_ok(state, ok, err, "canvas.text failed");
-    register_mark_local_px(self, opts.key, opts.space_id, px, py);
+    register_mark_local_px(self, opts.key, opts.key_space, px, py);
+    if (opts.key.has_value())
+        self->ingest_backend_mark_pick(opts.selectable);
     return 0;
 }
 
@@ -3741,7 +4193,7 @@ int l_canvas_image(lua_State* state) {
         self->source_image_dims(state, raw, false, &img_w, &img_h, &channels, &chw, "canvas.image");
 
         if (raw.source_id.empty())
-            raw.source_id = std::string(slot);
+            raw.source_id = self->resolve_key_space(slot, slot);
 
         UiSourceImageRequest req;
         req.source = std::move(raw);
@@ -3750,6 +4202,9 @@ int l_canvas_image(lua_State* state) {
         req.max_val = opts.max_val;
         req.border = opts.border;
         req.selectable = opts.selectable;
+        req.key = opts.key;
+        req.key_space = self->resolve_key_space(opts.key_space, req.source.source_id);
+        req.auto_highlight = opts.auto_highlight;
 
         const UiCoordSpace space = resolve_effective_space(state, self, opts.space);
         double rx = x;
@@ -3771,15 +4226,14 @@ int l_canvas_image(lua_State* state) {
             rh = static_cast<double>(std::fabs(p1y - p0y));
         }
 
-        UiSourceMarkPick mark_pick = self->active_backend->canvas_image_source(rx, ry, rw, rh, req);
-        if (mark_pick.hover_pick.has_value())
-            self->pending_hover_pick = std::move(mark_pick.hover_pick);
-        if (mark_pick.click_pick.has_value() && req.selectable)
-            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*mark_pick.click_pick)};
+        const UiSourceMarkPick mark_pick = self->active_backend->canvas_image_source(rx, ry, rw, rh, req);
+        self->ingest_mark_pick(mark_pick, req.selectable);
         return 0;
     }
 
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 5, "canvas.image");
+    if (img.opts.key.has_value() || !img.opts.key_space.empty())
+        img.opts.key_space = self->resolve_key_space(img.opts.key_space, "default");
     const UiCoordSpace space = resolve_effective_space(state, self, img.opts.space);
     float rx = 0.0f;
     float ry = 0.0f;
@@ -3804,7 +4258,7 @@ int l_canvas_image(lua_State* state) {
         rh = std::fabs(p1y - p0y);
     }
 
-    self->active_backend->canvas_image(
+    self->active_backend->canvas_image_ex(
         rx,
         ry,
         rw,
@@ -3812,8 +4266,10 @@ int l_canvas_image(lua_State* state) {
         img.width,
         img.height,
         img.rgba.data(),
-        img.opts.border);
-    register_mark_local_px(self, img.opts.key, img.opts.space_id, rx + 0.5f * rw, ry + 0.5f * rh);
+        img.opts);
+    if (img.opts.key.has_value())
+        self->ingest_backend_mark_pick(img.opts.selectable);
+    register_mark_local_px(self, img.opts.key, img.opts.key_space, rx + 0.5f * rw, ry + 0.5f * rh);
     return 0;
 }
 
@@ -3887,7 +4343,7 @@ void draw_lasso_overlay(UiVm::Impl* self, const std::vector<std::pair<float, flo
         self->active_backend->canvas_pop_transform(&err);
 }
 
-int l_canvas_mark(lua_State* state) {
+int l_canvas_mark_center(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.mark");
 
@@ -3897,18 +4353,18 @@ int l_canvas_mark(lua_State* state) {
 
     std::optional<UiCoordSpace> opt_space;
     std::optional<double> opt_z;
-    std::optional<std::string> opt_space_id;
+    std::optional<std::string> opt_key_space;
     if (!lua_isnoneornil(state, 4)) {
         luaL_checktype(state, 4, LUA_TTABLE);
         const int abs_idx = lua_absindex(state, 4);
-        check_allowed_opts_keys(state, abs_idx, "CanvasMarkOpts", {"space", "z", "space_id"});
+        check_allowed_opts_keys(state, abs_idx, "CanvasMarkOpts", {"space", "z", "key_space"});
         read_opt_space_and_z(state, abs_idx, "CanvasMarkOpts", opt_space, opt_z);
-        read_opt_space_id_field(state, abs_idx, "space_id", "canvas CanvasMarkOpts.space_id", opt_space_id);
+        read_opt_key_space_field(state, abs_idx, "key_space", "canvas CanvasMarkOpts.key_space", opt_key_space);
     }
 
     const UiCoordSpace space = resolve_effective_space(state, self, opt_space);
     const auto [lx, ly] = map_point_to_local(state, self, space, x, y, opt_z.value_or(0.0), "canvas.mark");
-    register_mark_local_px(self, key, opt_space_id.value_or(std::string{}), lx, ly);
+    register_mark_local_px(self, key, opt_key_space.value_or(std::string{}), lx, ly);
     return 0;
 }
 
@@ -4177,15 +4633,17 @@ UiRegionOptions parse_region_opts(
         state,
         abs_idx,
         opts_name,
-        {"space", "z", "space_id", "draw", "clear_on_click", "marks"});
+        {"space", "z", "key_space", "draw", "clear_on_click", "marks"});
 
     std::optional<double> opt_z;
     read_opt_space_and_z(state, abs_idx, opts_name, opts.space, opt_z);
     if (opt_z.has_value())
         opts.z = *opt_z;
 
-    const std::string space_id_what = std::string("canvas ") + opts_name + ".space_id";
-    read_opt_space_id_field(state, abs_idx, "space_id", space_id_what.c_str(), opts.space_id);
+    const std::string key_space_what = std::string("canvas ") + opts_name + ".key_space";
+    read_opt_key_space_field(state, abs_idx, "key_space", key_space_what.c_str(), opts.key_space);
+    if (opts.key_space.has_value())
+        opts.key_space = self->resolve_key_space(*opts.key_space, "default");
 
     auto read_opt_bool = [&](const char* key, bool& target) {
         lua_pushstring(state, key);
@@ -4268,7 +4726,7 @@ UiRegionOptions parse_region_opts(
             }
 
             std::optional<std::string> mspace;
-            read_opt_space_id_field(state, item_idx, "space_id", "gesture mark space_id", mspace);
+            read_opt_key_space_field(state, item_idx, "key_space", "gesture mark key_space", mspace);
             lua_pop(state, 1);
 
             const auto [lx, ly] = map_point_to_local(state, self, space, mx, my, mz, "gesture mark");
@@ -4278,7 +4736,9 @@ UiRegionOptions parse_region_opts(
             rm.px = spx;
             rm.py = spy;
             if (mspace.has_value())
-                rm.space_id = *mspace;
+                rm.key_space = self->resolve_key_space(*mspace, "default");
+            else
+                rm.key_space = opts.key_space.value_or("default");
             opts.explicit_marks.push_back(std::move(rm));
         }
     }
@@ -4419,6 +4879,94 @@ int l_canvas_lasso(lua_State* state) {
         draw_lasso_overlay(self, res.state.points);
 
     return push_region_result(state, self, res, /*is_lasso=*/true);
+}
+
+int l_canvas_mark(lua_State* state) {
+    if (lua_gettop(state) < 5)
+        return l_canvas_mark_center(state);
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    require_canvas_draw(state, self);
+
+    const double x = check_finite_number(state, 1, "canvas mark x");
+    const double y = check_finite_number(state, 2, "canvas mark y");
+    const double w = check_finite_number(state, 3, "canvas mark w");
+    const double h = check_finite_number(state, 4, "canvas mark h");
+    luaL_checktype(state, 5, LUA_TTABLE);
+    const int abs_idx = lua_absindex(state, 5);
+    check_allowed_opts_keys(
+        state,
+        abs_idx,
+        "CanvasMarkOpts",
+        {"key", "key_space", "id", "hit_padding", "space", "z", "auto_highlight", "selectable"});
+
+    UiCanvasMarkOptions opts;
+    std::optional<UiPickKey> key_opt;
+    read_opt_mark_fields(
+        state, self, abs_idx, "CanvasMarkOpts",
+        key_opt, opts.key_space, opts.auto_highlight, opts.selectable);
+    if (!key_opt.has_value())
+        luaL_error(state, "canvas.mark requires 'key'");
+    opts.key = std::move(*key_opt);
+
+    lua_pushstring(state, "id");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "canvas CanvasMarkOpts.id must be a string");
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        opts.id.assign(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "hit_padding");
+    lua_rawget(state, abs_idx);
+    if (!lua_isnil(state, -1)) {
+        int isnum = 0;
+        const double v = lua_tonumberx(state, -1, &isnum);
+        lua_pop(state, 1);
+        if (!isnum || !is_finite_float_double(v) || v < 0.0)
+            luaL_error(state, "canvas CanvasMarkOpts.hit_padding must be a finite non-negative number in 32-bit float range");
+        opts.hit_padding = static_cast<float>(v);
+    } else {
+        lua_pop(state, 1);
+    }
+
+    read_opt_space_and_z(state, abs_idx, "CanvasMarkOpts", opts.space, opts.z);
+
+    const UiCoordSpace space = resolve_effective_space(state, self, opts.space);
+    float rx = 0.0f;
+    float ry = 0.0f;
+    float rw = 0.0f;
+    float rh = 0.0f;
+    if (space == UiCoordSpace::Pixels) {
+        if (!is_finite_float_double(x) || !is_finite_float_double(y) ||
+            !is_finite_float_double(w) || !is_finite_float_double(h)) {
+            luaL_error(state, "canvas mark coordinates must be finite numbers in 32-bit float range");
+        }
+        rx = static_cast<float>(x);
+        ry = static_cast<float>(y);
+        rw = static_cast<float>(w);
+        rh = static_cast<float>(h);
+    } else {
+        const double z = opts.z.value_or(0.0);
+        const auto [p0x, p0y] = map_point_to_local(state, self, space, x, y, z, "canvas mark p0");
+        const auto [p1x, p1y] = map_point_to_local(state, self, space, x + w, y + h, z, "canvas mark p1");
+        rx = std::min(p0x, p1x);
+        ry = std::min(p0y, p1y);
+        rw = std::fabs(p1x - p0x);
+        rh = std::fabs(p1y - p0y);
+    }
+
+    std::string err;
+    const bool hit = self->active_backend->canvas_mark(rx, ry, rw, rh, opts, &err);
+    check_canvas_backend_ok(state, err.empty(), err, "canvas.mark failed");
+    register_mark_local_px(self, opts.key, opts.key_space, rx + 0.5f * rw, ry + 0.5f * rh);
+    self->ingest_backend_mark_pick(opts.selectable);
+    lua_pushboolean(state, hit ? 1 : 0);
+    return 1;
 }
 
 // ---- scene module ----------------------------------------------------------
@@ -4662,40 +5210,83 @@ int l_scene_begin(lua_State* state) {
     return 1;
 }
 
-UiColumnRef parse_optional_column_ref(
+void read_scene_mark_fields(
     lua_State* state,
+    UiVm::Impl* self,
     int tbl,
-    const char* key,
-    const char* fn_name) {
-    UiColumnRef out;
-    lua_pushstring(state, key);
+    const char* fn_name,
+    std::optional<UiPickKey>& key_out,
+    std::vector<UiPickKey>* keys_out,
+    std::string& key_space_out,
+    bool& auto_highlight_out,
+    bool& selectable_out,
+    std::string_view default_space) {
+    lua_pushstring(state, "key");
     lua_rawget(state, tbl);
     if (!lua_isnil(state, -1)) {
-        const int t = lua_type(state, -1);
-        if (t == LUA_TNUMBER) {
-            const double d = lua_tonumber(state, -1);
+        const std::string ctx = std::string(fn_name) + " 'key'";
+        UiPickKey pk;
+        if (!parse_lua_pick_key(state, -1, &pk, ctx.c_str())) {
             lua_pop(state, 1);
-            if (!std::isfinite(d) || std::floor(d) != d || d < 1.0 || d > static_cast<double>(limits::kTableColumnsMax))
-                luaL_error(state, "%s '%s' column index must be an integer in 1..%zu", fn_name, key, limits::kTableColumnsMax);
-            out.index_1based = static_cast<int>(d);
-            return out;
+            luaL_error(state, "%s must be a finite number or non-empty string", ctx.c_str());
         }
-        if (t == LUA_TSTRING) {
-            std::size_t slen = 0;
-            const char* s = lua_tolstring(state, -1, &slen);
-            if (slen == 0 || slen > 256) {
-                lua_pop(state, 1);
-                luaL_error(state, "%s '%s' column name must be 1..256 bytes", fn_name, key);
-            }
-            out.name.assign(s, slen);
-            lua_pop(state, 1);
-            return out;
-        }
-        lua_pop(state, 1);
-        luaL_error(state, "%s '%s' must be a column name or 1-based column index", fn_name, key);
+        key_out = std::move(pk);
     }
     lua_pop(state, 1);
-    return out;
+
+    if (keys_out) {
+        lua_pushstring(state, "keys");
+        lua_rawget(state, tbl);
+        if (!lua_isnil(state, -1)) {
+            const std::string ctx = std::string(fn_name) + " 'keys'";
+            *keys_out = parse_lua_pick_keys_array(state, -1, ctx.c_str());
+        }
+        lua_pop(state, 1);
+    }
+
+    lua_pushstring(state, "key_space");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TSTRING) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s 'key_space' must be a string", fn_name);
+        }
+        std::size_t slen = 0;
+        const char* s = lua_tolstring(state, -1, &slen);
+        key_space_out.assign(s, slen);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "auto_highlight");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s 'auto_highlight' must be a boolean", fn_name);
+        }
+        auto_highlight_out = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
+    lua_pushstring(state, "selectable");
+    lua_rawget(state, tbl);
+    if (!lua_isnil(state, -1)) {
+        if (lua_type(state, -1) != LUA_TBOOLEAN) {
+            lua_pop(state, 1);
+            luaL_error(state, "%s 'selectable' must be a boolean", fn_name);
+        }
+        selectable_out = (lua_toboolean(state, -1) != 0);
+    }
+    lua_pop(state, 1);
+
+    const bool has_keys = (keys_out != nullptr && !keys_out->empty());
+    if (!default_space.empty()) {
+        key_space_out = self ? self->resolve_key_space(key_space_out, default_space)
+                             : (key_space_out.empty() ? std::string(default_space) : key_space_out);
+    } else if (!key_space_out.empty() || key_out.has_value() || has_keys) {
+        key_space_out = self ? self->resolve_key_space(key_space_out, "default")
+                             : (key_space_out.empty() ? std::string("default") : key_space_out);
+    }
 }
 
 std::int64_t validate_scene_source_rows_and_cols(
@@ -4877,7 +5468,12 @@ int l_scene_points(lua_State* state) {
             return 0;
         }
         if (pts.source.source_id.empty())
-            pts.source.source_id = slot;
+            pts.source.source_id = self->resolve_key_space(slot, slot);
+
+        read_scene_mark_fields(
+            state, self, tbl, "scene.points",
+            pts.key, nullptr, pts.key_space, pts.auto_highlight, pts.selectable,
+            pts.source.source_id);
 
         const std::int64_t rows = validate_scene_source_rows_and_cols(
             state, pts.source, pts.x, pts.y, pts.z, pts.color_col, pts.size_col, "scene.points");
@@ -5015,6 +5611,11 @@ int l_scene_points(lua_State* state) {
     pts.color = uniform_color;
     pts.radii = has_radii ? radii.data() : nullptr;
     pts.size = size;
+    read_scene_mark_fields(
+        state, self, tbl, "scene.points",
+        pts.key, &pts.keys, pts.key_space, pts.auto_highlight, pts.selectable, "");
+    if (!pts.keys.empty() && pts.keys.size() != n)
+        luaL_error(state, "scene.points 'keys' length must match 'xs'");
     self->active_backend->scene_points(std::string_view(id_raw, id_len), pts);
     return 0;
 }
@@ -5132,7 +5733,12 @@ int l_scene_lines(lua_State* state) {
             return 0;
         }
         if (lines.source.source_id.empty())
-            lines.source.source_id = slot;
+            lines.source.source_id = self->resolve_key_space(slot, slot);
+
+        read_scene_mark_fields(
+            state, self, tbl, "scene.lines",
+            lines.key, nullptr, lines.key_space, lines.auto_highlight, lines.selectable,
+            lines.source.source_id);
 
         const std::int64_t rows = validate_scene_source_rows_and_cols(
             state, lines.source, lines.x, lines.y, lines.z, lines.color_col, UiColumnRef{}, "scene.lines");
@@ -5263,6 +5869,19 @@ int l_scene_lines(lua_State* state) {
     lines.color = uniform_color;
     lines.width = width;
     lines.strip = strip;
+    read_scene_mark_fields(
+        state, self, tbl, "scene.lines",
+        lines.key, &lines.keys, lines.key_space, lines.auto_highlight, lines.selectable, "");
+    if (!lines.keys.empty()) {
+        const bool valid_len =
+            (lines.keys.size() == n) || (!strip && n >= 2 && lines.keys.size() == (n / 2));
+        if (!valid_len) {
+            if (strip)
+                luaL_error(state, "scene.lines 'keys' length must match 'xs'");
+            else
+                luaL_error(state, "scene.lines 'keys' length must match 'xs' or segment count (#xs / 2)");
+        }
+    }
     self->active_backend->scene_lines(std::string_view(id_raw, id_len), lines);
     return 0;
 }
@@ -5435,8 +6054,26 @@ int l_scene_finish(lua_State* state) {
     self->active_coord_space = UiCoordSpace::Pixels;
     self->canvas_transform_depth = 0;
     self->reset_path_recording();
-    const UiSceneInput inp = self->active_backend->scene_finish();
+    UiSceneInput inp = self->active_backend->scene_finish();
     self->host_gpu_duration += (caliper_ui::UiClock::now() - gpu_t0);
+    if (inp.hover_pick.has_value() || inp.pick.has_value()) {
+        UiSourceMarkPick mp;
+        mp.hover_pick = inp.hover_pick;
+        mp.click_pick = inp.pick;
+        self->ingest_mark_pick(mp, /*selectable=*/true);
+        if (inp.hover_pick.has_value()) {
+            const std::string sp = self->resolve_key_space(inp.hover_pick->space.value_or(""), "default");
+            auto it = self->working_key_spaces.find(sp);
+            if (it != self->working_key_spaces.end() && it->second.hovered.has_value())
+                inp.hover_pick = it->second.hovered;
+        }
+        if (inp.pick.has_value()) {
+            const std::string sp = self->resolve_key_space(inp.pick->space.value_or(""), "default");
+            auto it = self->working_key_spaces.find(sp);
+            if (it != self->working_key_spaces.end() && it->second.selection.has_value())
+                inp.pick = it->second.selection;
+        }
+    }
     push_scene_input_table(state, inp);
     return 1;
 }

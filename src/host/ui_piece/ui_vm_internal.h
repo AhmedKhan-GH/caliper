@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -143,12 +144,33 @@ struct UiVm::Impl {
     int disabled_depth = 0;
     int area_depth = 0;
 
+    struct ImplicitHoverRun {
+        std::size_t write_index = 0;
+        std::optional<UiPickData> base_hovered;
+        std::uint64_t base_version = 0;
+        std::uint64_t base_hover_seq = 0;
+        bool bumped = false;
+    };
+
     const UiFrameInput* active_input = nullptr;
     UiBackend* active_backend = nullptr;
     nlohmann::json working_states = nlohmann::json::object();
+    nlohmann::json working_panel_selections = nlohmann::json::object();
+    nlohmann::json working_legacy_hovered = nullptr;
+    std::map<std::string, UiKeySpaceSnapshot> working_key_spaces;
+    std::map<std::string, UiPickData> working_prior_implicit_hovers;
+    std::map<std::string, ImplicitHoverRun> active_implicit_hover_runs;
+    std::set<std::string> cleared_selection_spaces;
+    std::set<std::string> cleared_hover_spaces;
+    bool cleared_all_selections = false;
+    bool cleared_all_hovers = false;
+    std::uint64_t working_picks_global_version = 0;
+    std::uint64_t working_picks_next_seq = 0;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pending_pick_write;
+    std::vector<UiPickWrite> pending_pick_writes;
     std::optional<UiPickData> pending_hover_pick;
+    std::vector<UiHoverWrite> pending_hover_writes;
     std::vector<UiCommandCall> pending_commands;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
@@ -160,6 +182,12 @@ struct UiVm::Impl {
     void record_missing_source(std::string label);
     void record_empty_source(std::string label);
     void record_nan_source(std::string label);
+
+    std::string resolve_key_space(std::string_view raw, std::string_view fallback = "default") const;
+    void apply_local_pick_write(UiPickWrite w);
+    void apply_local_hover_write(UiHoverWrite w);
+    void ingest_mark_pick(const UiSourceMarkPick& mp, bool selectable = true);
+    void ingest_backend_mark_pick(bool selectable = true);
 
     static Impl* from_state(lua_State* state) {
         return static_cast<Impl*>(lua_callbacks(state)->userdata);
@@ -242,6 +270,10 @@ void register_table_funcs(lua_State* L, const char* global_name, const luaL_Reg*
 void push_json_value(lua_State* L, const nlohmann::json& v, int depth = 0, bool freeze = false);
 bool validate_ui_numeric_format(std::string_view fmt);
 bool validate_ui_int_format(std::string_view fmt);
+void push_pick_key(lua_State* state, const UiPickKey& k);
+bool parse_lua_pick_key(lua_State* state, int idx, UiPickKey* out, const char* err_ctx);
+std::vector<UiPickKey> parse_lua_pick_keys_array(lua_State* state, int idx, const char* err_ctx);
+void push_pick_data_table_ex(lua_State* state, const UiPickData& p, bool ensure_keys);
 void push_pick_data_table(lua_State* state, const UiPickData& p);
 void push_canvas_input_table(lua_State* state, const UiCanvasInput& inp, bool include_tex);
 void push_scene_input_table(lua_State* state, const UiSceneInput& inp);

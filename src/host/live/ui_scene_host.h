@@ -46,6 +46,12 @@ public:
         const std::vector<caliper_ui::UiStateWrite>& state_writes,
         const std::optional<caliper_ui::UiPickWrite>& pick_write,
         const std::vector<caliper_ui::UiCursorWrite>& cursor_writes)>;
+    using PreRenderWritesExHook = std::function<void(
+        const std::string& panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::vector<caliper_ui::UiPickWrite>& pick_writes,
+        const std::vector<caliper_ui::UiHoverWrite>& hover_writes,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes)>;
 
     UiSceneHost();
     ~UiSceneHost() override;
@@ -60,6 +66,7 @@ public:
     void set_live_scene_resolver(LiveSceneResolver fn);
     void set_before_draw_hook(BeforeDrawHook fn);
     void set_pre_render_writes_hook(PreRenderWritesHook fn);
+    void set_pre_render_writes_ex_hook(PreRenderWritesExHook fn);
 
     // Releases all owned SceneView GPU resources. Must be called BEFORE the
     // underlying caliper_gfx::Backend is destroyed.
@@ -99,10 +106,18 @@ public:
     std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;
 
+    void set_key_spaces(const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) override;
+
     void pre_render_writes(
         std::string_view panel_id,
         const std::vector<caliper_ui::UiStateWrite>& state_writes,
         const std::optional<caliper_ui::UiPickWrite>& pick_write,
+        const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) override;
+    void pre_render_writes_ex(
+        std::string_view panel_id,
+        const std::vector<caliper_ui::UiStateWrite>& state_writes,
+        const std::vector<caliper_ui::UiPickWrite>& pick_writes,
+        const std::vector<caliper_ui::UiHoverWrite>& hover_writes,
         const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) override;
 
     void set_next_suppress_left_drag(bool suppress) override;

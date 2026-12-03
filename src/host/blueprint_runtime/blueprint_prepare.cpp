@@ -890,6 +890,24 @@ std::string blueprint_source_origin(const blueprint::Blueprint& s, const std::st
     return source_id;
 }
 
+std::string blueprint_root_source_id(const blueprint::Blueprint& s, const std::string& source_id) {
+    if (source_id.empty()) return {};
+    const std::size_t dot = source_id.find('.');
+    std::string id = (dot == std::string::npos) ? source_id : source_id.substr(0, dot);
+    for (int hops = 0; hops < 64; ++hops) {
+        const blueprint::Source* src = nullptr;
+        for (const auto& x : s.sources) {
+            if (x.id == id) {
+                src = &x;
+                break;
+            }
+        }
+        if (!src || !src->from || src->from->empty()) return id;
+        id = *src->from;
+    }
+    return id;
+}
+
 PanelState panel_state_for_error(const std::string& code, const std::string& detail) {
     const std::string d = detail.empty() ? code : detail;
     if (code == caliper_codes::kResolveUnavailable) return {PanelStateKind::offline, "Source offline", d};

@@ -1166,7 +1166,9 @@ int l_ui_image(lua_State* state) {
         self->source_image_dims(state, raw, false, &img_w, &img_h, &channels, &chw, "ui.image");
 
         if (raw.source_id.empty())
-            raw.source_id = std::string(slot);
+            raw.source_id = self->resolve_key_space(slot, slot);
+        else
+            raw.source_id = self->resolve_key_space(raw.source_id, raw.source_id);
 
         const float default_w = img_w <= 128 ? static_cast<float>(img_w) * 4.0f : static_cast<float>(img_w);
         const float default_h = img_h <= 128 ? static_cast<float>(img_h) * 4.0f : static_cast<float>(img_h);
@@ -1180,16 +1182,27 @@ int l_ui_image(lua_State* state) {
         req.max_val = opts.max_val;
         req.border = opts.border;
         req.selectable = opts.selectable;
+        req.key = opts.key;
+        req.key_space = opts.key_space.empty()
+            ? req.source.source_id
+            : self->resolve_key_space(opts.key_space, req.source.source_id);
+        req.auto_highlight = opts.auto_highlight;
 
-        const UiCanvasInput inp = self->active_backend->image_source(
+        UiCanvasInput inp = self->active_backend->image_source(
             std::string_view(id, len),
             req,
             disp_w,
             disp_h);
-        if (inp.hover_pick.has_value())
-            self->pending_hover_pick = inp.hover_pick;
-        if (inp.pick.has_value() && req.selectable)
-            self->pending_pick_write = UiPickWrite{false, ui_pick_data_to_json(*inp.pick)};
+        if (inp.hover_pick.has_value() || inp.pick.has_value()) {
+            self->ingest_mark_pick(UiSourceMarkPick{inp.hover_pick, inp.pick}, req.selectable);
+            if (const auto it = self->working_key_spaces.find(req.key_space);
+                it != self->working_key_spaces.end()) {
+                if (inp.hover_pick.has_value() && it->second.hovered.has_value())
+                    inp.hover_pick = it->second.hovered;
+                if (inp.pick.has_value() && req.selectable && it->second.selection.has_value())
+                    inp.pick = it->second.selection;
+            }
+        }
         push_canvas_input_table(state, inp, /*include_tex=*/true);
         return 1;
     }
@@ -1197,6 +1210,9 @@ int l_ui_image(lua_State* state) {
     DecodedUiImage img = parse_and_rasterize_ui_image(state, self, 2, "ui.image");
     if (img.opts.space.has_value() && *img.opts.space != UiCoordSpace::Pixels)
         luaL_error(state, "ui.image only supports 'pixels' coordinate space");
+    if (img.opts.key.has_value() || !img.opts.key_space.empty()) {
+        img.opts.key_space = self->resolve_key_space(img.opts.key_space, "default");
+    }
     const float disp_w = std::max(
         1.0f,
         img.opts.width > 0.0f ? img.opts.width : static_cast<float>(img.width) * 4.0f);
@@ -1204,14 +1220,26 @@ int l_ui_image(lua_State* state) {
         1.0f,
         img.opts.height > 0.0f ? img.opts.height : static_cast<float>(img.height) * 4.0f);
 
-    const UiCanvasInput inp = self->active_backend->image(
+    UiCanvasInput inp = self->active_backend->image_ex(
         std::string_view(id, len),
         img.width,
         img.height,
         img.rgba.data(),
         disp_w,
         disp_h,
-        img.opts.border);
+        img.opts);
+    if (inp.hover_pick.has_value() || inp.pick.has_value()) {
+        self->ingest_mark_pick(UiSourceMarkPick{inp.hover_pick, inp.pick}, img.opts.selectable);
+        const std::string sp = img.opts.key_space.empty() ? std::string("default") : img.opts.key_space;
+        if (const auto it = self->working_key_spaces.find(sp); it != self->working_key_spaces.end()) {
+            if (inp.hover_pick.has_value() && it->second.hovered.has_value())
+                inp.hover_pick = it->second.hovered;
+            if (inp.pick.has_value() && img.opts.selectable && it->second.selection.has_value())
+                inp.pick = it->second.selection;
+        }
+    } else {
+        self->ingest_backend_mark_pick(img.opts.selectable);
+    }
     push_canvas_input_table(state, inp, /*include_tex=*/true);
     return 1;
 }

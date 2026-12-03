@@ -175,10 +175,10 @@ return {
 					color = theme.series_color(1),
 					marker_size = 5.5,
 					keys = pkeys,
-					space_id = "plot_marks",
+					key_space = "plot_marks",
 				})
 
-				local bkeys, bstate = canvas.brush("plot_brush", { space_id = "plot_marks" })
+				local bkeys, bstate = canvas.brush("plot_brush", { key_space = "plot_marks" })
 				local bset = make_key_set(bkeys)
 				for i = 1, #pkeys do
 					if bset[pkeys[i]] then
@@ -242,11 +242,11 @@ return {
 						space = "world",
 						screen_space = true,
 						key = skeys[i],
-						space_id = "scene_marks",
+						key_space = "scene_marks",
 					})
 				end
 
-				local lkeys, lstate = canvas.lasso("scene_lasso", { space_id = "scene_marks" })
+				local lkeys, lstate = canvas.lasso("scene_lasso", { key_space = "scene_marks" })
 				local lset = make_key_set(lkeys)
 				for i = 1, #skeys do
 					if lset[skeys[i]] then

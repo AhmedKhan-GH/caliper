@@ -90,7 +90,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_gallery_source_views.cpp
         tests/test_gallery_unified_draw.cpp
         tests/test_gallery_gestures.cpp
-        tests/test_gallery_furniture.cpp)
+        tests/test_gallery_furniture.cpp
+        tests/test_gallery_linked_picks.cpp)
     target_link_libraries(caliper_blueprint_runtime_tests PRIVATE
         caliper_blueprint_runtime doctest::doctest caliper_builder_duckdb caliper_builder_acp
         caliper_catalog_providers)

@@ -1378,6 +1378,8 @@ void VectorSurface::begin(
     scratch_subpaths_.clear();
     batch_verts_.clear();
     batch_indices_.clear();
+    last_emit_source_ = LastEmitSource::None;
+    last_emit_was_fill_ = false;
 
     active_ = true;
     clip_pushed_ = false;
@@ -2164,7 +2166,7 @@ void VectorSurface::push_textured_quad(
 bool VectorSurface::hit_test_fill(
     const std::vector<Subpath>& paths,
     const FillOptions& opts) const {
-    if (!pointer_inside_clip_ || opts.id.empty() || paths.empty())
+    if (!pointer_inside_clip_ || (opts.id.empty() && !opts.test_hit) || paths.empty())
         return false;
 
     const ImVec2 p = pointer_.screen_pos;
@@ -2230,7 +2232,7 @@ bool VectorSurface::hit_test_stroke(
     const std::vector<Subpath>& paths,
     float geom_width,
     const StrokeOptions& opts) const {
-    if (!pointer_inside_clip_ || opts.id.empty() || paths.empty() ||
+    if (!pointer_inside_clip_ || (opts.id.empty() && !opts.test_hit) || paths.empty() ||
         !std::isfinite(geom_width) || geom_width <= 0.0f) {
         return false;
     }
@@ -2450,8 +2452,11 @@ bool VectorSurface::emit_fill(
     if (!consume_primitive())
         return false;
 
+    last_emit_source_ = (&paths == &subpaths_) ? LastEmitSource::Subpaths : LastEmitSource::Scratch;
+    last_emit_was_fill_ = true;
+
     const bool hit = hit_test_fill(paths, opts);
-    if (hit)
+    if (hit && !opts.id.empty())
         live_hit_id_ = opts.id;
 
     if ((rgba8 & IM_COL32_A_MASK) == 0)
@@ -2675,19 +2680,35 @@ bool VectorSurface::emit_stroke(
         geom_width = 1.0f;
     }
 
+    last_emit_source_ = (&paths == &subpaths_) ? LastEmitSource::Subpaths : LastEmitSource::Scratch;
+    last_emit_was_fill_ = false;
+
     const bool hit = hit_test_stroke(paths, geom_width, opts);
-    if (hit)
+    if (hit && !opts.id.empty())
         live_hit_id_ = opts.id;
 
     if ((draw_col & IM_COL32_A_MASK) == 0)
         return hit;
+
+    emit_stroke_geometry(paths, draw_col, geom_width, opts, /*force_close_polys=*/false);
+    return hit;
+}
+
+void VectorSurface::emit_stroke_geometry(
+    const std::vector<Subpath>& paths,
+    ImU32 draw_col,
+    float geom_width,
+    const StrokeOptions& opts,
+    bool force_close_polys) {
+    if ((draw_col & IM_COL32_A_MASK) == 0 || !std::isfinite(geom_width) || geom_width <= 0.0f)
+        return;
 
     const float half_w = 0.5f * geom_width;
     const float aa = opts.anti_aliased ? fringe_scale() : 0.0f;
     const float r_in = std::max(0.0f, half_w - 0.5f * aa);
     const float r_out = half_w + 0.5f * aa;
     if (!std::isfinite(r_in) || !std::isfinite(r_out))
-        return hit;
+        return;
     const float miter_limit = std::isfinite(opts.miter_limit)
         ? std::max(1.0f, opts.miter_limit)
         : 4.0f;
@@ -2767,7 +2788,8 @@ bool VectorSurface::emit_stroke(
             if (pts.empty() || dist_sq_d(pts.back(), pt) > 1e-8)
                 pts.push_back(pt);
         }
-        if (sub.closed && pts.size() >= 2 && dist_sq_d(pts.front(), pts.back()) <= 1e-8)
+        const bool is_closed = sub.closed || (force_close_polys && sub.points.size() >= 3);
+        if (is_closed && pts.size() >= 2 && dist_sq_d(pts.front(), pts.back()) <= 1e-8)
             pts.pop_back();
 
         const std::size_t n = pts.size();
@@ -2800,7 +2822,7 @@ bool VectorSurface::emit_stroke(
             continue;
         }
 
-        const std::size_t seg_count = sub.closed ? n : (n - 1);
+        const std::size_t seg_count = is_closed ? n : (n - 1);
         std::vector<ImVec2> seg_t(seg_count);
         std::vector<ImVec2> seg_n(seg_count);
         std::vector<float> seg_len(seg_count);
@@ -2825,7 +2847,7 @@ bool VectorSurface::emit_stroke(
         std::vector<VertexAnchors> anchors(n);
 
         // Compute open start and end caps.
-        if (!sub.closed) {
+        if (!is_closed) {
             // Start vertex 0
             {
                 const ImVec2 p0 = pts[0];
@@ -2876,8 +2898,8 @@ bool VectorSurface::emit_stroke(
         }
 
         // Compute interior joins (and all joins for closed subpaths).
-        const std::size_t j_begin = sub.closed ? 0 : 1;
-        const std::size_t j_end = sub.closed ? n : (n - 1);
+        const std::size_t j_begin = is_closed ? 0 : 1;
+        const std::size_t j_end = is_closed ? n : (n - 1);
         for (std::size_t i = j_begin; i < j_end; ++i) {
             const std::size_t prev_s = (i + seg_count - 1) % seg_count;
             const std::size_t next_s = i % seg_count;
@@ -3063,7 +3085,46 @@ bool VectorSurface::emit_stroke(
     }
 
     flush_batch();
-    return hit;
+}
+
+void VectorSurface::emit_highlight_last(
+    std::uint32_t ring_rgba8,
+    std::uint32_t halo_rgba8,
+    float ring_width,
+    float halo_width) {
+    if (!active_ || last_emit_source_ == LastEmitSource::None)
+        return;
+    StrokeOptions hl_opts;
+    hl_opts.join = LineJoin::Round;
+    hl_opts.cap = LineCap::Round;
+    hl_opts.screen_space_width = true;
+    hl_opts.anti_aliased = true;
+
+    std::vector<Subpath> text_paths;
+    const std::vector<Subpath>* target = nullptr;
+    bool force_close = last_emit_was_fill_;
+    if (last_emit_source_ == LastEmitSource::Subpaths) {
+        target = &subpaths_;
+    } else if (last_emit_source_ == LastEmitSource::Scratch) {
+        target = &scratch_subpaths_;
+    } else if (last_emit_source_ == LastEmitSource::TextBox) {
+        Subpath sp;
+        sp.closed = true;
+        sp.points.assign(last_text_quad_, last_text_quad_ + 4);
+        text_paths.push_back(std::move(sp));
+        target = &text_paths;
+        force_close = true;
+    }
+    if (!target || target->empty())
+        return;
+    if ((halo_rgba8 & IM_COL32_A_MASK) != 0 && halo_width > 0.0f) {
+        if (!consume_primitive()) return;
+        emit_stroke_geometry(*target, static_cast<ImU32>(halo_rgba8), halo_width, hl_opts, force_close);
+    }
+    if ((ring_rgba8 & IM_COL32_A_MASK) != 0 && ring_width > 0.0f) {
+        if (!consume_primitive()) return;
+        emit_stroke_geometry(*target, static_cast<ImU32>(ring_rgba8), ring_width, hl_opts, force_close);
+    }
 }
 
 bool VectorSurface::fill(std::uint32_t rgba8, const FillOptions& opts) {
@@ -3576,14 +3637,26 @@ bool VectorSurface::draw_text(
         std::isfinite(lx0 + max_w) && std::isfinite(ly0 + total_h);
 
     bool hit = false;
-    if (layout_finite && pointer_inside_clip_ && !opts.id.empty()) {
+    if (layout_finite) {
+        constexpr float kTextPad = 2.0f;
+        last_text_quad_[0] = to_screen(lx0 - kTextPad, ly0 - kTextPad);
+        last_text_quad_[1] = to_screen(lx0 + max_w + kTextPad, ly0 - kTextPad);
+        last_text_quad_[2] = to_screen(lx0 + max_w + kTextPad, ly0 + total_h + kTextPad);
+        last_text_quad_[3] = to_screen(lx0 - kTextPad, ly0 + total_h + kTextPad);
+        last_emit_source_ = LastEmitSource::TextBox;
+        last_emit_was_fill_ = true;
+    } else {
+        last_emit_source_ = LastEmitSource::None;
+    }
+    if (layout_finite && pointer_inside_clip_ && (!opts.id.empty() || opts.test_hit)) {
         Affine2D inv;
         if (current_transform_.invert(&inv)) {
             const ImVec2 lp = inv.apply(pointer_.screen_pos.x, pointer_.screen_pos.y);
             if (is_finite_pt(lp.x, lp.y) &&
                 lp.x >= lx0 && lp.x <= lx0 + max_w &&
                 lp.y >= ly0 && lp.y <= ly0 + total_h) {
-                live_hit_id_ = opts.id;
+                if (!opts.id.empty())
+                    live_hit_id_ = opts.id;
                 hit = true;
             }
         }
