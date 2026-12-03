@@ -49,6 +49,8 @@ public:
         // The interpreter: an absolute path, or a name on the PATH. "" uses
         // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else python3.
         std::string python;
+        // Workspace-specific values, such as an installed demo's model caches.
+        std::vector<std::pair<std::string, std::string>> environment;
         double start_limit_s = 120.0;          // the wait for a link file, and for a fork's checkpoint
         double kill_grace_s = 2.0;             // from the request to end to the forced end
         std::size_t max_series_values = 262144;   // the newest values kept for each series

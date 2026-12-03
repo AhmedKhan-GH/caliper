@@ -795,6 +795,10 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
     for (auto& kv : current_environment())
+        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            std::none_of(o.environment.begin(), o.environment.end(), [&](const auto& item) { return item.first == kv.first; }))
+            spec.env.push_back(kv);
+    for (const auto& kv : o.environment)
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED") spec.env.push_back(kv);
     spec.env.emplace_back(caliper_env::kRunId, r.entry.id);
     spec.env.emplace_back(caliper_env::kRunDir, r.dir);
