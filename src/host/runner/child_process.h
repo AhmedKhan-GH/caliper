@@ -33,6 +33,7 @@ struct ChildSpec {
     std::string cwd;                                        // the working folder; "" keeps the app's
     std::string output;                                     // the file of stdout and stderr, appended
 #ifndef _WIN32
+    bool inherit_stderr = false;  // send native instrument log lines to the app console
     int input_fd = -1;   // optional descriptor to duplicate onto stdin during spawn
 #endif
 };
@@ -55,7 +56,7 @@ public:
     // its process group id may then name another group.
     virtual void kill() = 0;
     // Waits at most `timeout_ms` for the end; true with the exit code when it
-    // ended.
+    // ended. A negative timeout waits until exit.
     virtual bool wait(int timeout_ms, std::int64_t* exit_code) = 0;
 };
 

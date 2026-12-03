@@ -53,29 +53,14 @@ public:
     std::int64_t pid() const override { return pid_; }
 
     bool poll(std::int64_t* exit_code) override {
-        if (ended_) {
-            *exit_code = code_;
-            return true;
-        }
-        int status = 0;
-        const pid_t r = ::waitpid(pid_, &status, WNOHANG);
-        if (r == 0) return false;
-        if (r == pid_) {
-            code_ = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? -WTERMSIG(status) : -1;
-        } else if (r < 0 && errno == EINTR) {
-            return false;
-        } else {
-            code_ = -1;   // ECHILD: someone else reaped it; the code is lost
-        }
-        ended_ = true;
-        *exit_code = code_;
-        return true;
+        return reap(WNOHANG, exit_code);
     }
 
     void terminate() override { signal(SIGTERM); }
     void kill() override { signal(SIGKILL); }
 
     bool wait(int timeout_ms, std::int64_t* exit_code) override {
+        if (timeout_ms < 0) return reap(0, exit_code);
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         for (;;) {
             if (poll(exit_code)) return true;
@@ -85,6 +70,20 @@ public:
     }
 
 private:
+    bool reap(int options, std::int64_t* exit_code) {
+        if (!ended_) {
+            int status = 0;
+            pid_t r;
+            do { r = ::waitpid(pid_, &status, options); } while (r < 0 && errno == EINTR);
+            if (r == 0) return false;
+            code_ = r == pid_ && WIFEXITED(status) ? WEXITSTATUS(status)
+                  : r == pid_ && WIFSIGNALED(status) ? -WTERMSIG(status) : -1;
+            ended_ = true;
+        }
+        *exit_code = code_;
+        return true;
+    }
+
     void signal(int sig) {
         std::int64_t code = 0;
         // The id is still this child's, and the group's: it has not been
@@ -129,7 +128,7 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
         : posix_spawn_file_actions_adddup2(&actions, spec.input_fd, STDIN_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, spec.output.empty() ? "/dev/null" : spec.output.c_str(),
                                      O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
-    posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, spec.inherit_stderr ? STDERR_FILENO : STDOUT_FILENO, STDERR_FILENO);
     const bool chdir_ok = spec.cwd.empty() || add_chdir(&actions, spec.cwd);
 
     short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP;
