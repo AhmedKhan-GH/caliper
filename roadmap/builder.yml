@@ -473,3 +473,12 @@ features:
     depends_on: [SPC-15]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
+
+  - id: SPC-55
+    title: Saved Instruments
+    status: planned
+    scope: core
+    summary: M17 (Saved Instruments) adds commands that copy, rename, and remove saved instruments, keeps each bundled demo instrument as an original that a save cannot overwrite, and opens any exemplar as a saved copy in its demo workspace.
+    depends_on: [SPC-51]
+    docs: docs/roadmap/milestones.md#later-milestones
+    issue: null

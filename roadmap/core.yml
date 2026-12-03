@@ -184,7 +184,7 @@ features:
     title: Instruments in Separate Processes
     status: planned
     scope: supporting
-    summary: M17 (Saved Instruments) runs each instrument in a separate process, apart from Caliper App, instead of as a loaded library.
+    summary: M17 (Saved Instruments) runs each native library instrument in its own host process on macOS, apart from Caliper App, while blueprint instruments stay in the app process and Windows keeps the in-process loader.
     depends_on: [COR-06]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
