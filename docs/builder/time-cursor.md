@@ -6,7 +6,7 @@ The time cursor moves over the recent steps that Caliper keeps. Every panel that
 
 Caliper App keeps the recent values of a source in its own memory. The script keeps nothing for it. The key `history` of a source sets how many steps the app keeps.
 
-While a run is attached, Caliper also retains snapshots of live views that no instrument has bound yet.
+While a run is attached, Caliper also retains snapshots of live views that no instrument uses yet.
 Each view retains up to 64 steps by default, within the same memory budget as source history.
 An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
