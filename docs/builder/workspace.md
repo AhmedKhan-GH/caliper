@@ -22,6 +22,8 @@ Each command that changes the workspace adds a line to the Activity pane. The ev
 
 ## Blueprint Page
 
+Use `instrument.list` to see each saved instrument and its origin, read-only status, and unsaved changes. Use `instrument.copy`, `instrument.rename`, or `instrument.remove` to manage the files. To edit a bundled original, copy it and open the copy. [Saved Instrument Commands](../instruments/manifest.md#saved-instrument-commands)
+
 Every successful `instrument.open` shows the blueprint page. It makes no difference whether the command came from the command script, Caliper API, or an agent through Caliper MCP (`caliper-mcp`). An agent's `blueprint.new` or `blueprint.open` shows the page too, so you see the blueprint whose edits you review.
 
 One exception applies when a library instrument's page is showing. An agent never ends your running library instrument, so the blueprint opens in the session and the library instrument's page stays. Activity says `agent opened` with the blueprint's title and how to reach it. The status bar names the blueprint as `dashboard <title> open`. Press esc to go Home, then F6 Dashboard on the landing screen to show it.
