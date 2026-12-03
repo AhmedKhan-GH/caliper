@@ -43,6 +43,8 @@ import time
 import zlib
 from pathlib import Path
 
+from mnist_history import HISTORY_STEPS, check_kept_steps, history_ready
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
@@ -540,7 +542,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     # Wire the confusion heatmap panel, accuracy series panel, controls, and clean 1280x800 layout.
     s.log_step("add confusion heatmap, accuracy series, controls, and layout")
     s.call("source_add", {"id": "confusion_src", "catalog": "live:program.confusion"})
-    s.call("source_add", {"id": "acc_raw", "catalog": "live:accuracy", "history": 4096})
+    s.call("source_add", {"id": "acc_raw", "catalog": "live:accuracy", "history": HISTORY_STEPS})
     s.call("source_add", {"id": "acc_window", "from": "acc_raw", "transform": [{"op": "window", "steps": 4096}]})
     s.call("panel_create", {
         "id": "confusion",
@@ -582,7 +584,11 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
         }
     })
 
-    s.until(f"training reaches step {TRAIN_STEPS_BEFORE_PAUSE}", lambda: s.run_step(run_id) >= TRAIN_STEPS_BEFORE_PAUSE, 120)
+    s.until(
+        f"training reaches step {TRAIN_STEPS_BEFORE_PAUSE} and fills accuracy history",
+        lambda: s.run_step(run_id) >= TRAIN_STEPS_BEFORE_PAUSE and history_ready(s, "acc_raw"),
+        120,
+    )
     s.call("run_pause", {"op": "pause", "run": run_id})
     s.until("run paused after training", lambda: s.runs()[run_id]["state"] == "paused", 60)
 
@@ -689,6 +695,12 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             f"l1_during={l1_during:.4f} l1_restored={l1_restored:.4f} "
             f"during={deltas_during} restored={deltas_restored}"
         )
+
+    result["history"] = check_kept_steps(s, "acc_raw", Fail)
+    s.read_confusion()
+    _, received_grid, received_tiles = s.read_grid()
+    if received_grid["total"] <= 0 or not received_tiles:
+        raise Fail("misclassified instrument received no MNIST digits")
 
     # 8. Stop the managed run cleanly.
     s.log_step("stop managed run")
@@ -876,7 +888,7 @@ def main(argv: list[str] | None = None) -> int:
     except Skip as e:
         if a.ctest:
             print(f"caliper_mnist_agent_acceptance skipped: {e}", flush=True)
-            return 77
+            return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else 77
         print(f"Cannot run here: {e}", file=sys.stderr)
         return 2
     except Fail as e:
