@@ -425,7 +425,7 @@ TEST_CASE("boxes_match: one box") {
     CHECK(o.picks == 1);
 }
 
-TEST_CASE("boxes_match: no box draws nothing" * doctest::test_suite("behavior")) {
+TEST_CASE("boxes_match: no box draws nothing") {
     Metal m;
     if (!m.backend) CALIPER_SKIP_NO_GPU(m.why);
     gfx::Backend& g = *m.backend;

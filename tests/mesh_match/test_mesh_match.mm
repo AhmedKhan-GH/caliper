@@ -410,7 +410,7 @@ TEST_CASE("mesh_match: one triangle") {
     CHECK(o.picks == 1);
 }
 
-TEST_CASE("mesh_match: no mesh draws nothing" * doctest::test_suite("behavior")) {
+TEST_CASE("mesh_match: no mesh draws nothing") {
     Metal mt;
     if (!mt.backend) CALIPER_SKIP_NO_GPU(mt.why);
     gfx::Backend& g = *mt.backend;
