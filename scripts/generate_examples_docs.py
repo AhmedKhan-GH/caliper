@@ -242,6 +242,29 @@ def render_example_page(
     for req in entry["requirements"]:
         lines.append(f"- {req}")
 
+    if entry["slug"] == "stable-diffusion":
+        lines.extend([
+            "", "## Projects Row", "",
+            "Install **Stable Diffusion** through **Settings > Demos** and accept its model license.",
+            "Return to Home and open **Stable Diffusion** under **Projects**.",
+            "Caliper opens **Model 3D** and shows the run review card.",
+            "Approve the capture to collect all 51 U-Net evaluations with DAAM maps.",
+            "The first run downloads missing model files into the demo cache.",
+            "",
+            "Open **Word Attribution** from **Instruments** during or after capture to inspect the retained steps.",
+            "Both views share one run in the workspace session.",
+            "Open **Fine-Tune** to review a 200-step run with samples every 50 steps.",
+            "The approved schedule forks at step 100 with a learning rate of `1e-3`.",
+            "The terminal commands below provide a second way to run the demo.",
+        ])
+    elif entry["slug"] == "circuit-trace":
+        lines.extend([
+            "", "## Projects Row", "",
+            "Home lists the Circuit Trace installation status under **Projects**.",
+            "The pinned repository has no instrument manifests or managed producer script.",
+            "Use the terminal commands below to start its view.",
+        ])
+
     lines.extend(
         [
             "",

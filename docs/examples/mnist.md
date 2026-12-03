@@ -27,7 +27,10 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 
 ## Built-In Demo
 
-MNIST ships built into Caliper App under `examples/mnist/` as the canonical built-in demo. You open **MNIST** directly from the start screen of Caliper App without a separate download. When the `examples` Python feature is absent, Caliper App offers `caliper setup examples` to install PyTorch and TorchVision in its private environment.
+MNIST ships in Caliper App under `examples/mnist/`.
+Open **MNIST** under **Projects** on Home, then approve its run review card.
+Caliper opens the demo workspace and its default instrument, then starts the training script.
+When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
 The demo workspace stores its parts in two folders under `examples/mnist/`. Blueprint instruments live under `examples/mnist/instruments/`, and shared UI pieces live under `examples/mnist/pieces/`. Each milestone adds its user-facing feature as a part of this single MNIST demo. The workspace ships three parts: **Grand Tour**, **Draw**, and **Morph**.
 

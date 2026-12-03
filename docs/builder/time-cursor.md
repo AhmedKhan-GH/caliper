@@ -6,6 +6,12 @@ The time cursor moves over the recent steps that Caliper keeps. Every panel that
 
 Caliper App keeps the recent values of a source in its own memory. The script keeps nothing for it. The key `history` of a source sets how many steps the app keeps.
 
+While a run is attached, Caliper also retains snapshots of live views that no instrument has bound yet.
+Each view retains up to 64 steps by default, within the same memory budget as source history.
+An active source can request more steps through `history`.
+When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
+An ended run retains this history until detachment or a workspace change.
+
 ```toml
 [[source]]
 id = "act"
@@ -25,7 +31,7 @@ While the script calls `caliper.step()` in Caliper Py, a live source updates onl
 |---|---|
 | Depth | `history` is from 0 to 65,536 steps. A source whose root is a live tensor and that has no `from` keeps 64 steps by default. Other sources keep none by default. |
 | Budget | All kept steps of the open blueprint share 2 percent of physical RAM with a 768 MiB floor (`CALIPER_HISTORY_BUDGET` overrides it). Published resource versions use at most 512 MiB of that budget across at most 128 resources. Sources share at least the other 256 MiB, and one source keeps at most 128 MiB. Memory-pressure warnings from the OS also shrink kept rings. [Resources and Step History](../agents/pieces.md#resources-and-step-history) gives resource limits. |
-| Reset | A new attachment, a changed chain and the opening of a blueprint clear the kept steps of the source. |
+| Reset | A new attachment clears all history. A new blueprint or changed chain reads retained live snapshots to fill its source history. |
 
 When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 
