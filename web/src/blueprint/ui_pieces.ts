@@ -486,11 +486,11 @@ export class UiPieceViews {
     }
     for (const p of programs) {
       if (p.state !== 'ready' || !p.instance) continue;
-      const pin = JSON.stringify((p.instance as { piece?: unknown }).piece ?? null);
+      const pin = JSON.stringify([(p.instance as { piece?: unknown }).piece ?? null, p.run_attached]);
       const params = { ...(p.params ?? {}), ...this.localParams(p.id, effectiveCursor) };
       const paramsJson = JSON.stringify(params);
       if (m.fedPrograms.get(p.id) !== pin) {
-        if (!h.feedProgram({ ...p.instance, params })) continue;
+        if (!h.feedProgram({ ...p.instance, params, run_attached: p.run_attached })) continue;
         m.fedPrograms.set(p.id, pin);
         m.programParams.set(p.id, paramsJson);
         for (const k of [...m.versions.keys()]) {

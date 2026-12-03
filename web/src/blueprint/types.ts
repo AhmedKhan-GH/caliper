@@ -253,7 +253,18 @@ export interface RunProgress {
   panels?: Record<string, ProgressPanelState>;
 }
 
+export interface SourceGate {
+  ready: number;
+  total: number;
+  complete: boolean;
+  unavailable: boolean;
+  step: number | null;
+  title: string;
+  detail: string;
+}
+
 export interface PanelDataResult {
+  source_gate?: SourceGate;
   panel: string;
   primitive: string;
   version: string;

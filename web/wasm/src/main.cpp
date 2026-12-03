@@ -1404,6 +1404,8 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_program(const char* json) {
     auto text = [&](const char* k, std::optional<std::string>* out) {
         if (const caliper_net::Json* v = j.find(k); v && v->is_string()) *out = v->as_string();
     };
+    if (const auto* attached = j.find("run_attached"); attached && attached->is_bool())
+        g.programs->set_attachment(attached->as_bool());
     obj("piece", &m.piece);
     obj("manifest", &m.manifest);
     obj("bind", &m.bind);

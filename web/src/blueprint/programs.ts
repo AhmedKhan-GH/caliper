@@ -30,6 +30,7 @@ export interface ViewerResource {
   resource: string; version?: string; format?: string; elements?: number | null; step: number; count: number; stride: number; width: number; height: number; base64: string;
 }
 export interface ViewerProgram {
+  run_attached?: boolean;
   id: string;
   title: string | null;
   piece: { name: string; version: number; from: string };
@@ -302,11 +303,11 @@ export class ProgramViews {
       }
     for (const p of m.programs) {
       if (p.state !== 'ready' || !p.instance) continue;
-      const pin = JSON.stringify((p.instance as { piece?: unknown }).piece ?? null);
+      const pin = JSON.stringify([(p.instance as { piece?: unknown }).piece ?? null, p.run_attached]);
       const params = { ...(p.params ?? {}), ...this.localParams(p.id) };
       // Each is marked as sent only when the module took it, so a later round sends it again.
       if (m.fed.get(p.id) !== pin) {
-        if (!h.feedProgram({ ...p.instance, params })) continue;
+        if (!h.feedProgram({ ...p.instance, params, run_attached: p.run_attached })) continue;
         m.fed.set(p.id, pin);
         m.params.set(p.id, JSON.stringify(params));
         for (const k of [...m.versions.keys()]) if (k.startsWith(`${p.id}/`)) m.versions.delete(k);

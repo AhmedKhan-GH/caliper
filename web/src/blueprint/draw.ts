@@ -180,6 +180,18 @@ export function drawPanel(ctx: CanvasRenderingContext2D, p: PreparedPanel | null
     if (hasProgress) drawProgressOverlay(ctx, progress!, content, nowMs);
     return frame;
   }
+  if (p.sourceGate && !p.sourceGate.complete && !p.hasCompleteFrame) {
+    const gate = p.sourceGate;
+    drawState(ctx, { label: gate.title, detail: gate.detail }, content);
+    if (!gate.unavailable) {
+      const width = Math.min(320, Math.max(40, content.w - 40));
+      const x = content.x + (content.w - width) / 2;
+      const y = content.y + content.h / 2 + 48;
+      fill(ctx, x, y, width, 6, COL.rule);
+      fill(ctx, x, y, width * (gate.total ? gate.ready / gate.total : 0), 6, COL.accent);
+    }
+    return frame;
+  }
   if (p.state) {
     drawState(ctx, p.state, content);
     if (hasProgress) drawProgressOverlay(ctx, progress!, content, nowMs);

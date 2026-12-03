@@ -268,3 +268,31 @@ test('preparePanel and resolveBoundText merge state defaults, server fields, loc
     'Latest 0.745  |  Gain 2.00  |  Boosts 1  |  Pick -1',
   );
 });
+
+test('ordinary panels retain complete data until all source steps agree', () => {
+  const panel: BlueprintPanel = { id: 'value', primitive: 'text', bind: { value: 'left' } };
+  const blueprint: Blueprint = { caliper_blueprint: 4, panel: [panel] };
+  const result: PanelDataResult = {
+    panel: 'value', primitive: 'text', version: '1', unchanged: false,
+    error: null, state: null, bounds: [], data: { value: 10 },
+    source_gate: { ready: 1, total: 2, complete: false, unavailable: false, step: 1,
+      title: 'View Loading', detail: '1 of 2 sources are ready.' },
+  };
+  const first = preparePanel(blueprint, panel, result);
+  assert.equal(first.text, undefined);
+  result.source_gate = { ...result.source_gate!, ready: 2, complete: true };
+  const complete = preparePanel(blueprint, panel, result, first);
+  assert.equal(complete.text?.value, '10');
+  result.source_gate = { ...result.source_gate, ready: 1, complete: false, step: 2 };
+  result.data = { value: 20 };
+  const held = preparePanel(blueprint, panel, result, complete);
+  assert.equal(held.text?.value, '10');
+  result.source_gate = { ...result.source_gate, ready: 2, complete: true };
+  const next = preparePanel(blueprint, panel, result, held);
+  assert.equal(next.text?.value, '20');
+  result.source_gate = { ...result.source_gate, ready: 1, complete: false, unavailable: true,
+    title: 'Source Unavailable', detail: 'No data for the source right.\nStart the run, or publish this source.' };
+  const empty = preparePanel(blueprint, panel, result, next);
+  assert.equal(empty.text, undefined);
+  assert.equal(empty.hasCompleteFrame, undefined);
+});
