@@ -391,7 +391,7 @@ return {
 
 ### Source-Bound Views
 
-Large tensors and point clouds move straight from host storage to the GPU and never enter the Luau heap. A script passes a slot name instead of a Luau array to `ui.image`, `canvas.image`, `plot.heatmap`, `scene.points`, or `scene.lines`. `UiFrameInput` exposes a `source_resolver` callback in C++ that reads `PanelData` tensors, tabular slots, and `StepHistory` resources without copy into Luau. As a result, a `1024x1024` activation map or a `1,000,000`-point cloud renders at 60 Hz while VM heap stays below `2 MiB`.
+Large tensors and point clouds move straight from host storage to the GPU and never enter the Luau heap. A script passes a slot name instead of a Luau array to `ui.image`, `canvas.image`, `plot.heatmap`, `scene.points`, or `scene.lines`. `UiFrameInput` exposes a `source_resolver` callback in C++ that reads `PanelData` tensors, tabular slots, and `StepHistory` resources without copy into Luau. The source-view gallery checks a `1024x1024` activation map and a `1,000,000`-point cloud with VM heap below `2 MiB`. An optional benchmark compares their frame times with the 60 Hz display period.
 
 For `scene.points` and `scene.lines`, set `opts.source` to a bound slot and omit `xs` and `ys`. Select columns by 1-based index or name through `x`, `y`, `z`, `color_col`, and `size_col` (`ColumnRef`). When a script omits `x` or `y`, `UiSceneHost` uses column `"x"` or `"y"`, or defaults to columns `1` and `2`. Pass `colormap`, `vmin`, and `vmax` to run any of the 16 built-in colormaps on the GPU. `UiSceneHost` keys the batch cache by source metadata in O(1) time and skips copies on unchanged frames. On a hit, `PickData` sets `entity` and `space` to the source ID and sets `index` and `row` to the zero-based row.
 
@@ -765,7 +765,17 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the three MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, and `exemplars/morph.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`).
 
-The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, and `test_gallery_gestures.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. That test also checks steady frame time at 60 Hz and peak Luau heap below `2 MiB`. Each check requires pixel differences at or below `0.5%`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, and `test_gallery_gestures.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+
+Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+
+Run the optional source-view benchmarks on an idle machine:
+
+```sh
+cmake-build-release/src/host/blueprint_runtime/caliper_blueprint_runtime_tests --no-skip --test-case="gallery source benchmark:*"
+```
+
+Each benchmark measures 60 frames after four warm-up frames. It reports the median and 95th percentile against the 16.67 ms display period. These measurements describe the local machine. CTest skips both benchmark cases.
 
 ## Native and WebAssembly Builds
 
