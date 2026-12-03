@@ -52,7 +52,8 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
     entered = threading.Event()
     port = producer.producer.controls
 
-    def control(link, meta, *, acknowledge):
+    def control(link, meta, *, acknowledge, sections=()):
+        assert not sections
         rid = meta["request_id"]
         if rid == 1:
             acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
