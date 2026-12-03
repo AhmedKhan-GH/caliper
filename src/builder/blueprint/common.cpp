@@ -306,10 +306,10 @@ void Sink::warning(std::string code, std::string message, std::string path) {
 // ---- values ---------------------------------------------------------------
 
 bool check_values(const json& v, const std::string& path, int depth, std::size_t& count, Sink& sink,
-                  bool allow_null) {
+                  bool allow_null, std::size_t max_values) {
     const std::string where = path.empty() ? std::string("the document") : path;
-    if (++count > limits::kValues) {
-        sink.error(caliper_codes::kBlueprintTooMany, "The document holds more than " + std::to_string(limits::kValues) + " values.",
+    if (++count > max_values) {
+        sink.error(caliper_codes::kBlueprintTooMany, "The document holds more than " + std::to_string(max_values) + " values.",
                    path);
         return false;
     }
@@ -366,9 +366,9 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
             bool ok = true;
             std::size_t i = 0;
             for (const json& e : v) {
-                if (!check_values(e, index_path(path, i++), depth + 1, count, sink, allow_null)) {
+                if (!check_values(e, index_path(path, i++), depth + 1, count, sink, allow_null, max_values)) {
                     ok = false;
-                    if (count > limits::kValues || sink.full()) return false;
+                    if (count > max_values || sink.full()) return false;
                 }
             }
             return ok;
@@ -388,9 +388,9 @@ bool check_values(const json& v, const std::string& path, int depth, std::size_t
                     ok = false;
                     continue;
                 }
-                if (!check_values(it.value(), child, depth + 1, count, sink, allow_null)) {
+                if (!check_values(it.value(), child, depth + 1, count, sink, allow_null, max_values)) {
                     ok = false;
-                    if (count > limits::kValues || sink.full()) return false;
+                    if (count > max_values || sink.full()) return false;
                 }
             }
             return ok;
