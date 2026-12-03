@@ -13,8 +13,8 @@ id = "digit_meta"
 catalog = "live:program.probe_digit_meta"
 
 [[source]]
-id = "eval_input"
-catalog = "live:eval.input"
+id = "eval_result"
+catalog = "live:eval.classification"
 
 [[source]]
 id = "eval_probs"
@@ -141,7 +141,7 @@ default = false
 id = "morph_stage"
 primitive = "ui"
 title = "Morph & Decision Boundary"
-bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_input = "eval_input", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
+bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
 
 [[panel]]
 id = "digit_selector"
@@ -286,7 +286,7 @@ panel = "digit_selector"
 [[program]]
 id = "morph_stage_ui"
 title = "Morph & Decision Boundary"
-piece = { from = "workspace", hash = "sha256:7be1d695afd1ec2414620372d00513a351f2f559bd59e94e7b59502577c7eaac", name = "morph_boundary_stage", version = 1 }
+piece = { from = "workspace", hash = "sha256:64308ec106ec5003030de42c2d26f7cf039c0ea5524ac6a6a6e6b923881c12fe", name = "morph_boundary_stage", version = 1 }
 panel = "morph_stage"
 
 [layout]

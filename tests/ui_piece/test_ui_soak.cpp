@@ -397,6 +397,38 @@ end
     }
 }
 
+TEST_CASE("Morph sweep completes when the input view retains one image") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+    host.set_piece("morph", "morph", read_file_text(path));
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    auto in = make_exemplar_input("morph_boundary_stage");
+    int requests = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+        ui.new_frame();
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Morph Sweep");
+        in.frame++;
+        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        service_synthetic_eval(out, in);
+        requests += static_cast<int>(out.commands.size());
+        // Draw can leave this view at one image while Morph evaluates a batch.
+        auto& input = in.tensors["eval_input"];
+        input.shape = {28, 28};
+        input.values.resize(784);
+        if (requests >= 2 && in.states.value("flip_alpha", -1.0) >= -0.25 &&
+            in.tensors["eval_probs"].values.size() == 10) break;
+    }
+    CHECK(requests >= 2);
+    CHECK(in.states.value("flip_alpha", -1.0) >= -0.25);
+    CHECK(in.tensors["eval_probs"].values.size() == 10);
+}
+
 TEST_CASE("Morph rail cancellation restores alpha before the press") {
     HeadlessImGui ui;
     ImGui::GetIO().ConfigInputTrickleEventQueue = false;

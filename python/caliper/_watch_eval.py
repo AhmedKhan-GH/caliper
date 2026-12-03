@@ -497,7 +497,9 @@ class WatchEvalService:
 
         classification = _classification_snapshot(x_f32, probs_f32, step_val)
         if classification is not None:
-            show_items.append(("eval.classification", classification, {}))
+            # Match the display budget to the snapshot to preserve each input value and score.
+            show_items.append(("eval.classification", classification,
+                               {"data_view": {"budget": {"max_extent": max(classification.shape)}}}))
             pub_tensors["eval.classification"] = classification
             sources.append("eval.classification")
 

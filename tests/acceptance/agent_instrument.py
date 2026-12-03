@@ -736,7 +736,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     return result
 
 
-def run_all(a: argparse.Namespace) -> dict:
+def run_all(a: argparse.Namespace, driver=drive, prepare_workspace=None) -> dict:
     signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Fail("over the time limit")))
     signal.alarm(a.limit_s)
     for exe in (a.app, a.mcp):
@@ -773,6 +773,8 @@ def run_all(a: argparse.Namespace) -> dict:
     ws = work / "workspace"
     ws.mkdir()
     (ws / "train.py").write_text(TRAIN_SCRIPT.read_text())
+    if prepare_workspace is not None:
+        prepare_workspace(ws)
 
     data_dir = Path(a.data_dir).expanduser().resolve()
     env.update({
@@ -830,7 +832,7 @@ def run_all(a: argparse.Namespace) -> dict:
         mcp.request("server/discover", {})
 
         sess = Session(mcp, approvals, Path(a.capture_dir).resolve(), transcript)
-        return drive(sess, data_dir, ws, child_pids)
+        return driver(sess, data_dir, ws, child_pids)
     finally:
         signal.alarm(0)
         transcript.close()

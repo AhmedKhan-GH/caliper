@@ -5,11 +5,6 @@ title = "Spatial Invariance"
 description = "Measure prediction changes and classification consistency under one-pixel shifts."
 
 [[source]]
-id = "images"
-catalog = "live:program.probe_images"
-history = 0
-
-[[source]]
 id = "labels"
 catalog = "live:program.probe_labels"
 history = 0
@@ -24,75 +19,43 @@ catalog = "live:loss"
 
 [[source]]
 id = "images_0"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 0
-  stop = 64
+catalog = "live:program.probe_images_0"
+history = 0
 
 [[source]]
 id = "images_1"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 64
-  stop = 128
+catalog = "live:program.probe_images_1"
+history = 0
 
 [[source]]
 id = "images_2"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 128
-  stop = 192
+catalog = "live:program.probe_images_2"
+history = 0
 
 [[source]]
 id = "images_3"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 192
-  stop = 256
+catalog = "live:program.probe_images_3"
+history = 0
 
 [[source]]
 id = "images_4"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 256
-  stop = 320
+catalog = "live:program.probe_images_4"
+history = 0
 
 [[source]]
 id = "images_5"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 320
-  stop = 384
+catalog = "live:program.probe_images_5"
+history = 0
 
 [[source]]
 id = "images_6"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 384
-  stop = 448
+catalog = "live:program.probe_images_6"
+history = 0
 
 [[source]]
 id = "images_7"
-from = "images"
-  [[source.transform]]
-  op = "slice"
-  axis = 0
-  start = 448
-  stop = 512
+catalog = "live:program.probe_images_7"
+history = 0
 
 [[state]]
 id = "probe_method"
@@ -251,13 +214,13 @@ panel = "probe_scores"
 piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:ddef7166613252ba4318d49a709e260c71ca996ffd3252471452792dc9b2d47a" }
 
 [[program]]
-id = "probe_images"
-title = "Probe Images Bridge"
+id = "probe_images_0"
+title = "Probe Images Page 0"
 entry = "copy_images"
 inputs = [{ source = "live:probe.images", var = "src" }]
-output = { kind = "tensor", shape = [512, 784] }
+output = { kind = "tensor", shape = [224, 224] }
 limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
-workgroups = [1568, 1, 1]
+workgroups = [196, 1, 1]
 wgsl = """
 @group(0) @binding(0) var<storage, read> src: array<f32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
@@ -265,8 +228,155 @@ wgsl = """
 @compute @workgroup_size(256)
 fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if (i < 401408u) {
-        out[i] = src[i];
+    if (i < 50176u) {
+        out[i] = src[i + 0u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_1"
+title = "Probe Images Page 1"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 50176u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_2"
+title = "Probe Images Page 2"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 100352u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_3"
+title = "Probe Images Page 3"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 150528u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_4"
+title = "Probe Images Page 4"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 200704u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_5"
+title = "Probe Images Page 5"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 250880u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_6"
+title = "Probe Images Page 6"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 301056u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_7"
+title = "Probe Images Page 7"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 351232u];
     }
 }
 """

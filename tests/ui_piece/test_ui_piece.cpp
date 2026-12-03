@@ -6230,7 +6230,13 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
                                             t * std::cos(static_cast<double>(j) * 0.1);
                     }
                 }
-                frame_in.tensors["eval_input"] = make_tensor({16, 1, 28, 28}, std::move(eval_in_vals));
+                std::vector<double> paired(16u * 795u);
+                for (std::size_t b = 0; b < 16u; ++b) {
+                    paired[b * 795u] = 100;
+                    std::copy_n(eval_in_vals.begin() + b * 784u, 784u, paired.begin() + b * 795u + 1u);
+                    std::copy_n(probs.begin() + b * 10u, 10u, paired.begin() + b * 795u + 785u);
+                }
+                frame_in.tensors["eval_result"] = make_tensor({16, 795}, std::move(paired));
                 frame_in.tensors["eval_probs"] = make_tensor({16, 10}, std::move(probs));
                 frame_in.tensors["eval_output"] = make_tensor({16, 10}, std::move(logits));
                 frame_in.tensors["eval_fc1"] = make_tensor({16, 128}, std::move(fc1));

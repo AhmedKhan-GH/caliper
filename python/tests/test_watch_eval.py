@@ -610,7 +610,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             assert float(probs1.sum().item()) == pytest.approx(1.0, abs=1e-5)
 
             # Wait for VIEWS listing eval.* and subscribe to key views while still paused.
-            wanted = ["eval.input", "eval.output", "eval.probs", "eval.conv1.act", "eval.conv2.act"]
+            wanted = ["eval.input", "eval.output", "eval.probs", "eval.classification", "eval.conv1.act", "eval.conv2.act"]
             await v.expect(w.Views, lambda m: set(wanted) <= {entry["name"] for entry in m.views})
             sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
             for name, sid in sub_ids.items():
@@ -625,6 +625,10 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             assert first_snaps["eval.input"].data.shape == (28, 28)
             assert first_snaps["eval.output"].data.shape == (1, 10)
             assert first_snaps["eval.probs"].data.shape == (1, 10)
+            paired = first_snaps["eval.classification"].data.array()
+            assert paired.shape == (1, 795)
+            np.testing.assert_array_equal(paired[:, 1:785], x1.reshape(1, -1).numpy())
+            np.testing.assert_allclose(paired[:, 785:], probs1.numpy(), rtol=0, atol=1e-7)
             assert float(first_snaps["eval.probs"].data.array().sum()) == pytest.approx(1.0, abs=1e-5)
 
             # Verify conv1 and conv2 tiled mosaics untile cleanly with zero NaNs.

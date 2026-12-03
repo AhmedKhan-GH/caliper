@@ -134,7 +134,9 @@ Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and paus
 
 Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
 
-Compute bridges expose the 512 probe images and labels through the live catalog. Eight image slices keep each web source below the serialization limit. A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
+Compute bridges expose the 512 probe images and labels through the live catalog. Eight pages contain 64 digits each. Each page contains 50,176 values and has a 224 × 224 shape. This shape fits the 512-value display extent and the 65,536-value serialization limit. Evaluation snapshots set an exact display budget to preserve their input and class values.
+
+A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
 
 ## Draw and Morph
 

@@ -285,21 +285,21 @@ local function submit_live_eval(live_alpha: number, mode: string): ()
     last_sent_live_alpha = live_alpha
 end
 
-local function fp_matches(eval_in_vals: { number }): boolean
-    if pending_batch < 1 or #eval_in_vals ~= pending_batch * 784 then
+local function fp_matches(eval_result: { number }): boolean
+    if pending_batch < 1 or #eval_result ~= pending_batch * 795 then
         return false
     end
-    local mid_off = math.floor(pending_batch / 2) * 784
-    local last_off = (pending_batch - 1) * 784
+    local mid_off = math.floor(pending_batch / 2) * 795
+    local last_off = (pending_batch - 1) * 795
     for i = 1, 16 do
-        local idx = FP_IDX[i]
-        if math.abs(eval_in_vals[idx] - pending_fp[i]) > 0.03 then
+        local idx = FP_IDX[i] + 1 -- Each snapshot row starts with the model step.
+        if math.abs(eval_result[idx] - pending_fp[i]) > 0.03 then
             return false
         end
-        if math.abs(eval_in_vals[mid_off + idx] - pending_fp[16 + i]) > 0.03 then
+        if math.abs(eval_result[mid_off + idx] - pending_fp[16 + i]) > 0.03 then
             return false
         end
-        if math.abs(eval_in_vals[last_off + idx] - pending_fp[32 + i]) > 0.03 then
+        if math.abs(eval_result[last_off + idx] - pending_fp[32 + i]) > 0.03 then
             return false
         end
     end
@@ -642,7 +642,7 @@ return {
                 pending_wait_frames += 1
                 local ep = sources.tensor("eval_probs")
                 local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_input")
+                local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 160 and #eo.values == 160 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 16)
@@ -664,7 +664,7 @@ return {
                 pending_wait_frames += 1
                 local ep = sources.tensor("eval_probs")
                 local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_input")
+                local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 130 and #eo.values == 130 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 13)
@@ -686,7 +686,7 @@ return {
                 pending_wait_frames += 1
                 local ep = sources.tensor("eval_probs")
                 local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_input")
+                local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 120 and #eo.values == 120 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 12)

@@ -1,7 +1,7 @@
 name = "morph_boundary_stage"
 version = 1
 description = "Interactive MNIST digit morphing stage with cached bank, staggered multi-pass exact flip finder, filmstrip, trajectories, and live class bars"
-hash = "sha256:7be1d695afd1ec2414620372d00513a351f2f559bd59e94e7b59502577c7eaac"
+hash = "sha256:64308ec106ec5003030de42c2d26f7cf039c0ea5524ac6a6a6e6b923881c12fe"
 
 [ui]
 frame_ms = 16

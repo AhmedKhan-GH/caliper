@@ -309,7 +309,11 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
         std::memcpy(&img_top[static_cast<std::size_t>(i * 392)], d.data(), 392 * sizeof(float));
         std::memcpy(&img_bot[static_cast<std::size_t>(i * 392)], d.data() + 392, 392 * sizeof(float));
     }
-    live->set_tensor("live:program.probe_images", make_f32_tensor({512, 28, 28}, images));
+    for (int page = 0; page < 8; ++page) {
+        const auto first = images.begin() + page * 50176;
+        live->set_tensor("live:program.probe_images_" + std::to_string(page),
+                         make_f32_tensor({224, 224}, std::vector<float>(first, first + 50176)));
+    }
     live->set_tensor("live:probe.labels", make_f32_tensor({512}, labels));
     live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
     live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
@@ -405,6 +409,11 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
 
     std::vector<float> probs = {0.004f, 0.006f, 0.022f, 0.912f, 0.003f, 0.018f, 0.005f, 0.009f, 0.015f, 0.006f};
     live->set_tensor("live:eval.probs", make_f32_tensor({1, 10}, probs));
+    std::vector<float> paired(795);
+    paired[0] = 40;
+    std::copy(eval_in.begin(), eval_in.end(), paired.begin() + 1);
+    std::copy(probs.begin(), probs.end(), paired.begin() + 785);
+    live->set_tensor("live:eval.classification", make_f32_tensor({1, 795}, paired));
     return live;
 }
 
