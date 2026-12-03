@@ -65,6 +65,13 @@ piece = { name = "loss_inspector", version = 1, from = "workspace", hash = "sha2
 params = { smoothing = { state = "ema_alpha", default = 0.25 } }
 ```
 
+### Capture History
+
+The diffusion capture calls the internal `caliper._programs.at_step(step, capture=True)` after it publishes each evaluation.
+This option bypasses scheduler warmup and cadence to retain a resource version at each new step.
+A repeated step does not duplicate its version, and program memory and time limits still apply.
+Training uses the default adaptive cadence.
+
 ## Immediate-Mode Interface v1
 
 Every `ui.luau` script executes inside a per-frame immediate-mode contract that mirrors Dear ImGui and ImPlot. The interface applies Sternbild visual tokens and panel clipping automatically. Scripts keep local module state across frames inside their sandboxed VM, and they read blueprint state, sources, and picks through read-only tables. All state changes across the panel boundary pass through typed session APIs or the command queue.
@@ -448,11 +455,6 @@ The C++ runtime owns pointer capture, drag constraints, region selection, and `E
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.
 
 State and source tables connect a UI piece to the open blueprint session without raw pointers. `state.get(id)` and `state.set(id, value)` read and update session `ValueStore` (`src/builder/include/caliper_builder/session/values.h`). `params.get(name)` reads resolved `[[program]]` parameters and reference bindings. `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, and `sources.resource(name)` expose read-only snapshots at the active time cursor step. Through `sources.resource(name)`, a script also reads published `[[resources]]` from a companion `derive.wgsl` half.
-
-The diffusion capture calls the internal `caliper._programs.at_step(step, capture=True)` after it publishes each evaluation.
-This option bypasses scheduler warmup and cadence to retain a resource version at each new step.
-A repeated step does not duplicate its version, and program memory and time limits still apply.
-Training uses the default adaptive cadence.
 
 Frame metadata, cursor state, and linked selections arrive through `ctx`, `cursor`, and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `cursor.get()` returns a read-only `CursorInfo` table with the active step, kept step bounds, live flag, playback state, and kept `steps` array. `cursor.set(target)` jumps to a step number or applies a `CursorSetOpts` table, `cursor.step(delta)` steps through kept history, and `cursor.follow()` resumes live mode. `picks.selection(panel_id?)` reads the linked selection of the current panel or a named panel. `picks.hovered()` reads the active hover hit, and `picks.select(target)` updates linked selection.
 
