@@ -54,6 +54,16 @@ Use `state.set` for a shared parameter and `cursor.set` for a shared step. A sou
 
 The native check does not establish browser parity. In Caliper Web, `ctx.viewer_only` is true and `cmd.run` sends no commands. Thus an instrument that needs `run.eval` needs Caliper App. Check browser behavior separately before you promise it.
 
+### GPU Mark Selection
+
+Give GPU views and script marks the same key space and numeric row keys. GPU views share one selection mask within each backend.
+Use `picks.count` for the selected count, `picks.mask` for packed bits, and `picks.is_selected` for membership.
+The count and mask calls also return the snapshot version. Native snapshots update in the gesture frame. Browser snapshots arrive asynchronously.
+
+Use brush or lasso for regions that include occluded marks. Custom draw pieces need `pick.position` for region selection.
+Without that function, they retain hover and click support. Use `pick@2` to read the shared mask in WGSL.
+Include each dependent area in gesture replay, and check browser behavior separately.
+
 ## Reference Examples
 
 The [MNIST workspace](../examples/mnist.md) supplies these reference instruments. Open the nearest geometry, then replace its question-specific logic and data bindings. Preserve the cited method and verify each changed interaction.
