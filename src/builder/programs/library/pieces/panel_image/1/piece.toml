@@ -1,0 +1,7 @@
+# Library piece panel_image@1: aspect-preserved image grid with index axes.
+name = "panel_image"
+version = 1
+description = "Aspect-preserving image display with integer pixel axes and RGBA hover readout"
+
+[ui]
+frame_ms = 8

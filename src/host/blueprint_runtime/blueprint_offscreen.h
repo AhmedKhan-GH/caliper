@@ -76,11 +76,13 @@ public:
 private:
     BlueprintOffscreen() = default;
     struct Saved;
+    struct SceneHostHolder;
     std::unique_ptr<HostRenderer> renderer_;
     ImGuiContext* imgui_ = nullptr;
     ImPlotContext* implot_ = nullptr;
     ImPlot3DContext* implot3d_ = nullptr;
     std::unique_ptr<BlueprintTextures> textures_;
+    std::unique_ptr<SceneHostHolder> scene_holder_;
     BlueprintLook look_;
     int w_ = 0, h_ = 0;
     bool canvas_ = false;

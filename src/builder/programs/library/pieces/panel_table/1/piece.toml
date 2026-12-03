@@ -1,0 +1,7 @@
+# Library piece panel_table@1: booktabs data table in the Sternbild look.
+name = "panel_table"
+version = 1
+description = "Fixed-column booktabs data table with right-aligned numeric columns, whole-row clipping, and series color swatches"
+
+[ui]
+frame_ms = 8

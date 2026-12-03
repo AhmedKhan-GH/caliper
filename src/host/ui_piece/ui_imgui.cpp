@@ -896,6 +896,16 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     int* out_h) const {
     if (!out_ref || !out_w || !out_h)
         return false;
+    if (req.source.external_texture && req.source.shape.size() >= 2) {
+        const int ew = static_cast<int>(req.source.shape[1]);
+        const int eh = static_cast<int>(req.source.shape[0]);
+        if (ew > 0 && eh > 0) {
+            *out_ref = static_cast<ImTextureData*>(req.source.external_texture)->GetTexRef();
+            *out_w = ew;
+            *out_h = eh;
+            return true;
+        }
+    }
     if (scene_provider_) {
         // A tentative frame uses the other GPU cache bank until its draw succeeds.
         // Thus a source update cannot alter textures in the last good frame.
@@ -2235,6 +2245,10 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->scene_provider,
             &impl_->image_pool,
             vlim);
+        if (active_input->plot_overlay_hook)
+            backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
+        if (active_input->scene_delegate_hook)
+            backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
         res_out = impl_->vm.frame(*active_input, *backend_out);
         for (const auto& [key, value] : res_out.guard_usage) {
             auto& peak = attempt_usage[key];

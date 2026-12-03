@@ -77,6 +77,8 @@ struct ComponentHostStore {
     std::unordered_map<ImGuiID, ComponentHostEntry> entries;
     int last_collect_frame = -1;
     std::optional<caliper_ui::UiPanelDrawOutput> last_drawn;
+    caliper_ui::UiSceneProvider* scene_provider = nullptr;
+    ComponentBackendOpener backend_opener;
 };
 
 void destroy_component_host_store(ImGuiContext*, ImGuiContextHook* hook) {
@@ -294,7 +296,8 @@ caliper_ui::UiLookColors component_ui_look(const BlueprintLook& look) {
 caliper_ui::UiPanelHost* acquire_component_host(
     ImGuiID host_id,
     const LibraryUiComponent& component,
-    std::string_view instance_id) {
+    std::string_view instance_id,
+    caliper_ui::UiSceneProvider* scene_provider) {
     ImGuiContext* ctx = ImGui::GetCurrentContext();
     ComponentHostStore* store = ensure_host_store(ctx);
     if (!store) return nullptr;
@@ -309,6 +312,7 @@ caliper_ui::UiPanelHost* acquire_component_host(
         entry.host = std::make_unique<caliper_ui::UiPanelHost>();
     }
     entry.last_frame = frame;
+    entry.host->set_scene_provider(scene_provider ? scene_provider : store->scene_provider);
 
     caliper_ui::UiFrameLimits lim;
     lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, component.frame_ms);
@@ -316,6 +320,35 @@ caliper_ui::UiPanelHost* acquire_component_host(
     const std::string prog_id = instance_id.empty() ? component.name : std::string(instance_id);
     entry.host->set_piece(prog_id, component.hash, component.ui_source, lim);
     return entry.host.get();
+}
+
+void set_component_scene_provider(caliper_ui::UiSceneProvider* provider) {
+    if (ComponentHostStore* store = ensure_host_store(ImGui::GetCurrentContext())) {
+        store->scene_provider = provider;
+        if (!provider) {
+            for (auto& [id, entry] : store->entries) {
+                (void)id;
+                if (entry.host) entry.host->set_scene_provider(nullptr);
+            }
+        }
+    }
+}
+
+caliper_ui::UiSceneProvider* component_scene_provider() {
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    return store ? store->scene_provider : nullptr;
+}
+
+void set_component_backend_opener(ComponentBackendOpener opener) {
+    if (ComponentHostStore* store = ensure_host_store(ImGui::GetCurrentContext())) {
+        store->backend_opener = std::move(opener);
+    }
+}
+
+const ComponentBackendOpener& component_backend_opener() {
+    static const ComponentBackendOpener kEmpty;
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    return store ? store->backend_opener : kEmpty;
 }
 
 void record_component_draw_output(ImGuiID host_id, const caliper_ui::UiPanelDrawOutput& output) {

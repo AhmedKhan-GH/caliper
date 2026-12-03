@@ -11,6 +11,7 @@
 #include "core_lifecycle.h"
 #include "export_service.h"
 #include "live/live_scene.h"
+#include "live/ui_scene_host.h"
 #include "renderer/host_renderer.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -62,6 +63,15 @@ struct BlueprintOffscreen::Saved {
         ImGui::SetCurrentContext(imgui);
         ImPlot::SetCurrentContext(implot);
         ImPlot3D::SetCurrentContext(implot3d);
+    }
+};
+
+struct BlueprintOffscreen::SceneHostHolder {
+    std::unique_ptr<caliper_gfx::Backend> gfx;
+    caliper_live_views::UiSceneHost host;
+    ~SceneHostHolder() {
+        host.reset();
+        gfx.reset();
     }
 };
 
@@ -120,6 +130,35 @@ std::unique_ptr<BlueprintOffscreen> BlueprintOffscreen::create(int width, int he
     }
     c->canvas_ = true;
     c->textures_ = std::make_unique<BlueprintTextures>();
+    c->scene_holder_ = std::make_unique<SceneHostHolder>();
+    void* dev = c->renderer_->native_device();
+    void* q = c->renderer_->native_queue();
+    SceneHostHolder* holder = c->scene_holder_.get();
+    auto opener = [dev, q](std::unique_ptr<caliper_gfx::Backend>* owned,
+                           caliper_gfx::Backend** out_gfx,
+                           const caliper_gfx::ProgramDesc** out_programs) -> bool {
+#if defined(__APPLE__)
+        if (!dev || !q || !owned || !out_gfx || !out_programs) return false;
+        if (!*owned) *owned = caliper_gfx::make_metal_backend(dev, q);
+        if (!*owned) return false;
+        *out_gfx = owned->get();
+        *out_programs = caliper_gfx::shaders::kMetalPrograms;
+        return true;
+#else
+        (void)dev;
+        (void)q;
+        (void)owned;
+        (void)out_gfx;
+        (void)out_programs;
+        return false;
+#endif
+    };
+    holder->host.set_backend_opener(
+        [holder, opener](caliper_gfx::Backend** out_gfx, const caliper_gfx::ProgramDesc** out_programs) {
+            return opener(&holder->gfx, out_gfx, out_programs);
+        });
+    set_component_scene_provider(&holder->host);
+    set_component_backend_opener(opener);
     return c;
 }
 
@@ -130,6 +169,10 @@ BlueprintOffscreen::~BlueprintOffscreen() {
     ImGui::SetCurrentContext(imgui_);
     ImPlot::SetCurrentContext(implot_);
     ImPlot3D::SetCurrentContext(implot3d_);
+    // Detach and release offscreen scene host before destroying renderer / contexts.
+    set_component_scene_provider(nullptr);
+    set_component_backend_opener({});
+    scene_holder_.reset();
     // In `caliper shot`'s order: the canvas (its ImGui backend destroys the
     // textures it made), then the textures' records, then the contexts.
     if (canvas_) renderer_->canvas_shutdown();
@@ -1155,9 +1198,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     }
                 }
             };
+            std::optional<caliper_ui::UiPanelDrawOutput> comp_out;
             const bool drawn = canvas_->render(
                 4,
                 [&](const ImRect& area) {
+                    clear_last_drawn_component_output();
                     const auto t0 = caliper_ui::UiClock::now();
                     last_frame = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
                     draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
@@ -1171,6 +1216,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                         }
                     }
                     ++render_frame_idx;
+                    comp_out = last_drawn_component_output();
                 },
                 &rgba, &why);
 
@@ -1232,6 +1278,15 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     for (const std::string& ct : ui_out.clipped_text) push_unique_str(pr.clipped_text, ct);
                     for (const std::string& ot : ui_out.overlapping_text) push_unique_str(pr.overlapping_text, ot);
                 }
+            } else if (comp_out) {
+                const LibraryUiComponent* comp = find_library_ui_component(panel_component_name(panel.primitive));
+                if (comp) pr.frame_ms_cap = comp->frame_ms;
+                pr.frame_ms = comp_out->frame_ms > 0.0 ? comp_out->frame_ms : last_draw_ms;
+                if (!comp_out->error.ok() && pr.runtime_error.empty()) {
+                    pr.runtime_error = comp_out->error.code + ": " + comp_out->error.message;
+                }
+                for (const std::string& ct : comp_out->clipped_text) push_unique_str(pr.clipped_text, ct);
+                for (const std::string& ot : comp_out->overlapping_text) push_unique_str(pr.overlapping_text, ot);
             } else {
                 pr.frame_ms = last_draw_ms;
             }

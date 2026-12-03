@@ -684,6 +684,16 @@ int l_plot_begin(lua_State* state) {
         read_opt_bool("x_log", opts.x_log);
         read_opt_bool("y_log", opts.y_log);
         read_opt_tribool("legend", opts.legend);
+        read_opt_bool("panel_style", opts.panel_style);
+        read_opt_bool("no_inputs", opts.no_inputs);
+        read_opt_bool("auto_fit_x", opts.auto_fit_x);
+        read_opt_bool("auto_fit_y", opts.auto_fit_y);
+        read_opt_bool("log_ticks_x", opts.log_ticks_x);
+        read_opt_bool("log_ticks_y", opts.log_ticks_y);
+        read_opt_double("log_x_min", opts.log_x_min);
+        read_opt_double("log_x_max", opts.log_x_max);
+        read_opt_double("log_y_min", opts.log_y_min);
+        read_opt_double("log_y_max", opts.log_y_max);
     }
 
     const std::string plot_hit_key = "plot:" + std::string(title, len);
@@ -791,6 +801,72 @@ int l_plot_scatter(lua_State* state) {
     self->before_ui_or_plot_call(state);
     std::size_t len = 0;
     const char* label = luaL_checklstring(state, 1, &len);
+    const std::string_view label_sv(label, len);
+
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        std::size_t slen = 0;
+        const char* slot = lua_tolstring(state, 2, &slen);
+        UiPlotSourcePoints req;
+        if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
+            return 0;
+        if (!lua_isnoneornil(state, 3)) {
+            luaL_checktype(state, 3, LUA_TTABLE);
+            auto read_col = [&](const char* key, UiColumnRef& dst) {
+                lua_pushstring(state, key);
+                lua_rawget(state, 3);
+                if (!lua_isnil(state, -1)) {
+                    if (lua_type(state, -1) == LUA_TNUMBER) {
+                        const double d = lua_tonumber(state, -1);
+                        if (std::isfinite(d) && d >= 1.0)
+                            dst.index_1based = static_cast<int>(d);
+                    } else if (lua_type(state, -1) == LUA_TSTRING) {
+                        std::size_t clen = 0;
+                        const char* cs = lua_tolstring(state, -1, &clen);
+                        dst.name.assign(cs, clen);
+                    }
+                }
+                lua_pop(state, 1);
+            };
+            read_col("x", req.x);
+            read_col("y", req.y);
+            read_col("color_col", req.color_col);
+            read_col("size_col", req.size_col);
+
+            lua_pushstring(state, "color");
+            lua_rawget(state, 3);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                if (isnum && std::isfinite(v) && v >= 0.0)
+                    req.color = static_cast<std::uint32_t>(v);
+            }
+            lua_pop(state, 1);
+
+            lua_pushstring(state, "size");
+            lua_rawget(state, 3);
+            if (!lua_isnil(state, -1)) {
+                int isnum = 0;
+                const double v = lua_tonumberx(state, -1, &isnum);
+                if (isnum && std::isfinite(v) && v > 0.0)
+                    req.size = static_cast<float>(v);
+            }
+            lua_pop(state, 1);
+        }
+        if (!self->plot_open) {
+            self->consume_widget(state);
+            UiPlotOptions default_opts;
+            if (self->active_backend->plot_begin(label_sv, default_opts)) {
+                self->active_backend->plot_scatter_source(label_sv, req);
+                self->active_backend->plot_finish();
+            }
+        } else {
+            self->active_backend->plot_scatter_source(label_sv, req);
+        }
+        return 0;
+    }
+
+    luaL_checktype(state, 2, LUA_TTABLE);
+    luaL_checktype(state, 3, LUA_TTABLE);
 
     UiPlotSpec style;
     std::vector<double> xs;
@@ -891,7 +967,6 @@ int l_plot_scatter(lua_State* state) {
     if (!style.keys.empty() && style.keys.size() != count)
         luaL_error(state, "plot.scatter 'keys' length must match point count");
 
-    const std::string_view label_sv(label, len);
     if (!self->plot_open) {
         self->consume_widget(state);
         UiPlotOptions default_opts;
@@ -5158,6 +5233,10 @@ UiSceneOpts parse_scene_opts(lua_State* state, int idx) {
     read_opt_string("program", opts.program);
     read_opt_string("panel", opts.panel);
     read_opt_string("live_scene", opts.live_scene);
+    std::optional<bool> delegate_opt;
+    read_opt_bool("delegate", delegate_opt);
+    if (delegate_opt.has_value())
+        opts.delegate = *delegate_opt;
     return opts;
 }
 

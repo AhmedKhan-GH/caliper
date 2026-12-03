@@ -1,0 +1,7 @@
+# Library piece panel_histogram@1: binned value histogram in the Sternbild look.
+name = "panel_histogram"
+version = 1
+description = "Binned histogram plot with optional log-scale counts and bin hover readout"
+
+[ui]
+frame_ms = 8

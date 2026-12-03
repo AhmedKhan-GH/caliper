@@ -193,8 +193,11 @@ void parse_table_opts(lua_State* state, int idx, UiTableOptions& opts) {
     read_bool("row_bg", opts.row_bg);
     read_bool("resizable", opts.resizable);
     read_bool("scroll_y", opts.scroll_y);
+    read_bool("fixed_fit", opts.fixed_fit);
+    read_bool("booktabs", opts.booktabs);
     read_float("width", opts.width);
     read_float("height", opts.height);
+    read_float("row_height", opts.row_height);
 }
 
 void parse_input_text_opts(lua_State* state, int idx, UiInputTextOptions& opts) {
@@ -707,7 +710,83 @@ int l_ui_table_headers_row(lua_State* state) {
     if (self->table_depth <= 0)
         luaL_error(state, "table_headers_row requires an open table");
 
-    self->active_backend->table_headers_row();
+    if (lua_isnoneornil(state, 1)) {
+        self->active_backend->table_headers_row();
+        return 0;
+    }
+    luaL_checktype(state, 1, LUA_TTABLE);
+    const int n = lua_objlen(state, 1);
+    std::vector<UiTableHeaderSwatch> swatches;
+    swatches.reserve(static_cast<std::size_t>(std::max(0, n)));
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(state, 1, i);
+        if (lua_istable(state, -1)) {
+            const int item = lua_absindex(state, -1);
+            UiTableHeaderSwatch sw;
+            lua_pushstring(state, "col");
+            lua_rawget(state, item);
+            const double col1 = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            lua_pushstring(state, "color");
+            lua_rawget(state, item);
+            const double col_u32 = lua_tonumber(state, -1);
+            lua_pop(state, 1);
+            lua_pushstring(state, "right");
+            lua_rawget(state, item);
+            const bool right = lua_toboolean(state, -1) != 0;
+            lua_pop(state, 1);
+            if (std::isfinite(col1) && col1 >= 1.0 && std::isfinite(col_u32) && col_u32 >= 0.0) {
+                sw.col_0based = static_cast<int>(col1) - 1;
+                sw.color = static_cast<std::uint32_t>(col_u32);
+                sw.right_aligned = right;
+                swatches.push_back(sw);
+            }
+        }
+        lua_pop(state, 1);
+    }
+    self->active_backend->table_headers_row_swatches(swatches);
+    return 0;
+}
+
+int l_ui_table_source_rows(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->before_ui_or_plot_call(state);
+    if (self->table_depth <= 0)
+        luaL_error(state, "table_source_rows requires an open table");
+
+    std::size_t slen = 0;
+    const char* slot = luaL_checklstring(state, 1, &slen);
+    UiTableSourceRows req;
+    if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
+        return 0;
+    if (!lua_isnoneornil(state, 2)) {
+        luaL_checktype(state, 2, LUA_TTABLE);
+        lua_pushstring(state, "row_height");
+        lua_rawget(state, 2);
+        if (!lua_isnil(state, -1)) {
+            int isnum = 0;
+            const double v = lua_tonumberx(state, -1, &isnum);
+            if (isnum && std::isfinite(v) && v >= 0.0)
+                req.row_height = static_cast<float>(v);
+        }
+        lua_pop(state, 1);
+
+        lua_pushstring(state, "numeric");
+        lua_rawget(state, 2);
+        if (lua_istable(state, -1)) {
+            const int tbl = lua_absindex(state, -1);
+            const int nn = lua_objlen(state, tbl);
+            req.numeric.reserve(static_cast<std::size_t>(std::max(0, nn)));
+            for (int i = 1; i <= nn; ++i) {
+                lua_rawgeti(state, tbl, i);
+                req.numeric.push_back(lua_toboolean(state, -1) != 0);
+                lua_pop(state, 1);
+            }
+        }
+        lua_pop(state, 1);
+    }
+    self->active_backend->table_source_rows(req);
     return 0;
 }
 
@@ -1270,6 +1349,7 @@ void register_ui_module(lua_State* L) {
         {"begin_table", &l_ui_begin_table},
         {"table_setup_column", &l_ui_table_setup_column},
         {"table_headers_row", &l_ui_table_headers_row},
+        {"table_source_rows", &l_ui_table_source_rows},
         {"table_next_row", &l_ui_table_next_row},
         {"table_next_column", &l_ui_table_next_column},
         {"end_table", &l_ui_end_table},

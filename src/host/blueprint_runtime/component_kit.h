@@ -14,10 +14,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace caliper_gfx {
+class Backend;
+struct ProgramDesc;
+}  // namespace caliper_gfx
 
 namespace caliper_host {
 
@@ -56,7 +63,21 @@ caliper_ui::UiLookColors component_ui_look(const BlueprintLook& look);
 caliper_ui::UiPanelHost* acquire_component_host(
     ImGuiID host_id,
     const LibraryUiComponent& component,
-    std::string_view instance_id);
+    std::string_view instance_id,
+    caliper_ui::UiSceneProvider* scene_provider = nullptr);
+
+// Registers a default UiSceneProvider for stock components drawn on the current
+// ImGui context when no per-view scene provider is attached (e.g., offscreen
+// standalone draws).
+void set_component_scene_provider(caliper_ui::UiSceneProvider* provider);
+caliper_ui::UiSceneProvider* component_scene_provider();
+
+using ComponentBackendOpener = std::function<bool(
+    std::unique_ptr<caliper_gfx::Backend>* owned,
+    caliper_gfx::Backend** out_gfx,
+    const caliper_gfx::ProgramDesc** out_programs)>;
+void set_component_backend_opener(ComponentBackendOpener opener);
+const ComponentBackendOpener& component_backend_opener();
 
 // Stores the latest draw output for `host_id` on the current ImGui context so
 // offscreen checks (OffscreenPanelRenderer::check_blueprint) can inspect control

@@ -1308,8 +1308,9 @@ private:
             case Primitive::scene: break;   // scene_panel() above
             case Primitive::ui: break;      // arbitrary named slots bound above; program optional
             case Primitive::text: {
-                if (!has("value") && !p.options.text)
-                    sink_.error(caliper_codes::kBlueprintMissingSlot, "A text panel needs bind.value, options.text or both.",
+                if (!has("value") && !p.options.text && !p.options.bound_text)
+                    sink_.error(caliper_codes::kBlueprintMissingSlot,
+                                "A text panel needs bind.value, options.text or options.format.",
                                 path + ".bind");
                 const Bound v = one("value");
                 if (v.what == Bound::What::table) {

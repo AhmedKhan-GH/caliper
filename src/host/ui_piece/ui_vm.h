@@ -151,6 +151,7 @@ struct UiRawSource {
     std::vector<std::uint32_t> field_offsets;
     std::vector<UiRawDType> field_dtypes;
     const nlohmann::json* table_rows = nullptr;
+    void* external_texture = nullptr;
     std::shared_ptr<const void> owner;
 };
 
@@ -313,6 +314,8 @@ struct UiFrameInput {
     bool viewer_only = false;
     bool flush_padding = false;
     bool control_chrome = false;
+    std::function<void()> plot_overlay_hook;
+    std::function<bool(float x0, float y0, float x1, float y1)> scene_delegate_hook;
     nlohmann::json props = nullptr;
     nlohmann::json states = nlohmann::json::object();
     std::map<std::string, double> params;
@@ -350,8 +353,23 @@ struct UiTableOptions {
     bool row_bg = false;
     bool resizable = false;
     bool scroll_y = false;
+    bool fixed_fit = false;
+    bool booktabs = false;
     float width = 0.0f;
     float height = 0.0f;
+    float row_height = 0.0f;
+};
+
+struct UiTableHeaderSwatch {
+    int col_0based = 0;
+    std::uint32_t color = 0;
+    bool right_aligned = false;
+};
+
+struct UiTableSourceRows {
+    UiRawSource source;
+    std::vector<bool> numeric;
+    float row_height = 0.0f;
 };
 
 struct UiAreaOptions {
@@ -375,6 +393,16 @@ struct UiPlotOptions {
     bool x_log = false;
     bool y_log = false;
     std::optional<bool> legend;
+    bool panel_style = false;
+    bool no_inputs = false;
+    bool auto_fit_x = true;
+    bool auto_fit_y = true;
+    bool log_ticks_x = false;
+    bool log_ticks_y = false;
+    std::optional<double> log_x_min;
+    std::optional<double> log_x_max;
+    std::optional<double> log_y_min;
+    std::optional<double> log_y_max;
 };
 
 struct UiColumnRef {
@@ -625,6 +653,17 @@ struct UiSceneOpts {
     std::string program;
     std::string panel;
     std::string live_scene;
+    bool delegate = false;
+};
+
+struct UiPlotSourcePoints {
+    UiRawSource source;
+    UiColumnRef x;
+    UiColumnRef y;
+    UiColumnRef color_col;
+    UiColumnRef size_col;
+    std::optional<std::uint32_t> color;
+    std::optional<float> size;
 };
 
 struct UiScenePoints {
@@ -789,6 +828,10 @@ public:
     virtual bool begin_table(std::string_view /*id*/, int /*cols*/, const UiTableOptions& /*opts*/) { return true; }
     virtual void table_setup_column(std::string_view /*label*/, float /*width*/) {}
     virtual void table_headers_row() {}
+    virtual void table_headers_row_swatches(const std::vector<UiTableHeaderSwatch>& /*swatches*/) {
+        table_headers_row();
+    }
+    virtual void table_source_rows(const UiTableSourceRows& /*rows*/) {}
     virtual void table_next_row() {}
     virtual bool table_next_column() { return true; }
     virtual void end_table() {}
@@ -909,6 +952,9 @@ public:
         const double* /*ys*/,
         std::size_t /*count*/,
         const UiPlotSpec& /*spec*/) {}
+    virtual void plot_scatter_source(
+        std::string_view /*label*/,
+        const UiPlotSourcePoints& /*pts*/) {}
     virtual void plot_bars(
         std::string_view /*label*/,
         const double* /*xs*/,

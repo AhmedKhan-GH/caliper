@@ -1,0 +1,7 @@
+# Library piece panel_heatmap@1: 2-D colormapped grid with index axes and colorbar.
+name = "panel_heatmap"
+version = 1
+description = "2-D colormapped tensor heatmap with integer row and column index axes, vertical colorbar, and cell hover readout"
+
+[ui]
+frame_ms = 8

@@ -5,14 +5,18 @@
 #include "blueprint_test_canvas.h"
 
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/blueprint/validate.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/values.h>
 
 #include <doctest/doctest.h>
 
 #include <imgui_internal.h>
+#include <implot.h>
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -26,9 +30,12 @@ namespace {
 
 struct HeadlessUi {
     ImGuiContext* ctx = nullptr;
+    ImPlotContext* plot = nullptr;
     HeadlessUi() {
         ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(ctx);
+        plot = ImPlot::CreateContext();
+        ImPlot::SetCurrentContext(plot);
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
@@ -37,10 +44,14 @@ struct HeadlessUi {
         io.DeltaTime = 1.0f / 60.0f;
         frame([] {});
     }
-    ~HeadlessUi() { ImGui::DestroyContext(ctx); }
+    ~HeadlessUi() {
+        ImPlot::DestroyContext(plot);
+        ImGui::DestroyContext(ctx);
+    }
 
     void frame(const std::function<void()>& inside) {
         ImGui::SetCurrentContext(ctx);
+        ImPlot::SetCurrentContext(plot);
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(640, 200));
@@ -71,7 +82,8 @@ std::string read_text_file(const std::string& path) {
 
 }  // namespace
 
-TEST_CASE("component kit: panel and control naming covers every primitive and control kind") {
+TEST_CASE("component kit: panel and control naming covers every frozen primitive and active control kind") {
+    CHECK(blueprint::kFrozenPanelPrimitives.size() == 8u);
     CHECK(caliper_host::panel_component_name(blueprint::Primitive::series) == "panel_series");
     CHECK(caliper_host::panel_component_name(blueprint::Primitive::heatmap) == "panel_heatmap");
     CHECK(caliper_host::panel_component_name(blueprint::Primitive::points) == "panel_points");
@@ -82,13 +94,19 @@ TEST_CASE("component kit: panel and control naming covers every primitive and co
     CHECK(caliper_host::panel_component_name(blueprint::Primitive::scene) == "panel_scene");
     CHECK(caliper_host::panel_component_name(blueprint::Primitive::ui) == "");
 
+    for (blueprint::Primitive prim : blueprint::kFrozenPanelPrimitives) {
+        CHECK(!caliper_host::panel_component_name(prim).empty());
+    }
+
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::slider) == "control_slider");
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::button) == "control_button");
     CHECK(caliper_host::control_component_name(blueprint::ControlKind::transport) == "control_transport");
 }
 
-TEST_CASE("component kit: find_library_ui_component resolves and caches all three control components") {
-    for (const char* name : {"control_slider", "control_button", "control_transport"}) {
+TEST_CASE("component kit: find_library_ui_component resolves and caches all eleven stock panel and control components") {
+    for (const char* name : {"control_slider", "control_button", "control_transport",
+                             "panel_series", "panel_heatmap", "panel_points", "panel_histogram",
+                             "panel_table", "panel_image", "panel_text", "panel_scene"}) {
         CAPTURE(name);
         const caliper_host::LibraryUiComponent* a = caliper_host::find_library_ui_component(name);
         const caliper_host::LibraryUiComponent* b = caliper_host::find_library_ui_component(name, 1);
@@ -97,7 +115,7 @@ TEST_CASE("component kit: find_library_ui_component resolves and caches all thre
         CHECK(a->name == name);
         CHECK(a->version == 1u);
         CHECK(a->hash.rfind("sha256:", 0) == 0);
-        CHECK(a->frame_ms == doctest::Approx(4.0));
+        CHECK(a->frame_ms > 0.0);
         CHECK(!a->ui_source.empty());
     }
 
@@ -169,7 +187,7 @@ TEST_CASE("component kit: token-only verifier rejects non-token styles and passe
                       (check.violations.empty() ? std::string() : check.violations[0].code + ": " + check.violations[0].message));
         ++kit_components_checked;
     }
-    CHECK(kit_components_checked >= 3);
+    CHECK(kit_components_checked == 11);
 }
 
 TEST_CASE("component kit: host cache persists across frames and collects stale entries") {
@@ -206,11 +224,16 @@ TEST_CASE("component kit: host cache persists across frames and collects stale e
     });
 }
 
-TEST_CASE("component kit: control components render standalone without props") {
+TEST_CASE("component kit: all eleven stock control and panel components render standalone without props") {
     HeadlessUi ui;
     caliper_host::BlueprintLook look;
-    for (const char* name : {"control_slider", "control_button", "control_transport"}) {
+    for (const char* name : {"control_slider", "control_button", "control_transport",
+                             "panel_series", "panel_heatmap", "panel_points", "panel_histogram",
+                             "panel_table", "panel_image", "panel_text", "panel_scene"}) {
         CAPTURE(name);
+        const bool is_ctrl = std::string_view(name).rfind("control_", 0) == 0;
+        const float w = is_ctrl ? 560.0f : 420.0f;
+        const float h = is_ctrl ? 30.0f : 180.0f;
         const caliper_host::LibraryUiComponent* comp = caliper_host::find_library_ui_component(name);
         REQUIRE(comp != nullptr);
         caliper_ui::UiPanelDrawOutput out;
@@ -220,13 +243,13 @@ TEST_CASE("component kit: control components render standalone without props") {
             REQUIRE(host != nullptr);
             caliper_ui::UiFrameInput input;
             input.panel_id = "standalone";
-            input.width = 560.0f;
-            input.height = 30.0f;
+            input.width = w;
+            input.height = h;
             input.flush_padding = true;
-            input.control_chrome = true;
-            out = host->draw(ImVec2(0, 0), ImVec2(560, 30), input, caliper_host::component_ui_look(look));
+            input.control_chrome = is_ctrl;
+            out = host->draw(ImVec2(0, 0), ImVec2(w, h), input, caliper_host::component_ui_look(look));
         });
-        CHECK(out.error.ok());
+        CHECK_MESSAGE(out.error.ok(), out.error.message);
         CHECK_FALSE(out.error_card);
         CHECK(out.clipped_text.empty());
         CHECK(out.overlapping_text.empty());
@@ -419,5 +442,76 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
         }
         CHECK(saw_slider);
     }
+}
+
+TEST_CASE("component kit: every saved blueprint across examples and tests loads, validates, and passes blueprint.check") {
+    caliper_host::BlueprintOffscreen* canvas = blueprint_test::canvas();
+    if (!canvas) return;
+
+    namespace fs = std::filesystem;
+    std::vector<fs::path> files;
+    const std::vector<fs::path> roots = {
+        fs::path(CALIPER_BLUEPRINT_FIXTURES),
+        fs::path(CALIPER_TEST_FIXTURES),
+        fs::path(CALIPER_GALLERY_DIR),
+        fs::path(CALIPER_EXAMPLES_DIR),
+        fs::path(CALIPER_TEST_FIXTURES).parent_path() / "draw_parity" / "dashboard",
+    };
+    for (const fs::path& root : roots) {
+        if (!fs::exists(root)) continue;
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            if (!entry.is_regular_file()) continue;
+            const std::string name = entry.path().filename().string();
+            const bool is_bp = (name.size() > 15 && name.compare(name.size() - 15, 15, ".blueprint.toml") == 0) ||
+                               name == "blueprint.toml";
+            if (is_bp) files.push_back(entry.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    REQUIRE(files.size() >= 15u);
+
+    caliper_host::OffscreenPanelRenderer renderer(canvas);
+    int checked = 0;
+    for (const fs::path& path : files) {
+        CAPTURE(path.string());
+        const std::string toml = read_text_file(path.string());
+        const blueprint::ParseResult parsed = blueprint::parse_toml(toml);
+        REQUIRE_MESSAGE(parsed.ok(),
+                        path.filename().string() << ": " <<
+                            (parsed.diagnostics.empty() ? std::string() : parsed.diagnostics[0].message));
+
+        const blueprint::ValidationReport report = blueprint::validate(parsed.blueprint);
+        bool has_error = false;
+        std::string first_err;
+        for (const blueprint::Diagnostic& d : report.diagnostics) {
+            if (d.severity == blueprint::Severity::error) {
+                has_error = true;
+                first_err = d.code + ": " + d.message;
+                break;
+            }
+        }
+        CHECK_MESSAGE(!has_error, path.filename().string() << " validate error: " << first_err);
+
+        // Locate nearest ancestor holding a pieces/ directory so workspace pins resolve cleanly.
+        std::string ws;
+        for (fs::path cur = path.parent_path(); !cur.empty() && cur != cur.parent_path(); cur = cur.parent_path()) {
+            if (fs::is_directory(cur / "pieces")) {
+                ws = cur.string();
+                break;
+            }
+        }
+        caliper_host::set_program_workspace(ws.empty() ? std::function<std::string()>{} : [ws]() { return ws; });
+
+        const caliper_host::BlueprintCheckResult res = renderer.check_blueprint(parsed.blueprint, {}, 1280, 720);
+        CHECK_MESSAGE(res.ok(), path.filename().string() << ": " << res.error);
+        CHECK_MESSAGE(res.runtime_errors.empty(),
+                      path.filename().string() << ": " <<
+                          (res.runtime_errors.empty() ? std::string() : res.runtime_errors[0]));
+        ++checked;
+    }
+    caliper_host::set_program_workspace({});
+    MESSAGE("Validated and checked ", checked, " saved blueprints");
+    CHECK(checked >= 15);
 }
 }  // TEST_SUITE("gpu")

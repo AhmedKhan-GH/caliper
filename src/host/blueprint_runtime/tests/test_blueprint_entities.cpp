@@ -1856,9 +1856,9 @@ TEST_CASE("programs: a press on a control in a child window over a scene panel's
     p.rt->set_overlay({});
 }
 
-// A 3-D points panel's box, which ImPlot3D turns with a right drag from the first point: a right
-// press that wobbles a point puts the turn of its press back at its release, and the page's menu
-// rule takes the box for a camera's picture (camera_area); a right drag of 3 points keeps its turn.
+// A 3-D points panel lowers to panel_points@1 with an orbit scene viewport: a press that wobbles
+// one point puts its camera pose back at release, the page's menu rule takes the viewport for a
+// camera's picture (camera_area), drags of 3+ points keep their pose, and double-left-click resets.
 namespace {
 struct CloudSource : BlueprintPanelSource {
     PanelData resolve(const blueprint::Blueprint&, std::string_view) override {
@@ -1871,7 +1871,7 @@ struct CloudSource : BlueprintPanelSource {
 };
 }  // namespace
 
-TEST_CASE("points3d: a right press that wobbles a point puts the box's turn back; a right drag of 3 points keeps it") {
+TEST_CASE("points3d: a right press that wobbles a point puts the pose back; a drag keeps it and double-left resets") {
     BlueprintOffscreen* c = canvas();
     if (!c || !c->native_device()) {
         MESSAGE("skipped: no Metal device");
@@ -1903,37 +1903,37 @@ TEST_CASE("points3d: a right press that wobbles a point puts the box's turn back
     CHECK_FALSE(rt->camera_area("p", lp.rect.x - 10.0f, cy));
     frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx, cy); });
     const std::vector<double> press = turn();
-    // A right press that wobbles one point: the box turns on that point, and its release puts the
-    // turn of the press back.
+    // A right press that wobbles one point: the camera moves on that point, and its release puts
+    // the pose of the press back.
     frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, true); });
     frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx + 1.0f, cy); });
     CHECK(turn() != press);
     frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, false); });
     CHECK(turn() == press);
-    for (int k = 0; k < 40; ++k) frame([](ImGuiIO&) {});
+    for (int k = 0; k < 5; ++k) frame([](ImGuiIO&) {});
     CHECK(turn() == press);
-    // A right drag of 3 points keeps its turn.
+    // A right drag of 4 points keeps its panned pose.
     frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx, cy); });
     frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, true); });
-    for (int k = 1; k <= 3; ++k) frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx + float(k), cy); });
-    const std::vector<double> turned = turn();
-    CHECK(turned != press);
+    for (int k = 1; k <= 4; ++k) frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx + float(k), cy); });
+    const std::vector<double> panned = turn();
+    CHECK(panned != press);
     frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, false); });
-    CHECK(turn() == turned);
-    // A double right click starts the box's own animation (a reset, or a turn onto a plane), which
-    // its second release keeps: the box does not jump back to the turn before the double click.
-    for (int k = 0; k < 40; ++k) frame([](ImGuiIO&) {});
-    const std::vector<double> before_double = turn();
-    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, true); });
-    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, false); });
-    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, true); });
-    for (int k = 0; k < 30; ++k) frame([](ImGuiIO&) {});   // longer than the animation
-    const std::vector<double> animated = turn();
-    CHECK(animated != before_double);
-    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(1, false); });
-    CHECK(turn() == animated);
-    for (int k = 0; k < 10; ++k) frame([](ImGuiIO&) {});
-    CHECK(turn() == animated);
+    CHECK(turn() == panned);
+    // A left drag orbits and keeps its turn.
+    frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx, cy); });
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    for (int k = 1; k <= 8; ++k) frame([&](ImGuiIO& io) { io.AddMousePosEvent(cx + float(k * 2), cy + float(k)); });
+    const std::vector<double> orbited = turn();
+    CHECK(orbited != panned);
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    CHECK(turn() == orbited);
+    // Double-left-click resets to the initial orbit pose.
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+    frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+    CHECK(turn() == press);
     c->with_context([&] { rt.reset(); });
 }
 
