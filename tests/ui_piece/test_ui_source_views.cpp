@@ -238,7 +238,7 @@ return {
     CHECK(an.reads_picks == false);
 }
 
-TEST_CASE("source views: large 1024x1024 and 1,000,000-point raw tensors bypass Luau heap") {
+TEST_CASE("source views: large 1024x1024 and 1,000,000-point raw tensors bypass Luau heap" * doctest::test_suite("nightly")) {
     std::vector<float> act_map(1024u * 1024u, 0.5f);
     act_map[0] = 0.0f;
     act_map.back() = 1.0f;
@@ -1087,7 +1087,7 @@ TEST_CASE("source views: texture and scene guards report attempted sizes and lat
     CHECK(backend.points.empty());
 }
 
-TEST_CASE("source views: native series lines preserve capacity and expose finite bounds and nearest samples") {
+TEST_CASE("source views: native series lines preserve capacity and expose finite bounds and nearest samples" * doctest::test_suite("nightly")) {
     const std::string source = R"luau(
 --!strict
 return { draw = function(_ctx: UiContext): ()

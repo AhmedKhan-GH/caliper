@@ -277,7 +277,7 @@ Outcome run(Metal& m, const std::string& name, const Boxes& b, std::vector<std::
 
 }  // namespace
 
-TEST_CASE("boxes_match: boxes@1 passes the checks of piece.check") {
+TEST_CASE("boxes_match: boxes@1 passes the checks of piece.check" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("boxes", &piece, &why), why);
@@ -425,7 +425,7 @@ TEST_CASE("boxes_match: one box") {
     CHECK(o.picks == 1);
 }
 
-TEST_CASE("boxes_match: no box draws nothing") {
+TEST_CASE("boxes_match: no box draws nothing" * doctest::test_suite("behavior")) {
     Metal m;
     if (!m.backend) CALIPER_SKIP_NO_GPU(m.why);
     gfx::Backend& g = *m.backend;

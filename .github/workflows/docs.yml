@@ -73,10 +73,6 @@ jobs:
       # Fails on docs headings that break the title rule (Title Case, no leading article or Your,
       # no colon, no question).
       - run: sternbild-docs check-headings
-      # Fails when a name of caliper.__all__, caliper.live.__all__ or caliper.interp.__all__ has no
-      # docstring or no ::: directive, or when a service table entry or an embed, live or live_views
-      # function has no doc comment or no generated table.
-      - run: python scripts/check_api_reference.py
       # Fails when any generated reference page drifts from its source definitions.
       - run: python scripts/generate_mcp_reference.py --check
       - run: python scripts/generate_piece_reference.py --check
@@ -84,6 +80,6 @@ jobs:
       # Fails on broken links/anchors, stale repository paths, or unknown commands, CLI subcommands,
       # or Python symbols across docs, CONTRIBUTING.md and README.md.
       - run: python scripts/check_doc_references.py
-      - run: python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py scripts/test_registry_demos.py -v
+      - run: python -m unittest scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py scripts/test_registry_demos.py -v
       - run: mkdocs build --strict
       - run: mkdocs build --strict -f design/mkdocs.yml

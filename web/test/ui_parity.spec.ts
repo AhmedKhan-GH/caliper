@@ -1556,7 +1556,7 @@ return { draw = draw }
 // ============================================================================
 
 test.describe('app-versus-browser UI piece parity', () => {
-  test('healthy before/after click and error card match native Metal app pixels', async ({ page }, info) => {
+  test('healthy before/after click and error card match native Metal app pixels', { tag: '@nightly' }, async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU, which the canvas2d project disables');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
       appSideMissing(info, `needs the WebAssembly views in ${WASM}`);

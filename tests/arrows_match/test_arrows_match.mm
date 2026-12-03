@@ -171,7 +171,7 @@ Arrows ring(std::uint32_t n, float width) {
 
 }  // namespace
 
-TEST_CASE("arrows_match: arrows@1 passes piece.check, and the pixel comparison carries it as the library has it") {
+TEST_CASE("arrows_match: arrows@1 passes piece.check, and the pixel comparison carries it as the library has it" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("arrows", &piece, &why), why);

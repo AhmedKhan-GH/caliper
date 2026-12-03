@@ -38,7 +38,7 @@ TEST_CASE("jobs: runs to completion, progress reported") {
     CHECK(js.progress_of(id) == doctest::Approx(1.0f));
 }
 
-TEST_CASE("jobs: cancel honored within 100ms (§16 contract)") {
+TEST_CASE("jobs: cancel honored within 100ms (§16 contract)" * doctest::test_suite("nightly")) {
     JobSystem js;
     auto fn = [](void*, const CaliperJobControl* ctl) {
         while (!ctl->cancelled(ctl))

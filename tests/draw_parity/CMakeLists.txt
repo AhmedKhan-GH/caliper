@@ -40,7 +40,7 @@ function(caliper_draw_parity_targets)
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_draw_parity_app
         COMMAND caliper_draw_parity_app "${CMAKE_BINARY_DIR}/tests/draw_parity/out")
-    set_tests_properties(caliper_draw_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120
+    set_tests_properties(caliper_draw_parity_app PROPERTIES LABELS "gfx;draw_parity;nightly" SKIP_RETURN_CODE 77 TIMEOUT 120
         RESOURCE_LOCK "gpu;draw_parity_out")
     # The scene comparison (scene_parity.h): the scene fixtures drawn by the app's scene view with the
     # library pieces into <out>/scene, which draw_parity.spec.ts compares with the browser module's.
@@ -58,7 +58,7 @@ function(caliper_draw_parity_targets)
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
         add_test(NAME caliper_scene_parity_app
             COMMAND caliper_scene_parity_app "${CMAKE_BINARY_DIR}/tests/draw_parity/out")
-        set_tests_properties(caliper_scene_parity_app PROPERTIES LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 120
+        set_tests_properties(caliper_scene_parity_app PROPERTIES LABELS "gfx;draw_parity;nightly" SKIP_RETURN_CODE 77 TIMEOUT 120
             RESOURCE_LOCK "gpu;draw_parity_out")
     endif()
     # The whole dashboard: the recorded MNIST run in tests/draw_parity/dashboard,
@@ -75,7 +75,7 @@ function(caliper_draw_parity_targets)
             COMMAND caliper_dashboard_parity_app "${_dir}/dashboard" "${_dir}/pieces"
                     "${CMAKE_BINARY_DIR}/tests/draw_parity/dashboard_out")
         set_tests_properties(caliper_draw_parity_dashboard_app PROPERTIES
-            LABELS "gfx;draw_parity" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
+            LABELS "gfx;draw_parity;nightly" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
 
         # UI piece parity (tests/ui_parity/ui_parity_app.cpp): renders a healthy UI piece
         # before/after interaction and a mid-plot faulting piece offscreen on Metal into
@@ -88,7 +88,7 @@ function(caliper_draw_parity_targets)
         add_test(NAME caliper_ui_parity_app
             COMMAND caliper_ui_parity_app "${CMAKE_BINARY_DIR}/tests/ui_parity/out")
         set_tests_properties(caliper_ui_parity_app PROPERTIES
-            LABELS "gfx;draw_parity;ui_parity" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
+            LABELS "gfx;draw_parity;ui_parity;nightly" SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK gpu)
     endif()
 endfunction()
 

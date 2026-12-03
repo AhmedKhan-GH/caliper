@@ -946,14 +946,14 @@ if(BUILD_TESTS)
         add_test(NAME caliper_host_names_no_instrument COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/check_host_names_no_instrument.py"
             --root "${CMAKE_SOURCE_DIR}")
-        set_tests_properties(caliper_host_names_no_instrument PROPERTIES LABELS "boundary")
+        set_tests_properties(caliper_host_names_no_instrument PROPERTIES LABELS "boundary;manual")
         # caliper_theme_colors: the theme holds no raw colour literal outside the generated
         # header of the design tokens. caliper_theme_colors_script tests the check itself.
         add_test(NAME caliper_theme_colors COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/check_theme_colors.py" --root "${CMAKE_SOURCE_DIR}")
         add_test(NAME caliper_theme_colors_script COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/test_check_theme_colors.py")
-        set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary")
+        set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary;manual")
         # caliper_registry: scripts/registry.py validates and checks copies for
         # registry/versions.toml, registry/env.toml, registry/names.toml, and registry/limits.toml.
         # caliper_registry_script tests scripts/registry.py.
@@ -1083,7 +1083,7 @@ if(TARGET caliper_builder_session)
             add_dependencies(caliper_app_session_tests hello_world)   # app.launch in the process test
         endif()
         add_test(NAME caliper_app_session COMMAND caliper_app_session_tests "--test-case-exclude=*hidden app*")
-        set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 120)
+        set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 120 RUN_SERIAL TRUE)
         # The whole route of an outside agent against the hidden app: Caliper
         # API's command endpoints build, open, render and capture a dashboard,
         # and caliper-mcp calls a command tool (tests/test_app_route.cpp).

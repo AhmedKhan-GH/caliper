@@ -228,7 +228,7 @@ Outcome run(Metal& mt, const std::string& name, const Mesh& m, std::vector<int> 
 
 }  // namespace
 
-TEST_CASE("mesh_match: mesh@1 passes the checks of piece.check") {
+TEST_CASE("mesh_match: mesh@1 passes the checks of piece.check" * doctest::test_suite("behavior")) {
     cs::Piece piece;
     std::string why;
     REQUIRE_MESSAGE(load_piece("mesh", &piece, &why), why);
@@ -410,7 +410,7 @@ TEST_CASE("mesh_match: one triangle") {
     CHECK(o.picks == 1);
 }
 
-TEST_CASE("mesh_match: no mesh draws nothing") {
+TEST_CASE("mesh_match: no mesh draws nothing" * doctest::test_suite("behavior")) {
     Metal mt;
     if (!mt.backend) CALIPER_SKIP_NO_GPU(mt.why);
     gfx::Backend& g = *mt.backend;

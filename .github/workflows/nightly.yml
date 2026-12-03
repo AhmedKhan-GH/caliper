@@ -1,0 +1,16 @@
+name: Nightly Tests
+on:
+  schedule:
+    - cron: '23 9 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    uses: ./.github/workflows/build.yml
+    with:
+      nightly: true
+  browser:
+    uses: ./.github/workflows/web.yml
+    with:
+      nightly: true

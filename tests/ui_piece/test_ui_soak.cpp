@@ -470,7 +470,7 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
     CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.48));
 }
 
-TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap") {
+TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {
         "conv_layer_maps",

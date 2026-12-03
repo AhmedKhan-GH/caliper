@@ -20,10 +20,15 @@ on:
             'scripts/build_wasm.py', 'scripts/fetch_wasm.py', 'scripts/wasm_views.py',
             'scripts/build_web.py', 'pyproject.toml', 'tests/shaders/**', '.github/workflows/web.yml']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      nightly:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: web-${{ github.ref }}
+  group: web-${{ inputs.nightly && 'nightly' || 'merge' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -83,6 +88,7 @@ jobs:
       - run: python scripts/build_wasm.py
       # The module on its own, in Playwright's Chromium headless shell on SwiftShader.
       - name: Check the module
+        if: ${{ !inputs.nightly }}
         working-directory: web/wasm/test
         run: |
           npm ci
@@ -126,7 +132,7 @@ jobs:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/swiftshader
         run: |
           echo "This runner has $(sysctl -n hw.ncpu) cores."
-          npx playwright test --project=swiftshader --reporter=list,html --trace=retain-on-failure --output=test-results/swiftshader
+          npx playwright test ${{ inputs.nightly && '--grep @nightly' || '--grep-invert @nightly' }} --project=swiftshader --reporter=list,html --trace=retain-on-failure --output=test-results/swiftshader
       - name: Test the web package on Canvas 2D
         if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
         working-directory: web
@@ -135,7 +141,7 @@ jobs:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/canvas2d
         run: |
           echo "This runner has $(sysctl -n hw.ncpu) cores."
-          npx playwright test --project=canvas2d --reporter=list,html --trace=retain-on-failure --output=test-results/canvas2d
+          npx playwright test ${{ inputs.nightly && '--grep @nightly' || '--grep-invert @nightly' }} --project=canvas2d --reporter=list,html --trace=retain-on-failure --output=test-results/canvas2d
       # The TypeScript bundle stays checked in; it must match a fresh build of web/.
       # It runs after a failed test step too, so that a test failure cannot hide it.
       - if: ${{ !cancelled() }}
@@ -170,7 +176,7 @@ jobs:
   # pull request.
   wheel:
     needs: views
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.nightly
     runs-on: macos-15
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 120
