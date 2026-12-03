@@ -164,7 +164,8 @@ caliper_ui::UiFrameResult run_imgui_panel_frame(
     bool left_down,
     bool escape_down = false,
     caliper_ui::UiSceneProvider* scene_provider = nullptr,
-    float wheel_y = 0.0f) {
+    float wheel_y = 0.0f,
+    const std::map<std::string, std::string>& slot_to_source = {}) {
     gui.step_input(mx, my, left_down, escape_down, wheel_y);
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
@@ -185,6 +186,7 @@ caliper_ui::UiFrameResult run_imgui_panel_frame(
     input.width = 900.0f;
     input.height = 600.0f;
     input.states = states;
+    input.slot_to_source = slot_to_source;
     caliper_ui::UiFrameResult res = vm.frame(input, backend);
     for (const auto& sw : res.state_writes)
         states[sw.id] = sw.value;
@@ -196,6 +198,44 @@ caliper_ui::UiFrameResult run_imgui_panel_frame(
 }
 
 }  // namespace
+
+TEST_CASE("ui_gestures: lasso and hover share resolved key spaces and both canvas.mark forms") {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("marks", 260, 160)
+        canvas.rect_filled(40, 40, 40, 40, theme.plate, { key = "tile", key_space = "slot" })
+        canvas.mark(100, 40, 40, 40, { key = "box", key_space = "slot" })
+        canvas.mark("point", 180, 60, { key_space = "slot" })
+        local keys, _gesture = canvas.lasso("lasso", { key_space = "root", draw = false })
+        state.set("keys", keys)
+        local h = picks.hovered("root")
+        state.set("hover", h and h.key or "none")
+        canvas.finish()
+    end,
+}
+)luau"));
+    nlohmann::json states = nlohmann::json::object();
+    auto frame = [&](float x, float y, bool down) {
+        const auto result = run_imgui_panel_frame(gui, vm, states, x, y, down,
+                                                 false, nullptr, 0, {{"slot", "root"}});
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+    };
+    frame(60, 60, false);
+    frame(60, 60, false);
+    CHECK(states["hover"] == "tile");
+    frame(120, 60, false);
+    CHECK(states["hover"] == "box");
+    frame(20, 20, true);
+    frame(220, 20, true);
+    frame(220, 100, true);
+    frame(20, 100, true);
+    frame(20, 20, false);
+    CHECK(states["keys"] == nlohmann::json::array({"tile", "box", "point"}));
+}
 
 TEST_CASE("ui_gestures: geometry helpers handle concave polygons, polylines, and snap values") {
     // Concave U-shape: pocket at (50, 40) is outside, arms at (15, 50) and (85, 50) are inside.

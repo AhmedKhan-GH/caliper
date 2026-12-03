@@ -456,6 +456,8 @@ Any mark in `canvas`, `plot`, `ui.image`, or `scene` can carry a `key` inside a 
 
 Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`, and `selectable` fields on their option tables. When `key_space` matches a bound source slot, the runtime maps it to that root source ID. When no source binds, `key_space` defaults to `"default"`. `canvas.mark(x, y, w, h, opts)` places an invisible keyed hit region over custom drawings.
 
+The center form, `canvas.mark(key, x, y, opts?)`, registers a point for brush and lasso tests. The rectangle form requires `opts.key` and also supports hover, click, and automatic highlights. Both forms and the gestures use `key_space`, with the same source-slot resolution as linked picks.
+
 `BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A clear call on hover or selection also increments `version`, thus scripts detect every state change without stale caches. Hover and click hit tests run directly during `VectorSurface`, `plot`, `image`, and `scene` draws on the same frame. Because `BlueprintRuntime::draw` draws the pointer-hovered panel first, sibling panels highlight the active key in that exact frame.
 
 Every view in the same key space highlights active keys automatically with Sternbild tokens (`theme.focus` for hover and `theme.accent` for selection). Set `auto_highlight = false` on a mark option table to suppress automatic highlight while hover and click events stay active. Set `selectable = false` to emit hover events without selection writes on click. Declarative `scene` panels with entities also receive active integer keys from shared source spaces on the same frame.

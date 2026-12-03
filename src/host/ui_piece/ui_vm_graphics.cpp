@@ -138,20 +138,6 @@ UiMarkKey check_mark_key_at(lua_State* state, int idx, const char* what) {
     return UiMarkKey{};
 }
 
-void read_opt_mark_key_field(
-    lua_State* state,
-    int abs_idx,
-    const char* field,
-    const char* what,
-    std::optional<UiMarkKey>& out) {
-    lua_pushstring(state, field);
-    lua_rawget(state, abs_idx);
-    if (!lua_isnil(state, -1)) {
-        out = check_mark_key_at(state, -1, what);
-    }
-    lua_pop(state, 1);
-}
-
 void read_opt_key_space_field(
     lua_State* state,
     int abs_idx,
@@ -174,18 +160,6 @@ void read_opt_key_space_field(
         out = std::string(s, slen);
     }
     lua_pop(state, 1);
-}
-
-void read_opt_key_space_field(
-    lua_State* state,
-    int abs_idx,
-    const char* field,
-    const char* what,
-    std::string& out) {
-    std::optional<std::string> opt;
-    read_opt_key_space_field(state, abs_idx, field, what, opt);
-    if (opt.has_value())
-        out = std::move(*opt);
 }
 
 void push_mark_key(lua_State* state, const UiMarkKey& key) {

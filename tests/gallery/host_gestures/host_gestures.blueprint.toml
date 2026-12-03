@@ -59,7 +59,7 @@ title = "Linked Gesture Readout"
 [[program]]
 id = "host_gestures_stage_ui"
 title = "Host Gestures Stage UI"
-piece = { from = "workspace", hash = "sha256:d5c7eba2808e99c8f9f7c776381b077cb0e37a5f0de5e1d5b5dfffae0e026a68", name = "host_gestures_stage", version = 1 }
+piece = { from = "workspace", hash = "sha256:b4ef2c064d5ea5a3c3076ca7b7a1271f7c9d370b3069b23ccbec1af0e686b560", name = "host_gestures_stage", version = 1 }
 panel = "stage"
 
 [[program]]

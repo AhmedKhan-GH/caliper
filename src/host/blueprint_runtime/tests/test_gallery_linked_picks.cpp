@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +35,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace caliper_host;
@@ -1344,6 +1346,126 @@ return {
 
     s.set_host(nullptr);
     s.close();
+}
+
+TEST_CASE("linked_picks: GPU fallback respects selectable above the immediate pick cap") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("linked_picks_gpu_fallback");
+    auto opened = caliper_builder::Session::open(ws, {});
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& session = *opened.session;
+    std::vector<float> points(65537u * 2u, 10.0f);
+    points[0] = points[1] = 0.0f;
+    auto live = std::make_shared<SyntheticLiveSource>();
+    live->set_tensor("live:fallback_points", make_f32_tensor({65537, 2}, points));
+    session.data_sources().set(caliper_builder::CatalogKind::live, live);
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if scene.begin("vp", 320, 320, {
+            center_x = 0, center_y = 0, half_height = 1,
+            interactive = false, axes = false, labels = false,
+        }) then
+            scene.points("dots", {
+                source = "dots", x = 1, y = 2, size = 28,
+                key_space = "dots", selectable = state.get("enabled") == 1,
+            })
+            local r = scene.rect()
+            local x, y = scene.world_to_pixels(0, 0)
+            state.set("click_x", r.x + x)
+            state.set("click_y", r.y + y)
+            local input = scene.finish()
+            if input.pick then state.set("clicked", 1) end
+            if input.hover_pick then state.set("hovered", 1) end
+        end
+    end,
+}
+)luau";
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    panel.bind["dots"].bindings = {"dots"};
+    bp.panels.push_back(panel);
+    blueprint::Source source;
+    source.id = "dots";
+    source.catalog = "live:fallback_points";
+    bp.sources.push_back(source);
+    for (const char* id : {"enabled", "click_x", "click_y", "clicked", "hovered"}) {
+        blueprint::StateVar state;
+        state.id = id;
+        state.type = blueprint::StateType::number;
+        state.default_value = 0.0;
+        bp.states.push_back(state);
+    }
+    const auto piece = make_inline_ui_piece("fallback_selectable", src);
+    bp.pieces.push_back(piece);
+    blueprint::Program program;
+    program.id = "ui";
+    program.panel = "main";
+    program.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(program);
+    invoke_ok(session, "blueprint.new", {{"title", "GPU Pick Fallback"}});
+    invoke_ok(session, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
+    auto& values = session.values();
+    SessionPanelSource panel_source(session);
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_instrument_state(&values, nullptr);
+        rt->set_isolated(ws);
+        rt->set_source(&panel_source);
+#if defined(__APPLE__)
+        attach_metal(*rt, c);
+#endif
+        rt->set_blueprint(bp);
+        ImGui::GetIO().AddMousePosEvent(-100, -100);
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    });
+    REQUIRE(c->resize(420, 420));
+    auto read_state_num = [](const caliper_builder::ValueStore& store, const char* id) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        return store.value(ref).get<double>();
+    };
+    auto frame = [&] {
+        std::vector<uint8_t> rgba;
+        std::string why;
+        REQUIRE_MESSAGE(c->render_step(1.0f / 60.0f, nullptr,
+            [&](const ImRect& area) { rt->draw(area, c->look()); }, &rgba, &why), why);
+        const auto out = rt->ui_panel_output("main");
+        REQUIRE(out.has_value());
+        REQUIRE_MESSAGE(out->error.ok(), out->error.code << ": " << out->error.message);
+    };
+    frame();
+    const float x = static_cast<float>(read_state_num(values, "click_x"));
+    const float y = static_cast<float>(read_state_num(values, "click_y"));
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(x, y); });
+    for (int i = 0; i < 8; ++i) {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(read_state_num(values, "hovered") == 1.0);
+    for (int enabled : {0, 1}) {
+        REQUIRE(values.set_state("enabled", double(enabled), "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+        frame();
+        c->with_context([&] { ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true); });
+        frame();
+        c->with_context([&] { ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false); });
+        for (int i = 0; i < 8; ++i) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(read_state_num(values, "clicked") == double(enabled));
+    }
+    c->with_context([&] { rt.reset(); });
+    session.close();
 }
 
 }  // TEST_SUITE("gpu")
