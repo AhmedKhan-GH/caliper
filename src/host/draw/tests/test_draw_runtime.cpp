@@ -1930,6 +1930,18 @@ TEST_CASE("retained program inputs own the displayed resource versions") {
     host.set_resource_history([&](const std::string&, const std::string&) { return history; });
     host.set_cursor({1, 3, false, 1});
     host.feed("panel")->frame(runtime, &input);
+    // A new live version must not hold a frame that selects an older resident step.
+    auto next_bytes = std::make_shared<std::vector<float>>(ex::field_pattern());
+    auto next = version("pattern", *next_bytes, 4);
+    next.owner = next_bytes;
+    next.serial = 4;
+    history.push_back(next);
+    const auto uploads = runtime.resource_uploads();
+    const auto presentation_uploads = runtime.presentation_uploads();
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_uploads() > uploads);
+    CHECK(runtime.presentation_uploads() == presentation_uploads);
+    CHECK(runtime.resource_step("pattern") == 1);
     for (std::int64_t cursor : {1, 2, 3, 2, 1}) {
         h.gfx.clear_log();
         host.set_cursor({cursor, 3, false, static_cast<std::uint64_t>(cursor)});

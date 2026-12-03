@@ -1663,10 +1663,14 @@ Verdict DrawRuntime::prefetch_resource(const ResourceVersion& version) {
         for (const auto& r : s.resident)
             if (same_version(r.version, r.owner, version)) return {};
     }
-    return set_resource(version);
+    const auto before = impl_->resource_uploads;
+    const auto result = set_resource(version);
+    impl_->prefetch_uploads += impl_->resource_uploads - before;
+    return result;
 }
 
 std::uint64_t DrawRuntime::resource_uploads() const { return impl_->resource_uploads; }
+std::uint64_t DrawRuntime::presentation_uploads() const { return impl_->resource_uploads - impl_->prefetch_uploads; }
 
 // ---- one frame ---------------------------------------------------------------------------
 

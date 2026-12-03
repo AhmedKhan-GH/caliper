@@ -379,20 +379,28 @@ public:
                 r.size = v.bytes->size();
                 return r;
             };
-            for (const auto& retained : ring)
-                if (!rt.prefetch_resource(resource_version(retained)).ok()) break;
             const auto up = std::upper_bound(ring.begin(), ring.end(), cursor_step,
                                              [](std::int64_t s, const Version& v) { return s < v.step; });
             const Version& chosen = (up == ring.begin()) ? ring.front() : *std::prev(up);
             const auto version = std::make_pair(src.from->epoch, chosen.serial);
             const auto key = p.id + "/" + src.as;
-            if (rt.resource_step(src.as) == chosen.step && given_[key] == version &&
-                given_revisions_[key] == rt.resource_revision(src.as)) continue;
             const cd::ResourceVersion r = resource_version(chosen);
-            if (rt.set_resource(r).ok()) {
-                given_[key] = version;
-                given_revisions_[key] = rt.resource_revision(src.as);
+            if (rt.resource_step(src.as) != chosen.step || given_[key] != version ||
+                given_revisions_[key] != rt.resource_revision(src.as)) {
+                if (!rt.set_resource(r).ok()) continue;
             }
+            const auto selected_revision = rt.resource_revision(src.as);
+            bool prefetched = true;
+            for (const auto& retained : ring) {
+                if (!rt.prefetch_resource(resource_version(retained)).ok()) {
+                    prefetched = false;
+                    break;
+                }
+            }
+            if (!prefetched) continue;
+            if (rt.resource_revision(src.as) != selected_revision && !rt.set_resource(r).ok()) continue;
+            given_[key] = version;
+            given_revisions_[key] = rt.resource_revision(src.as);
         }
 
         in->params = pack_params(p.piece, p.values);

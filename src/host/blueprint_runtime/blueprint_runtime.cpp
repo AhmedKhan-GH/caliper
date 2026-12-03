@@ -3671,7 +3671,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     });
                     if (!input.viewer_only) {
                         ui_states_->scene_host.set_pre_render_writes_ex_hook(
-                            [this, &shown, panel_id, &preview_values, &preview_history](
+                            [this, &shown, panel_id, &preview_values, &preview_history,
+                             stamped_sources = caliper::source_gate(input.bound_sources).step.has_value()](
                                 const std::string&,
                                 const std::vector<caliper_ui::UiStateWrite>& sws,
                                 const std::vector<caliper_ui::UiPickWrite>& pws,
@@ -3692,7 +3693,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         return values->value(r);
                                     });
                                 }
-                                if (preview_history)
+                                // Stamped UI data belongs to the input cursor. Commit its cursor write
+                                // after this whole frame, or the scene would advance before the labels.
+                                if (preview_history && !stamped_sources)
                                     apply_ui_cursor_writes(ph, cws, preview_history.get(), preview_values.get(), nullptr);
                             });
                     } else {

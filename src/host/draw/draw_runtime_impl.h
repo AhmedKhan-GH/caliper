@@ -80,6 +80,7 @@ struct DrawRuntime::Impl {
     std::vector<Slot> slots;                         // published resources in order, then buffer inputs
     std::uint64_t versions = 0;                      // the versions set_resource() took, for Slot::serial
     std::uint64_t resource_uploads = 0;
+    std::uint64_t prefetch_uploads = 0;
 
     // One draw buffer (`draw.buffers`), kept between frames.
     struct DrawBufferSlot {

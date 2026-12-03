@@ -324,6 +324,9 @@ return {
 TEST_CASE("ui scene: [draw] program on ui panel sees same-frame state.set params and resolves GPU FramePick") {
     BlueprintOffscreen* c = canvas();
     if (!c) return;
+    bool stamped_ui = false;
+    SUBCASE("scene cursor preview") {}
+    SUBCASE("stamped UI sources share the scene cursor") { stamped_ui = true; }
 
     // Inline [draw] piece reading params.tint and writing pick::id(1u) against resource 'items'.
     blueprint::Piece draw_piece;
@@ -379,6 +382,7 @@ return {
         -- On frame 2, update state:tint BEFORE scene.begin to verify same-frame WGSL params flush.
         if ctx.frame >= 2 then
             state.set("tint", 1.0)
+            cursor.set({ step = 6, live = false })
         end
         if scene.begin("vp", 300, 300, { interactive = false }) then
             local r = scene.rect()
@@ -402,6 +406,14 @@ return {
 }
 )luau";
     blueprint::Piece ui_piece = make_inline_ui_piece("ui_draw_shell", ui_src);
+    if (stamped_ui) {
+        blueprint::PieceInput input;
+        input.name = "items";
+        input.kind = blueprint::InputKind::buffer;
+        input.layout = res.layout;
+        ui_piece.inputs.push_back(input);
+        ui_piece.hash = pg::piece_hash(ui_piece);
+    }
 
     blueprint::Blueprint bp;
     bp.version = blueprint::kFormatVersion;
@@ -435,6 +447,7 @@ return {
     ui_prog.id = "shell";
     ui_prog.panel = "main";
     ui_prog.piece = blueprint::PieceRef{ui_piece.name, ui_piece.version, ui_piece.hash, blueprint::PieceFrom::inline_piece};
+    if (stamped_ui) ui_prog.bind["items"] = "program:shader/items";
     bp.programs.push_back(ui_prog);
 
     caliper_builder::ValueStore values;
@@ -454,6 +467,12 @@ return {
     const auto* raw_bytes = reinterpret_cast<const std::uint8_t*>(rows.data());
     rv.bytes = std::make_shared<const std::vector<std::uint8_t>>(raw_bytes, raw_bytes + rows.size() * sizeof(ItemRow));
     history.append_resource("shader", "items", 4, {}, rv);
+    rv.step = 6;
+    history.append_resource("shader", "items", 4, {}, rv);
+    auto cursor = history.cursor();
+    cursor.step = 5;
+    cursor.live = false;
+    history.set_cursor(cursor);
 
     std::unique_ptr<BlueprintRuntime> rt;
     c->with_context([&] {
@@ -508,6 +527,17 @@ return {
     });
     CHECK(red2.n > 10000);
     CHECK(blue2.n == 0);
+    REQUIRE(rt->ui_viewport_scene("main", "vp") != nullptr);
+    CHECK(rt->ui_viewport_scene("main", "vp")->program_step() == (stamped_ui ? 5 : 6));
+    if (stamped_ui) {
+        CHECK(rt->ui_panel_output("main")->shown_step == 5);
+        CHECK(history.cursor().step == 6);
+        render_runtime_frame(c, *rt, 400, 400);
+        CHECK(rt->ui_viewport_scene("main", "vp")->program_step() == 6);
+        CHECK(rt->ui_panel_output("main")->shown_step == 6);
+        CHECK_FALSE(rt->ui_panel_output("main")->loading);
+        CHECK_FALSE(rt->ui_panel_output("main")->kept_last_good_frame);
+    }
 
     // Click viewport center to exercise GPU program FramePick -> inp.pick.
     const float mid_x = static_cast<float>(read_state_num(values, "mid_x"));

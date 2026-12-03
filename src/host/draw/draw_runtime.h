@@ -277,6 +277,8 @@ public:
     // Uploads a retained version once. The caller then selects the displayed version with set_resource().
     Verdict prefetch_resource(const ResourceVersion& version);
     std::uint64_t resource_uploads() const;
+    // Uploads needed by the displayed version, excluding background history uploads.
+    std::uint64_t presentation_uploads() const;
 
     // Records the program's passes of one frame into frames that it appends to
     // `frames`: one frame, or one for each pass while it measures its passes.

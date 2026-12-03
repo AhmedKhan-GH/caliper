@@ -2507,12 +2507,16 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
         res_out = impl_->vm.frame(*active_input, *backend_out);
         if (impl_->scene_provider) {
-            res_out.memory_bytes += impl_->scene_provider->source_texture_memory(active_input->panel_id);
-            res_out.peak_memory_bytes = std::max(res_out.peak_memory_bytes, res_out.memory_bytes);
-            if (res_out.ok() && (res_out.memory_bytes > impl_->limits.max_memory_bytes ||
+            const auto total_bytes = res_out.memory_bytes +
+                impl_->scene_provider->source_texture_memory(active_input->panel_id);
+            auto& memory_usage = res_out.guard_usage["memory_bytes"];
+            memory_usage.used = std::max<std::uint64_t>(memory_usage.used, total_bytes);
+            memory_usage.limit = impl_->limits.max_memory_bytes;
+            memory_usage.ratio = memory_usage.limit ? double(memory_usage.used) / double(memory_usage.limit) : 0.0;
+            if (res_out.ok() && (total_bytes > impl_->limits.max_memory_bytes ||
                 impl_->scene_provider->source_texture_guard_exceeded())) {
                 res_out.error.code = caliper_codes::kProgramUiOverMemory;
-                res_out.error.message = "The UI heap and resident source textures exceed the UI memory guard.";
+                res_out.error.message = "Source texture residency exceeds the cache or UI memory guard.";
             }
         }
         for (const auto& [key, value] : res_out.guard_usage) {

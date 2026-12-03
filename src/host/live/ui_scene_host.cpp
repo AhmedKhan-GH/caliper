@@ -51,6 +51,8 @@ constexpr double kHoverPickIntervalMs = 33.0;  // ~30 Hz hover picking
 constexpr int kViewportIdleEvictFrames = 2;
 constexpr std::size_t kMaxCachedViewports = 32;
 constexpr int kSourceTextureIdleEvictFrames = 120;
+// Preserve the original widget cache bound for source bytes without history ownership.
+constexpr std::size_t kMaxTransientSourceTextures = 32;
 // The existing 32 widget slots each retain the default 64 source-history steps.
 constexpr std::size_t kMaxCachedSourceTextures = 2048;
 // Source texture residency uses the existing 64 MiB UI memory guard.
@@ -829,9 +831,15 @@ struct UiSceneHost::Impl {
             }
             ++it;
         }
-        while (source_textures.size() > kMaxCachedSourceTextures) {
+        auto transient_count = [&]() -> std::size_t {
+            return static_cast<std::size_t>(std::count_if(source_textures.begin(), source_textures.end(),
+                [](const auto& item) { return !item.second.retained; }));
+        };
+        while (source_textures.size() > kMaxCachedSourceTextures || transient_count() > kMaxTransientSourceTextures) {
+            const bool transient_over = transient_count() > kMaxTransientSourceTextures;
             auto victim = source_textures.end();
             for (auto it = source_textures.begin(); it != source_textures.end(); ++it) {
+                if (transient_over && it->second.retained) continue;
                 const bool is_keep = !(it->first < keep_key) && !(keep_key < it->first);
                 if (is_keep || it->second.cache_lease.use_count() > 1 ||
                     it->second.last_used_frame == cur_frame)
@@ -3561,6 +3569,22 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     const Impl::SourceTextureKey key{std::string(panel_id), std::string(widget_id), req.source.owner ? version : 0};
     impl_->evict_stale_source_textures(cur_frame, key);
     auto found = impl_->source_textures.find(key);
+    if (found == impl_->source_textures.end() && req.source.owner) {
+        // Range and colormap edits reuse an unleased rendering of the same source.
+        // Only history versions need persistent allocations, not every intermediate style.
+        const auto reusable = std::find_if(impl_->source_textures.begin(), impl_->source_textures.end(),
+            [&](const auto& item) {
+                const auto& e = item.second;
+                return item.first.panel_id == key.panel_id && item.first.widget_id == key.widget_id &&
+                    e.retained && !e.source_owner.expired() && e.data_digest == data_digest &&
+                    e.cache_lease.use_count() == 1 && e.last_used_frame != cur_frame;
+            });
+        if (reusable != impl_->source_textures.end()) {
+            auto node = impl_->source_textures.extract(reusable);
+            node.key() = key;
+            found = impl_->source_textures.insert(std::move(node)).position;
+        }
+    }
     if (found != impl_->source_textures.end() && found->second.retained && found->second.source_owner.expired()) {
         impl_->retire_source_texture_entry(cur_frame, found->second);
         impl_->source_textures.erase(found);

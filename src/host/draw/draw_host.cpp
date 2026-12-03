@@ -189,12 +189,6 @@ public:
         // Each published resource of the piece, then each buffer input from its program.
         auto give = [&](const std::string& program, const std::string& resource, const std::string& as) {
             if (!host_.resources_) return;
-            if (host_.resource_history_) {
-                for (auto& retained : host_.resource_history_(program, resource)) {
-                    retained.resource = as;
-                    if (!rt.prefetch_resource(retained).ok()) return;
-                }
-            }
             ResourceVersion v;
             std::uint64_t e = 0;
             if (!host_.resources_(program, resource, host_.cursor_.step, &v, &e)) return;
@@ -202,10 +196,21 @@ public:
             // A runtime installed again, in this view or another, holds no version yet, and a
             // version that replaced another at the same step has another serial.
             Given::Version& last = given.versions[as];
-            if (rt.resource_step(as) == v.step && last.epoch == e && last.serial == v.serial &&
-                last.revision == rt.resource_revision(as)) return;
             v.resource = as;
-            if (rt.set_resource(v).ok()) last = {e, v.serial, rt.resource_revision(as)};
+            if (rt.resource_step(as) != v.step || last.epoch != e || last.serial != v.serial ||
+                last.revision != rt.resource_revision(as)) {
+                if (!rt.set_resource(v).ok()) return;
+            }
+            const auto selected_revision = rt.resource_revision(as);
+            if (host_.resource_history_) {
+                for (auto& retained : host_.resource_history_(program, resource)) {
+                    retained.resource = as;
+                    if (!rt.prefetch_resource(retained).ok()) return;
+                }
+            }
+            // Prefetch can change the active slot. Restore the cursor's resident version.
+            if (rt.resource_revision(as) != selected_revision && !rt.set_resource(v).ok()) return;
+            last = {e, v.serial, rt.resource_revision(as)};
         };
         for (const cs::Resource& res : r->draw.piece.resources)
             if (res.publish) give(r->program, res.id, res.id);

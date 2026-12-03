@@ -3298,6 +3298,16 @@ copies = [
     { file = "src/host/live/ui_scene_host.cpp", pattern = 'kMaxCachedSourceTextures = (?P<value>\d+);' },
 ]
 
+[limit.ui_source_texture_transient_entries]
+summary = "Maximum cached source textures without retained history ownership."
+source = "The source texture cache held 32 widget entries before retained history residency."
+status = "active"
+class = "input_safety"
+value = 32
+copies = [
+    { file = "src/host/live/ui_scene_host.cpp", pattern = 'kMaxTransientSourceTextures = (?P<value>\d+);' },
+]
+
 [limit.ui_source_texture_cache_bytes]
 summary = "Maximum resident bytes for source image textures and their scalar buffers."
 source = "The existing 64 MiB UI memory guard bounds resident source texture allocations in both builds."

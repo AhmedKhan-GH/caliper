@@ -858,9 +858,9 @@ void SceneView::draw_programs() {
         caliper_draw::DrawFeed* feed = slot_feed(*d);
         caliper_draw::FrameInputs in = base;
         in.time_s = std::chrono::duration<double>(now - d->installed).count();
-        const auto uploads_before = d->runtime->resource_uploads();
+        const auto uploads_before = d->runtime->presentation_uploads();
         if (feed) feed->frame(*d->runtime, &in);
-        resource_uploads_ += d->runtime->resource_uploads() - uploads_before;
+        resource_uploads_ += d->runtime->presentation_uploads() - uploads_before;
         if (key_masks_ && !d->marks && d->runtime->uses_key_mask()) {
             PickBinding binding;
             #if defined(CALIPER_SCENE_PIECES)
