@@ -472,11 +472,10 @@ return {
 
     RecordingSourceBackend be;
     const auto res = vm.frame(input, be);
-    REQUIRE_MESSAGE(res.ok(), res.error.message);
-    REQUIRE(res.state_writes.size() == 3);
-    CHECK(res.state_writes[0].value.get<std::size_t>() == caliper_ui::limits::kTensorValuesMax);
-    CHECK(res.state_writes[1].value.get<double>() == doctest::Approx(42.0));
-    CHECK(res.state_writes[2].value.get<bool>() == true);
+    CHECK_FALSE(res.ok());
+    CHECK(res.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(res.state_writes.empty());
+    CHECK(res.guard_usage.at("tensor_values").used == big.size());
 }
 
 TEST_CASE("source views: headless UiPanelHost CPU fallback renders and emits texel index and space keys") {

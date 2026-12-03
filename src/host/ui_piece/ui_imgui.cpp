@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
@@ -208,6 +209,55 @@ VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
 
 }  // namespace
 
+// The context keeps retired user textures registered until the renderer destroys them.
+struct UiTextureRetirement {
+    ImGuiContext* context = nullptr;
+    std::vector<ImTextureData*> textures;
+
+    void collect(bool shutdown) {
+        for (auto it = textures.begin(); it != textures.end();) {
+            ImTextureData* texture = *it;
+            if (shutdown || texture->Status == ImTextureStatus_Destroyed) {
+                ImGui::UnregisterUserTexture(texture);
+                context->PlatformIO.Textures.find_erase(texture);
+                IM_DELETE(texture);
+                it = textures.erase(it);
+            } else ++it;
+        }
+    }
+};
+
+namespace {
+using RetirementOwner = std::shared_ptr<UiTextureRetirement>;
+void collect_retired_textures(ImGuiContext*, ImGuiContextHook* hook) {
+    auto* owner = static_cast<RetirementOwner*>(hook->UserData);
+    const bool shutdown = hook->Type == ImGuiContextHookType_Shutdown;
+    (*owner)->collect(shutdown);
+    if (shutdown) {
+        (*owner)->context = nullptr;
+        delete owner;
+    }
+}
+
+RetirementOwner texture_retirement() {
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    for (const auto& hook : context->Hooks)
+        if (hook.Type == ImGuiContextHookType_NewFramePre && hook.Callback == collect_retired_textures)
+            return *static_cast<RetirementOwner*>(hook.UserData);
+    auto state = std::make_shared<UiTextureRetirement>();
+    state->context = context;
+    auto* owner = new RetirementOwner(state);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_NewFramePre;
+    hook.Callback = collect_retired_textures;
+    hook.UserData = owner;
+    ImGui::AddContextHook(context, &hook);
+    hook.Type = ImGuiContextHookType_Shutdown;
+    ImGui::AddContextHook(context, &hook);
+    return state;
+}
+}  // namespace
+
 UiImageTexturePool::~UiImageTexturePool() {
     clear();
 }
@@ -215,22 +265,19 @@ UiImageTexturePool::~UiImageTexturePool() {
 void UiImageTexturePool::clear() {
     used_source_textures_.clear();
     pinned_source_textures_.clear();
-    const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
-    for (Entry& e : live_) {
-        if (e.tex) {
-            if (has_ctx)
-                ImGui::UnregisterUserTexture(e.tex);
-            IM_DELETE(e.tex);
+    auto retire = [&](ImTextureData* texture) {
+        if (!texture) return;
+        if (retirement_ && retirement_->context) {
+            texture->WantDestroyNextFrame = true;
+            retirement_->textures.push_back(texture);
+        } else {
+            // Context teardown follows renderer shutdown, which releases GPU objects.
+            IM_DELETE(texture);
         }
-    }
+    };
+    for (Entry& entry : live_) retire(entry.tex);
+    for (ImTextureData* texture : dying_) retire(texture);
     live_.clear();
-    for (ImTextureData* t : dying_) {
-        if (t) {
-            if (has_ctx)
-                ImGui::UnregisterUserTexture(t);
-            IM_DELETE(t);
-        }
-    }
     dying_.clear();
 }
 
@@ -253,6 +300,8 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
         return nullptr;
     if ((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures) == 0)
         return nullptr;
+
+    if (!retirement_) retirement_ = texture_retirement();
 
     const std::size_t byte_count =
         static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(std::uint32_t);
@@ -434,6 +483,7 @@ ImGuiUiBackend::ImGuiUiBackend(
       scene_provider_(scene_provider),
       image_pool_(image_pool) {
     vector_surface_.set_limits(vector_limits);
+    vector_surface_.set_frame_usage(&vector_usage_);
 }
 
 ImGuiUiBackend::~ImGuiUiBackend() {
@@ -1818,7 +1868,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
 
-    const auto draw_t0 = std::chrono::steady_clock::now();
+    const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
 
     ImGui::PushID(impl_->program_id.c_str());
@@ -1904,20 +1954,19 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     UiFrameResult res;
     std::unique_ptr<ImGuiUiBackend> backend;
+    out.retried_after_gc = impl_->holding_last_good_frame;
     run_attempt(res, backend);
     capture_vector_hw(*backend);
+    out.recovered_after_gc = out.retried_after_gc && res.ok();
 
     if (!res.ok()) {
         const bool is_guard = is_ui_runaway_guard_code(res.error.code);
-        const bool is_over_time = (res.error.code == caliper_codes::kProgramUiOverTime);
         unwind_attempt(*backend);
         backend.reset();
 
-        // On program.ui_over_time, never burn a second 100 ms in the same frame when a
-        // last good frame can be held immediately (deferring the single post-GC retry to
-        // the next frame) or when already executing that deferred next-frame retry.
+        // With a cached frame, the single post-GC retry runs on the next frame.
         const bool allow_same_frame_retry =
-            is_guard && (!is_over_time || (!impl_->last_good_frame.valid && !impl_->holding_last_good_frame));
+            is_guard && !impl_->last_good_frame.valid && !impl_->holding_last_good_frame;
 
         if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
             out.retried_after_gc = true;
@@ -1933,7 +1982,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     const double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - draw_t0)
+                                  caliper_ui::UiClock::now() - draw_t0)
                                   .count();
 
     out.steps_used = res.steps_used;
@@ -1951,6 +2000,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.guard_usage = std::move(res.guard_usage);
     {
         auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
+            used = std::max(used, out.guard_usage[key].used);
             const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
             out.guard_usage[key] = UiGuardEntry{used, limit, ratio};
         };

@@ -453,6 +453,8 @@ public:
     Backend& operator=(const Backend&) = delete;
 
     const Caps& caps() const;
+    // Deferred texture owners must stop calls after this backend dies.
+    std::weak_ptr<const void> lifetime() const { return lifetime_; }
 
     Buffer    create_buffer(const BufferDesc& desc);
     Texture   create_texture(const TextureDesc& desc);
@@ -556,6 +558,7 @@ protected:
 private:
     bool refuse(std::string reason);   // sets last_error(), returns false (core.cpp)
     std::unique_ptr<Core> core_;
+    std::shared_ptr<const void> lifetime_ = std::make_shared<int>(0);
 };
 
 }  // namespace caliper_gfx

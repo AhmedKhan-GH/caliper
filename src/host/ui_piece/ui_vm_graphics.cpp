@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
 
 #include <algorithm>
@@ -1736,6 +1737,9 @@ void open_canvas_tracking(UiVm::Impl* self, std::string_view id, bool explicit_s
 }
 
 void check_canvas_backend_ok(lua_State* state, bool ok, const std::string& err, const char* fallback) {
+    auto* self = UiVm::Impl::from_state(state);
+    if (!ok && self && self->active_backend && self->active_backend->vector_guard_exceeded())
+        self->fail_guard(state, err.empty() ? fallback : err);
     if (!ok)
         luaL_error(state, "%s", err.empty() ? fallback : err.c_str());
 }
@@ -2142,16 +2146,12 @@ std::vector<CanvasPoint3D> parse_canvas_points(
     lua_pop(state, 1);
 
     if (elem1_type == LUA_TTABLE) {
-        const UiVm::Impl* self = UiVm::Impl::from_state(state);
+        UiVm::Impl* self = UiVm::Impl::from_state(state);
         const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n);
-        if (pair_count > max_pts) {
-            luaL_error(
-                state,
-                "%s exceeded vector path point limit (max %zu)",
-                fn_name,
-                max_pts);
-        }
+        if (self)
+            self->check_guard(state, self->decoded_path_points_used + pair_count, max_pts,
+                              self->decoded_path_points_used, "vector path points");
         pts.reserve(pair_count);
         for (int i = 1; i <= n; ++i) {
             lua_rawgeti(state, abs_idx, i);
@@ -2198,16 +2198,12 @@ std::vector<CanvasPoint3D> parse_canvas_points(
                 fn_name,
                 n);
         }
-        const UiVm::Impl* self = UiVm::Impl::from_state(state);
+        UiVm::Impl* self = UiVm::Impl::from_state(state);
         const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n / 2);
-        if (pair_count > max_pts) {
-            luaL_error(
-                state,
-                "%s exceeded vector path point limit (max %zu)",
-                fn_name,
-                max_pts);
-        }
+        if (self)
+            self->check_guard(state, self->decoded_path_points_used + pair_count, max_pts,
+                              self->decoded_path_points_used, "vector path points");
         pts.reserve(pair_count);
         for (std::size_t k = 0; k < pair_count; ++k) {
             const int ix = static_cast<int>(2 * k + 1);
@@ -2474,7 +2470,7 @@ void append_recorded_path_cmd(
     const char* fn_name) {
     if (!self->plot_open && !self->scene_open)
         return;
-    self->check_guard(state, self->recorded_path.size() + 1, self->limits.max_vector_path_points,
+    self->check_guard(state, self->recorded_path_points_max_used + 1, self->limits.max_vector_path_points,
                       self->recorded_path_points_max_used, "recorded path points");
     cmd.space = self->active_coord_space;
     if (cmd.kind != UiVm::Impl::RecordedPathCmd::Kind::ClosePath) {
@@ -2691,10 +2687,8 @@ int l_canvas_push_transform(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.push_transform");
     if (self->canvas_transform_depth >= self->limits.max_vector_transform_depth) {
-        luaL_error(
-            state,
-            "vector transform stack limit exceeded (max %zu)",
-            self->limits.max_vector_transform_depth);
+        self->fail_guard(state, "vector transform stack limit exceeded (max " +
+            std::to_string(self->limits.max_vector_transform_depth) + ")");
     }
 
     std::string err;
@@ -3999,7 +3993,7 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int pidx = lua_absindex(state, -1);
         const int pn = lua_objlen(state, pidx);
-        self->check_guard(state, static_cast<std::uint64_t>(std::max(0, pn)), self->limits.max_vector_path_points,
+        self->check_guard(state, self->gesture_path_points_max_used + static_cast<std::uint64_t>(std::max(0, pn)), self->limits.max_vector_path_points,
                           self->gesture_path_points_max_used, "gesture path points");
         if (pn < 2) {
             lua_pop(state, 1);
@@ -4042,7 +4036,7 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int sidx = lua_absindex(state, -1);
         const int sn = lua_objlen(state, sidx);
-        self->check_guard(state, static_cast<std::uint64_t>(std::max(0, sn)), self->limits.max_vector_path_points,
+        self->check_guard(state, self->gesture_path_points_max_used + static_cast<std::uint64_t>(std::max(0, sn)), self->limits.max_vector_path_points,
                           self->gesture_path_points_max_used, "gesture snap values");
         if (sn < 0) {
             lua_pop(state, 1);
@@ -4739,7 +4733,7 @@ std::int64_t validate_scene_source_rows_and_cols(
     }
 
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    self->check_guard(state, static_cast<std::uint64_t>(std::max<std::int64_t>(0, rows)),
+    self->check_guard(state, self->source_scene_points_max_used + static_cast<std::uint64_t>(std::max<std::int64_t>(0, rows)),
                       self->limits.max_source_scene_points, self->source_scene_points_max_used, "source scene points");
     if (rows == 0)
         return 0;
@@ -5423,7 +5417,7 @@ int l_scene_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_scene_open(state, self, "finish");
 
-    const auto gpu_t0 = std::chrono::steady_clock::now();
+    const auto gpu_t0 = caliper_ui::UiClock::now();
     self->notify_scene_pre_render();
     const UiGesturePointer ptr = self->active_backend->gesture_pointer();
     const std::string hit = self->active_backend->canvas_hit();
@@ -5442,7 +5436,7 @@ int l_scene_finish(lua_State* state) {
     self->canvas_transform_depth = 0;
     self->reset_path_recording();
     const UiSceneInput inp = self->active_backend->scene_finish();
-    self->host_gpu_duration += (std::chrono::steady_clock::now() - gpu_t0);
+    self->host_gpu_duration += (caliper_ui::UiClock::now() - gpu_t0);
     push_scene_input_table(state, inp);
     return 1;
 }

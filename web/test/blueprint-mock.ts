@@ -159,6 +159,9 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
 }
 
 export async function openBlueprint(page: Page, instrument: string): Promise<void> {
+  await page.addInitScript(() => {
+    (globalThis as typeof globalThis & { __caliperTestUiClock: boolean }).__caliperTestUiClock = true;
+  });
   await page.goto(`${ORIGIN}/v0/blueprint?token=${TOKEN}&instrument=${instrument}`);
 }
 

@@ -1315,7 +1315,7 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
     const std::vector<std::uint8_t>& bytes = *rv.bytes;
     const std::uint64_t stride = rv.stride;
     const std::uint64_t valid = rv.count;
-    const std::uint64_t take = std::min<std::uint64_t>(valid, caliper_ui::limits::kResourceElementsMax);
+    const std::uint64_t take = valid <= caliper_ui::limits::kResourceElementsMax ? valid : 0;
     rd.truncated = valid > caliper_ui::limits::kResourceElementsMax;
     const bool scalar_f32 = kr.fields.empty() && stride == 4;
     for (std::uint64_t i = 0; i < take; ++i) {

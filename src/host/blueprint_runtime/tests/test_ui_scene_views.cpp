@@ -14,6 +14,7 @@
 #endif
 
 #include "live/live_scene.h"
+#include "live/ui_scene_host.h"
 #include "scene/camera.h"
 
 #include <caliper_builder/blueprint/format.h>
@@ -118,6 +119,59 @@ std::string read_state_str(const caliper_builder::ValueStore& values, const std:
 }  // namespace
 
 TEST_SUITE("gpu") {
+
+TEST_CASE("ui scene: cached targets survive tentative draws and viewport eviction") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    bool evict = false;
+    SUBCASE("tentative redraw") {}
+    SUBCASE("viewport eviction") { evict = true; }
+    auto gfx = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
+    REQUIRE(gfx != nullptr);
+    caliper_live_views::UiSceneHost scenes;
+    scenes.set_backend(gfx.get(), caliper_gfx::shaders::kMetalPrograms);
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&scenes);
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 2000;
+    host.set_piece("cached_scene", "h", R"luau(
+return { draw = function(ctx: UiContext)
+    if scene.begin('v', 160, 160, {interactive=false, half_height=1}) then
+        scene.points('dot', {xs={0}, ys={0}, size=40,
+            color=if ctx.frame == 1 then 0xFF0000FF else 0xFF00FF00})
+        scene.finish()
+    end
+    if ctx.frame > 1 then while true do end end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    std::vector<std::uint8_t> good, guarded;
+    caliper_ui::UiPanelDrawOutput result;
+    std::string why;
+    for (int frame = 1; frame <= 2; ++frame) {
+        REQUIRE(c->render(1, [&](const ImRect& area) {
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "p";
+            input.frame = frame;
+            result = host.draw(area.Min, area.Max, input, {});
+        }, frame == 1 ? &good : &guarded, &why));
+        if (frame == 1) {
+            REQUIRE_MESSAGE(result.error.ok(), result.error.message);
+            if (evict) scenes.reset();
+        }
+    }
+    CHECK_FALSE(result.retried_after_gc);
+    CHECK(result.kept_last_good_frame);
+    CHECK(good == guarded);
+
+    REQUIRE(c->render(1, [&](const ImRect& area) {
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "p";
+        input.frame = 3;
+        result = host.draw(area.Min, area.Max, input, {});
+    }, &guarded, &why));
+    CHECK(result.error_card);
+}
 
 TEST_CASE("ui scene: scene.points, scene.lines, and scene.draw_* composite on Frame 1 and click routes inp.pick") {
     BlueprintOffscreen* c = canvas();

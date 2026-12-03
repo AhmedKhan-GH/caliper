@@ -13,7 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
-#include <thread>
+#include "test_clock.h"
 #include <vector>
 
 namespace {
@@ -184,7 +184,7 @@ return {
         CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
 
         // Frame 2: shifts panel origin and trips step guard mid-canvas.
-        // Expect: bogus red rect unwound, GC retry runs, relocated green last-good frame held, zero error card.
+        // Expect: bogus red rect unwound, GC runs, relocated green last-good frame held, zero error card.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
@@ -196,7 +196,7 @@ return {
         ImGui::End();
         ui.end_frame();
 
-        CHECK(out2.retried_after_gc);
+        CHECK_FALSE(out2.retried_after_gc);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
         CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
@@ -222,11 +222,11 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
-    SUBCASE("same-frame GC retry recovers immediately when dead garbage caused memory guard breach") {
+    SUBCASE("post-GC retry restores memory-limited content") {
         // Base VM (~150 KiB) + one 32,768-slot array (512 KiB) fits inside 1 MiB.
         // On frame 2, dead_junk is dropped without an explicit GC; immediately allocating
         // a single 32,768-slot array (512 KiB) exceeds 1 MiB on attempt 1 before incremental
-        // GC can sweep dead_junk. UiPanelHost runs full Luau GC and the identical retry succeeds.
+        // GC can sweep dead_junk. UiPanelHost runs full Luau GC, then the next frame succeeds.
         const std::string src = R"luau(
 --!strict
 local dead_junk: { number }? = nil
@@ -271,7 +271,19 @@ return {
         ImGui::Begin("GC Recover Host");
         caliper_ui::UiFrameInput in2;
         in2.frame = 2;
-        const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out2.kept_last_good_frame);
+        CHECK_FALSE(out2.error_card);
+        CHECK_FALSE(out2.retried_after_gc);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(480, 360));
+        ImGui::Begin("Deferred Memory Retry");
+        in2.frame = 3;
+        out2 = host.draw(ImVec2(10, 20), ImVec2(450, 320), in2, look);
         ImGui::End();
         ui.end_frame();
 
@@ -320,7 +332,7 @@ return {
         CHECK(out1.error.ok());
         CHECK_FALSE(out1.error_card);
 
-        // Frame 2: first runaway breach keeps last good frame after GC retry fails.
+        // Frame 2: first runaway breach keeps the last good frame and collects.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
@@ -330,7 +342,7 @@ return {
         const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
         ImGui::End();
         ui.end_frame();
-        CHECK(out2.retried_after_gc);
+        CHECK_FALSE(out2.retried_after_gc);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
         CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
@@ -358,31 +370,11 @@ return {
         CHECK(defaults.quality_frame_ms == doctest::Approx(16.0));
         CHECK(defaults.max_frame_ms == doctest::Approx(100.0));
 
-        // Do enough deterministic arithmetic to exceed 16 ms while staying well under 100 ms.
-        // Calibrate iteration count dynamically on this machine so the test is neither too fast nor > 100 ms.
-        const auto probe_t0 = std::chrono::steady_clock::now();
-        volatile double probe_acc = 0.0;
-        for (int i = 0; i < 200000; ++i)
-            probe_acc += static_cast<double>(i) * 0.0001;
-        (void)probe_acc;
-        const double probe_ms = std::chrono::duration<double, std::milli>(
-                                    std::chrono::steady_clock::now() - probe_t0)
-                                    .count();
-        (void)probe_ms;
-
-        // First test using a tight quality_frame_ms (0.5 ms) and 100 ms runaway guard so it never flakes on fast CPUs,
-        // AND verify the default 16 ms / 100 ms path with a ~25 ms script loop.
+        ScopedUiClock clock(10);
         const std::string slow_src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        local acc = 0.0
-        for i = 1, 2500000 do
-            acc += (i % 7) * 0.125
-        end
-        ui.text(string.format("Slow sum %.1f", acc))
-    end,
-}
+return { draw = function(_ctx: UiContext): ()
+    ui.text("Slow frame")
+end }
 )luau";
 
         caliper_ui::UiFrameLimits lim;
@@ -404,21 +396,6 @@ return {
         ImGui::End();
         ui.end_frame();
 
-        // If the host CPU ran 2.5M Luau steps in under 16 ms, re-run with a smaller quality budget
-        // while keeping the 100 ms runaway watchdog active so the slow-frame badge is always verified.
-        if (!out.slow_frame && out.error.ok()) {
-            lim.quality_frame_ms = std::max(0.05, out.frame_ms * 0.25);
-            host.set_piece("prog_slow_ok", "sha256:slow_ok_2", slow_src, lim);
-            REQUIRE(host.diagnostic().ok());
-            ui.new_frame();
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
-            ImGui::Begin("Slow Frame Host");
-            out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in, look);
-            ImGui::End();
-            ui.end_frame();
-        }
-
         CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
         CHECK_FALSE(out.error_card);
         CHECK(out.slow_frame);
@@ -429,6 +406,7 @@ return {
     }
 
     SUBCASE("slow-frame mark draws inside child_dl after a full-panel opaque canvas.rect_filled") {
+        ScopedUiClock clock(1);
         const std::string src = R"luau(
 --!strict
 return {
@@ -436,13 +414,6 @@ return {
         canvas.begin("opaque_bg", ctx.width, ctx.height)
         canvas.rect_filled(0, 0, ctx.width, ctx.height, 0xFF223344)
         canvas.finish()
-        local acc = 0.0
-        for i = 1, 200000 do
-            acc += (i % 5) * 0.25
-        end
-        if acc < 0 then
-            ui.text("never")
-        end
     end,
 }
 )luau";
@@ -506,7 +477,7 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
-    SUBCASE("scrolled child content survives same-frame GC recovery") {
+    SUBCASE("scrolled child content survives deferred GC recovery") {
         const std::string src = R"luau(
 --!strict
 local dead_junk: { number }? = nil
@@ -565,7 +536,19 @@ return {
         ImGui::Begin("Scroll GC Host");
         caliper_ui::UiFrameInput in2;
         in2.frame = 2;
-        const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK(out2.kept_last_good_frame);
+        CHECK_FALSE(out2.error_card);
+        CHECK_FALSE(out2.retried_after_gc);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(480, 360));
+        ImGui::Begin("Deferred Memory Retry");
+        in2.frame = 3;
+        out2 = host.draw(ImVec2(10, 20), ImVec2(450, 320), in2, look);
         ImGui::End();
         ui.end_frame();
 
@@ -579,6 +562,7 @@ return {
     }
 
     SUBCASE("persistent program.ui_over_time bounds retries to 1 per frame with cache and <=2 without cache") {
+        ScopedUiClock clock(20);
         // Case A: with a cached last good frame, Frame 2 runs 1 attempt and holds the cache,
         // Frame 3 runs 1 deferred post-GC retry and shows the error card (never 4 attempts).
         {
@@ -643,7 +627,7 @@ return {
             ImGui::End();
             ui.end_frame();
             CHECK(out3.error.code == caliper_codes::kProgramUiOverTime);
-            CHECK_FALSE(out3.retried_after_gc);
+            CHECK(out3.retried_after_gc);
             CHECK_FALSE(out3.kept_last_good_frame);
             CHECK(out3.error_card);
         }
@@ -685,6 +669,94 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
+}
+
+TEST_CASE("ui_piece: source and array guards are cumulative and survive pcall") {
+    HeadlessImGui ui;
+    for (const std::string operation : {
+             "sources.tensor('x')", "sources.table('x')", "sources.resource('x')",
+             "cmd.run('run.eval', {values={1,2}})",
+             "canvas.begin('v',100,100); canvas.polyline({0,0,10,10}, theme.line); canvas.finish()",
+             "canvas.begin('v',100,100); canvas.rect_filled(0,0,10,10,theme.line); canvas.finish()",
+             "canvas.begin('v',100,100); canvas.push_transform(); canvas.push_transform(); canvas.finish()",
+             "canvas.begin('v',100,100); canvas.begin_path(); canvas.move_to(0,0); canvas.begin_path(); canvas.move_to(1,1); canvas.finish()"}) {
+        CAPTURE(operation);
+        caliper_ui::UiFrameLimits limits;
+        limits.max_tensor_values = 3;
+        limits.max_table_rows = 3;
+        limits.max_resource_elements = 3;
+        limits.max_cmd_array_values = 3;
+        limits.max_vector_path_points = 3;
+        limits.max_vector_subpaths = 1;
+        limits.max_vector_transform_depth = 1;
+        if (operation.find("rect_filled") != std::string::npos) {
+            limits.max_vector_primitives = 1;
+            limits.max_vector_path_points = 128;
+            limits.max_vector_subpaths = 128;
+        }
+        caliper_ui::UiPanelHost host;
+        host.set_piece("cumulative", "h", "return {draw=function(ctx: UiContext) "
+            "if ctx.frame > 1 then pcall(function() " + operation + "; " + operation +
+            " end) end ui.text('Good frame') end}", limits);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        for (std::uint64_t frame = 1; frame <= 3; ++frame) {
+            ui.new_frame();
+            ImGui::SetNextWindowSize(ImVec2(480, 360));
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::Begin("Cumulative Guards");
+            caliper_ui::UiFrameInput input;
+            input.frame = frame;
+            input.tensors["x"].values = {1, 2};
+            input.tensors["x"].shape = {2};
+            input.tables["x"].columns = {"value"};
+            input.tables["x"].rows = {{1}, {2}};
+            input.resources["x"].values = {1, 2};
+            const auto out = host.draw(ImVec2(10, 20), ImVec2(450, 320), input, {});
+            ImGui::End();
+            ui.end_frame();
+            if (frame == 1) REQUIRE(out.error.ok());
+            else {
+                CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
+                CHECK(out.kept_last_good_frame == (frame == 2));
+                CHECK(out.error_card == (frame == 3));
+                CHECK(out.retried_after_gc == (frame == 3));
+                const char* key = operation.find("sources.tensor") == 0 ? "tensor_values" :
+                    operation.find("sources.table") == 0 ? "table_rows" :
+                    operation.find("sources.resource") == 0 ? "resource_elements" :
+                    operation.find("cmd.run") == 0 ? "cmd_array_values" :
+                    operation.find("polyline") != std::string::npos ? "vector_path_points" : nullptr;
+                if (key) {
+                    REQUIRE(out.guard_usage.count(key) == 1);
+                    CHECK(out.guard_usage.at(key).used == 4);
+                    CHECK(out.guard_usage.at(key).ratio > 1.0);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("ui_piece: texture retirement survives pool destruction until backend completion") {
+    HeadlessImGui ui(true);
+    ui.new_frame();
+    auto pool = std::make_unique<caliper_ui::UiImageTexturePool>();
+    const std::uint32_t pixels[4] = {0xff112233, 0xff112233, 0xff112233, 0xff112233};
+    ImTextureData* texture = pool->acquire(2, 2, pixels);
+    REQUIRE(texture != nullptr);
+    texture->SetTexID(123);
+    texture->SetStatus(ImTextureStatus_OK);
+    ui.end_frame();
+    pool.reset();
+    CHECK(ImGui::GetCurrentContext()->UserTextures.contains(texture));
+    CHECK(texture->WantDestroyNextFrame);
+    ui.new_frame();
+    ui.end_frame();
+    REQUIRE(texture->Status == ImTextureStatus_WantDestroy);
+    // The renderer completes destruction after the pool no longer exists.
+    texture->SetTexID(ImTextureID_Invalid);
+    texture->SetStatus(ImTextureStatus_Destroyed);
+    ui.new_frame();
+    CHECK_FALSE(ImGui::GetCurrentContext()->UserTextures.contains(texture));
+    ui.end_frame();
 }
 
 TEST_CASE("ui_piece: pooled image textures stay intact while pinned by last_good_frame and do not duplicate on unwind") {
@@ -762,8 +834,8 @@ return {
     CHECK(px1 == 0xFF000000u);
 
     // Frame 2: attempts to draw solid white 256x256 (greys(1.0) == 0xFFFFFFFF) then trips
-    // step guard; retries once after GC, then replays last_good_frame.
-    // Expect: pinned tex1 still holds 0xFF000000, and retry did not allocate a 3rd texture.
+    // step guard and replays last_good_frame before the deferred retry.
+    // Expect: pinned tex1 still holds 0xFF000000, with one tentative texture.
     caliper_ui::UiTensorData t2;
     t2.shape = {256, 256};
     t2.dtype = "f32";
@@ -781,7 +853,7 @@ return {
     ImGui::End();
     ui.end_frame();
 
-    CHECK(out2.retried_after_gc);
+    CHECK_FALSE(out2.retried_after_gc);
     CHECK(out2.kept_last_good_frame);
     CHECK_FALSE(out2.error_card);
     ImTextureData* tex2 = find_user_image_tex(ImGui::GetDrawData());
@@ -794,7 +866,10 @@ return {
 }
 
 TEST_CASE("ui_piece: host GPU render time in scene.finish() is excluded from Luau step_interrupt timer") {
+    ScopedUiClock clock;
     struct SlowSceneBackend final : caliper_ui::UiBackend {
+        ScopedUiClock& clock;
+        explicit SlowSceneBackend(ScopedUiClock& c) : clock(c) {}
         int finish_calls = 0;
         void text(std::string_view, bool, bool) override {}
         bool button(std::string_view, float, float) override { return false; }
@@ -806,7 +881,7 @@ TEST_CASE("ui_piece: host GPU render time in scene.finish() is excluded from Lua
         bool scene_begin(std::string_view, float, float, const caliper_ui::UiSceneOpts&) override { return true; }
         caliper_ui::UiSceneInput scene_finish() override {
             ++finish_calls;
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            clock.advance(25);
             return caliper_ui::UiSceneInput{};
         }
     };
@@ -834,7 +909,7 @@ return {
 
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
-    SlowSceneBackend backend;
+    SlowSceneBackend backend(clock);
     caliper_ui::UiFrameInput input;
     const caliper_ui::UiFrameResult res = vm.frame(input, backend);
     CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
@@ -1049,6 +1124,7 @@ return {
 }
 
 TEST_CASE("ui_piece: last good frame includes nested areas in overlap order") {
+    ScopedUiClock clock(1);
     HeadlessImGui ui;
     ImGuiErrorCounter errors;
     caliper_ui::UiFrameLimits lim;

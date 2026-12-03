@@ -24,6 +24,7 @@ namespace caliper_ui {
 // crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
 // through ImTextureData so draw lists stay compact.
 inline constexpr std::size_t kTextureUploadMinPixels = 16384;
+struct UiTextureRetirement;
 
 class UiImageTexturePool {
 public:
@@ -57,6 +58,7 @@ private:
     std::vector<std::shared_ptr<const void>> pinned_source_textures_;
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
+    std::shared_ptr<UiTextureRetirement> retirement_;
 };
 
 class ImGuiUiBackend final : public UiBackend {
@@ -75,15 +77,16 @@ public:
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
     void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
+    bool vector_guard_exceeded() const override { return vector_usage_.exceeded; }
 
     std::size_t peak_vector_primitives() const {
-        return std::max(peak_vector_primitives_, vector_surface_.primitives_emitted());
+        return vector_usage_.primitives;
     }
     std::size_t peak_vector_path_points() const {
-        return std::max(peak_vector_path_points_, vector_surface_.peak_path_points());
+        return vector_usage_.path_points;
     }
     std::size_t peak_vector_subpaths() const {
-        return std::max(peak_vector_subpaths_, vector_surface_.peak_subpaths());
+        return vector_usage_.subpaths;
     }
     std::size_t peak_vector_transform_depth() const {
         return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
@@ -750,6 +753,7 @@ public:
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
+    VectorFrameUsage vector_usage_;
     VectorSurface vector_surface_;
     std::size_t peak_vector_primitives_ = 0;
     std::size_t peak_vector_path_points_ = 0;

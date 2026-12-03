@@ -609,6 +609,7 @@ struct UiThemeTokens {
 
 class UiBackend {
 public:
+    virtual bool vector_guard_exceeded() const { return false; }
     virtual ~UiBackend() = default;
 
     // Core Phase 1 methods (kept pure virtual for existing RecordingBackend subclasses).

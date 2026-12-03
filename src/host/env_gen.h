@@ -102,6 +102,7 @@ inline constexpr char kTestModesSize[] = "CALIPER_TEST_MODES_SIZE";
 inline constexpr char kTestShots[] = "CALIPER_TEST_SHOTS";
 inline constexpr char kTestUpdateGallery[] = "CALIPER_TEST_UPDATE_GALLERY";
 inline constexpr char kTestWindow[] = "CALIPER_TEST_WINDOW";
+inline constexpr char kTestUiClock[] = "CALIPER_TEST_UI_CLOCK";
 inline constexpr char kTestNoWindow[] = "CALIPER_TEST_NO_WINDOW";
 inline constexpr char kTestArtifacts[] = "CALIPER_TEST_ARTIFACTS";
 inline constexpr char kE2eOut[] = "CALIPER_E2E_OUT";

@@ -2554,6 +2554,8 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     } else if (scene_provider_) {
         last_scene_input_ = scene_provider_->finish_viewport(nullptr);
     }
+    if (scene_provider_ && image_pool_)
+        image_pool_->retain_source_texture(scene_provider_->take_viewport_texture_lease());
     return last_scene_input_;
 }
 

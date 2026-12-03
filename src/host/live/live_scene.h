@@ -284,6 +284,8 @@ public:
     void poll();
     bool has_target() const { return bool(color_); }
     uint64_t imgui_texture() const;
+    // A retained target stays immutable until its last cached frame releases it.
+    std::shared_ptr<const void> retain_color_target() const { return color_target_; }
     caliper_gfx::Texture color() const { return color_; }
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
@@ -382,6 +384,9 @@ private:
                       std::string* why);
 
     caliper_gfx::Texture color_, depth_;
+    struct ColorTarget;
+    std::shared_ptr<ColorTarget> color_target_;
+    std::vector<std::shared_ptr<ColorTarget>> spare_color_targets_;
     uint32_t width_ = 0, height_ = 0, clear_ = 0;
     float scale_ = 1.0f;
     uint64_t target_creates_ = 0;

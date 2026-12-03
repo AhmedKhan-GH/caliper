@@ -27,6 +27,13 @@ struct VectorLimits {
     std::size_t max_transform_depth = vector_limits::kVectorTransformDepthMax;
 };
 
+struct VectorFrameUsage {
+    std::size_t primitives = 0;
+    std::size_t path_points = 0;
+    std::size_t subpaths = 0;
+    bool exceeded = false;
+};
+
 enum class FillRule {
     NonZero,
     EvenOdd,
@@ -196,6 +203,7 @@ public:
     VectorCheckpoint checkpoint() const;
     void rewind_to(const VectorCheckpoint& cp);
     bool active() const { return active_; }
+    void set_frame_usage(VectorFrameUsage* usage) { frame_usage_ = usage; }
 
     // Transform stack
     bool push_transform();
@@ -494,6 +502,8 @@ private:
     std::vector<std::uint16_t> batch_indices_;
 
     VectorLimits limits_{};
+    VectorFrameUsage* frame_usage_ = nullptr;
+    bool consume_frame(std::size_t& used, std::size_t limit, const char* label);
     std::size_t primitives_ = 0;
     std::size_t peak_path_points_ = 0;
     std::size_t peak_subpaths_ = 0;

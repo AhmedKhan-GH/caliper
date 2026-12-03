@@ -155,6 +155,16 @@ struct SceneView::ProgramSlot {
     std::chrono::steady_clock::time_point installed;
 };
 
+struct SceneView::ColorTarget {
+    caliper_gfx::Backend* backend = nullptr;
+    std::weak_ptr<const void> lifetime;
+    caliper_gfx::Texture texture;
+    uint32_t width = 0, height = 0;
+    ~ColorTarget() {
+        if (texture && !lifetime.expired()) backend->release(texture);
+    }
+};
+
 SceneView::~SceneView() {
     program_pick_.reset();   // its readbacks go back to the layer with the view
     shape_pick_.reset();
@@ -164,7 +174,8 @@ SceneView::~SceneView() {
     if (program_colormaps_) gfx_.release(program_colormaps_);
     for (auto& kv : slots_) release(kv.second);
     slots_.clear();
-    if (color_) gfx_.release(color_);
+    color_target_.reset();
+    spare_color_targets_.clear();
     if (depth_) gfx_.release(depth_);
 }
 
@@ -1389,8 +1400,16 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     if (width == 0 || height == 0) return true;
     apply_entity_filter();
     const bool depth = tree_.space() == Space::k3D;
-    if (!color_ || width != width_ || height != height_ || bool(depth_) != depth) {
-        if (color_) gfx_.release(color_);
+    if (!color_ || width != width_ || height != height_ || bool(depth_) != depth ||
+        (color_target_ && color_target_.use_count() > 1)) {
+        if (color_target_) spare_color_targets_.push_back(std::move(color_target_));
+        for (auto it = spare_color_targets_.begin(); it != spare_color_targets_.end();) {
+            if (it->use_count() == 1) {
+                if (!color_target_ && (*it)->width == width && (*it)->height == height)
+                    color_target_ = std::move(*it);
+                it = spare_color_targets_.erase(it);
+            } else ++it;
+        }
         if (depth_) gfx_.release(depth_);
         depth_ = {};
         caliper_gfx::TextureDesc d;
@@ -1399,7 +1418,15 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
         d.format = caliper_gfx::Format::RGBA8Unorm;
         d.usage = caliper_gfx::kRenderTarget | caliper_gfx::kSampled | caliper_gfx::kCopySrcTex;
         d.label = "scene view colour";
-        color_ = gfx_.create_texture(d);
+        if (!color_target_) {
+            color_target_ = std::make_shared<ColorTarget>();
+            color_target_->backend = &gfx_;
+            color_target_->lifetime = gfx_.lifetime();
+            color_target_->texture = gfx_.create_texture(d);
+            color_target_->width = width;
+            color_target_->height = height;
+        }
+        color_ = color_target_->texture;
         if (depth) {
             d.format = caliper_gfx::Format::Depth32Float;
             d.usage = caliper_gfx::kRenderTarget | caliper_gfx::kCopySrcTex;   // a program's pick reads it

@@ -33,6 +33,7 @@ function(caliper_offline_tests)
          "set(ENV{CALIPER_AGENT_OFFLINE} 1)\n"
          "# And as a test run with a data folder in the build tree, never your own app-data folder.\n"
          "set(ENV{CALIPER_TEST_RUN} 1)\n"
+         "set(ENV{CALIPER_TEST_UI_CLOCK} 1)\n"
          "set(ENV{CALIPER_DATA_DIR} \"${CMAKE_BINARY_DIR}/test-app-data\")\n")
     set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_file}")
 endfunction()

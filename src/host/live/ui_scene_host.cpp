@@ -566,6 +566,7 @@ struct UiSceneHost::Impl {
         caliper_gfx::Buffer values_buf;
     };
 
+    std::shared_ptr<const void> viewport_texture_lease;
     std::map<ViewportKey, std::unique_ptr<ViewportEntry>> viewports;
     std::map<SourceTextureKey, SourceTextureEntry> source_textures;
     std::vector<DyingSourceTexture> dying_source_textures;
@@ -1315,6 +1316,7 @@ void UiSceneHost::reset() {
     impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
     impl_->next_suppress_left_drag = false;
+    impl_->viewport_texture_lease.reset();
     impl_->viewports.clear();
     impl_->release_all_source_textures();
 }
@@ -2854,6 +2856,10 @@ void UiSceneHost::stage_region_gesture(const caliper_ui::UiRegionGesture& gestur
         impl_->active.entry->gesture_captured_this_frame = true;
 }
 
+std::shared_ptr<const void> UiSceneHost::take_viewport_texture_lease() {
+    return std::exchange(impl_->viewport_texture_lease, {});
+}
+
 caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
     caliper_ui::UiSceneInput out;
     if (!impl_->active.open || !impl_->active.entry)
@@ -2919,6 +2925,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
         if (!view->render(pw, ph, scale, clear, &why) && !why.empty())
             view->note(why);
 
+        impl_->viewport_texture_lease = view->retain_color_target();
         if (dl) {
             if (const std::uint64_t tex = view->imgui_texture()) {
                 dl->AddImage(static_cast<ImTextureID>(tex), p0, p1);

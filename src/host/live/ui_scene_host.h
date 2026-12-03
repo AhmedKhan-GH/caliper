@@ -110,6 +110,7 @@ public:
     void stage_region_gesture(const caliper_ui::UiRegionGesture& gesture) override;
 
     caliper_ui::UiSceneInput finish_viewport(ImDrawList* dl) override;
+    std::shared_ptr<const void> take_viewport_texture_lease() override;
     void abort_viewport() override;
 
 private:

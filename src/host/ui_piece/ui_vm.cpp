@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
 #include "ui_piece/ui_defs.h"
 
@@ -194,26 +195,12 @@ nlohmann::json lua_table_to_cmd_json(
             has_string_key = true;
         } else if (kt == LUA_TNUMBER) {
             const double kd = lua_tonumber(state, -2);
-            if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 || kd > kMaxSafeInt) {
+            if (!std::isfinite(kd) || std::floor(kd) != kd || kd < 1.0 || kd > kMaxSafeInt ||
+                kd >= static_cast<double>(std::numeric_limits<std::size_t>::max())) {
                 lua_pop(state, 2);
                 luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
             }
             has_int_key = true;
-            const bool flat_numeric_array = (depth > 1) && !has_string_key && all_number_values;
-            if (flat_numeric_array && total_keys > budget.max_array_values) {
-                const std::size_t reported = std::max<std::size_t>(
-                    total_keys, static_cast<std::size_t>(lua_objlen(state, abs_idx)));
-                if (reported > budget.peak_array_values)
-                    budget.peak_array_values = reported;
-                if (budget.owner && reported > budget.owner->cmd_array_values_max_used)
-                    budget.owner->cmd_array_values_max_used = reported;
-                lua_pop(state, 2);
-                luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", budget.max_array_values);
-            }
-            if (kd > static_cast<double>(budget.max_array_values)) {
-                lua_pop(state, 2);
-                luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
-            }
             const std::size_t ki = static_cast<std::size_t>(kd);
             if (ki > max_int_key)
                 max_int_key = ki;
@@ -224,15 +211,10 @@ nlohmann::json lua_table_to_cmd_json(
         const bool flat_numeric_array = (depth > 1) && has_int_key && !has_string_key && all_number_values;
         const std::size_t max_entries = flat_numeric_array ? budget.max_array_values : kCmdArgsMaxContainerEntries;
         if (total_keys > max_entries) {
-            if (flat_numeric_array) {
-                const std::size_t reported = std::max<std::size_t>(
-                    total_keys, static_cast<std::size_t>(lua_objlen(state, abs_idx)));
-                if (reported > budget.peak_array_values)
-                    budget.peak_array_values = reported;
-                if (budget.owner && reported > budget.owner->cmd_array_values_max_used)
-                    budget.owner->cmd_array_values_max_used = reported;
-            }
             lua_pop(state, 2);
+            if (budget.owner && flat_numeric_array)
+                budget.owner->consume_guard(state, std::max(total_keys, static_cast<std::size_t>(lua_objlen(state, abs_idx))),
+                    budget.max_array_values, budget.owner->cmd_array_values_max_used, "command array values");
             luaL_error(state, "cmd.run args container exceeds maximum size (%zu)", max_entries);
         }
         lua_pop(state, 1);
@@ -246,12 +228,9 @@ nlohmann::json lua_table_to_cmd_json(
     if (total_keys > 0 && has_int_key) {
         if (max_int_key != total_keys)
             luaL_error(state, "cmd.run args array indices must be contiguous integers 1..n");
-        if (all_number_values) {
-            if (total_keys > budget.peak_array_values)
-                budget.peak_array_values = total_keys;
-            if (budget.owner && total_keys > budget.owner->cmd_array_values_max_used)
-                budget.owner->cmd_array_values_max_used = total_keys;
-        }
+        if (all_number_values && budget.owner)
+            budget.owner->consume_guard(state, total_keys, budget.max_array_values,
+                                        budget.owner->cmd_array_values_max_used, "command array values");
         nlohmann::json arr = nlohmann::json::array();
         if (all_number_values)
             arr.get_ref<nlohmann::json::array_t&>().reserve(total_keys);
@@ -691,9 +670,9 @@ int l_sources_tensor(lua_State* state) {
             const std::size_t esz = ui_raw_dtype_size(raw.dtype);
             const std::uint64_t max_by_bytes = esz > 0 ? static_cast<std::uint64_t>(raw.byte_len / esz) : 0;
             const std::uint64_t avail = std::min(total, max_by_bytes);
-            const std::size_t take = static_cast<std::size_t>(
-                std::min<std::uint64_t>(avail, limits::kTensorValuesMax));
-            fallback_tensor.truncated = total > limits::kTensorValuesMax;
+            const std::size_t take = static_cast<std::size_t>(avail);
+            self->consume_guard(state, take, self->limits.max_tensor_values,
+                                self->tensor_values_max_used, "tensor values");
             fallback_tensor.values.reserve(take);
             for (std::size_t i = 0; i < take; ++i) {
                 fallback_tensor.values.push_back(ui_raw_read_scalar(raw.data + i * esz, raw.dtype));
@@ -708,10 +687,11 @@ int l_sources_tensor(lua_State* state) {
     }
     const UiTensorData& entry = *entry_ptr;
     const std::size_t nshape = entry.shape.size();
-    const std::size_t nvals = std::min<std::size_t>(entry.values.size(), self->limits.max_tensor_values);
-    if (nvals > self->tensor_values_max_used)
-        self->tensor_values_max_used = nvals;
-    const bool truncated = entry.truncated || (entry.values.size() > nvals);
+    const std::size_t nvals = entry.values.size();
+    if (entry_ptr != &fallback_tensor)
+        self->consume_guard(state, nvals,
+                            self->limits.max_tensor_values, self->tensor_values_max_used, "tensor values");
+    const bool truncated = entry.truncated;
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
 
@@ -785,12 +765,10 @@ int l_sources_table(lua_State* state) {
     }
     const UiTableData& entry = it->second;
     const std::size_t ncols = std::min<std::size_t>(entry.columns.size(), limits::kTableColumnsMax);
-    const std::size_t nrows = entry.rows.is_array()
-        ? std::min<std::size_t>(entry.rows.size(), self->limits.max_table_rows)
-        : 0;
-    if (nrows > self->table_rows_max_used)
-        self->table_rows_max_used = nrows;
-    const bool truncated = entry.truncated || (entry.rows.is_array() && entry.rows.size() > nrows);
+    const std::size_t nrows = entry.rows.is_array() ? entry.rows.size() : 0;
+    self->consume_guard(state, entry.total_rows > self->limits.max_table_rows ? entry.total_rows : nrows,
+                        self->limits.max_table_rows, self->table_rows_max_used, "table rows");
+    const bool truncated = entry.truncated;
     if (nrows == 0)
         self->record_empty_source("sources.table(" + slot_name + ")");
 
@@ -857,12 +835,10 @@ int l_sources_resource(lua_State* state) {
     }
     const UiResourceData& entry = it->second;
     const std::size_t nfields = entry.fields.size();
-    const std::size_t nvals = entry.values.is_array()
-        ? std::min<std::size_t>(entry.values.size(), self->limits.max_resource_elements)
-        : 0;
-    if (nvals > self->resource_elements_max_used)
-        self->resource_elements_max_used = nvals;
-    const bool truncated = entry.truncated || (entry.values.is_array() && entry.values.size() > nvals);
+    const std::size_t nvals = entry.values.is_array() ? entry.values.size() : 0;
+    self->consume_guard(state, std::max<std::size_t>(nvals, entry.count),
+                        self->limits.max_resource_elements, self->resource_elements_max_used, "resource elements");
+    const bool truncated = entry.truncated;
     if (entry.count == 0 && nvals == 0)
         self->record_empty_source("sources.resource(" + res_name + ")");
 
@@ -3139,6 +3115,21 @@ void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
     reset_path_recording();
 }
 
+void UiVm::Impl::fail_guard(lua_State* state, const std::string& message) {
+    limits_exceeded = true;
+    limits_error_msg = message;
+    luaL_error(state, "%s", limits_error_msg.c_str());
+}
+
+void UiVm::Impl::consume_guard(lua_State* state, std::size_t count, std::size_t limit,
+                              std::size_t& used, const char* label) {
+    if (limits_exceeded) luaL_error(state, "%s", limits_error_msg.c_str());
+    used = count > std::numeric_limits<std::size_t>::max() - used
+        ? std::numeric_limits<std::size_t>::max() : used + count;
+    if (used > limit)
+        fail_guard(state, std::string(label) + " exceeded maximum " + std::to_string(limit));
+}
+
 void UiVm::Impl::check_guard(
     lua_State* state, std::uint64_t used, std::uint64_t limit,
     std::uint64_t& peak, const char* label) {
@@ -3159,7 +3150,7 @@ void UiVm::Impl::source_image_dims(
     const bool valid = parse_ui_source_image_dims(
         raw, scalar_only, w, h, channels, chw, &error, &side, &texels);
     check_guard(state, side, limits.max_source_texture_side, source_texture_side_max_used, "source texture side");
-    check_guard(state, texels, limits.max_source_texture_texels, source_texture_texels_max_used, "source texture texels");
+    check_guard(state, source_texture_texels_max_used + texels, limits.max_source_texture_texels, source_texture_texels_max_used, "source texture texels");
     if (!valid)
         luaL_error(state, "%s: %s", fn_name, error.c_str());
 }
@@ -3336,7 +3327,7 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     }
 
     if ((self->steps & 255u) == 0u && self->limits.max_frame_ms > 0.0) {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = caliper_ui::UiClock::now();
         const auto elapsed = now - self->frame_start;
         const auto script_elapsed =
             elapsed > self->host_gpu_duration
@@ -3456,7 +3447,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
-    impl_->frame_start = std::chrono::steady_clock::now();
+    impl_->frame_start = caliper_ui::UiClock::now();
     impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
     lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
 
@@ -3542,6 +3533,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->source_scene_points_max_used = 0;
     impl_->gesture_path_points_max_used = 0;
     impl_->recorded_path_points_max_used = 0;
+    impl_->decoded_path_points_used = 0;
     impl_->gesture_lasso_vertices_max_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
@@ -3575,7 +3567,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->active_input = &input;
     impl_->active_backend = &backend;
     impl_->anim.begin_frame(static_cast<double>(input.dt));
-    impl_->frame_start = std::chrono::steady_clock::now();
+    impl_->frame_start = caliper_ui::UiClock::now();
     impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
 
     CursorFrameState cursor_frame;
@@ -3639,6 +3631,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("source_texture_texels", impl_->source_texture_texels_max_used, impl_->limits.max_source_texture_texels);
         rec("source_scene_points", impl_->source_scene_points_max_used, impl_->limits.max_source_scene_points);
         rec("gesture_path_points", impl_->gesture_path_points_max_used, impl_->limits.max_vector_path_points);
+        rec("vector_path_points", impl_->decoded_path_points_used, impl_->limits.max_vector_path_points);
         rec("recorded_path_points", impl_->recorded_path_points_max_used, impl_->limits.max_vector_path_points);
         rec("gesture_lasso_vertices", impl_->gesture_lasso_vertices_max_used, limits::kGestureLassoVerticesMax);
     };
@@ -3700,7 +3693,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         out.error = impl_->classify_runtime_error(rc, impl_->T);
         impl_->diagnostic = out.error;
         out.frame_ms = std::chrono::duration<double, std::milli>(
-                           std::chrono::steady_clock::now() - impl_->frame_start)
+                           caliper_ui::UiClock::now() - impl_->frame_start)
                            .count();
         fill_guard_usage(out);
         out.missing_sources = std::move(impl_->missing_sources);
@@ -3815,7 +3808,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
     out.frame_ms = std::chrono::duration<double, std::milli>(
-                       std::chrono::steady_clock::now() - impl_->frame_start)
+                       caliper_ui::UiClock::now() - impl_->frame_start)
                        .count();
     out.anim_settled = impl_->anim.all_settled_current_frame();
     out.slow_frame = (impl_->limits.quality_frame_ms > 0.0 && out.frame_ms > impl_->limits.quality_frame_ms);

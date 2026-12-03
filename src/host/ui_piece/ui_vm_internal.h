@@ -70,6 +70,7 @@ struct UiVm::Impl {
     std::uint64_t source_scene_points_max_used = 0;
     std::uint64_t gesture_path_points_max_used = 0;
     std::uint64_t recorded_path_points_max_used = 0;
+    std::uint64_t decoded_path_points_used = 0;
     std::uint64_t gesture_lasso_vertices_max_used = 0;
     bool plot_open = false;
     bool scene_open = false;
@@ -218,6 +219,9 @@ struct UiVm::Impl {
     void consume_command(lua_State* state);
     void check_guard(lua_State* state, std::uint64_t used, std::uint64_t limit,
                      std::uint64_t& peak, const char* label);
+    void consume_guard(lua_State* state, std::size_t count, std::size_t limit,
+                       std::size_t& used, const char* label);
+    void fail_guard(lua_State* state, const std::string& message);
     void source_image_dims(lua_State* state, const UiRawSource& raw, bool scalar_only,
                            int* w, int* h, int* channels, bool* chw, const char* fn_name);
 

@@ -12,6 +12,7 @@
 
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_workspace.h"
+#include "../../../../tests/ui_piece/test_clock.h"
 
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/blueprint/format.h>
@@ -1022,14 +1023,12 @@ return {
 
     // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame instead of runtime_error.
     {
+        ScopedUiClock clock(10);
         const std::string bp = make_ui_bp("slow_quality_lint", R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
-        local acc = 0.0
-        for i = 1, 200000 do
-            acc += math.sin(i * 0.001)
-        end
+        local acc = 3.5
         local inp = canvas.begin("c", 240, 120)
         if inp.active then state.set("v", inp.x) end
         canvas.rect_filled(8, 8, 80, 40, theme.accent)
@@ -1047,6 +1046,18 @@ return {
             if (l.value("code", "") == "piece.ui_lint_slow_frame") found_slow_lint = true;
         }
         CHECK(found_slow_lint);
+    }
+
+    // 4. Host draw time above the runaway guard changes blueprint.check to a refusal.
+    {
+        ScopedUiClock clock(60);
+        const std::string bp = make_ui_bp("host_runaway", R"luau(
+return {draw = function(_ctx: UiContext) ui.text("Frame") end}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        CHECK(r["ok"] == false);
+        CHECK_FALSE(r["runtime_errors"].empty());
+        CHECK(r["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
     }
 
     s.set_host(nullptr);

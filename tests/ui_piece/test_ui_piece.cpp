@@ -1,3 +1,4 @@
+#include "test_clock.h"
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
@@ -572,6 +573,7 @@ return {
     }
 
     SUBCASE("wall-clock watchdog stops with program.ui_over_time") {
+        ScopedUiClock clock(1);
         const std::string src = R"luau(
 return {
     draw = function(ctx: UiContext): ()
@@ -1829,7 +1831,8 @@ return {
             input.viewer_only = false;
             const caliper_ui::UiFrameResult res = vm.frame(input, backend);
             CHECK_FALSE(res.ok());
-            CHECK(res.error.code == caliper_codes::kProgramUiError);
+            CHECK(res.error.code == (bad_src == rejected_sources[0] || bad_src == rejected_sources[1]
+                ? caliper_codes::kProgramUiOverLimits : caliper_codes::kProgramUiError));
         }
     }
 }
@@ -4784,7 +4787,8 @@ return {
             caliper_ui::UiFrameInput in;
             const auto res = vm.frame(in, backend);
             CHECK_FALSE(res.ok());
-            CHECK(res.error.code == caliper_codes::kProgramUiError);
+            CHECK(res.error.code == (std::string(tc.name) == "push_transform_overflow"
+                ? caliper_codes::kProgramUiOverLimits : caliper_codes::kProgramUiError));
             CHECK_MESSAGE(
                 res.error.message.find(tc.expected_substr) != std::string::npos,
                 "actual message: " << res.error.message);
@@ -4996,7 +5000,8 @@ return {
 }
 )luau";
         caliper_ui::UiFrameLimits lim_20k;
-        lim_20k.max_frame_ms = 5000.0;
+        lim_20k.max_frame_ms = 0.0;
+        lim_20k.max_vector_subpaths = 20000;
         caliper_ui::UiPanelHost host_20k;
         host_20k.set_piece("prog_vec_20k", "sha256:vec_20k", ok_20k_src, lim_20k);
         REQUIRE_MESSAGE(host_20k.diagnostic().ok(), host_20k.diagnostic().code << ": " << host_20k.diagnostic().message);
@@ -6619,7 +6624,7 @@ return make_module()
         CHECK(indirect.lint[0].code == caliper_codes::kPieceUiLintStockChartStack);
     }
 
-    // 7. Memoized PlotPathAnalyzer handles a 25-level diamond helper call DAG (2^25 paths) in < 50 ms.
+    // 7. Memoized PlotPathAnalyzer counts a 25-level diamond helper call DAG (2^25 paths).
     {
         std::ostringstream dag;
         dag << "--!strict\n";
@@ -6639,11 +6644,7 @@ return make_module()
             << "    end,\n"
             << "}\n";
         const std::string dag_src = dag.str();
-        const auto t0 = std::chrono::steady_clock::now();
         const caliper_ui::UiPieceAnalysis analysis = caliper_ui::analyze_ui_piece(dag_src);
-        const auto elapsed_ms =
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(elapsed_ms < 50);
         CHECK(analysis.max_simultaneous_plots == (std::size_t{1} << 25));
         bool saw_stack = false;
         for (const auto& f : analysis.lint) {

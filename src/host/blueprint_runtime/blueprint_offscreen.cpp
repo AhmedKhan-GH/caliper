@@ -1,3 +1,4 @@
+#include "ui_piece/ui_clock.h"
 // blueprint_offscreen.cpp: a blueprint or one panel drawn into an offscreen canvas
 // (blueprint_offscreen.h).
 #include "blueprint_runtime/blueprint_offscreen.h"
@@ -1015,13 +1016,13 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             apply_annotation_marks(scene_view, scene, scene_annotation_marks(panel, live_host), &marks);
             double last_ms = 0.0;
             for (int f = 0; f < 3; ++f) {
-                const auto t0 = std::chrono::steady_clock::now();
+                const auto t0 = caliper_ui::UiClock::now();
                 if (!scene_view.render(static_cast<uint32_t>(pr.width), static_cast<uint32_t>(pr.height), 1.0f,
                                        0xff161616u, &why)) {
                     out.error = "The scene panel '" + panel.id + "' could not be drawn: " + why + ".";
                     return out;
                 }
-                const auto t1 = std::chrono::steady_clock::now();
+                const auto t1 = caliper_ui::UiClock::now();
                 last_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
             }
             if (!scene_view.read_pixels(&rgba, &why)) {
@@ -1073,10 +1074,10 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             const bool drawn = canvas_->render(
                 4,
                 [&](const ImRect& area) {
-                    const auto t0 = std::chrono::steady_clock::now();
+                    const auto t0 = caliper_ui::UiClock::now();
                     last_frame = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
                     draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
-                    const auto t1 = std::chrono::steady_clock::now();
+                    const auto t1 = caliper_ui::UiClock::now();
                     last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                     if (ui_session && ui_session->has_program()) {
                         merge_guard_usage(pr.guard_usage, ui_session->last_output().guard_usage);
@@ -1265,9 +1266,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             3,
             [&](const ImRect& area) {
                 clear_last_drawn_component_output();
-                const auto t0 = std::chrono::steady_clock::now();
+                const auto t0 = caliper_ui::UiClock::now();
                 draw_blueprint_control(control, area, canvas_->look(), control_host);
-                const auto t1 = std::chrono::steady_clock::now();
+                const auto t1 = caliper_ui::UiClock::now();
                 last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 comp_out = last_drawn_component_output();
             },
