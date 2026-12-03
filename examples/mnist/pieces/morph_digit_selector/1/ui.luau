@@ -147,7 +147,10 @@ end
 return {
     draw = function(ctx: UiContext): ()
         local avail_w, avail_h = ui.avail_size()
-        local max_cell = math.clamp((avail_h - 400) / 4, 28, 68)
+        local flip_a = state_typed.number("flip_alpha", -1.0)
+        local flip_n = state_typed.int("flip_count", 0)
+        local summary_extra = if flip_n > 0 and flip_a >= 0 then 2 * (theme.row_height + theme.space_1) else 0
+        local max_cell = math.clamp((avail_h - 400 - summary_extra) / 4, 28, 68)
 
         -- Cache the fixed 80-digit probe atlas once to avoid re-decoding 62,720 floats every frame.
         if not cached_bank then
@@ -279,12 +282,10 @@ return {
         ui.separator()
 
         -- Section 4: Boundary Summary & Live Run Telemetry
-        local flip_a = state_typed.number("flip_alpha", -1.0)
         local flip_f = state_typed.int("flip_from", -1)
         local flip_t = state_typed.int("flip_to", -1)
         local flip_p = state_typed.number("flip_prob", 0.0)
         local flip_s = state_typed.number("flip_slope", 0.0)
-        local flip_n = state_typed.int("flip_count", 0)
 
         ui.text(string.format("Boundary %.3f", state_typed.number("morph_alpha", 0.48)))
         if flip_n > 0 and flip_a >= 0.0 then

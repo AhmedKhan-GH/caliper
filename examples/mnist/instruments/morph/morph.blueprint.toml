@@ -280,7 +280,7 @@ fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "digit_selector_ui"
 title = "Test Digit Selector"
-piece = { from = "workspace", hash = "sha256:43572461ab5339f86bf9ddf9593b096355058ef84833a3cf51cc141778125bda", name = "morph_digit_selector", version = 1 }
+piece = { from = "workspace", hash = "sha256:0b0459f93f35d1dabee836d58d4acf553095677838f41a2a09fa2771aa053766", name = "morph_digit_selector", version = 1 }
 panel = "digit_selector"
 
 [[program]]
