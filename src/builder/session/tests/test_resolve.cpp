@@ -343,11 +343,14 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     REQUIRE(d.error.ok());
     CHECK(d.slots[0].tensor.shape() == std::vector<std::int64_t>{2, 2});
     CHECK(values_of(d.slots[0].steps) == std::vector<double>{20, 30});
+    CHECK(d.slots[0].snapshot_step == 30);
+    CHECK(caliper::source_gate(d.sources).step == 30);
 
     ChainContext held{nullptr, &history, 20, false};
     d = resolve_panel(s, "trail", *opened.store, {}, &sources, &held);
     REQUIRE(d.error.ok());
     CHECK(values_of(d.slots[0].steps) == std::vector<double>{10, 20});
+    CHECK(d.slots[0].snapshot_step == 20);
     CHECK(values_of(d.slots[0].tensor) == std::vector<double>{10, 11, 20, 21});
 
     // The entities of a scene panel bind the window's columns; a tensor

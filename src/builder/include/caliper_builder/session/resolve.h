@@ -88,8 +88,10 @@ struct SlotData {
     std::uint64_t generation = 0;       // of the served source it was read from; 0 for a loader output
     // After a `window` step: the step of each row of `tensor` (W); empty otherwise.
     TensorData steps;
-    // The step of the snapshot or kept value. Static sources have no step.
+    // The step of the kept value while the cursor is held.
     std::optional<std::int64_t> step;
+    // The source snapshot stamp, also present in live mode.
+    std::optional<std::int64_t> snapshot_step;
     // The cursor is held but the source keeps no step at or before it, so the
     // slot shows the newest value; the panel's info line says "Live only".
     bool live_only = false;

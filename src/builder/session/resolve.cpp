@@ -288,6 +288,7 @@ struct ChainValue {
     TensorData steps;
     GeometryArrays geometry;
     std::optional<std::int64_t> step;
+    std::optional<std::int64_t> snapshot_step;
     bool live_only = false;
 };
 
@@ -352,7 +353,7 @@ public:
             Error err = fill(*panel, data, &slot_served);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.step});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
             if (err) {
                 if (optional_unavailable && (err.code == caliper_codes::kResolveUnavailable ||
                                              err.code == caliper_codes::kResolveWaiting)) {
@@ -466,7 +467,7 @@ private:
             Error err = fill(panel, data, &slot_served);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.step});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
             if (err) {
                 errors[i] = err;
                 continue;
@@ -500,6 +501,7 @@ private:
                 one.tensor = array;
                 one.steps = data.steps;
                 one.step = data.step;
+                one.snapshot_step = data.snapshot_step;
                 one.live_only = data.live_only;
                 one.generation = data.generation;
                 e.slots.push_back(std::move(one));
@@ -557,6 +559,7 @@ private:
             if (Error err = value_of(chain, &v, &data.generation)) return err;
             data.kind = SlotData::Kind::tensor;
             data.step = v.step;
+            data.snapshot_step = v.snapshot_step ? v.snapshot_step : v.step;
             data.live_only = v.live_only;
             data.steps = v.steps;
             data.geometry = v.geometry;
@@ -607,6 +610,7 @@ private:
                 }
                 q = &held;
                 data.step = chain_.cursor_step;
+                data.snapshot_step = data.step;
             }
         }
         auto column_index = [&](const std::string& name, std::size_t* out) -> Error {
@@ -669,7 +673,7 @@ private:
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
         const std::uint64_t now = source->generation(chain.catalog);
-        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->step)) {
+        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
             *generation = now;
             return {};
         }
@@ -692,9 +696,9 @@ private:
                              " bytes, past the limit of " + std::to_string(limits_.max_tensor_bytes) + ".",
                          root.id);
         out->tensor = std::move(data.tensor);
-        out->step = data.step;
+        out->snapshot_step = data.step;
         if (Error err = run_steps(steps, 0, *out)) return err;
-        if (cached_form) sources_->store_cached(key, data.generation, out->tensor, out->step);
+        if (cached_form) sources_->store_cached(key, data.generation, out->tensor, out->snapshot_step);
         *generation = data.generation;
         return {};
     }
@@ -738,6 +742,8 @@ private:
                 if (err.where.empty()) err.where = step_where(w);
                 return err;
             }
+            if (v.steps.valid() && v.steps.numel() > 0)
+                v.snapshot_step = static_cast<std::int64_t>(v.steps.element(v.steps.numel() - 1));
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
         } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor) {

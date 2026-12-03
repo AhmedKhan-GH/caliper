@@ -732,7 +732,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
             PreparedUiRawSource raw;
             raw.source_id = resolved_source_id;
-            raw.step = s.step;
+            raw.step = s.snapshot_step ? s.snapshot_step : s.step;
             raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
             raw.tensor = s.tensor;  // O(1) shared_ptr copy; zero byte copy
             p.ui.raw_sources[s.slot] = std::move(raw);
@@ -754,7 +754,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
             PreparedUiRawSource raw;
             raw.source_id = resolved_source_id;
-            raw.step = s.step;
+            raw.step = s.snapshot_step ? s.snapshot_step : s.step;
             raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
             for (const auto& col : s.columns) {
                 raw.column_names.push_back(col.name);

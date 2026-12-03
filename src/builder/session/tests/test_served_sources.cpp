@@ -462,11 +462,16 @@ TEST_CASE("served source gate keeps step stamps through transforms and cache hit
     const auto first = f.s->resolve("heat");
     REQUIRE(first.error.ok());
     REQUIRE(first.slots.size() == 1);
-    CHECK(first.slots.front().step == 7);
+    CHECK(first.slots.front().snapshot_step == 7);
+    CHECK_FALSE(first.slots.front().step.has_value());
     CHECK(caliper::source_gate(first.sources).complete());
     const auto cached = f.s->resolve("heat");
     REQUIRE(cached.error.ok());
-    CHECK(cached.slots.front().step == 7);
+    CHECK(cached.slots.front().snapshot_step == 7);
+    CHECK_FALSE(cached.slots.front().step.has_value());
     CHECK(caliper::source_gate(cached.sources).step == 7);
     CHECK(f.s->data_sources().cache_stats().reused > 0);
+    const auto encoded = ok(*f.s, "panel.data", {{"panel", "heat"}});
+    CHECK_FALSE(encoded["data"].contains("cursor"));
+    CHECK(encoded["data"]["bound_sources"][0]["step"] == 7);
 }
