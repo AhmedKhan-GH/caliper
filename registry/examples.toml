@@ -35,7 +35,7 @@ title = "Stable Diffusion"
 question = "Which parts of the U-Net carry the most activity, where does each prompt word land, and what does a LoRA fork change?"
 summary = "Stable Diffusion provides three single-question views in Caliper App: Model 3D (U-Net), Word Attribution, and Fine-Tune. A live per-step stream publishes 18 activation slabs, clean-image x0 previews, and DAAM word maps across all 51 PNDM evaluations. In Model 3D and Word Attribution, users inspect active U-Net slabs and continuous word focus while inference runs. In Fine-Tune, Caliper App runs a hosted LoRA fine-tune and forks a second run from an adapter-only checkpoint to compare outputs."
 repository = "https://github.com/AhmedKhan-GH/caliper-stable-diffusion"
-commit = "33a47c61ecb6cf52420c28e42a1e8ecd60d0df94"
+commit = "463453998edb6615523e2845ad0c35d74ff18c19"
 caliper_min = "c21ed085"
 requirements = [
     "Apple Silicon Mac with Metal (mps)",
@@ -48,7 +48,7 @@ run_steps = [
     { summary = "Install the Stable Diffusion demo through Demo Manager and accept the model license.", command = "caliper demo install stable-diffusion --accept-license" },
     { summary = "Load env.sh and stream a 50-step capture live into Caliper App.", command = "source \"$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh\"\ncaliper-diffusion --live --with-daam --wait-viewer 30 --hold-seconds 60 \\\n  --output \"$HOME/caliper-sd-capture\"" },
     { summary = "Open the live U-Net or Word Attribution view in Caliper App (or pass --view finetune against workspace fine-tune runs).", command = "python -m caliper_diffusion.app \\\n  --caliper-bin /Applications/Caliper.app/Contents/MacOS/caliper \\\n  --workspace \"$HOME/caliper-sd-ws\" \\\n  --data-dir \"$HOME/caliper-sd-data\" \\\n  --url \"http://127.0.0.1:<port>/?token=<token>\" \\\n  --view unet --check --out \"$HOME/unet.png\"" },
-    { summary = "Run the unattended three-view demo with the 24 NOAA photos from finetune/noaa-photos.json (or pass --synthetic for an offline check).", command = "caliper-diffusion-demo \\\n  --noaa-dir \"$HOME/noaa-photos\" \\\n  --output-dir \"$HOME/caliper-sd-demo\"" },
+    { summary = "Run the unattended three-view demo. It downloads the 24 NOAA photos from finetune/noaa-photos.json (about 133 MB) before it starts. Pass --noaa-dir to use photos already on disk, or --synthetic for an offline check.", command = "caliper-diffusion-demo \\\n  --output-dir \"$HOME/caliper-sd-demo\"" },
 ]
 media = { poster = "docs/assets/examples/stable-diffusion.jpg", video = "" }
 playback = ""
