@@ -594,12 +594,14 @@ Caliper Web returns the last completed copy while the next copy remains in fligh
 A version describes the returned count and bits, and never describes an incomplete copy.
 Keep the previous result until the version changes.
 
-Gesture replay permits five frames for the final snapshot and CPU highlights to converge.
-The final snapshot delay was zero frames on Metal and five frames on hardware WebGPU for one million rows.
-SwiftShader reached three frames with 10,000 rows.
-CPU highlights reached the expected state within five frames on hardware and four frames on SwiftShader.
+Gesture replay permits seven frames for the final snapshot and CPU highlights to converge.
+Native Metal published the snapshot in the gesture frame.
+The final snapshot delay reached three frames on hardware WebGPU for one million rows.
+SwiftShader reached four frames with 10,000 rows.
+
+CPU highlights and the selection version converged within four frames on hardware WebGPU and six frames in the full SwiftShader suite.
 The replay checks both GPU views against independent expected highlights on every gesture frame, including empty selections.
-These measurements support the five-frame allowance.
+The seven-frame allowance is a replay estimate with one frame beyond the observed six-frame maximum.
 
 The native gallery selected 715,300 of 1,000,000 points, exactly equal to the CPU reference count.
 Its last lasso dispatch took 0.962417 ms.

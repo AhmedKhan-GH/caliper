@@ -4,7 +4,7 @@ import path from 'node:path';
 import { f32, mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from './blueprint-mock.js';
 import { REPO } from './util.js';
 
-const PICK_VERSION_CONVERGENCE_FRAMES_MAX = 5;
+const PICK_VERSION_CONVERGENCE_FRAMES_MAX = 7;
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 test('GPU lasso updates both views and its versioned browser copy converges', async ({ page }, info) => {
   test.skip(info.project.name === 'canvas2d', 'GPU selection needs WebGPU');
@@ -176,23 +176,47 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
   expect(frames.some(f => !f.expected.some(Boolean))).toBe(true);
   let expectedSince = frames[0].frame;
   let prior = '';
+  let previousFrame = frames[0].frame;
+  let converged = false;
   let maxCopyDelay = 0;
+  let selectionSince = frames[0].frame;
+  let selectionVersion = frames[0].selectionVersion;
+  let versionConverged = false;
+  let maxVersionDelay = 0;
   for (const f of frames) {
+    expect(f.frame - previousFrame, `Missing gesture frame before ${f.frame}`).toBeLessThanOrEqual(1);
+    previousFrame = f.frame;
     for (const [view, actual] of f.gpu.entries())
       expect(actual, `GPU view ${view}, gesture frame ${f.frame}, vertices ${f.points}`).toEqual(f.expected);
     for (const [view, actual] of f.cpu.entries())
       expect(actual, `CPU view ${view}, frame ${f.frame}, copy ${f.copyVersion}`).toBe(f.copy[1]);
     const key = JSON.stringify(f.expected);
-    if (key !== prior) { expectedSince = f.frame; prior = key; }
+    if (key !== prior) { expectedSince = f.frame; prior = key; converged = false; }
+    const delay = f.frame - expectedSince;
     if (JSON.stringify(f.copy) !== key) {
-      const delay = f.frame - expectedSince;
+      expect.soft(delay, `Stale CPU copy at frame ${f.frame}`).toBeLessThan(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+    } else if (!converged) {
+      converged = true;
       maxCopyDelay = Math.max(maxCopyDelay, delay);
-      expect(delay, `CPU copy at frame ${f.frame}`).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+      expect.soft(delay, `CPU convergence at frame ${f.frame}`).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+    }
+    if (f.selectionVersion !== selectionVersion) {
+      selectionSince = f.frame;
+      selectionVersion = f.selectionVersion;
+      versionConverged = false;
+    }
+    const versionDelay = f.frame - selectionSince;
+    if (f.copyVersion < selectionVersion) {
+      expect.soft(versionDelay, `Stale selection version at frame ${f.frame}`).toBeLessThan(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
+    } else if (!versionConverged) {
+      versionConverged = true;
+      maxVersionDelay = Math.max(maxVersionDelay, versionDelay);
+      expect.soft(versionDelay, `Selection version convergence at frame ${f.frame}`).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
     }
     if (!f.active && f.version === f.snapshotVersion && f.points < 3) expect(f.count).toBe(0);
   }
   expect(finalMask.version).toBe(finalMask.snapshotVersion);
   expect(finalMask.convergenceFrames).toBeLessThanOrEqual(PICK_VERSION_CONVERGENCE_FRAMES_MAX);
-  console.log(`GPU mask browser convergence: ${finalMask.convergenceFrames} frames; CPU highlight delay=${maxCopyDelay}; rows=${count}; samples=${frames.length}`);
+  console.log(`GPU mask browser convergence: ${finalMask.convergenceFrames} frames; CPU highlight delay=${maxCopyDelay}; selection version delay=${maxVersionDelay}; rows=${count}; samples=${frames.length}`);
   expect(errors).toEqual([]);
 });

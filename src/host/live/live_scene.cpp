@@ -908,7 +908,9 @@ void SceneView::draw_programs() {
     }
     key_mask_consumers_ = std::move(consumers);
     if (key_masks_) {
-        for (const auto& [name, space] : key_masks_->spaces()) {
+        for (const auto& entry : key_masks_->spaces()) {
+            const auto& name = entry.first;
+            const auto& space = entry.second;
             if (space.hover_owner != serial_ || std::any_of(pick_draws.begin(), pick_draws.end(),
                 [&](const auto& draw) { return draw.binding.space == name; })) continue;
             auto* unused = key_masks_->ensure(name, space.capacity);
