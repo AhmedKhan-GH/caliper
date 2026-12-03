@@ -79,6 +79,14 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
   const app: MockApp = { blueprints: { [id]: blueprint }, data: { [id]: { [id]: panel } }, requests: [] };
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  // Capture in the render task before WebGPU expires its surface texture.
+  await page.addInitScript(() => {
+    const original = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => original(time => {
+      callback(time);
+      (window as any).gpuMarkSample?.();
+    });
+  });
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: 960, height: 650 });
   await openBlueprint(page, id);
@@ -93,20 +101,22 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
     const widget = bp.debugState().uiPieces.gpu_marks.stats.widgets.find((w: any) => w.kind === 'scene');
     return { x: b.left + widget.rect[0], y: b.top + widget.rect[1], w: widget.rect[2], h: widget.rect[3] };
   });
-  // Record every presented frame, with independent CPU expectations from the gesture vertices.
+  // Pair every rendered frame with its CPU expectations from the gesture vertices.
   await page.evaluate(() => {
     const w = window as any;
     w.gpuMarkFrames = [];
     w.gpuMarkRecord = true;
     const probe = document.createElement('canvas');
     const g = probe.getContext('2d', { willReadFrequently: true })!;
-    function sample() {
+    let previousFrame = w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.frames;
+    w.gpuMarkSample = () => {
       if (!w.gpuMarkRecord) return;
       const bp = w.caliperBlueprint;
       const c = bp.uiPieces.canvasOf('gpu_marks') as HTMLCanvasElement;
       const ui = bp.debugState().uiPieces.gpu_marks.stats;
       const mask = ui.pickMasks?.manifold;
-      if (mask && c.width && c.height) {
+      if (mask && c.width && c.height && ui.frames > previousFrame) {
+        previousFrame = ui.frames;
         probe.width = c.width; probe.height = c.height;
         g.drawImage(c, 0, 0);
         const px = g.getImageData(0, 0, c.width, c.height).data;
@@ -121,14 +131,12 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
         for (let y = Math.ceil(c.height * 0.81); y < c.height - 10; ++y)
           for (let x = 8; x < c.width * 0.60; ++x)
             if (goldAt(x, y)) cpu[x < c.width * 0.25 ? 0 : 1] = true;
-        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gpu, cpu,
+        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gpu, cpu, surfaceAlpha: px[3],
           expected: state.expected ?? [false, false, false],
           copy: [1, 2, 3].map(i => state.copy?.[i] === 1), copyVersion: state.copy?.[0],
           points: state.region?.[0], active: state.region?.[1] === 1 });
       }
-      requestAnimationFrame(sample);
-    }
-    requestAnimationFrame(sample);
+    };
   });
   const polygon = [[0.04, 0.04], [0.96, 0.04], [0.96, 0.96], [0.04, 0.96], [0.04, 0.04]];
   await page.mouse.move(rect.x + polygon[0][0] * rect.w, rect.y + polygon[0][1] * rect.h);
@@ -166,7 +174,7 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
     return {
       frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number;
         convergenceFrames: number; selectionVersion: number; gpu: boolean[][]; cpu: boolean[];
-        expected: boolean[]; copy: boolean[]; copyVersion: number; points: number; active: boolean }[],
+        expected: boolean[]; copy: boolean[]; copyVersion: number; points: number; active: boolean; surfaceAlpha: number }[],
       finalMask: w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks.manifold,
     };
   });
@@ -184,6 +192,7 @@ test('GPU lasso updates both views and its versioned browser copy converges', as
   let versionConverged = false;
   let maxVersionDelay = 0;
   for (const f of frames) {
+    expect(f.surfaceAlpha, `Missing WebGPU surface at gesture frame ${f.frame}`).toBe(255);
     expect(f.frame - previousFrame, `Missing gesture frame before ${f.frame}`).toBeLessThanOrEqual(1);
     previousFrame = f.frame;
     for (const [view, actual] of f.gpu.entries())
