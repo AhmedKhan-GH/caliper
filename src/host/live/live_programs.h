@@ -345,6 +345,9 @@ inline void ProgramSync::poll(ProgramLink& link) {
                 e.rec.host = "none";
                 e.rec.state = "waiting";
                 e.rec.item = caliper_net::Json();
+                e.rec.error_code.clear();
+                e.rec.error_message.clear();
+                e.rec.line = e.rec.column = 0;
                 e.rec.warning_code.clear();
                 e.rec.warning_message.clear();
                 e.rec.warning_line = e.rec.warning_column = 0;
