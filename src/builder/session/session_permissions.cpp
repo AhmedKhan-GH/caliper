@@ -18,6 +18,10 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
+bool manages_instrument(const std::string& name) {
+    return name == "instrument.copy" || name == "instrument.rename" || name == "instrument.remove";
+}
+
 }  // namespace
 
 // ---- approvals bound to content --------------------------------------------
@@ -29,6 +33,30 @@ bool Session::Impl::replaces_document(const std::string& name) {
 Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
     Content out;
     std::lock_guard<std::mutex> lock(doc_mutex);
+    if (manages_instrument(inv.name)) {
+        const bool copy = inv.name == "instrument.copy";
+        const auto source = str_arg(inv.args, copy ? "from" : "id");
+        // Bind an unavailable source too. A file that appears while its card waits needs a new approval.
+        out.applies = true;
+        out.review = {{"diff", ""}, {"warnings", json::array()}};
+        SavedInstrument files;
+        if (read_instrument_files(ws(), source, files)) return out;
+        const auto folder = "instruments/" + source + "/";
+        const auto label = folder + source + ".caliper.toml";
+        const auto manifest = files.manifest;
+        std::string diff;
+        if (inv.name == "instrument.remove") {
+            diff = unified_line_diff(manifest, "", label, "/dev/null") +
+                   unified_line_diff(files.blueprint, "", folder + files.blueprint_name, "/dev/null");
+        } else {
+            const auto dest = str_arg(inv.args, copy ? "id" : "to");
+            if (retarget_instrument(files, dest, copy)) return out;
+            diff = unified_line_diff(manifest, files.manifest, label, "instruments/" + dest + "/" + dest + ".caliper.toml");
+        }
+        out.digest = command_sha256_hex(manifest + std::string(1, '\0') + files.blueprint);
+        out.review["diff"] = std::move(diff);
+        return out;
+    }
     if (!doc) return out;
     std::string before;
     std::string after;
@@ -347,6 +375,10 @@ ApprovalDecision Session::Impl::base_policy(const CommandDescriptor& d, const Co
         std::lock_guard<std::mutex> lock(python_mutex);
         python_asked.push_back(invocation_key(inv));
         while (python_asked.size() > 256) python_asked.pop_front();
+        return ApprovalDecision::ask;
+    }
+    if (manages_instrument(inv.name) && !user_origin(inv.origin)) {
+        bind_content(inv);
         return ApprovalDecision::ask;
     }
     if (inv.name == "instrument.save" && !user_origin(inv.origin)) {

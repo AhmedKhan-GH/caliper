@@ -207,6 +207,7 @@ export const CODES = {
   "instrument.exists": "instrument.exists",
   "instrument.not_blueprint": "instrument.not_blueprint",
   "instrument.not_found": "instrument.not_found",
+  "instrument.read_only": "instrument.read_only",
   "instrument.write_failed": "instrument.write_failed",
   "interpret.bad_request": "interpret.bad_request",
   "interpret.baseline_required": "interpret.baseline_required",
@@ -766,6 +767,7 @@ export const HTTP_UNSUPPORTED = "http.unsupported";
 export const INSTRUMENT_EXISTS = "instrument.exists";
 export const INSTRUMENT_NOT_BLUEPRINT = "instrument.not_blueprint";
 export const INSTRUMENT_NOT_FOUND = "instrument.not_found";
+export const INSTRUMENT_READ_ONLY = "instrument.read_only";
 export const INSTRUMENT_WRITE_FAILED = "instrument.write_failed";
 export const INTERPRET_BAD_REQUEST = "interpret.bad_request";
 export const INTERPRET_BASELINE_REQUIRED = "interpret.baseline_required";

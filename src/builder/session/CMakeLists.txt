@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 
 add_library(caliper_builder_session STATIC
     instrument_files.cpp
+    session_instrument_files.cpp
     context_bundle.cpp
     control_edit.cpp
     event_ring.cpp

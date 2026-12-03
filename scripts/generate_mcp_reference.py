@@ -31,7 +31,7 @@ GROUP_INFO = {
     "panel": ("Panel Commands", "Panel commands create, patch, remove, render, and read data from blueprint panels."),
     "layout": ("Layout Commands", "Layout commands place panels, set split trees and shares, and lock or unlock the layout."),
     "preview": ("Preview Commands", "Preview commands stage, diff, commit, or discard multi-step blueprint edits before workspace mutation."),
-    "instrument": ("Workspace Instrument Commands", "Workspace instrument commands save, open, and list blueprint-based instruments in the builder workspace."),
+    "instrument": ("Workspace Instrument Commands", "Workspace instrument commands save, open, list, copy, rename, and remove blueprint instruments in the workspace."),
     "review": ("Provenance Review Commands", "Provenance review commands report foreign blueprint review status for custom GPU programs."),
     "capture": ("Frame Capture Commands", "Frame capture commands render the current application view to a PNG image."),
     "control": ("Blueprint Control Commands", "Blueprint control commands create, patch, remove, and set interactive controls on the active blueprint."),

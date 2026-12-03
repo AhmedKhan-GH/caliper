@@ -340,6 +340,7 @@ struct Session::Impl {
     CommandOutput blueprint_edit(const CommandContext& ctx);
     CommandOutput provenance_approve(const CommandContext& ctx);
     CommandOutput instrument_save(const CommandContext& ctx);
+    CommandOutput instrument_file_command(const CommandContext& ctx);
     CommandOutput instrument_list(const CommandContext& ctx);
     CommandOutput panel_data(const CommandContext& ctx);
 

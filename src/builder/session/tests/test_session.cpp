@@ -6,6 +6,7 @@
 #include <caliper_builder/session/session.h>
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -584,6 +585,86 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
 #endif
     write_text(f.ws + "/big.blueprint.toml", std::string(600 * 1024, '#'));
     CHECK(err(*f.s, "blueprint.open", {{"path", "big.blueprint.toml"}}) == "blueprint.too_large");
+}
+
+TEST_CASE("a bundled instrument stays read-only and its saved files can be copied with approval") {
+    Fixture f("bundled-instrument");
+    ok(*f.s, "blueprint.new", {{"title", "Tour"}});
+    ok(*f.s, "instrument.save", {{"id", "tour"}});
+    const auto path = "instruments/tour/tour.blueprint.toml";
+    const auto saved = read_text(f.ws + "/" + path);
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{path, command_sha256_hex(saved)}}.dump());
+    ok(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 4\n[instrument]\ntitle = 'Edited'\n"}});
+    CHECK(err(*f.s, "instrument.save", {{"overwrite", true}}) == "instrument.read_only");
+    CHECK(err(*f.s, "instrument.rename", {{"id", "tour"}, {"to", "other"}}) == "instrument.read_only");
+    CHECK(err(*f.s, "instrument.remove", {{"id", "tour"}}) == "instrument.read_only");
+
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    const auto asked = invoke(*f.s, "instrument.copy", {{"from", "tour"}, {"id", "copy"}}, kMcp);
+    REQUIRE(asked.error.code == "command.needs_approval");
+    REQUIRE(f.s->registry().approve(asked.approval).ok);
+    CHECK(read_text(f.ws + "/instruments/copy/copy.blueprint.toml") == saved);
+    CHECK(f.s->open_blueprint()->id == "tour");
+    const auto rows = ok(*f.s, "instrument.list")["instruments"];
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0]["origin"] == "user");
+    CHECK(rows[0]["read_only"] == false);
+    CHECK(rows[0]["dirty"] == false);
+    CHECK(rows[1]["origin"] == "bundled");
+    CHECK(rows[1]["read_only"] == true);
+    CHECK(rows[1]["dirty"] == true);
+    CHECK(err(*f.s, "instrument.copy", {{"from", "tour"}, {"id", "copy"}}) == "instrument.exists");
+    ok(*f.s, "history.undo");
+    CHECK_FALSE(fs::exists(f.ws + "/instruments/copy"));
+    ok(*f.s, "history.redo");
+    const auto copy_file = f.ws + "/instruments/copy/copy.blueprint.toml";
+    CHECK(read_text(copy_file) == saved);
+    write_text(copy_file, saved + "# External edit.\n");
+    CHECK(err(*f.s, "history.undo") == "history.undo_failed");
+    CHECK(read_text(copy_file) == saved + "# External edit.\n");
+    write_text(f.ws + "/.caliper-bundled-files.json", "{");
+    CHECK(err(*f.s, "instrument.save", {{"overwrite", true}}) == "session.io");
+    CHECK(read_text(f.ws + "/" + path) == saved);
+}
+
+TEST_CASE("rename and remove restore both saved files and preserve the open draft across undo and redo") {
+    Fixture f("instrument-file-history");
+    ok(*f.s, "blueprint.new", {{"title", "First"}});
+    ok(*f.s, "instrument.save", {{"id", "first"}});
+    const auto root = f.ws + "/instruments/";
+    auto manifest = read_text(root + "first/first.caliper.toml") + "# Keep this comment on undo.\n";
+    write_text(root + "first/first.caliper.toml", manifest);
+    const auto saved = read_text(root + "first/first.blueprint.toml");
+    ok(*f.s, "blueprint.set_text", {{"text", "caliper_blueprint = 4\n[instrument]\ntitle = 'Draft'\n"}});
+    const auto draft = f.s->open_blueprint()->text;
+    const auto rename = invoke(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}}, kMcp);
+    REQUIRE(rename.error.code == "command.needs_approval");
+    REQUIRE(f.s->registry().approve(rename.approval).ok);
+    CHECK(f.s->open_blueprint()->id == "second");
+    CHECK_FALSE(fs::exists(root + "first"));
+    const auto renamed = read_text(root + "second/second.caliper.toml");
+    CHECK(renamed.find("local.first") != std::string::npos);
+    CHECK(err(*f.s, "instrument.rename", {{"id", "second"}, {"to", "second"}}) == "instrument.exists");
+    const auto remove = invoke(*f.s, "instrument.remove", {{"id", "second"}}, kMcp);
+    REQUIRE(remove.error.code == "command.needs_approval");
+    REQUIRE(f.s->registry().approve(remove.approval).ok);
+    CHECK_FALSE(fs::exists(root + "second"));
+    CHECK_FALSE(f.s->open_blueprint()->id);
+    CHECK(f.s->open_blueprint()->text == draft);
+    ok(*f.s, "history.undo");
+    CHECK(read_text(root + "second/second.caliper.toml") == renamed);
+    CHECK(read_text(root + "second/second.blueprint.toml") == saved);
+    CHECK(f.s->open_blueprint()->id == "second");
+    ok(*f.s, "history.undo");
+    CHECK(read_text(root + "first/first.caliper.toml") == manifest);
+    CHECK(read_text(root + "first/first.blueprint.toml") == saved);
+    CHECK(f.s->open_blueprint()->id == "first");
+    CHECK(f.s->open_blueprint()->dirty);
+    ok(*f.s, "history.redo");
+    CHECK(read_text(root + "second/second.caliper.toml") == renamed);
+    ok(*f.s, "history.redo");
+    CHECK_FALSE(fs::exists(root + "second"));
+    CHECK(f.s->open_blueprint()->text == draft);
 }
 
 TEST_CASE("instrument.save writes the manifest id the caller names, and an overwrite keeps it") {

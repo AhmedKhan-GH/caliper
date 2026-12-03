@@ -4,6 +4,7 @@
 // session_permissions.cpp.
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
+#include "../workspace_files.h"
 
 #include <cctype>
 #include <exception>
@@ -508,6 +509,9 @@ void Session::Impl::bind_all() {
     bind("preview.discard", &Impl::preview_discard);
     bind("instrument.save", &Impl::instrument_save);
     bind("instrument.open", &Impl::instrument_open);
+    bind("instrument.copy", &Impl::instrument_file_command);
+    bind("instrument.rename", &Impl::instrument_file_command);
+    bind("instrument.remove", &Impl::instrument_file_command);
     bind("instrument.list", &Impl::instrument_list);
     bind("panel.data", &Impl::panel_data);
     bind("review.status", &Impl::review_status);
@@ -537,6 +541,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         }
         im.store = std::move(opened.store);
         im.workspace = im.store->workspace();
+        protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
         std::error_code ec;
         fs::create_directories(im.ws() / "instruments", ec);
         im.provider = std::make_shared<LoaderCatalogProvider>(*im.store);

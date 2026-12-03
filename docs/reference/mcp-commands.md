@@ -18,7 +18,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.
 
 ## Group Summary
 
-The command table defines 99 commands across 28 groups: 97 MCP tools for agents and 2 session-only undo commands.
+The command table defines 102 commands across 28 groups: 100 MCP tools for agents and 2 session-only undo commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -31,7 +31,7 @@ The command table defines 99 commands across 28 groups: 97 MCP tools for agents 
 | Panel Commands | `panel.*` | 5 | `edit`, `read` |
 | Layout Commands | `layout.*` | 3 | `edit` |
 | Preview Commands | `preview.*` | 4 | `edit`, `read` |
-| Workspace Instrument Commands | `instrument.*` | 3 | `change`, `read` |
+| Workspace Instrument Commands | `instrument.*` | 6 | `change`, `read` |
 | Provenance Review Commands | `review.*` | 1 | `read` |
 | Frame Capture Commands | `capture.*` | 1 | `read` |
 | Blueprint Control Commands | `control.*` | 4 | `change`, `edit` |
@@ -151,13 +151,16 @@ Preview commands stage, diff, commit, or discard multi-step blueprint edits befo
 
 ## Workspace Instrument Commands
 
-Workspace instrument commands save, open, and list blueprint-based instruments in the builder workspace.
+Workspace instrument commands save, open, list, copy, rename, and remove blueprint instruments in the workspace.
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
-| `instrument_save` | `instrument.save` | `change` | `mutates`, `destructive`, `frame-thread` | `id` (string), `manifest_id` (string), `overwrite` (boolean) | Saves the open blueprint as an instrument of the workspace: the folder instruments/&lt;id&gt;/ with a manifest &lt;id&gt;.caliper.toml and the blueprint &lt;id&gt;.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.&lt;id&gt;, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone. |
+| `instrument_save` | `instrument.save` | `change` | `mutates`, `destructive`, `frame-thread` | `id` (string), `manifest_id` (string), `overwrite` (boolean) | Saves the open blueprint as an instrument of the workspace: the folder instruments/&lt;id&gt;/ with a manifest &lt;id&gt;.caliper.toml and the blueprint &lt;id&gt;.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.&lt;id&gt;, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone. |
+| `instrument_copy` | `instrument.copy` | `change` | `mutates`, `destructive`, `frame-thread` | `from` (string, required), `id` (string, required) | Copies a saved blueprint instrument to a new workspace id. The copy shares the workspace pieces. The source can be a bundled original. An agent needs approval. Undo removes the copy. |
+| `instrument_rename` | `instrument.rename` | `change` | `mutates`, `destructive`, `frame-thread` | `id` (string, required), `to` (string, required) | Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. An agent needs approval. Undo restores the old folder and files. |
+| `instrument_remove` | `instrument.remove` | `change` | `mutates`, `destructive`, `frame-thread` | `id` (string, required) | Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files. |
 | `instrument_open` | `instrument.open` | `change` | `mutates`, `frame-thread` | `id` (string, required) | Opens a saved instrument of the workspace by its id, from instrument.list, as the open blueprint, so that it can be edited. Undo returns to the blueprint that was open before. |
-| `instrument_list` | `instrument.list` | `read` | `read-only` | None | Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last saved. The id is what instrument.open takes. It changes nothing. |
+| `instrument_list` | `instrument.list` | `read` | `read-only` | None | Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last saved. Each row gives the origin, read-only status and whether the open document has unsaved edits. |
 
 ## Provenance Review Commands
 

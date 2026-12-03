@@ -10238,7 +10238,163 @@
         ],
         "type": "object"
       },
-      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "The saved source id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "id": {
+            "description": "The new workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "id"
+        ],
+        "type": "object"
+      },
+      "destructive": true,
+      "effect": "change",
+      "examples": [
+        {
+          "from": "dashboard",
+          "id": "my_tour"
+        }
+      ],
+      "frame_thread": true,
+      "mutates": true,
+      "name": "instrument.copy",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The instrument workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "summary": "Copies a saved blueprint instrument to a new workspace id. The copy shares the workspace pieces. The source can be a bundled original. An agent needs approval. Undo removes the copy."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The saved source id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "to": {
+            "description": "The new workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to"
+        ],
+        "type": "object"
+      },
+      "destructive": true,
+      "effect": "change",
+      "examples": [
+        {
+          "id": "my_tour",
+          "to": "digit_view"
+        }
+      ],
+      "frame_thread": true,
+      "mutates": true,
+      "name": "instrument.rename",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The instrument workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "summary": "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. An agent needs approval. Undo restores the old folder and files."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The instrument workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "destructive": true,
+      "effect": "change",
+      "examples": [
+        {
+          "id": "digit_view"
+        }
+      ],
+      "frame_thread": true,
+      "mutates": true,
+      "name": "instrument.remove",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The instrument workspace id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "summary": "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files."
     },
     {
       "agents": true,
@@ -10340,13 +10496,29 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "dirty": {
+                  "description": "Whether this open instrument has unsaved changes.",
+                  "type": "boolean"
+                },
                 "id": {
                   "description": "The instrument's id.",
+                  "type": "string"
+                },
+                "origin": {
+                  "description": "Who supplied the files.",
+                  "enum": [
+                    "bundled",
+                    "user"
+                  ],
                   "type": "string"
                 },
                 "path": {
                   "description": "Its folder, relative to the workspace.",
                   "type": "string"
+                },
+                "read_only": {
+                  "description": "Whether the workspace protects the original.",
+                  "type": "boolean"
                 },
                 "title": {
                   "description": "The instrument's title.",
@@ -10364,7 +10536,10 @@
                 "id",
                 "title",
                 "path",
-                "updated_at"
+                "updated_at",
+                "origin",
+                "read_only",
+                "dirty"
               ],
               "type": "object"
             },
@@ -10376,7 +10551,7 @@
         ],
         "type": "object"
       },
-      "summary": "Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last saved. The id is what instrument.open takes. It changes nothing."
+      "summary": "Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last saved. Each row gives the origin, read-only status and whether the open document has unsaved edits."
     },
     {
       "agents": true,

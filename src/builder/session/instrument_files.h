@@ -5,6 +5,8 @@
 #include <caliper_builder/error.h>
 
 #include <cstddef>
+#include <filesystem>
+#include <set>
 #include <optional>
 #include <string>
 
@@ -23,6 +25,24 @@ struct ManifestInfo {
 
 // Reads the [instrument] table of a manifest. Other tables are not checked here.
 ManifestInfo read_manifest(const std::string& path);
+
+// The two files kept for undo. The blueprint filename comes from the manifest.
+struct SavedInstrument {
+    std::string id;
+    std::string manifest_id;
+    std::string manifest;
+    std::string blueprint_name;
+    std::string blueprint;
+};
+
+Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids);
+Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);
+Error read_instrument_files(const std::filesystem::path& workspace, const std::string& id, SavedInstrument& out);
+Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy);
+Error check_manifest_id(const std::filesystem::path& root, const std::string& manifest_id,
+                        const std::string& except_id, const char* argument);
+Error change_instrument_files(const std::filesystem::path& workspace, const SavedInstrument* before,
+                              const SavedInstrument* after, bool history);
 
 // The manifest of an instrument written as a blueprint, in the key order of the blueprint format page.
 std::string manifest_text(const std::string& manifest_id, const std::string& name, const std::string& version,

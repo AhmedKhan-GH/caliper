@@ -815,10 +815,11 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     const json& a = ctx.invocation.args;
     const std::string id = str_arg(a, "id", default_save_id(*doc));
     const bool overwrite = bool_arg(a, "overwrite", false);
-    if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     if (!valid_id(id))
         return fail(caliper_codes::kBlueprintInvalidId, "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
 
+    if (Error e = writable_instrument(ws(), id)) return CommandOutput::fail(e);
+    if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     const fs::path blueprint_file = folder / fs::u8path(id + ".blueprint.toml");
@@ -838,19 +839,8 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
         if (!named && !old.error) manifest_id = old.id;
     }
     if (manifest_id.empty()) manifest_id = manifest_id_for(id);
-    std::error_code ec;
-    for (fs::directory_iterator it(ws() / "instruments", ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string other = it->path().filename().u8string();
-        if (other == id || !valid_id(other)) continue;
-        const fs::path m = it->path() / fs::u8path(other + ".caliper.toml");
-        std::error_code mec;
-        if (!fs::is_regular_file(m, mec)) continue;
-        if (read_manifest(m.u8string()).id == manifest_id)
-            return fail(caliper_codes::kInstrumentExists,
-                        "The instrument " + other + " already has the manifest id " + manifest_id + "; choose another " +
-                            (named ? "manifest id." : "id."),
-                        named ? "args.manifest_id" : "args.id");
-    }
+    if (Error e = check_manifest_id(ws() / "instruments", manifest_id, id, named ? "args.manifest_id" : "args.id"))
+        return CommandOutput::fail(e);
     const std::string text = blueprint::to_toml(doc->blueprint);
     std::optional<std::string> summary;
     if (doc->blueprint.instrument.description &&
@@ -882,6 +872,10 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
 }
 
 CommandOutput Session::Impl::instrument_list(const CommandContext&) {
+    std::lock_guard<std::mutex> lock(doc_mutex);
+    std::set<std::string> originals;
+    if (Error e = bundled_instruments(ws(), originals)) return CommandOutput::fail(e);
+    const auto dirty = doc && doc->dirty() ? doc->instrument_id : std::nullopt;
     std::vector<json> found;
     std::error_code ec;
     std::size_t seen = 0;
@@ -899,6 +893,9 @@ CommandOutput Session::Impl::instrument_list(const CommandContext&) {
         found.push_back({{"id", id},
                          {"title", m.name.empty() ? id : m.name},
                          {"path", rel(it->path())},
+                         {"origin", originals.count(id) ? "bundled" : "user"},
+                         {"read_only", originals.count(id) != 0},
+                         {"dirty", dirty == id},
                          {"updated_at", updated ? json(*updated) : json(nullptr)}});
     }
     std::sort(found.begin(), found.end(), [](const json& x, const json& y) { return x["id"] < y["id"]; });

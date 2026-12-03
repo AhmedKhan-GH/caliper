@@ -209,6 +209,7 @@ CODES: dict[str, str] = {
     "instrument.exists": "instrument.exists",
     "instrument.not_blueprint": "instrument.not_blueprint",
     "instrument.not_found": "instrument.not_found",
+    "instrument.read_only": "instrument.read_only",
     "instrument.write_failed": "instrument.write_failed",
     "interpret.bad_request": "interpret.bad_request",
     "interpret.baseline_required": "interpret.baseline_required",
@@ -768,6 +769,7 @@ HTTP_UNSUPPORTED = "http.unsupported"
 INSTRUMENT_EXISTS = "instrument.exists"
 INSTRUMENT_NOT_BLUEPRINT = "instrument.not_blueprint"
 INSTRUMENT_NOT_FOUND = "instrument.not_found"
+INSTRUMENT_READ_ONLY = "instrument.read_only"
 INSTRUMENT_WRITE_FAILED = "instrument.write_failed"
 INTERPRET_BAD_REQUEST = "interpret.bad_request"
 INTERPRET_BASELINE_REQUIRED = "interpret.baseline_required"

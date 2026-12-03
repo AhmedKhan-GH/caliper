@@ -260,6 +260,7 @@ inline constexpr char kHttpUnsupported[] = "http.unsupported";
 inline constexpr char kInstrumentExists[] = "instrument.exists";
 inline constexpr char kInstrumentNotBlueprint[] = "instrument.not_blueprint";
 inline constexpr char kInstrumentNotFound[] = "instrument.not_found";
+inline constexpr char kInstrumentReadOnly[] = "instrument.read_only";
 inline constexpr char kInstrumentWriteFailed[] = "instrument.write_failed";
 inline constexpr char kInterpretBadRequest[] = "interpret.bad_request";
 inline constexpr char kInterpretBaselineRequired[] = "interpret.baseline_required";
