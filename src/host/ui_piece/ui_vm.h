@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -37,8 +38,13 @@ struct UiLintFinding {
     int column = 1;        // 1-based column number
 };
 
+enum class UiLinkReadKind { state, hover, selection, cursor, source, param };
+using UiLinkReads = std::set<std::pair<UiLinkReadKind, std::string>>;
+
 struct UiPieceAnalysis {
     std::vector<UiLintFinding> lint;
+    // Dependencies used by uniquely named area callbacks, including captured locals.
+    std::map<std::string, UiLinkReads> area_reads;
 
     // Summary signals for blueprint-level cross-checking.
     bool has_visual_output = false;
@@ -836,6 +842,7 @@ public:
     virtual void area_end() {}
     // Marks the active area as a link writer for offscreen replay.
     virtual void area_link_write() {}
+    virtual void area_link_read(UiLinkReadKind, std::string_view = {}) {}
     virtual bool begin_table(std::string_view /*id*/, int /*cols*/, const UiTableOptions& /*opts*/) { return true; }
     virtual void table_setup_column(std::string_view /*label*/, float /*width*/) {}
     virtual void table_headers_row() {}

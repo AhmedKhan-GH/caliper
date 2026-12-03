@@ -745,7 +745,8 @@ void walk_json_refs(PanelLinkDeps& deps, const nlohmann::json& j, const blueprin
 }
 
 std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Blueprint& bp,
-                                                             const std::string& workspace) {
+                                                             const std::string& workspace,
+                                                             std::map<std::string, std::map<std::string, caliper_ui::UiLinkReads>>& area_reads) {
     using K = caliper_builder::InputKey::Kind;
     std::map<std::string, PanelLinkDeps> out;
     for (const blueprint::Panel& panel : bp.panels) {
@@ -824,6 +825,7 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
                         return blueprint_root_source_id(bp, raw);
                     };
                     const caliper_ui::UiPieceAnalysis an = caliper_ui::analyze_ui_piece(ui_it->second);
+                    area_reads[target_panel] = an.area_reads;
                     for (const std::string& st : an.state_keys_read) deps.inputs.insert({K::state, st});
                     for (const std::string& slot : an.sources_read) {
                         if (panel_ptr) {
@@ -871,6 +873,66 @@ std::map<std::string, PanelLinkDeps> collect_panel_link_deps(const blueprint::Bl
         }
     }
     return out;
+}
+
+PanelLinkDeps area_link_deps(const blueprint::Blueprint& bp, const std::string& panel_id,
+                             const caliper_ui::UiLinkReads& reads) {
+    PanelLinkDeps deps;
+    using R = caliper_ui::UiLinkReadKind;
+    using K = caliper_builder::InputKey::Kind;
+    auto resolve_space = [&](const std::string& raw) {
+        if (const auto* panel = bp.find_panel(panel_id))
+            if (const auto slot = panel->bind.find(raw); slot != panel->bind.end() && !slot->second.bindings.empty())
+                return blueprint_root_source_id(bp, binding_root_source(slot->second.bindings.front()));
+        for (const auto& program : bp.programs) {
+            if (!program.panel || *program.panel != panel_id) continue;
+            if (const auto slot = program.bind.find(raw); slot != program.bind.end()) {
+                if (slot->second.rfind("program:", 0) == 0) return slot->second.substr(8);
+                return blueprint_root_source_id(bp, binding_root_source(slot->second));
+            }
+        }
+        return blueprint_root_source_id(bp, raw);
+    };
+    for (const auto& [kind, id] : reads) {
+        if (kind == R::state) deps.inputs.insert({K::state, id});
+        if (kind == R::cursor) deps.reads_cursor = true;
+        if (kind == R::hover) {
+            if (id.empty()) deps.reads_any_hover = true;
+            else {
+                deps.hover_key_spaces.insert(resolve_space(id));
+                if (bp.find_panel(id)) deps.hover_panels.insert(id);
+            }
+        }
+        if (kind == R::selection) {
+            if (id.empty()) deps.reads_any_selection = true;
+            else {
+                deps.selection_key_spaces.insert(resolve_space(id));
+                if (bp.find_panel(id)) deps.inputs.insert({K::selection, id});
+            }
+        }
+        if (kind == R::source) {
+            if (const auto* panel = bp.find_panel(panel_id)) {
+                if (const auto slot = panel->bind.find(id); slot != panel->bind.end()) {
+                    if (slot->second.reference) add_ref_dep(deps, *slot->second.reference, bp);
+                    for (const auto& binding : slot->second.bindings)
+                        add_source_deps(deps, bp, binding_root_source(binding));
+                }
+            }
+            add_source_deps(deps, bp, id);
+        }
+        if (kind == R::source || kind == R::param) {
+            for (const auto& program : bp.programs) {
+                if (!program.panel || *program.panel != panel_id) continue;
+                if (kind == R::source) {
+                    if (const auto slot = program.bind.find(id); slot != program.bind.end())
+                        add_source_deps(deps, bp, binding_root_source(slot->second));
+                } else if (const auto param = program.params.find(id); param != program.params.end()) {
+                    if (const auto* ref = std::get_if<blueprint::Reference>(&param->second)) add_ref_dep(deps, *ref, bp);
+                }
+            }
+        }
+    }
+    return deps;
 }
 
 bool panel_depends_on_mutated(const PanelLinkDeps& deps,
@@ -1719,7 +1781,28 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             });
         };
 
-        auto draw_replay = [&](const ImRect& area) { rt->draw(area, canvas_->look()); };
+        std::map<std::string, std::map<std::string, caliper_ui::UiLinkReads>> static_area_reads;
+        const auto panel_deps = collect_panel_link_deps(bp_replay, workspace_, static_area_reads);
+
+        // Retain reads for live area IDs so cached inputs still define a link.
+        // Drop disappeared areas each frame to bound retained metadata.
+        std::map<std::string, std::vector<caliper_ui::UiAreaLinkRegion>> replay_areas;
+        auto draw_replay = [&](const ImRect& area) {
+            rt->draw(area, canvas_->look());
+            for (const auto& panel : bp_replay.panels) {
+                const auto ui = rt->ui_panel_output(panel.id);
+                if (!ui) { replay_areas.erase(panel.id); continue; }
+                auto current = ui->area_links;
+                for (auto& region : current) {
+                    if (const auto panel_reads = static_area_reads.find(panel.id); panel_reads != static_area_reads.end())
+                        if (const auto reads = panel_reads->second.find(region.name); reads != panel_reads->second.end())
+                            region.reads.insert(reads->second.begin(), reads->second.end());
+                    for (const auto& previous : replay_areas[panel.id])
+                        if (region.id == previous.id) region.reads.insert(previous.reads.begin(), previous.reads.end());
+                }
+                replay_areas[panel.id] = std::move(current);
+            }
+        };
 
         std::vector<uint8_t> curr_rgba;
         for (int w = 0; w < 3; ++w) {
@@ -1744,7 +1827,6 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             }
         }
 
-        const std::map<std::string, PanelLinkDeps> panel_deps = collect_panel_link_deps(bp_replay, workspace_);
         std::map<std::string, std::vector<std::size_t>> replay_heaps;
         for (const auto& panel : bp_replay.panels)
             if (panel.primitive == blueprint::Primitive::ui)
@@ -1840,9 +1922,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 const caliper_builder::CursorState before_cur = rh->cursor();
                 const auto before_ks = rt->key_space_channel_versions();
                 std::vector<uint8_t> prev_rgba = curr_rgba;
-                std::map<std::string, std::vector<caliper_ui::UiAreaLinkRegion>> previous_areas;
-                for (const auto& panel : bp_replay.panels)
-                    if (const auto ui = rt->ui_panel_output(panel.id)) previous_areas[panel.id] = ui->area_links;
+                const auto previous_areas = replay_areas;
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
                 }
@@ -1955,13 +2035,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                     }
 
-                    bool frame_sibling_changed = false;
                     std::set<std::string> frame_changed;
                     for (const auto& [pid, prect] : links.panel_rects) {
                         if (rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h, prect)) {
                             frame_changed.insert(pid);
                             if (!frame_writers.count(pid)) {
-                                frame_sibling_changed = true;
                                 any_linked_view_changed_on_mutated_frame = true;
                             }
                         }
@@ -2001,52 +2079,54 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             if (st.op != "drag") broken_on_single_frame = true;
                         }
                     }
-                    if (st.expect_linked_change && expected_siblings.empty() && !frame_sibling_changed) {
+                    if (st.expect_linked_change) {
                         // An explicit link assertion can target areas within one panel.
                         // Exclude each writer's current and previous rectangle,
                         // including nested control regions.
                         // A moving handle alone must never certify a companion view.
-                        for (const auto& pid : frame_writers) {
-                            const auto dep = panel_deps.find(pid);
-                            if (dep == panel_deps.end() || !panel_depends_on_mutated(
-                                    dep->second, mutated, mutated_hover_spaces, mutated_selection_spaces, frame_writers)) continue;
-                            const auto ui = rt->ui_panel_output(pid);
-                            if (!ui) continue;
+                        for (const auto& [pid, areas] : replay_areas) {
                             auto region_rect = [](const caliper_ui::UiAreaLinkRegion& area) {
                                 return ImRect(ImVec2(area.rect[0], area.rect[1]), ImVec2(area.rect[2], area.rect[3]));
                             };
-                            std::vector<ImRect> writer_rects;
-                            for (const auto& area : ui->area_links) {
-                                if (!area.writes_links) continue;
-                                writer_rects.push_back(region_rect(area));
-                                for (const auto& previous : previous_areas[pid])
-                                    if (previous.id == area.id) writer_rects.push_back(region_rect(previous));
-                            }
-                            if (writer_rects.empty()) continue;
-                            std::set<std::string> expected_areas;
-                            bool updated = false;
-                            for (const auto& area : ui->area_links) {
+                            std::set<std::string> writer_ids;
+                            for (const auto& area : areas)
+                                if (area.writes_links) writer_ids.insert(area.id);
+                            for (const auto& area : areas) {
                                 if (area.writes_links) continue;
-                                expected_areas.insert(pid + "/area." + area.id);
-                                updated |= rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h,
-                                                               region_rect(area), writer_rects);
-                            }
-                            if (expected_areas.empty()) continue;
-                            any_expected_link_frame = true;
-                            if (!saw_first_expected_link_frame) {
-                                saw_first_expected_link_frame = true;
-                                first_expected_link_updated = updated;
-                            }
-                            if (updated) {
-                                any_expected_link_updated = true;
-                                any_linked_view_changed_on_mutated_frame = true;
-                            } else {
-                                // Check every changed input frame, including the middle
-                                // of a drag. A later catch-up frame cannot erase a failure.
-                                broken_on_single_frame = true;
-                                last_broken_siblings = std::move(expected_areas);
-                                last_broken_keys = mutated;
-                                last_broken_spaces = mutated_spaces;
+                                const auto deps = area_link_deps(bp_replay, pid, area.reads);
+                                if (!panel_depends_on_mutated(deps, mutated, mutated_hover_spaces,
+                                                              mutated_selection_spaces, frame_writers)) continue;
+                                // Background writers do not occlude a higher inset.
+                                // A nested control still masks pixels inside its parent.
+                                std::vector<ImRect> writer_rects;
+                                for (const auto& writer : areas)
+                                    if (writer.writes_links && writer.stack_order > area.stack_order)
+                                        writer_rects.push_back(region_rect(writer));
+                                if (const auto old = previous_areas.find(pid); old != previous_areas.end()) {
+                                    const auto old_reader = std::find_if(old->second.begin(), old->second.end(),
+                                        [&](const auto& previous) { return previous.id == area.id; });
+                                    const auto& reader_order = old_reader == old->second.end() ? area.stack_order : old_reader->stack_order;
+                                    for (const auto& writer : old->second)
+                                        if ((writer.writes_links || writer_ids.count(writer.id)) && writer.stack_order > reader_order)
+                                            writer_rects.push_back(region_rect(writer));
+                                }
+                                const bool updated = rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h,
+                                                                         region_rect(area), writer_rects);
+                                any_expected_link_frame = true;
+                                if (!saw_first_expected_link_frame) {
+                                    saw_first_expected_link_frame = true;
+                                    first_expected_link_updated = updated;
+                                }
+                                if (updated) {
+                                    any_expected_link_updated = true;
+                                    any_linked_view_changed_on_mutated_frame = true;
+                                } else {
+                                    // A later update or another area cannot erase this failure.
+                                    broken_on_single_frame = true;
+                                    last_broken_siblings.insert(pid + "/area." + area.id);
+                                    last_broken_keys = mutated;
+                                    last_broken_spaces = mutated_spaces;
+                                }
                             }
                         }
                     }

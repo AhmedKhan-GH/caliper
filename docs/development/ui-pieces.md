@@ -838,7 +838,9 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
 
 `blueprint.check` accepts an optional `gestures` array that replays pointer, wheel, and keyboard actions offscreen without a window. The replay engine clones the live `ValueStore` and `StepHistory` and runs an isolated `BlueprintRuntime` instance. As a result, `state.set`, `picks.select`, and `cursor.*` writes propagate across panels in the same frame and never mutate the open session.
 
-`expect_linked_change` also accepts a companion `ui.area` when no sibling panel supplies the linked update. Replay excludes the current and previous bounds of areas that write state, picks, or cursor values. A companion area must change pixels in every changed input frame. A delayed update or movement of the control alone fails the check.
+`expect_linked_change` checks each dependent companion `ui.area`, including when a sibling panel also changes. Replay excludes current and previous writer bounds where those areas cover the companion view. Area draw order determines which views cover others. Each affected companion area must change pixels in every changed input frame. An unrelated animation, a delayed update, or control movement alone cannot satisfy the check.
+
+Replay records state, pick, cursor, parameter, and source reads inside each area. Static analysis also follows local values that a callback uses for a unique literal area name. Earlier reads do not apply to unrelated areas. Replay retains dependencies while the area ID remains present, which covers cached inputs. For repeated area names, dynamic area names, or computed dependencies, read linked inputs inside the area.
 
 ### Size and Data Probes
 

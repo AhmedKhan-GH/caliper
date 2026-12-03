@@ -103,6 +103,10 @@ struct UiAreaLinkRegion {
     std::string id;
     std::array<float, 4> rect = {};  // Screen-space min x, min y, max x, max y.
     bool writes_links = false;
+    UiLinkReads reads;
+    std::string name;
+    // Ancestor order and sequence, then this area, as in the ImGui child sort.
+    std::vector<std::pair<double, std::size_t>> stack_order;
 };
 
 struct UiPanelDrawOutput {

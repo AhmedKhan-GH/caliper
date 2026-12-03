@@ -7152,7 +7152,10 @@ TEST_CASE("ui_lint: interface tokens distinguish style from data and geometry") 
              "local c=0x102030ff return {draw=function() canvas.text(0,0,'x',c) end}",
              "return {draw=function() plot.line('x',{1,2},{color=0xff0000}) end}",
              "return {draw=function() ui.area('a',0,0,1,1,{bg=0x123456},function() end) end}",
-             "return {draw=function() canvas.fill(theme.rgba(12,34,56,255)) end}"}) {
+             "return {draw=function() canvas.fill(theme.rgba(12,34,56,255)) end}",
+             "return {draw=function() canvas.fill(4294967295) end}",
+             "return {draw=function() canvas.fill(4.294967295e9) end}",
+             "return {draw=function() canvas.fill(0) end}"}) {
         CAPTURE(source);
         CHECK(count(raw_color, source) > 0);
     }
@@ -7165,6 +7168,13 @@ TEST_CASE("ui_lint: interface tokens distinguish style from data and geometry") 
             canvas.fill(theme.rgba(data[1],data[2],data[1]))
         end}
     )") == 0);
+    CHECK(count(raw_color, R"(
+        local color = 4294967295
+        local alias = color
+        color = theme.accent
+        alias = theme.text
+        return {draw=function() canvas.fill(color) canvas.fill(alias) end}
+    )") == 0);
     const char* raw_spacing = caliper_codes::kPieceUiLintRawSpacing;
     for (const char* source : {
              "return {draw=function() ui.indent(12,function() ui.text('x') end) end}",
@@ -7174,6 +7184,13 @@ TEST_CASE("ui_lint: interface tokens distinguish style from data and geometry") 
         CAPTURE(source);
         CHECK(count(raw_spacing, source) == 1);
     }
+    CHECK(count(raw_spacing, R"(
+        local gap = 8
+        local alias = gap
+        gap = theme.gap
+        if state.get("compact") then alias = theme.space_1 end
+        return {draw=function() ui.same_line(0,gap) ui.same_line(0,alias) end}
+    )") == 0);
     CHECK(count(raw_spacing, R"(
         return {draw=function()
             ui.same_line(0,0)
@@ -7220,6 +7237,53 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
             if p.released then active_drag=false end
         end}
     )") == 1);
+    CHECK(manual(R"(
+        local active = nil
+        return {draw=function()
+            local p=canvas.input()
+            if p.pressed and p.hit ~= nil then active=p.hit end
+            if active ~= nil and p.down then state.set("x",p.x) end
+            if p.released then active=nil end
+        end}
+    )") == 1);
+    CHECK(manual(R"(
+        local active = false
+        return {draw=function()
+            local p=canvas.input()
+            if p.pressed and p.hit == "handle" then active=true end
+            if active and p.down then state.set("x",p.x) end
+            if p.released then active=false end
+        end}
+    )") == 1);
+    CHECK(manual(R"(
+        local dragging=false
+        local pixels={}
+        local last_x=0
+        return {draw=function()
+            local p=canvas.local_pointer()
+            if p.pressed and p.x>=0 and p.x<28 and p.y>=0 and p.y<28 then dragging=true end
+            if dragging and p.down then
+                pixels[math.floor(p.y)*28+math.floor(p.x)+1]=1
+                last_x=p.x
+            end
+            if p.released then dragging=false end
+            canvas.image(0,0,100,100,pixels,28,28)
+        end}
+    )") == 0);
+    CHECK(manual(R"(
+        local active=false
+        local points={}
+        local last_x=0
+        return {draw=function()
+            local p=canvas.input()
+            if p.pressed and p.hit == "drawing_surface" then active=true end
+            if active and p.down then
+                last_x=p.x
+                table.insert(points,{last_x,p.y})
+            end
+            if p.released then active=false end
+        end}
+    )") == 0);
     CHECK(manual(R"(
         local dragging=false
         local pixels={}

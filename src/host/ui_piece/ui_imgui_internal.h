@@ -143,6 +143,7 @@ public:
         const UiAreaOptions& opts) override;
     void area_end() override;
     void area_link_write() override;
+    void area_link_read(UiLinkReadKind kind, std::string_view id = {}) override;
     std::vector<UiAreaLinkRegion> area_links;
     void finalize_areas();
     bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;

@@ -111,7 +111,7 @@ For example, use this check request after you replace the panel ID and gesture c
 
 `check_sizes` adds 960×600 and 1440×900. An explicit `sizes` array selects other dimensions. The `checks` array reports each size and fixture. Bad-data probes replace resolved slots with empty, NaN, constant, and oversized data. Expected empty and NaN inputs stay in those reports. Runtime errors, clipped text, overlapping text, and blank content still fail the check.
 
-Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The linked-change assertion also accepts a companion `ui.area` within a writer panel. It excludes pixels inside each area that writes state, picks, or cursor values. A companion area must update on each changed input frame.
+Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The linked-change assertion also accepts a companion `ui.area` within a writer panel. It excludes writer pixels that cover a companion area. Each dependent companion area must update on each changed input frame. An unrelated animation cannot satisfy this check.
 
 The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 2 KiB allowance. This bounded check does not replace the longer exemplar soak test.
 
@@ -122,6 +122,8 @@ Reveal only after `ok` is true and every image shows the intended result. Update
 ## UI Lint Rules
 
 The tools retain the existing rules and add token and gesture checks. Resolve each finding at its reported source location. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
+
+Token checks resolve immutable aliases and numeric colors in any notation. They leave reassigned aliases and computed colors unclassified. Manual capture requires a press, coordinate movement under capture, and release. The rule uses behavior, not variable names. Pixel writes, retained stroke samples, and direct path strokes remain legal. Helper calls and ambiguous control flow can escape static checks, thus review those cases with gesture replay.
 
 | Code | Condition |
 |---|---|

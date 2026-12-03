@@ -475,12 +475,14 @@ return {
 
     // Case D: fractional areas are linked views within one panel. The four
     // frames below are the replay API's default drag length, not a time bound.
-    for (const std::string mode : {"immediate", "lagged", "middle", "ignored"}) {
+    for (const std::string mode : {"immediate", "lagged", "middle", "ignored", "partial"}) {
         CAPTURE(mode);
         const std::string area_luau = "local mode = \"" + mode + "\"\n" + R"luau(
 local cached = 0.2
 local changes = 0
+local tick = 0
 return {draw = function(ctx: UiContext)
+    tick += 1
     ui.area("outer", 0, 0, 1, 1, function()
         ui.area("control", 0, 0, 0.5, 1, function()
             local w, h = ui.avail_size()
@@ -496,7 +498,9 @@ return {draw = function(ctx: UiContext)
             canvas.rect_filled(0, 0, x, h * 0.5, theme.accent)
             canvas.finish()
         end)
-        ui.area("detail", 0.5, 0, 0.5, 1, function()
+        local shared = state.get("target_val")
+        local companion = if type(shared) == "number" then shared else 0.2
+        ui.area("detail", 0.5, 0, 0.5, 0.4, function()
             local raw = state.get("target_val")
             local v = if type(raw) == "number" then raw else 0.2
             local shown = if mode == "lagged" or (mode == "middle" and changes == 2) then cached
@@ -506,6 +510,19 @@ return {draw = function(ctx: UiContext)
             canvas.rect_filled(0, 0, w * shown, h * 0.5, theme.accent)
             canvas.finish()
             cached = v
+        end)
+        ui.area("second", 0.5, 0.4, 0.5, 0.4, function()
+            local v = companion
+            local w, h = ui.avail_size()
+            canvas.begin("second_response", w, h)
+            canvas.rect_filled(0, 0, w * (if mode == "partial" then 0.2 else v), h * 0.5, theme.accent)
+            canvas.finish()
+        end)
+        ui.area("animation", 0.5, 0.8, 0.5, 0.2, function()
+            local w, h = ui.avail_size()
+            canvas.begin("unrelated_animation", w, h)
+            canvas.rect_filled(0, 0, w * (0.2 + (tick % 20) * 0.01), h * 0.5, theme.accent)
+            canvas.finish()
         end)
     end)
 end}

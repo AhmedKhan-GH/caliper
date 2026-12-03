@@ -482,6 +482,7 @@ int l_state_get(lua_State* state) {
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
     const std::string key(id, len);
+    self->active_backend->area_link_read(UiLinkReadKind::state, key);
     if (self->working_states.is_object()) {
         auto it = self->working_states.find(key);
         if (it != self->working_states.end()) {
@@ -579,6 +580,7 @@ int l_params_get(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
+    self->active_backend->area_link_read(UiLinkReadKind::param, std::string_view(name, len));
     const auto it = self->active_input->params.find(std::string(name, len));
     if (it == self->active_input->params.end()) {
         lua_pushnil(state);
@@ -594,6 +596,7 @@ int l_sources_series(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->series.find(slot_name);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series(" + slot_name + ")");
@@ -642,6 +645,7 @@ int l_sources_series_bounds(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
     const std::string slot = luaL_checkstring(state, 1);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series_bounds(" + slot + ")");
@@ -677,6 +681,7 @@ int l_sources_series_nearest(lua_State* state) {
     self->require_frame(state);
     const std::string slot = luaL_checkstring(state, 1);
     const double target = luaL_checknumber(state, 2);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series_nearest(" + slot + ")");
@@ -706,6 +711,7 @@ int l_sources_tensor(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->tensors.find(slot_name);
     UiTensorData fallback_tensor;
     const UiTensorData* entry_ptr = nullptr;
@@ -837,6 +843,7 @@ int l_sources_table(lua_State* state) {
     std::size_t len = 0;
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
     const auto it = self->active_input->tables.find(slot_name);
     if (it == self->active_input->tables.end()) {
         self->record_missing_source("sources.table(" + slot_name + ")");
@@ -907,6 +914,7 @@ int l_sources_resource(lua_State* state) {
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
     const std::string res_name(name, len);
+    self->active_backend->area_link_read(UiLinkReadKind::source, res_name);
     const auto it = self->active_input->resources.find(res_name);
     if (it == self->active_input->resources.end()) {
         self->record_missing_source("sources.resource(" + res_name + ")");
@@ -1206,6 +1214,7 @@ bool parse_pick_target_arg(
 int l_picks_selection(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1214,6 +1223,7 @@ int l_picks_selection(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             if (it->second.selection.has_value()) {
@@ -1323,6 +1333,7 @@ int l_picks_selection(lua_State* state) {
 int l_picks_hovered(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1331,6 +1342,7 @@ int l_picks_hovered(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             if (it->second.hovered.has_value()) {
@@ -1466,6 +1478,8 @@ int l_picks_hover(lua_State* state) {
 int l_picks_version(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
+    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1474,6 +1488,9 @@ int l_picks_version(lua_State* state) {
         const char* s = lua_tolstring(state, 1, &len);
         const std::string raw(s, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
+        self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
+
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
             lua_pushnumber(state, static_cast<double>(it->second.version));
             return 1;
@@ -1553,6 +1570,7 @@ std::int64_t snap_cursor_step(const std::vector<std::int64_t>& steps, std::int64
 int l_cursor_get(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     CursorFrameState* cf = require_cursor_frame(state, self);
+    self->active_backend->area_link_read(UiLinkReadKind::cursor);
     const UiCursorInfo& cur = cf->working_cursor;
 
     lua_createtable(state, 0, 8);
@@ -3483,7 +3501,7 @@ UiCheckResult check_and_compile_ui_piece(
         }
 
         if (const Luau::SourceModule* sm = frontend.getSourceModule(kUiModuleName); sm && sm->root) {
-            out.analysis = analyze_ui_piece_ast(sm->root, source);
+            out.analysis = analyze_ui_piece_ast(sm->root);
             out.lint = out.analysis.lint;
         }
     } catch (const Luau::InternalCompilerError& e) {
