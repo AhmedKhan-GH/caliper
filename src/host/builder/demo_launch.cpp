@@ -89,7 +89,8 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
 }
 
 bool review_demo_run(const BuiltInDemo& demo, const std::string& instrument,
-                     RunsPanel& panel, cb::ModelRunner& runner) {
+                     RunsPanel& panel, cb::ModelRunner& runner,
+                     const std::function<void(const std::string&)>& restore) {
     DemoRunSpec wanted;
     if (demo.demo_dir.empty()) {
         wanted.script = demo.run_script;
@@ -101,7 +102,10 @@ bool review_demo_run(const BuiltInDemo& demo, const std::string& instrument,
     if (wanted.script.empty()) return true;
     for (const auto& run : runner.list()) {
         if (run.managed && ((!wanted.id.empty() && run.id == wanted.id) ||
-            (wanted.id.empty() && run.script == wanted.script && run.args == wanted.args))) return true;
+            (wanted.id.empty() && run.script == wanted.script && run.args == wanted.args))) {
+            if (restore && (run.state == "exited" || run.state == "failed")) restore(run.id);
+            return true;
+        }
     }
     if (panel.busy()) return false;
     json params = json::parse(wanted.params_json);

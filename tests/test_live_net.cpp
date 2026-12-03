@@ -1472,6 +1472,76 @@ TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS li
     caliper_core_shutdown(core);
 }
 
+TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes them") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    auto retention = std::make_shared<caliper_live::Retention>();
+    std::vector<std::pair<int64_t, float>> snapshots, resources;
+    retention->snapshot = [&](const std::string& name, const caliper_live::Snapshot& snapshot) {
+        if (name == "heat") snapshots.emplace_back(snapshot.step, *static_cast<float*>(snapshot.host_base));
+    };
+    retention->resource = [&](const caliper_live::ReceivedResource& resource) {
+        float value = 0;
+        std::memcpy(&value, resource.bytes->data(), sizeof value);
+        resources.emplace_back(resource.step, value);
+    };
+    core->live_retention = retention;
+    FakeProducer p;
+    Json step = Json::object(), time = Json::object();
+    step.set("name", "step");
+    step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    p.timelines = Json::array();
+    p.timelines.push(step);
+    time.set("name", "time");
+    time.set("kind", CALIPER_NET_TIMELINE_TIME);
+    p.timelines.push(time);
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+    // Deliver several evaluations without a poll, a take, or a rendered frame.
+    p.call([](FakeProducer& f) {
+        for (int64_t step = 1; step <= 8; ++step) {
+            const float value = float(step);
+            wire::Snapshot snapshot = f.snap("heat", CALIPER_NET_KIND_HEATMAP);
+            snapshot.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {1, 1}, &value, sizeof value);
+            const int64_t stamp[] = {step, 123456};
+            snapshot.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, stamp, sizeof stamp);
+            snapshot.flags = CALIPER_NET_SNAP_RAW;
+            snapshot.stats = {0.0, 8.0};
+            f.send(snapshot);
+            wire::Resource resource;
+            resource.program = "capture";
+            resource.resource = "values";
+            resource.step = step;
+            resource.count = 1;
+            resource.stride = 4;
+            resource.data = wire::Section::make("data", CALIPER_NET_DTYPE_U8, {4}, &value, sizeof value);
+            f.send(resource);
+        }
+        return 0;
+    });
+    REQUIRE(wait_until([&] {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        return snapshots.size() == 8 && resources.size() == 8;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        for (int step = 1; step <= 8; ++step) {
+            CHECK(snapshots[step - 1].first == step);
+            CHECK(snapshots[step - 1].second == float(step));
+            CHECK(resources[step - 1] == snapshots[step - 1]);
+        }
+    }
+    CHECK(caliper_live_stream(core)->take_resources().empty());
+    caliper_core_live_detach(core);
+    retention->close();
+
+}
+
 TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the source's view cadences") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);

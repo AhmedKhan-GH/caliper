@@ -16,7 +16,8 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
 // The same review card for built-in and installed demos. True when a card
 // was queued or this run already exists in the current runner session.
 bool review_demo_run(const BuiltInDemo& demo, const std::string& instrument,
-                     RunsPanel& panel, caliper_builder::ModelRunner& runner);
+                     RunsPanel& panel, caliper_builder::ModelRunner& runner,
+                     const std::function<void(const std::string&)>& restore = {});
 
 // Starts only forks whose schedule appeared in an approved parent card.
 // Each schedule gets one attempt. Returns an error for Activity, if any.

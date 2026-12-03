@@ -5,15 +5,15 @@
 //
 // The app keeps each source's value after its longest reference-free prefix
 // of steps, one value for each step, up to the source's depth (`history`,
-// or 64 for a live tensor source without `from`). All kept steps of the open
-// blueprint share a budget, and the largest rings shorten first. A new
-// attachment clears the kept steps. Raw live snapshots survive blueprint
-// changes, within the same budget, and fill newly bound source rings.
+// or 64 for a live tensor source without `from`). All retained runs share a budget. The
+// active run shortens its largest rings first, and then evicts the oldest
+// inactive runs when their data exceeds the remaining budget. Raw live
+// snapshots survive blueprint changes and fill newly bound source rings.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
 // live when a blueprint opens and then moves to each new step; held, it stays.
 //
-// Threads: the live catalog appends on the frame thread, commands read and
+// Threads: the live transport appends on its receive thread, commands read and
 // move the cursor on the command thread; every member function takes its own
 // lock. The session creates one StepHistory (Session::history()), and
 // history.cpp defines it.
@@ -23,6 +23,7 @@
 // (design/programmable-graphics.md, Kept Versions), beside the sources'
 // kept steps, so that the step cursor scrubs them too.
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -148,7 +149,19 @@ public:
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);
-    // Clears every source, for a new attachment.
+    // Select a managed run. Inactive runs share this history's memory budget.
+    // The oldest inactive run is evicted when the combined data exceeds it.
+    void select_run(const std::string& run);
+    std::string run() const;
+    std::uint64_t retained_bytes() const;
+    struct RetainedView {
+        std::int64_t step = 0;
+        TensorData value;
+        std::uint32_t kind = 0;
+        std::vector<std::string> dims;
+    };
+    std::map<std::string, RetainedView> latest_views() const;
+    // Clear the active run and all inactive runs.
     void clear();
 
     // A new value of a live view at a step: the stamp's step, else the run's
@@ -169,7 +182,8 @@ public:
     // A series retains its newest scalar. configure() fills new source rings
     // from these snapshots, with the source's transforms and history depth.
     void append_view(const std::string& catalog_id, std::int64_t step,
-                     const TensorData& value, bool series = false);
+                     const TensorData& value, bool series = false,
+                     std::uint32_t kind = 0, std::vector<std::string> dims = {});
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
@@ -216,7 +230,8 @@ public:
 
 private:
     void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
-                   bool declared_only, bool retain_view = false);
+                   bool declared_only, bool retain_view = false,
+                   std::uint32_t kind = 0, std::vector<std::string> dims = {});
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

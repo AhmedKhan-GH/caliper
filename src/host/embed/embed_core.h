@@ -75,7 +75,10 @@ struct CaliperLiveViewsState;
 // the ABI forces; the service registry, crash guard, colormap LUTs, ImGui
 // context, and GLFW-analog remain process-global exactly as L1 left them (see
 // l1-survey §7 / the report). That is why v0 is one-core-per-process.
+namespace caliper_live { struct Retention; }
+
 struct CaliperCore {
+    std::shared_ptr<caliper_live::Retention> live_retention;
     std::unique_ptr<caliper_host::HostRenderer> renderer;
     // The deleter is a function pointer set where the loader is made
     // (embed_core.cpp), so destroying a core without one (a hosted core, the

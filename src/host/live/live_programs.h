@@ -30,6 +30,7 @@
 #include "names_gen.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -572,26 +573,25 @@ public:
         rebuild();
     }
 
-    // Moves each RESOURCE version that `link` received into `history`, with
+    // Retains each RESOURCE version in `history`, with
     // the `keep` and the element's fields of its resource in the piece of its
     // program. Only a resource that the pinned piece publishes is kept, with
     // the declared stride (4 for a texel) and size, at most the declared
     // count, and count * stride bytes; another version is refused and
     // counted, thus a producer cannot make the history keep names or bytes
     // that no piece declared. The history keeps only the versions of the
-    // open blueprint's instances. Frame thread.
-    void deliver_resources(ProgramLink& link, caliper_builder::StepHistory& history) {
-        for (ReceivedResource& r : link.take_resources()) {
+    // open blueprint's instances.
+    // The declarations are immutable on the receive thread. A new blueprint
+    // replaces this callback before the host sends its program updates.
+    std::function<void(const ReceivedResource&)> resource_retainer(caliper_builder::StepHistory& history) const {
+        return [this, info = resource_info_, &history](const ReceivedResource& r) {
             ++resources_received_;
-            const ResourceInfo* info = nullptr;
-            if (auto p = resource_info_.find(r.program); p != resource_info_.end())
-                if (auto q = p->second.find(r.resource); q != p->second.end()) info = &q->second;
-            if (!info || !declared(*info, r)) {
+            const auto p = info.find(r.program);
+            if (p == info.end() || !p->second.count(r.resource) || !declared(p->second.at(r.resource), r)) {
                 ++resources_refused_;
-                continue;
+                return;
             }
-            const std::uint32_t keep = info->keep;
-            std::vector<caliper_builder::ResourceField> fields = info->fields;
+            const auto q = p->second.find(r.resource);
             caliper_builder::ResourceVersion v;
             v.step = r.step;
             v.count = r.count;
@@ -600,9 +600,14 @@ public:
             v.height = r.height;
             v.format = r.format;
             v.elements = r.elements;
-            v.bytes = std::move(r.bytes);
-            history.append_resource(r.program, r.resource, keep, std::move(fields), std::move(v));
-        }
+            v.bytes = r.bytes;
+            history.append_resource(r.program, r.resource, q->second.keep, q->second.fields, std::move(v));
+        };
+    }
+
+    void deliver_resources(ProgramLink& link, caliper_builder::StepHistory& history) {
+        const auto retain = resource_retainer(history);
+        for (const ReceivedResource& r : link.take_resources()) retain(r);
     }
     // The RESOURCE versions received so far, and those of them that no
     // published resource of the program's piece declares.
@@ -1114,8 +1119,8 @@ private:
     std::uint64_t refused_params_ = 0;   // values refused for the declared range of their field
     PieceLookup pieces_;                 // the library's and the workspace's pieces
     std::map<std::string, std::map<std::string, ResourceInfo>> resource_info_;   // by program id, then resource id
-    std::uint64_t resources_received_ = 0;
-    std::uint64_t resources_refused_ = 0;
+    mutable std::atomic<std::uint64_t> resources_received_ = 0;
+    mutable std::atomic<std::uint64_t> resources_refused_ = 0;
 };
 
 }  // namespace caliper_live

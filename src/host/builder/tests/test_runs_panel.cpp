@@ -115,7 +115,10 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.size() == 1);
     runner.runs[0].state = "exited";
-    REQUIRE(caliper_host::review_demo_run(demo, "model", panel, runner));
+    std::string restored;
+    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner,
+        [&](const std::string& id) { restored = id; }));
+    CHECK(restored == "capture-1");
     CHECK(runner.starts.size() == 1);
 }
 

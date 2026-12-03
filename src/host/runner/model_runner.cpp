@@ -885,6 +885,13 @@ std::shared_ptr<cb::CatalogProvider> ModelRunner::catalog_provider() { return st
 
 std::shared_ptr<cb::CatalogDataSource> ModelRunner::data_source() { return std::make_shared<RunSources>(state_); }
 
+std::string ModelRunner::run_for_stream(const std::string& link) const {
+    std::lock_guard<std::mutex> lock(state_->m);
+    for (const auto& [id, run] : state_->runs)
+        if (run->link == link) return id;
+    return {};
+}
+
 std::string ModelRunner::frame(bool attached, const std::string& attached_link) {
     std::lock_guard<std::mutex> lock(state_->m);
     state_->attached = attached;

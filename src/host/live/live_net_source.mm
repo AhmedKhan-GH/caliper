@@ -223,10 +223,17 @@ struct NetView {
 
 class NetSourceImpl final : public NetSource {
 public:
-    NetSourceImpl(StreamUrl url, id<MTLDevice> device) : url_(std::move(url)), device_(device) {
+    NetSourceImpl(StreamUrl url, id<MTLDevice> device, std::shared_ptr<Retention> retention)
+        : url_(std::move(url)), retention_(std::move(retention)), device_(device) {
         label_ = url_.display;
         client_ = std::make_unique<Client>();
         thread_ = std::thread([this] { run(); });
+    }
+
+    bool retains_history() const override {
+        if (!retention_) return false;
+        std::lock_guard<std::mutex> lock(retention_->mutex);
+        return bool(retention_->snapshot);
     }
 
     ~NetSourceImpl() override {
@@ -496,6 +503,13 @@ public:
         out.elements = r.elements;
         out.bytes = whole.keep ? whole.keep
                                : std::make_shared<const std::vector<uint8_t>>(r.data.data, r.data.data + r.data.size);
+        if (retention_) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->resource) {
+                retention_->resource(out);
+                return;
+            }
+        }
         const std::string key = r.program + "/" + r.resource;
         std::lock_guard<std::mutex> g(mu_);
         auto it = resources_.find(key);
@@ -1656,6 +1670,19 @@ private:
         for (size_t i = 0; i < kStatsFloats; ++i) stats[i] = i < s.stats.size() ? (float)s.stats[i] : NAN;
 
         slot.map = payload_map(s.axes, s.tile);
+        if (retention_ && m.step != INT64_MIN) {
+            Snapshot snapshot;
+            snapshot.host_base = base;
+            snapshot.kind = m.kind;
+            snapshot.dtype = m.dtype;
+            snapshot.ndim = m.ndim;
+            std::copy(std::begin(m.shape), std::end(m.shape), snapshot.shape);
+            snapshot.step = m.step;
+            snapshot.map = &slot.map;
+            snapshot.copied_bytes = payload;
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->snapshot) retention_->snapshot(v.name, snapshot);
+        }
         v.shown_data_view = s.data_view;
         v.shown_axes = s.axes;
         v.shown_tile = s.tile;
@@ -1696,6 +1723,7 @@ private:
 
     // ---- state ------------------------------------------------------------------------------
     const StreamUrl url_;
+    std::shared_ptr<Retention> retention_;
     id<MTLDevice> device_ = nil;
     std::unique_ptr<Client> client_;   // the network thread's; wake() from any thread
     std::thread thread_;
@@ -1805,14 +1833,14 @@ bool parse_stream_url(const std::string& in, StreamUrl* out, std::string* err) {
     return true;
 }
 
-std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err) {
+std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err, std::shared_ptr<Retention> retention) {
     StreamUrl u;
     if (!parse_stream_url(url, &u, err)) return nullptr;
     if (!mtl_device) {
         *err = "no Metal device";
         return nullptr;
     }
-    return std::make_unique<NetSourceImpl>(u, (__bridge id<MTLDevice>)mtl_device);
+    return std::make_unique<NetSourceImpl>(u, (__bridge id<MTLDevice>)mtl_device, std::move(retention));
 }
 
 }  // namespace caliper_live

@@ -84,6 +84,7 @@ public:
     // stream). Returns the link of a managed run that the app should attach
     // to now, or "".
     std::string frame(bool attached, const std::string& attached_link);
+    std::string run_for_stream(const std::string& link) const;
     // The app's own run control, which acts on the attached script (null to
     // take it back). Frame thread.
     void set_app_control(caliper_builder::RunControl* control);

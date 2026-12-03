@@ -619,11 +619,18 @@ public:
                     landing_.select(-1);
                 }
             }
+            if (!pending_history_run_.empty()) {
+                live_.detach();
+                live_url_.clear();
+                providers_.restore(pending_history_run_);
+                pending_history_run_.clear();
+            }
             frame_runner();
             // GPU programs (design/gpu-programs.md, Attachment): the attached
             // script's programs follow the open blueprint's, and its PROGRAM_STATE
             // becomes program.status and the program events.
             // The session also gives the params' values and the operators' input shapes.
+            providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
             save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
@@ -811,7 +818,11 @@ public:
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
-                    if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_))
+                    if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_,
+                        [this](const std::string& run) {
+                            if (session_->session()->history().run() == run) return;
+                            pending_history_run_ = run;
+                        }))
                         pending_demo_run_.clear();
                 }
                 const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
@@ -1396,6 +1407,7 @@ private:
     void switch_workspace(const std::string& new_workspace, const std::string& from) {
 #if CALIPER_WITH_BUILDER
         pending_demo_run_.clear();
+        pending_history_run_.clear();
         if (from != "demo") {
             active_demo_.reset();
             demo_capture_ = {};
@@ -2291,7 +2303,7 @@ private:
     // (restore_previous), and nothing is lost.
     struct Previous {
         bool attached = false;
-        std::string session, url, script;
+        std::string session, url, script, run;
         int32_t pid = 0;
     };
     bool make_room_for(const std::string& session, Previous* previous) {
@@ -2305,6 +2317,9 @@ private:
         previous->url = live_url_;
         previous->script = live_script_;
         previous->pid = live_pid_;
+#if CALIPER_WITH_BUILDER
+        if (session_->session()) previous->run = session_->session()->history().run();
+#endif
         live_.detach();
         note_live_events();   // "detached"
         return true;
@@ -2315,6 +2330,9 @@ private:
     void restore_previous(const Previous& p) {
         if (!p.attached) return;
         std::string err;
+#if CALIPER_WITH_BUILDER
+        providers_.connect(*session_, live_, program_host_, p.run);
+#endif
         const bool ok = p.url.empty() ? live_.attach(renderer_.get(), p.session, &err)
                                       : live_.attach_url(renderer_.get(), p.url, &err);
         if (!ok) {
@@ -2340,6 +2358,9 @@ private:
         const caliper_live::SessionEntry* e = i >= 0 ? &sessions_.sessions()[(size_t)i] : nullptr;
         std::string script = e && !e->script.empty() ? e->script : token;
         std::string err;
+#if CALIPER_WITH_BUILDER
+        providers_.connect(*session_, live_, program_host_, token);
+#endif
         if (!live_.attach(renderer_.get(), token, &err)) {
             landing_.log("attach failed", script, err);
             std::cerr << "[live] attach failed: " << script << ": " << err << std::endl;
@@ -2431,6 +2452,10 @@ private:
         Previous previous;
         if (!make_room_for(i >= 0 ? sessions_.sessions()[(size_t)i].session : std::string(), &previous)) return;
         std::string err;
+#if CALIPER_WITH_BUILDER
+        const auto managed = runner_ ? runner_->run_for_stream(link) : std::string();
+        providers_.connect(*session_, live_, program_host_, managed.empty() ? shown : managed);
+#endif
         if (!live_.attach_url(renderer_.get(), link, &err)) {
             landing_.log("attach failed", shown, err);
             std::cerr << "[live] attach failed: " << shown << ": " << err << std::endl;
@@ -2946,6 +2971,7 @@ private:
     std::optional<caliper_host::BuiltInDemo> active_demo_;
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
+    std::string pending_history_run_;
     std::string pending_demo_run_;
     double demo_refresh_at_ = 0;
     std::vector<caliper_host::BuiltInDemo> builtin_demos_;  // discovered from shipped_examples_dir()

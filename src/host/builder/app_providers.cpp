@@ -7,6 +7,7 @@
 #include "catalog_providers/catalog_providers.h"
 #include "host_services.h"
 #include "live/live_attach.h"
+#include "live/live_programs.h"
 
 #include <caliper_builder/session/session.h>
 
@@ -20,6 +21,7 @@ namespace caliper_host {
 struct AppProviders::Impl {
     caliper_builder::Session* session = nullptr;   // the session the providers are registered with
     CatalogProviders providers;
+    std::shared_ptr<caliper_live::Retention> retention;
 };
 
 AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
@@ -39,6 +41,33 @@ void AppProviders::frame(AppSession& session, const caliper_live::Attachment& li
     if (im.providers.live) im.providers.live->update(live);
 }
 
+void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
+                           caliper_live::AppProgramHost& programs, const std::string& run) {
+    frame(session, live);
+    if (!impl_->session || !impl_->providers.live) return;
+    if (impl_->retention) impl_->retention->close();
+    impl_->session->history().select_run(run);
+    impl_->retention = std::make_shared<caliper_live::Retention>();
+    impl_->retention->snapshot = [catalog = impl_->providers.live](const auto& name, const auto& snapshot) {
+        catalog->retain_snapshot(name, snapshot);
+    };
+    refresh_retention(programs);
+    live.set_retention(impl_->retention);
+}
+
+void AppProviders::refresh_retention(caliper_live::AppProgramHost& programs) {
+    if (!impl_->retention || !impl_->session) return;
+    std::lock_guard<std::mutex> lock(impl_->retention->mutex);
+    impl_->retention->resource = programs.resource_retainer(impl_->session->history());
+}
+
+void AppProviders::restore(const std::string& run) {
+    if (!impl_->session || !impl_->providers.live) return;
+    if (impl_->retention) impl_->retention->close();
+    impl_->session->history().select_run(run);
+    impl_->providers.live->restore();
+}
+
 std::vector<std::string> AppProviders::dim_names(const std::string& catalog_id) const {
     const Impl& im = *impl_;
     return im.providers.live ? im.providers.live->dim_names(catalog_id) : std::vector<std::string>();
@@ -46,6 +75,8 @@ std::vector<std::string> AppProviders::dim_names(const std::string& catalog_id) 
 
 void AppProviders::close(AppSession& session) {
     Impl& im = *impl_;
+    if (im.retention) im.retention->close();
+    im.retention.reset();
     if (im.session && im.session == session.session()) unregister_catalog_providers(*im.session);
     im.providers = {};   // joins the metrics summary's thread
     im.session = nullptr;
@@ -58,6 +89,9 @@ AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
 AppProviders::~AppProviders() = default;
 void AppProviders::frame(AppSession&, const caliper_live::Attachment&) {}
 void AppProviders::close(AppSession&) {}
+void AppProviders::connect(AppSession&, caliper_live::Attachment&, caliper_live::AppProgramHost&, const std::string&) {}
+void AppProviders::refresh_retention(caliper_live::AppProgramHost&) {}
+void AppProviders::restore(const std::string&) {}
 std::vector<std::string> AppProviders::dim_names(const std::string&) const { return {}; }
 
 #endif
