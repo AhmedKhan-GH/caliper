@@ -1,6 +1,7 @@
 // Fine-Tune and Fork panels, data loader, and 2D canvas views for the Native Workspace section.
 // Renders Caliper App's managed-run workspace directly from recorded Stable Diffusion 1.5 LoRA
 // fine-tune data (bundle.json, samples-parent.jpg, samples-fork.jpg, photos.jpg).
+import { fetchBlobWithProgress, createResourceTracker } from './loading-gate.js?v=202612031600';
 
 const RUN_PARENT_ID = 'finetune-1';
 const RUN_FORK_ID = 'finetune-2';
@@ -204,88 +205,116 @@ function computeSmoothLoss(parentLoss, forkLoss, forkAt) {
 
 const bundleCache = new Map();
 
-export async function loadFinetuneBundle(baseUrl) {
+export function loadFinetuneBundle(baseUrl, { onProgress = null } = {}) {
   const base = normalizeBaseUrl(baseUrl);
   const key = base.href;
-  if (bundleCache.has(key)) return bundleCache.get(key);
+  let entry = bundleCache.get(key);
 
-  const task = (async () => {
-    const bundle = await fetchOk(new URL('bundle.json', base)).then((r) => r.json());
-    const parent = bundle && bundle.runs && bundle.runs.parent;
-    const fork = bundle && bundle.runs && bundle.runs.fork;
-    const photos = bundle && bundle.photos;
-    if (!parent || !fork || !photos || !Array.isArray(bundle.groups)) {
-      throw new Error('finetune bundle.json: unexpected schema');
-    }
+  if (!entry) {
+    const listeners = new Set();
+    let latest = { ready: 0, total: 4, fraction: 0 };
+    const notify = (p) => {
+      latest = p;
+      for (const fn of listeners) fn(p);
+    };
 
-    const pFile = (parent.samples && parent.samples.file) || 'samples-parent.jpg';
-    const fFile = (fork.samples && fork.samples.file) || 'samples-fork.jpg';
-    const phFile = photos.file || 'photos.jpg';
+    const task = (async () => {
+      const tracker = createResourceTracker(4, notify);
+      const bundleBlob = await fetchBlobWithProgress(
+        new URL('bundle.json', base),
+        'bundle.json',
+        (f) => tracker.setFraction('bundle', f * 0.9),
+      );
+      const bundle = JSON.parse(await bundleBlob.text());
+      const parent = bundle && bundle.runs && bundle.runs.parent;
+      const fork = bundle && bundle.runs && bundle.runs.fork;
+      const photos = bundle && bundle.photos;
+      if (!parent || !fork || !photos || !Array.isArray(bundle.groups)) {
+        throw new Error('finetune bundle.json: unexpected schema');
+      }
+      tracker.complete('bundle');
 
-    const [pBlob, fBlob, phBlob] = await Promise.all([
-      fetchOk(new URL(pFile, base)).then((r) => r.blob()),
-      fetchOk(new URL(fFile, base)).then((r) => r.blob()),
-      fetchOk(new URL(phFile, base)).then((r) => r.blob()),
-    ]);
+      const pFile = (parent.samples && parent.samples.file) || 'samples-parent.jpg';
+      const fFile = (fork.samples && fork.samples.file) || 'samples-fork.jpg';
+      const phFile = photos.file || 'photos.jpg';
 
-    const [samplesParent, samplesFork, photosImg] = await Promise.all([
-      decodeImageBlob(pBlob, pFile),
-      decodeImageBlob(fBlob, fFile),
-      decodeImageBlob(phBlob, phFile),
-    ]);
+      const loadImg = async (file, id) => {
+        const blob = await fetchBlobWithProgress(
+          new URL(file, base),
+          file,
+          (f) => tracker.setFraction(id, f * 0.85),
+        );
+        const img = await decodeImageBlob(blob, file);
+        tracker.complete(id);
+        return img;
+      };
 
-    const forkAt = (bundle.fork && bundle.fork.at) || fork.start || 800;
-    const parentLr = (bundle.fork && bundle.fork.parent_lr) || parent.lr[0];
-    const forkLr = (bundle.fork && bundle.fork.lr) || fork.lr[0];
+      const [samplesParent, samplesFork, photosImg] = await Promise.all([
+        loadImg(pFile, 'parent'),
+        loadImg(fFile, 'fork'),
+        loadImg(phFile, 'photos'),
+      ]);
 
-    const { parentSmooth, forkSmooth } = computeSmoothLoss(parent.loss, fork.loss, forkAt);
-    const parentNormStats = computeNormStats(parent.norms);
-    const forkNormStats = computeNormStats(fork.norms);
+      const forkAt = (bundle.fork && bundle.fork.at) || fork.start || 800;
+      const parentLr = (bundle.fork && bundle.fork.parent_lr) || parent.lr[0];
+      const forkLr = (bundle.fork && bundle.fork.lr) || fork.lr[0];
 
-    const parentMeanLossLast100 = meanSliceLast(parent.loss, 100);
-    const forkMeanLossLast100 = meanSliceLast(fork.loss, 100);
-    const parentFinalNorm = parentNormStats.totals[parentNormStats.totals.length - 1] || 0;
-    const forkFinalNorm = forkNormStats.totals[forkNormStats.totals.length - 1] || 0;
+      const { parentSmooth, forkSmooth } = computeSmoothLoss(parent.loss, fork.loss, forkAt);
+      const parentNormStats = computeNormStats(parent.norms);
+      const forkNormStats = computeNormStats(fork.norms);
 
-    return {
-      bundle,
-      parent,
-      fork,
-      groups: bundle.groups,
-      photos,
-      forkAt,
-      parentLr,
-      forkLr,
-      lrMin: parentLr / 1000,
-      lrMax: parentLr * 10,
-      parentSmoothLoss: parentSmooth,
-      forkSmoothLoss: forkSmooth,
-      parentTotalNorms: parentNormStats.totals,
-      forkTotalNorms: forkNormStats.totals,
-      parentCumMaxCell: parentNormStats.cumMaxCell,
-      forkCumMaxCell: forkNormStats.cumMaxCell,
-      parentMeanLossLast100,
-      forkMeanLossLast100,
-      parentFinalNorm,
-      forkFinalNorm,
-      parentStepSec: parent.step_sec_median,
-      forkStepSec: fork.step_sec_median,
-      images: {
+      const parentMeanLossLast100 = meanSliceLast(parent.loss, 100);
+      const forkMeanLossLast100 = meanSliceLast(fork.loss, 100);
+      const parentFinalNorm = parentNormStats.totals[parentNormStats.totals.length - 1] || 0;
+      const forkFinalNorm = forkNormStats.totals[forkNormStats.totals.length - 1] || 0;
+
+      return {
+        bundle,
+        parent,
+        fork,
+        groups: bundle.groups,
+        photos,
+        forkAt,
+        parentLr,
+        forkLr,
+        lrMin: parentLr / 1000,
+        lrMax: parentLr * 10,
+        parentSmoothLoss: parentSmooth,
+        forkSmoothLoss: forkSmooth,
+        parentTotalNorms: parentNormStats.totals,
+        forkTotalNorms: forkNormStats.totals,
+        parentCumMaxCell: parentNormStats.cumMaxCell,
+        forkCumMaxCell: forkNormStats.cumMaxCell,
+        parentMeanLossLast100,
+        forkMeanLossLast100,
+        parentFinalNorm,
+        forkFinalNorm,
+        parentStepSec: parent.step_sec_median,
+        forkStepSec: fork.step_sec_median,
+        images: {
+          samplesParent,
+          samplesFork,
+          photos: photosImg,
+        },
         samplesParent,
         samplesFork,
-        photos: photosImg,
-      },
-      samplesParent,
-      samplesFork,
-      photosImg,
-    };
-  })().catch((err) => {
-    if (bundleCache.get(key) === task) bundleCache.delete(key);
-    throw err;
-  });
+        photosImg,
+      };
+    })();
 
-  bundleCache.set(key, task);
-  return task;
+    entry = { task, listeners, getLatest: () => latest };
+    bundleCache.set(key, entry);
+    task.catch(() => {
+      if (bundleCache.get(key) === entry) bundleCache.delete(key);
+    });
+  }
+
+  if (typeof onProgress === 'function') {
+    entry.listeners.add(onProgress);
+    onProgress(entry.getLatest());
+    entry.task.finally(() => entry.listeners.delete(onProgress));
+  }
+  return entry.task;
 }
 
 // ---- Canvas Helpers ----

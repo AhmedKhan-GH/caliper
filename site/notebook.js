@@ -6,9 +6,10 @@
 // The markup in index.html represents the final state for no-JS and reduced-motion viewers.
 
 import { snapOffset, openTo } from './line-snap.js?v=202611302030';
+import { createLoadingGate, fetchBlobWithProgress } from './loading-gate.js?v=202612031600';
 
 const DATA_URL = 'assets/diffusion/';
-const DATA_MODULE_URL = './unet-data.js?v=202612021500';
+const DATA_MODULE_URL = './unet-data.js?v=202612031600';
 const INF_RATE = 4.81;
 const TOTAL_STEPS = 50;
 const PAUSE_STEP = 24;
@@ -582,6 +583,9 @@ function mountNotebook(section) {
   }
 
   const latent3d = createLatentPath3D(canvas3d, wrap3d);
+  const widgetsEl = q('.nb-widgets');
+  const widgetsGate = widgetsEl ? createLoadingGate(widgetsEl, { total: 21, compact: true }) : null;
+  const plot3dGate = wrap3d ? createLoadingGate(wrap3d, { total: 21, compact: true }) : null;
 
   // Recording data (loaded lazily when section approaches the viewport).
   let rec = null;
@@ -1568,39 +1572,79 @@ function mountNotebook(section) {
   let loading = false;
 
   function loadData() {
-    if (loading || !wantData || document.readyState !== 'complete') return;
+    if (loading || !wantData) return;
     loading = true;
     section.dataset.notebookData = 'loading';
-    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1));
-    idle(async () => {
+    let recState = { ready: 0, total: 20, fraction: 0 };
+    let pathDone = false;
+    let pathFrac = 0;
+    const syncGates = (uploading = false) => {
+      const total = recState.total + 1;
+      const ready = recState.ready + (pathDone ? 1 : 0);
+      const fraction = (recState.fraction * recState.total + (pathDone ? 1 : pathFrac)) / Math.max(1, total);
+      widgetsGate?.setProgress(ready, total, { fraction, uploading });
+      plot3dGate?.setProgress(ready, total, { fraction, uploading });
+    };
+    const run = async () => {
       try {
         const base = new URL(DATA_URL, document.baseURI);
-        const [{ loadRecording, VIRIDIS_RGBA }, pathResp] = await Promise.all([
-          import(DATA_MODULE_URL),
-          fetch(new URL('latent-path.json', base)).then((res) => (res.ok ? res.json() : null)).catch(() => null),
+        const pathTask = fetchBlobWithProgress(
+          new URL('latent-path.json', base),
+          'latent-path.json',
+          (f) => { pathFrac = f * 0.9; syncGates(); },
+        ).then((b) => b.text()).then((text) => {
+          const parsed = JSON.parse(text);
+          if (!parsed || !Array.isArray(parsed.points) || !parsed.points.length) {
+            throw new Error('latent-path.json: missing trajectory points');
+          }
+          pathDone = true;
+          pathFrac = 1;
+          syncGates();
+          return parsed;
+        });
+        const mod = await import(DATA_MODULE_URL);
+        const [r, pathResp] = await Promise.all([
+          mod.loadRecording(base, {
+            onProgress: (p) => {
+              recState = p;
+              syncGates();
+            },
+          }),
+          pathTask,
         ]);
-        const r = await loadRecording(base);
+        syncGates(true);
         rec = r;
-        viridisRgba = VIRIDIS_RGBA;
+        viridisRgba = mod.VIRIDIS_RGBA;
         latentPathData = pathResp;
-        if (latentPathData && Array.isArray(latentPathData.points)) {
-          latent3d.setData(latentPathData.points, VIRIDIS_RGBA);
-        }
+        latent3d.setData(latentPathData.points, mod.VIRIDIS_RGBA);
         stepToEval.clear();
         if (Array.isArray(rec.steps)) {
           for (let i = 0; i < rec.steps.length; i += 1) {
             stepToEval.set(rec.steps[i].inference_step, i);
           }
         }
-        section.dataset.notebookData = 'ready';
         lastWidgetKey = '';
         if (reduced) renderState(1, true);
         else renderState(driver.p, true);
+        latent3d.resize();
+        requestAnimationFrame(() => {
+          widgetsGate?.reveal();
+          plot3dGate?.reveal();
+          section.dataset.notebookData = 'ready';
+        });
       } catch (err) {
         section.dataset.notebookData = 'error';
         section.classList.add('is-static');
+        widgetsGate?.fail('The recorded notebook views did not load. Reload the page to try again.');
+        plot3dGate?.fail('The recorded trajectory did not load. Reload the page to try again.');
       }
-    }, { timeout: 1500 });
+    };
+    if (visible) {
+      void run();
+      return;
+    }
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1));
+    idle(() => { void run(); }, { timeout: 1500 });
   }
 
   const warmFonts = () => {

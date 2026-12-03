@@ -29,7 +29,8 @@ body { font: 13px/1.4 var(--text); -webkit-font-smoothing: antialiased; }
 </head>
 <body>
 <script type="module">
-import { createUnetView } from './unet.js?v=202611291800';
+import { createUnetView } from './unet.js?v=202612031600';
+import { createLoadingGate } from './loading-gate.js?v=202612031600';
 
 const params = new URLSearchParams(location.search);
 const num = (k, d) => { const v = parseFloat(params.get(k)); return Number.isFinite(v) ? v : d; };
@@ -52,8 +53,14 @@ if (bg === 'panel') {
     <p class="legend is-right">Bold frame: cross-attention&ensp; Bronze: selected&ensp; Drag to orbit</p>`);
 }
 const el = document.querySelector('[data-view]');
-view = createUnetView(el, { look: bg, labels: params.get('labels') !== '0', select: params.get('select') || '' });
 const step = params.has('step') ? Math.round(num('step', 50)) : null;
+const gate = step !== null ? createLoadingGate(el, { total: 20 }) : null;
+try {
+  view = createUnetView(el, { look: bg, labels: params.get('labels') !== '0', select: params.get('select') || '' });
+} catch (err) {
+  if (gate) gate.fail('WebGL is not available in this browser.');
+  throw err;
+}
 // The same angles the landing page reaches at this explode amount, unless given.
 const k = t;
 view.set({ t, az: num('az', -12 - 18 * k), el: num('el', 32 - 6 * k), lift: 0 });
@@ -61,13 +68,24 @@ const draw = () => { view.resize(); view.render(); };
 new ResizeObserver(draw).observe(el);
 async function loadStep() {
   if (step === null) return;
-  const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202611291800');
-  view.setRecording(await loadRecording(new URL('assets/diffusion/', document.baseURI)), VIRIDIS_RGBA);
+  const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612031600');
+  const rec = await loadRecording(new URL('assets/diffusion/', document.baseURI), {
+    onProgress: ({ ready, total, fraction }) => {
+      if (gate) gate.setProgress(ready, total, { fraction });
+    },
+  });
+  if (gate) gate.setProgress(20, 20, { fraction: 1, uploading: true });
+  view.setRecording(rec, VIRIDIS_RGBA);
   view.set({ step });
 }
 Promise.all([document.fonts.ready, loadStep()]).then(() => {
   draw();
-  if (params.get('capture') === '1') requestAnimationFrame(() => { window.__explodeReady = true; });
+  requestAnimationFrame(() => {
+    if (gate) gate.reveal();
+    if (params.get('capture') === '1') window.__explodeReady = true;
+  });
+}, () => {
+  if (gate) gate.fail('The recorded tensors did not load. Reload the page to try again.');
 });
 </script>
 </body>

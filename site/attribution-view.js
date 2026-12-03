@@ -3,6 +3,7 @@
 // screen-space ribbon edges, vertical projection guides, edge labels with SVG leaders, and an optional
 // 2D-canvas + native-DOM mirror for Caliper JS. Renders strictly on demand; no internal rAF loop.
 import * as THREE from 'three';
+import { fetchBlobWithProgress, createResourceTracker } from './loading-gate.js?v=202612031600';
 
 const WORDS = 7;
 const MAP = 64;
@@ -92,67 +93,100 @@ function jetRgb(x) {
 
 // ---- Loading ----
 
-async function fetchOk(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return r;
+async function decodeUrl(url, label) {
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  if (typeof img.decode === 'function') {
+    await img.decode();
+  } else {
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error(`${label}: decode failed`));
+    });
+  }
+  return img;
 }
 
-async function decodeFrames(blob) {
+async function decodeFrames(blob, objUrl) {
   if (typeof createImageBitmap === 'function') {
     try {
-      return await createImageBitmap(blob, {
-        colorSpaceConversion: 'none',
-        premultiplyAlpha: 'none',
-        imageOrientation: 'none',
-      });
+      const [bmp] = await Promise.all([
+        createImageBitmap(blob, {
+          colorSpaceConversion: 'none',
+          premultiplyAlpha: 'none',
+          imageOrientation: 'none',
+        }),
+        // Also pre-decode the object URL so CSS background-image paints without a second download or flash.
+        decodeUrl(objUrl, 'frames.jpg').catch(() => {}),
+      ]);
+      return bmp;
     } catch {
       // Fall back to HTMLImageElement if createImageBitmap options are unsupported.
     }
   }
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = url;
-    if (typeof img.decode === 'function') {
-      await img.decode();
-    } else {
-      await new Promise((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('frames.jpg: decode failed'));
-      });
-    }
-    return img;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return decodeUrl(objUrl, 'frames.jpg');
 }
 
-export async function loadAttribution(baseUrl) {
+export async function loadAttribution(baseUrl, { onProgress = null } = {}) {
   const base = new URL(baseUrl, typeof document === 'undefined' ? undefined : document.baseURI);
-  const [bundle, mapBuf, frameBlob] = await Promise.all([
-    fetchOk(new URL('bundle.json?v=202611300610', base)).then((r) => r.json()),
-    fetchOk(new URL('maps.bin?v=202611300610', base)).then((r) => r.arrayBuffer()),
-    fetchOk(new URL('frames.jpg?v=202611300610', base)).then((r) => r.blob()),
-  ]);
-  const expectedBytes = EVALS * WORDS * CELLS;
-  if (mapBuf.byteLength !== expectedBytes) {
-    throw new Error(`maps.bin: ${mapBuf.byteLength} bytes, expected ${expectedBytes}`);
-  }
+  const tracker = createResourceTracker(3, onProgress);
+
+  const bundleTask = fetchBlobWithProgress(
+    new URL('bundle.json?v=202611300610', base),
+    'bundle.json',
+    (f) => tracker.setFraction('bundle', f * 0.9),
+  ).then((b) => b.text()).then((t) => {
+    const parsed = JSON.parse(t);
+    tracker.complete('bundle');
+    return parsed;
+  });
+
+  const mapsTask = fetchBlobWithProgress(
+    new URL('maps.bin?v=202611300610', base),
+    'maps.bin',
+    (f) => tracker.setFraction('maps', f * 0.9),
+  ).then((b) => b.arrayBuffer()).then((buf) => {
+    const expectedBytes = EVALS * WORDS * CELLS;
+    if (buf.byteLength !== expectedBytes) {
+      throw new Error(`maps.bin: ${buf.byteLength} bytes, expected ${expectedBytes}`);
+    }
+    tracker.complete('maps');
+    return buf;
+  });
+
+  const framesTask = fetchBlobWithProgress(
+    new URL('frames.jpg?v=202611300610', base),
+    'frames.jpg',
+    (f) => tracker.setFraction('frames', f * 0.85),
+  ).then(async (frameBlob) => {
+    const framesUrl = URL.createObjectURL(frameBlob);
+    try {
+      const frames = await decodeFrames(frameBlob, framesUrl);
+      const fw = frames.naturalWidth || frames.width;
+      const fh = frames.naturalHeight || frames.height;
+      if (fw !== COLS * TILE || fh !== ROWS * TILE) {
+        if (typeof frames.close === 'function') frames.close();
+        throw new Error(`frames.jpg: decoded ${fw}x${fh}`);
+      }
+      tracker.complete('frames');
+      return { frames, framesUrl };
+    } catch (err) {
+      URL.revokeObjectURL(framesUrl);
+      throw err;
+    }
+  });
+
+  const [bundle, mapBuf, { frames, framesUrl }] = await Promise.all([bundleTask, mapsTask, framesTask]);
   const shape = bundle.maps && bundle.maps.shape;
   const fr = bundle.frames;
   if (!Array.isArray(bundle.words) || bundle.words.length !== WORDS
     || !Array.isArray(bundle.evaluations) || bundle.evaluations.length !== EVALS
     || !shape || shape.join() !== [EVALS, WORDS, MAP, MAP].join()
     || !fr || fr.tile !== TILE || fr.columns !== COLS || fr.rows !== ROWS || fr.count !== EVALS) {
+    URL.revokeObjectURL(framesUrl);
+    if (typeof frames.close === 'function') frames.close();
     throw new Error('bundle.json: unexpected shape');
-  }
-  const frames = await decodeFrames(frameBlob);
-  const fw = frames.naturalWidth || frames.width;
-  const fh = frames.naturalHeight || frames.height;
-  if (fw !== COLS * TILE || fh !== ROWS * TILE) {
-    throw new Error(`frames.jpg: decoded ${fw}x${fh}`);
   }
   return {
     bundle,
@@ -160,6 +194,7 @@ export async function loadAttribution(baseUrl) {
     count: EVALS,
     maps: new Uint8Array(mapBuf),
     frames,
+    framesUrl,
   };
 }
 
