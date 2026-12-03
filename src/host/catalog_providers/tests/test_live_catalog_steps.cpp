@@ -122,3 +122,51 @@ TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls 
     f.catalog->apply(false, "", {});
     CHECK(f.history.kept_steps().empty());
 }
+
+TEST_CASE("a view bound after capture receives all retained steps") {
+    Fixture f;
+    const std::vector<float> v{1, 2};
+    for (int step = 1; step <= 51; ++step)
+        f.catalog->apply(true, "capture", {frame("daam_words", step, v, step)});
+    const auto parsed = blueprint::parse_toml(
+        "caliper_blueprint = 4\n[[source]]\nid = 'words'\ncatalog = 'live:daam_words'\nhistory = 64\n");
+    REQUIRE(parsed.ok());
+    f.history.configure(parsed.blueprint);
+    CHECK(f.history.window("words", 1, 51).size() == 51);
+    f.history.configure({});
+    f.history.configure(parsed.blueprint);
+    CHECK(f.history.window("words", 1, 51).size() == 51);
+    // The raw cache has the same depth bound before a reader opens.
+    for (int step = 52; step <= 100; ++step)
+        f.catalog->apply(true, "capture", {frame("daam_words", step, v, step)});
+    CHECK(f.history.window("live:daam_words", 0, 100).size() == 64);
+    CHECK(f.history.window("words", 0, 100).front().first == 37);
+    // A different run with the same snapshot counter cannot reuse old data.
+    f.catalog->apply(true, "next", {frame("daam_words", 100, v, 1)});
+    CHECK(f.history.window("words", 0, 100).size() == 1);
+    f.catalog->apply(false, "", {});
+    CHECK(f.history.window("live:daam_words", 0, 100).empty());
+}
+
+TEST_CASE("unbound view history shares the total byte budget") {
+    StepHistory history(64);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    const std::vector<float> values{1, 2, 3, 4};
+    for (int step = 1; step <= 20; ++step)
+        catalog.apply(true, "capture", {frame("a", step, values, step), frame("b", step, values, step)});
+    auto bytes = [&] {
+        std::uint64_t total = 0;
+        for (const auto* id : {"live:a", "live:b", "bound"})
+            for (const auto& item : history.window(id, 0, 20)) total += item.second.nbytes();
+        return total;
+    };
+    CHECK(bytes() <= 64);
+    const auto parsed = blueprint::parse_toml(
+        "caliper_blueprint = 4\n[[source]]\nid = 'bound'\ncatalog = 'live:a'\nhistory = 64\n");
+    REQUIRE(parsed.ok());
+    history.configure(parsed.blueprint);
+    CHECK(bytes() <= 64);
+    CHECK_FALSE(history.window("bound", 0, 20).empty());
+}

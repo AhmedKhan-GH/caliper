@@ -265,11 +265,6 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session) {
 void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views) {
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
-    // The views whose steps the history keeps (resolve.h, kept_catalog_ids).
-    std::set<std::string> kept;
-    if (options_.history)
-        for (const std::string& id : caliper_builder::kept_catalog_ids(*options_.history))
-            if (const std::optional<std::string> name = view_name(id)) kept.insert(*name);
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
     bool new_attachment = false;
     {
@@ -284,6 +279,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
+        if (new_attachment) views_.clear();
         if (!attached_) ++revision_;
         attached_ = true;
         session_ = session;
@@ -337,7 +333,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (!f.has_payload || !f.data || v.copied_updates == f.updates) continue;
             // A view whose steps the history keeps is copied at each snapshot
             // that has a step; of a series, the history keeps the newest value.
-            const bool keeps = kept.count(f.name) > 0 && v.step.has_value();
+            const bool keeps = options_.history && v.step.has_value();
             if (keeps) steps[f.name] = *v.step;
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
@@ -512,11 +508,7 @@ void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, Tenso
         const auto step = steps.find(f->name);
         if (step == steps.end()) continue;
         const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
-        if (f->kind == CALIPER_LIVE_KIND_SERIES) {
-            if (tensor.numel() > 0) options_.history->append_series(id, step->second, tensor.element(tensor.numel() - 1));
-            continue;
-        }
-        options_.history->append(id, step->second, tensor);
+        options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES);
     }
     // A held cursor that fell out of every source moved to the first kept
     // step: one `cursor` event says so (design/instrument-interface.md,

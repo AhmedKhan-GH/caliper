@@ -211,6 +211,8 @@ std::vector<std::string> kept_catalog_ids(const StepHistory& history) {
 
 struct StepHistory::Impl {
     struct Ring {
+        bool raw_view = false;
+        bool series = false;
         RingPlan plan;
         std::vector<TensorTransform> steps;   // the prefix, parsed
         std::int64_t depth = 0;               // after the budget
@@ -291,6 +293,7 @@ struct StepHistory::Impl {
     std::vector<std::int64_t> steps_locked() const {
         std::set<std::int64_t> all;
         for (const auto& [id, r] : rings)
+            if (!r.raw_view)
             for (const auto& [step, v] : r.values) all.insert(step);
         for (const auto& [key, r] : resources)
             for (const auto& [step, v] : r.versions) all.insert(step);
@@ -403,7 +406,7 @@ struct StepHistory::Impl {
     void bounds() {
         std::optional<std::int64_t> first;
         for (const auto& [id, r] : rings)
-            if (!r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
+            if (!r.raw_view && !r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
         for (const auto& [key, r] : resources)
             if (!r.versions.empty())
                 first = first ? std::min(*first, r.versions.begin()->first) : r.versions.begin()->first;
@@ -548,6 +551,8 @@ void StepHistory::shrink_for_pressure() {
 void StepHistory::configure(const blueprint::Blueprint& blueprint) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::map<std::string, Impl::Ring> next;
+    for (const auto& [id, ring] : impl_->rings)
+        if (ring.raw_view) next[id] = ring;
     for (const blueprint::Source& source : blueprint.sources) {
         std::optional<RingPlan> plan = plan_of(blueprint, source);
         if (!plan) continue;
@@ -561,6 +566,22 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
                 TensorTransform t;
                 if (transform_from_json(record, &t)) break;
                 ring.steps.push_back(t);
+            }
+            const auto raw = next.find(plan->catalog);
+            if (raw != next.end() && (!raw->second.series || plan->declared)) {
+                for (const auto& [step, value] : raw->second.values) {
+                    TensorData kept = value;
+                    if (!ring.steps.empty()) {
+                        TensorResult transformed = apply_transforms(value, ring.steps);
+                        if (transformed.error) continue;
+                        kept = std::move(transformed.tensor);
+                    }
+                    ring.shape = kept.shape();
+                    ring.dtype = kept.dtype();
+                    ring.step_bytes = kept.nbytes();
+                    ring.bytes += kept.nbytes();
+                    ring.values[step] = std::move(kept);
+                }
             }
         }
         ring.plan = std::move(*plan);
@@ -615,10 +636,39 @@ void StepHistory::append_series(const std::string& catalog_id, std::int64_t step
     append_to(catalog_id, step, one.tensor, true);
 }
 
+void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
+                              const TensorData& value, bool series) {
+    if (!series) return append_to(catalog_id, step, value, false, true);
+    if (value.numel() == 0) return;
+    TensorResult one = TensorData::allocate(DType::f32, {});
+    if (one.error) return;
+    *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(value.numel() - 1));
+    append_to(catalog_id, step, one.tensor, true, true);
+}
+
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
-                            bool declared_only) {
+                            bool declared_only, bool retain_view) {
     if (!value.valid()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (retain_view && catalog_id.rfind("live:", 0) == 0) {
+        auto raw = impl_->rings.find(catalog_id);
+        // Bound metadata as well as payloads when a producer changes names.
+        if (raw == impl_->rings.end() && impl_->rings.size() < 1024) {
+            Impl::Ring ring;
+            ring.raw_view = true;
+            ring.series = declared_only;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = kDefaultLiveDepth;
+            ring.depth = kDefaultLiveDepth;
+            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw != impl_->rings.end()) {
+            for (const auto& [id, ring] : impl_->rings)
+                if (!ring.raw_view && ring.plan.catalog == catalog_id)
+                    raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
+        }
+    }
     bool wanted = false;
     for (const auto& [id, r] : impl_->rings)
         wanted = wanted || (r.plan.catalog == catalog_id && (!declared_only || r.plan.declared));
@@ -758,6 +808,7 @@ std::vector<KeptSource> StepHistory::kept() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptSource> out;
     for (const auto& [id, r] : impl_->rings) {
+        if (r.raw_view) continue;
         KeptSource k;
         k.id = id;
         if (!r.values.empty()) {

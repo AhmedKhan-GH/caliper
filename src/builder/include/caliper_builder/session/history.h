@@ -7,8 +7,8 @@
 // of steps, one value for each step, up to the source's depth (`history`,
 // or 64 for a live tensor source without `from`). All kept steps of the open
 // blueprint share a budget, and the largest rings shorten first. A new
-// attachment, a change of a source's chain and the opening of a blueprint clear
-// the source's kept steps.
+// attachment clears the kept steps. Raw live snapshots survive blueprint
+// changes, within the same budget, and fill newly bound source rings.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
 // live when a blueprint opens and then moves to each new step; held, it stays.
@@ -161,6 +161,13 @@ public:
     // source gives each value with its step.
     void append_series(const std::string& catalog_id, std::int64_t step, double value);
 
+    // Retains an attached view before any blueprint binds it. Raw snapshots
+    // share the source and total budgets and survive blueprint changes.
+    // A series retains its newest scalar. configure() fills new source rings
+    // from these snapshots, with the source's transforms and history depth.
+    void append_view(const std::string& catalog_id, std::int64_t step,
+                     const TensorData& value, bool series = false);
+
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
     // to kResourceRingsPerProgram resources of a program and kResourceRingsMax
@@ -205,7 +212,8 @@ public:
     std::unique_ptr<StepHistory> clone() const;
 
 private:
-    void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value, bool declared_only);
+    void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
+                   bool declared_only, bool retain_view = false);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
