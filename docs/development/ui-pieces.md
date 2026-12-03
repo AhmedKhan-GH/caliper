@@ -649,7 +649,7 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-Every UI piece guard below uses a measured `100 ms` benchmark count or a documented Luau `0.748`, WebAssembly, or GPU ceiling. The benchmark suite runs `caliper_ui_bench` (`tests/ui_piece/bench_ui_guards.cpp`), `caliper_ui_gpu_bench` (`tests/ui_piece/bench_ui_gpu.cpp`), and the Emscripten `6.0.13` binary `caliper-ui-bench.cjs`. Each benchmark finds the count where one panel needs `100 ms` per frame. Reference runs use Mac `arm64` Release (load average `3.59` to `4.82`, Metal GPU `3.60`) and WebAssembly `wasm32` (load average `3.28` to `3.51`). Each guard takes the lower measured count, or a tighter memory or GPU cache ceiling when one applies. Measured guards replace every `Estimate` entry for UI piece limits in `registry/limits.toml`.
+The table below lists measured UI guards, documented runtime ceilings, and limits that still need paired calibration. The benchmark suite runs `caliper_ui_bench` (`tests/ui_piece/bench_ui_guards.cpp`), `caliper_ui_gpu_bench` (`tests/ui_piece/bench_ui_gpu.cpp`), and the Emscripten `6.0.13` binary `caliper-ui-bench.cjs`. Each benchmark finds the count where one panel needs `100 ms` per frame. Reference runs use Mac `arm64` Release (load average `3.59` to `4.82`, Metal GPU `3.60`) and WebAssembly `wasm32` (load average `3.28` to `3.51`). A calibrated guard takes the lower measured count, or a tighter memory or GPU cache ceiling when one applies. The registry marks uncalibrated caps and visual quality thresholds as estimates.
 
 | Guard | Chosen Limit | Mac `100 ms` Benchmark | WASM `100 ms` Benchmark | Enforcement and Ceiling Source |
 |---|---:|---:|---:|---|
@@ -696,6 +696,8 @@ Every UI piece guard below uses a measured `100 ms` benchmark count or a documen
 | Source texture texel cap | `16,777,216` texels | N/A | N/A | Checked on source-bound `ui.image`, `canvas.image`, and `plot.heatmap` texel counts. `limits::kSourceTextureTexelsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_texture_texels_max` in `registry/limits.toml`, bounds one texture to `64 MiB` RGBA8) |
 | Source scene batch vertex cap | `4,194,304` vertices | N/A | N/A | Checked on source-bound `scene.points` and `scene.lines` batches. `limits::kSourceScenePointsMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_source_scene_points_max` in `registry/limits.toml`, matches `CALIPER_NET_MAX_BATCH_POINTS`) |
 | Lasso polygon vertex cap | `2,048` vertices | N/A | N/A | Decimated at `2.0 px` spacing and capped in `caliper_ui::UiGestureStore`; `limits::kGestureLassoVerticesMax` (`src/host/ui_piece/ui_limits.h`, `piece_ui_gesture_lasso_vertices_max` in `registry/limits.toml`, `2,048` `vec2<f32>` vertices = `16 KiB` GPU upload buffer covering `4,096 px` decimated perimeter at `2.0 px` spacing, measured `< 0.12 ms` even-odd PIP test on `arm64`) |
+
+The animation, area, source-view, and lasso caps remain estimates for the `100 ms` budget. Their rows cite earlier native measurements or API and memory ceilings. Paired Mac and WebAssembly calibration remains pending. The path guard has polygon measurements, but gesture paths also need separate calibration. Lasso cost depends on both vertex count and mark count. The CPU benchmark does not measure GPU submission and draw cost for source scenes.
 
 Inside the `64 MiB` guard, `UiVm` paces incremental Luau GC and reclaims unreachable tables before large `sources.*` allocations and across frame boundaries. On a guard breach, `UiPanelHost` runs a full GC pass before retry.
 

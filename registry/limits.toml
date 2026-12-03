@@ -3470,7 +3470,7 @@ copies = [
 
 [limit.piece_ui_anim_channels_max]
 summary = "Maximum live animation channels retained per UI piece VM before LRU eviction."
-source = "Measured in tests/ui_piece/test_ui_anim.cpp on arm64: 8,192 live channels in caliper_ui::UiAnimTable (96 B Channel payload, 1.36 MiB total heap nodes) evaluate in 0.26 ms average, well below the 4.0 ms panel watchdog and 100 ms single-panel guard (src/host/ui_piece/ui_limits.h)."
+source = "Estimate for the 100 ms single-panel budget. A native test in tests/ui_piece/test_ui_anim.cpp measured 8,192 channels at 0.26 ms and 1.36 MiB. Paired Mac and WebAssembly calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 8192
@@ -3480,7 +3480,7 @@ copies = [
 
 [limit.piece_ui_area_depth_max]
 summary = "Maximum nested ui.area regions permitted during one UI panel frame."
-source = "Quarter of kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp) to cap ImGui BeginChild window depth and clip-rect depth below LUAI_MAXCCALLS (200)."
+source = "Estimate at one quarter of kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp). This bounds ImGui BeginChild depth below LUAI_MAXCCALLS (200). Paired Mac and WebAssembly calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 8
@@ -3490,7 +3490,7 @@ copies = [
 
 [limit.piece_ui_source_texture_side_max]
 summary = "Maximum width or height in texels for a source-bound GPU texture in ui.image, canvas.image, or plot.heatmap."
-source = "WebGPU default maxTextureDimension2D (8,192), matching CALIPER_NET_RESOURCE_SIDE_MAX in include/caliper/live_net.h."
+source = "Estimate for the 100 ms single-panel budget, with an API ceiling of 8,192 from WebGPU maxTextureDimension2D and CALIPER_NET_RESOURCE_SIDE_MAX. Paired Mac and WebAssembly calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 8192
@@ -3500,7 +3500,7 @@ copies = [
 
 [limit.piece_ui_source_texture_texels_max]
 summary = "Maximum total texels in one source-bound GPU texture for ui.image, canvas.image, or plot.heatmap."
-source = "Matches piece_limits::kPublishedTextureTexelsMax (4,096 by 4,096, 16,777,216 texels, 64 MiB RGBA8) in src/builder/include/caliper_builder/blueprint/piece.h."
+source = "Estimate for the 100 ms single-panel budget. The memory ceiling matches piece_limits::kPublishedTextureTexelsMax (16,777,216 texels, 64 MiB RGBA8). Paired Mac and WebAssembly calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 16777216
@@ -3510,7 +3510,7 @@ copies = [
 
 [limit.piece_ui_source_scene_points_max]
 summary = "Maximum rows in one source-bound scene.points or scene.lines batch."
-source = "Matches points@1 and lines@1 GPU storage buffer capacity (4,194,304 items, 128 MiB WebGPU storage limit) in src/host/scene/scene.h."
+source = "Estimate for the 100 ms single-panel budget. The capacity matches points@1 and lines@1 storage (4,194,304 items, 128 MiB). The CPU benchmark cannot measure GPU submission and draw cost on both backends."
 status = "active"
 class = "input_safety"
 value = 4194304
@@ -3530,7 +3530,7 @@ copies = [
 
 [limit.piece_ui_vector_path_points_max]
 summary = "Maximum flattened vertices permitted in one 2-D vector surface path."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp wavy polygon fill+stroke at 100 ms (Mac arm64: 851,968 at 99.33 ms, load avg 3.59-4.82; WASM wasm32: 630,784 at 99.09 ms, load avg 3.28-3.51); guard takes 524,288 below lower count."
+source = "Measured via tests/ui_piece/bench_ui_guards.cpp wavy polygon fill+stroke at 100 ms (Mac arm64: 851,968 at 99.33 ms, load avg 3.59-4.82; WASM wasm32: 630,784 at 99.09 ms, load avg 3.28-3.51); guard takes 524,288 below lower count. Estimate for gesture paths, which add Lua table decode and host projection cost. Paired gesture-path calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 524288
@@ -3573,7 +3573,7 @@ copies = [
 
 [limit.piece_ui_gesture_lasso_vertices_max]
 summary = "Maximum freehand polygon vertices retained by one canvas.lasso host gesture."
-source = "2,048 vec2<f32> vertices = 16 KiB GPU upload buffer in src/host/ui_piece/ui_limits.h covering 4,096 px decimated perimeter at 2.0 px spacing, measured < 0.12 ms even-odd PIP test on arm64."
+source = "Estimate for the 100 ms single-panel budget. The 2,048 vec2<f32> vertices occupy 16 KiB. The prior native PIP measurement was below 0.12 ms, but cost also depends on mark count. Paired Mac and WebAssembly calibration remains pending."
 status = "active"
 class = "input_safety"
 value = 2048
