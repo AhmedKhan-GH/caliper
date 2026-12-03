@@ -61,7 +61,7 @@ void check_reference(const fs::path& path, const Image& actual, bool update) {
 }
 }  // namespace
 
-TEST_CASE("gallery loading gate: complete frames through source arrival and live swap" * doctest::test_suite("gpu")) {
+TEST_CASE("gallery loading gate: complete frames through source arrival and live swap" * doctest::test_suite("gpu_nightly")) {
     auto* c = canvas();
     REQUIRE(c != nullptr);
     REQUIRE(c->resize(960, 600));
