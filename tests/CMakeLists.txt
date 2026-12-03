@@ -214,7 +214,14 @@ add_test(NAME caliper_scene_tests COMMAND caliper_scene_tests)
 # Sandboxed Luau UI piece VM and ImGui/ImPlot panel host tests (src/host/ui_piece),
 # plus Sternbild display font and GPOS kerning checks (src/host/ui/sternbild_fonts.*):
 # headless, no GPU, runs on macOS and Windows even when CALIPER_WITH_BUILDER=OFF.
-add_executable(caliper_ui_tests test_main.cpp ui_piece/test_ui_piece.cpp ui_piece/test_ui_anim.cpp ui_piece/test_ui_area.cpp ui_piece/test_ui_source_views.cpp test_sternbild_fonts.cpp)
+add_executable(caliper_ui_tests
+    test_main.cpp
+    ui_piece/test_ui_piece.cpp
+    ui_piece/test_ui_anim.cpp
+    ui_piece/test_ui_area.cpp
+    ui_piece/test_ui_source_views.cpp
+    ui_piece/test_ui_unified_draw.cpp
+    test_sternbild_fonts.cpp)
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")

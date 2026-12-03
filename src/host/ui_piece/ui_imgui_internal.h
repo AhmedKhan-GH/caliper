@@ -226,6 +226,7 @@ public:
         double y2,
         const UiPlotDragOptions& opts) override;
     std::pair<float, float> plot_to_pixels(double x, double y) override;
+    std::pair<float, float> plot_to_local_pixels(double x, double y) override;
     std::pair<double, double> pixels_to_plot(float px, float py) override;
     UiPlotLimits plot_limits() override;
     void plot_draw_line(
@@ -559,7 +560,21 @@ public:
     void analyze_text_layout(
         std::vector<std::string>& clipped_out,
         std::vector<std::string>& overlap_out) const;
+    UiCanvasInput capture_canvas_input_from_flags(
+        ImVec2 rmin,
+        ImVec2 rmax,
+        bool hovered,
+        bool active,
+        bool activated,
+        bool deactivated,
+        bool owns_wheel_y,
+        bool owns_wheel_x) const;
     UiCanvasInput capture_last_item_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
+    UiCanvasInput capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const;
+    ImDrawList* active_surface_draw_list() const;
+    ImVec2 active_surface_clip_min() const;
+    ImVec2 active_surface_clip_max() const;
+    int active_surface_region_id() const;
     void draw_rgba_image(
         ImDrawList* dl,
         ImVec2 clip_min,
@@ -652,6 +667,13 @@ public:
     std::vector<bool> table_pushed_style_;
     int open_table_depth_ = 0;
 
+    enum class ActiveSurfaceKind {
+        None,
+        Canvas,
+        Plot,
+        Scene,
+    };
+
     std::string active_plot_title_;
     bool plot_style_active_ = false;
     bool plot_pushed_font_ = false;
@@ -659,7 +681,11 @@ public:
     std::optional<double> plot_explicit_x_span_;
     std::optional<double> plot_explicit_y_span_;
     std::size_t canvas_source_image_seq_ = 0;
+    ImVec2 plot_rect_min_{0.0f, 0.0f};
+    ImVec2 plot_clip_min_{0.0f, 0.0f};
+    ImVec2 plot_clip_max_{0.0f, 0.0f};
 
+    ActiveSurfaceKind active_surface_kind_ = ActiveSurfaceKind::None;
     bool has_canvas_ = false;
     bool canvas_legacy_mode_ = false;
     bool canvas_vector_finished_ = false;

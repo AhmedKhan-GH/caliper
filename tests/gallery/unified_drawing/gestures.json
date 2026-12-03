@@ -1,0 +1,27 @@
+[
+  {
+    "op": "wait",
+    "frames": 1
+  },
+  {
+    "op": "click",
+    "panel": "surfaces",
+    "fx": 0.17,
+    "fy": 0.56,
+    "expect_linked_change": true
+  },
+  {
+    "op": "click",
+    "panel": "surfaces",
+    "fx": 0.52,
+    "fy": 0.56,
+    "expect_linked_change": true
+  },
+  {
+    "op": "click",
+    "panel": "surfaces",
+    "fx": 0.84,
+    "fy": 0.56,
+    "expect_linked_change": true
+  }
+]

@@ -63,8 +63,46 @@ struct UiVm::Impl {
     bool canvas_reserved = false;
     bool canvas_explicit_scope = false;
     std::string active_canvas_id;
+    std::string active_plot_hit_key;
+    std::string active_scene_hit_key;
     std::string active_canvas_cached_hit;
+    UiCoordSpace active_coord_space = UiCoordSpace::Pixels;
     std::size_t canvas_transform_depth = 0;
+
+    struct RecordedPathCmd {
+        enum class Kind {
+            MoveTo,
+            LineTo,
+            QuadTo,
+            CubicTo,
+            Arc,
+            ClosePath,
+        };
+        Kind kind = Kind::MoveTo;
+        UiCoordSpace space = UiCoordSpace::Pixels;
+        double x0 = 0.0;
+        double y0 = 0.0;
+        double z0 = 0.0;
+        double x1 = 0.0;
+        double y1 = 0.0;
+        double z1 = 0.0;
+        double x2 = 0.0;
+        double y2 = 0.0;
+        double z2 = 0.0;
+        bool has_z0 = false;
+        bool has_z1 = false;
+        bool has_z2 = false;
+        bool ccw = false;
+    };
+    std::vector<RecordedPathCmd> recorded_path;
+    std::size_t recorded_path_subpaths = 0;
+    bool recorded_path_has_open_subpath = false;
+    bool path_has_geometry = false;
+    std::optional<UiCoordSpace> path_materialized_space;
+    double path_materialized_z = 0.0;
+    std::optional<UiCoordSpace> path_explicit_space;
+    double path_explicit_z = 0.0;
+
     std::unordered_map<std::string, std::string> last_canvas_hits;
     std::unordered_map<std::string, std::string> staged_canvas_hits;
     UiAnimTable anim;
@@ -94,6 +132,21 @@ struct UiVm::Impl {
 
     static Impl* from_state(lua_State* state) {
         return static_cast<Impl*>(lua_callbacks(state)->userdata);
+    }
+
+    bool has_active_vector_surface() const {
+        return canvas_reserved || plot_open || scene_open;
+    }
+
+    void reset_path_recording() {
+        recorded_path.clear();
+        recorded_path_subpaths = 0;
+        recorded_path_has_open_subpath = false;
+        path_has_geometry = false;
+        path_materialized_space.reset();
+        path_materialized_z = 0.0;
+        path_explicit_space.reset();
+        path_explicit_z = 0.0;
     }
 
     void require_frame(lua_State* state);

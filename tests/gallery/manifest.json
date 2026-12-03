@@ -59,6 +59,15 @@
       "gestures": "tests/gallery/motion/gestures.json",
       "step": 2,
       "reference": "motion/settled.png"
+    },
+    {
+      "id": "unified_drawing/reference",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/unified_drawing",
+      "blueprint": "tests/gallery/unified_drawing/unified_drawing.blueprint.toml",
+      "gestures": "tests/gallery/unified_drawing/gestures.json",
+      "step": 3,
+      "reference": "unified_drawing/reference.png"
     }
   ]
 }
