@@ -61,6 +61,7 @@ public:
     UiSceneHost& operator=(const UiSceneHost&) = delete;
 
     std::vector<caliper::BoundSource> panel_sources(std::string_view panel) const override;
+    std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot> snapshot) const override;
     std::vector<caliper::BoundSource> frame_sources() const override;
     void begin_panel_frame() override;
     std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view panel) const override;

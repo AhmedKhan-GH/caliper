@@ -1306,14 +1306,24 @@ end}
 
 TEST_CASE("ui_piece: loading gate hides partial sources and swaps complete steps") {
     struct ExternalSources final : caliper_ui::UiSceneProvider {
-        struct Snapshot : SourceSnapshot { std::vector<caliper::BoundSource> sources; };
+        struct Snapshot : SourceSnapshot {
+            std::vector<caliper::BoundSource> sources;
+        };
         std::vector<caliper::BoundSource> sources;
         std::shared_ptr<const Snapshot> retained;
-        std::vector<caliper::BoundSource> panel_sources(std::string_view) const override { return sources; }
+        bool borrowed = false;
+        std::vector<caliper::BoundSource> panel_sources(std::string_view) const override {
+            return borrowed ? std::vector<caliper::BoundSource>{} : sources;
+        }
         std::vector<caliper::BoundSource> frame_sources() const override { return retained ? retained->sources : sources; }
+        std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot>) const override {
+            return sources;
+        }
         void begin_panel_frame() override { retained.reset(); }
         std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const override {
-            auto out = std::make_shared<Snapshot>(); out->sources = frame_sources(); return out;
+            auto out = std::make_shared<Snapshot>();
+            out->sources = frame_sources();
+            return out;
         }
         void use_source_snapshot(std::shared_ptr<const SourceSnapshot> value) override {
             retained = std::static_pointer_cast<const Snapshot>(std::move(value));
@@ -1331,6 +1341,7 @@ TEST_CASE("ui_piece: loading gate hides partial sources and swaps complete steps
     bool external = false;
     SUBCASE("panel sources") {}
     SUBCASE("external program sources") { external = true; }
+    SUBCASE("borrowed program sources") { external = true; provider.borrowed = true; }
     HeadlessImGui ui;
     caliper_ui::UiPanelHost host;
     if (external) host.set_scene_provider(&provider);
@@ -1355,7 +1366,9 @@ end }
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(640, 480));
         ImGui::Begin("Gate Host");
-        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        auto frame_input = input;
+        if (external) frame_input.bound_sources.clear();
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), frame_input, caliper_ui::sternbild_ui_look());
         ImGui::End();
         ui.end_frame();
         return out;

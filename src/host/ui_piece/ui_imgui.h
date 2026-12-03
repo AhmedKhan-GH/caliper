@@ -163,6 +163,7 @@ public:
     virtual std::vector<caliper::BoundSource> panel_sources(std::string_view) const { return {}; }
     virtual std::vector<caliper::BoundSource> frame_sources() const { return {}; }
     struct SourceSnapshot { virtual ~SourceSnapshot() = default; };
+    virtual std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot>) const { return {}; }
     virtual std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const { return {}; }
     virtual void use_source_snapshot(std::shared_ptr<const SourceSnapshot>) {}
     virtual void begin_panel_frame() {}

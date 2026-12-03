@@ -583,9 +583,11 @@ struct UiSceneHost::Impl {
     struct Sources final : SourceSnapshot {
         std::vector<caliper::BoundSource> states;
         std::map<caliper_draw::DrawFeed*, std::shared_ptr<caliper_draw::DrawFeed>> feeds;
+        std::set<std::string> panels;
     };
     std::shared_ptr<const Sources> retained_sources;
     std::set<caliper_draw::DrawFeed*> frame_feeds;
+    std::set<std::string> frame_panels;
     bool borrowed_entities = false;
     BackendOpener opener;
     float pixel_scale = 1.0f;
@@ -2120,11 +2122,24 @@ std::vector<caliper::BoundSource> UiSceneHost::frame_sources() const {
     return impl_->retained_sources ? impl_->retained_sources->states : impl_->frame_sources;
 }
 
+std::vector<caliper::BoundSource> UiSceneHost::current_sources(std::shared_ptr<const SourceSnapshot> snapshot) const {
+    std::vector<caliper::BoundSource> out;
+    const auto retained = std::dynamic_pointer_cast<const Impl::Sources>(std::move(snapshot));
+    if (!retained) return out;
+    for (const auto& panel : retained->panels) {
+        const auto current = panel_sources(panel);
+        out.insert(out.end(), current.begin(), current.end());
+    }
+    return out;
+}
+
 std::shared_ptr<const caliper_ui::UiSceneProvider::SourceSnapshot> UiSceneHost::snapshot_sources(std::string_view panel) const {
     if (impl_->retained_sources) return impl_->retained_sources;
     if (impl_->borrowed_entities) return {};
     auto out = std::make_shared<Impl::Sources>();
     out->states = impl_->frame_sources;
+    out->panels = impl_->frame_panels;
+    out->panels.insert(std::string(panel));
     auto feeds = impl_->frame_feeds;
     if (auto* feed = impl_->draw_feed_resolver ? impl_->draw_feed_resolver(std::string(panel)) : nullptr)
         feeds.insert(feed);
@@ -2144,6 +2159,7 @@ void UiSceneHost::begin_panel_frame() {
     impl_->panel_gpu_work = false;
     impl_->frame_sources.clear();
     impl_->frame_feeds.clear();
+    impl_->frame_panels.clear();
     impl_->retained_sources.reset();
     impl_->borrowed_entities = false;
 }
@@ -2232,6 +2248,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
         base_feed = found != impl_->retained_sources->feeds.end() ? found->second.get() : nullptr;
     }
     if (base_feed) {
+        impl_->frame_panels.insert(opts.panel.empty() ? key.panel_id : opts.panel);
         impl_->frame_feeds.insert(base_feed);
         const auto sources = base_feed->sources();
         impl_->frame_sources.insert(impl_->frame_sources.end(), sources.begin(), sources.end());

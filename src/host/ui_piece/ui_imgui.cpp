@@ -2376,6 +2376,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     bool has_external_sources = false;
     if (impl_->scene_provider) {
         auto sources = impl_->scene_provider->panel_sources(input.panel_id);
+        if (impl_->shown_scene_sources) {
+            const auto borrowed = impl_->scene_provider->current_sources(impl_->shown_scene_sources);
+            sources.insert(sources.end(), borrowed.begin(), borrowed.end());
+        }
         has_external_sources = !sources.empty();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
     }
