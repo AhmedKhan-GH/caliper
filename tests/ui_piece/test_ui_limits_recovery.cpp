@@ -1469,6 +1469,7 @@ TEST_CASE("ui_piece: upload completion precedes whole-frame publication") {
 return { draw = function(ctx: UiContext): ()
     canvas.begin("candidate", 200, 120)
     canvas.rect_filled(10, 10, 80, 40, if ctx.step == 5 then 0xFF2266CC else 0xFF228844)
+    canvas.text(190, 70, "Clipped Candidate Label", theme.text)
     canvas.finish()
     state.set("visible_step", ctx.step or 0)
 end }
@@ -1498,6 +1499,7 @@ end }
     CHECK(out.state_writes.size() == 1);
     CHECK(host.frames_drawn() == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(out.clipped_text.empty());
     provider.complete = false;
     input.bound_sources.front().step = 5;
     CHECK(draw().loading);

@@ -2654,6 +2654,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
+    backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
     const auto scene_snapshot = impl_->scene_provider
         ? impl_->scene_provider->snapshot_sources(input.panel_id) : nullptr;
     retainable &= !has_external_sources || bool(scene_snapshot);
@@ -2709,7 +2710,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
     capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);
-    backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
     backend.reset();
 
     if (out.slow_frame && child_dl) {
