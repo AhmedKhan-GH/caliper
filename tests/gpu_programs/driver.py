@@ -42,7 +42,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
 # waiting card of its command. A line that finds no card waits for one and does no harm.
 APPROVALS = (["approve blueprint.new mcp", "approve run.start mcp", "approve run.stop mcp",
-              "approve control.create mcp"]
+              "approve intervene.set mcp", "approve intervene.clear mcp"]
              + ["approve panel.create mcp"] * 3 + ["approve source.add mcp"] * 2
              + ["approve piece.update mcp"] * 2 + ["approve program.create mcp"] * 5)
 LOSS = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")

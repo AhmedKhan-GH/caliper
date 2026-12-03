@@ -42,7 +42,7 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 
 # The edit commands that the test sends, counted. Each one needs one decision at its card. The test seam of
 # the app reads one line "approve <command> <origin>" for each card. edit() refuses a send over the count.
-EDITS = {"blueprint.new": 1, "state.create": 3, "source.add": 9, "control.create": 9, "panel.create": 5,
+EDITS = {"blueprint.new": 1, "state.create": 4, "source.add": 9, "control.create": 4, "panel.create": 5,
          "annotation.set": 4, "layout.set": 1, "entity.set": 1, "entity.remove": 1, "source.remove": 1}
 # Commands of the effect "run". A line that finds no card waits for one and does no harm.
 RUNS = {"run.start": 1, "run.stop": 1, "run.set_param": 1, "intervene.set": 1, "intervene.clear": 1}
