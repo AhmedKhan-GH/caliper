@@ -137,12 +137,15 @@ std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
             const auto step = parent.params.find("fork_step");
             if (id == parent.params.end() || !id->is_string() || *id != spec.fork_id ||
                 step == parent.params.end() || !step->is_number_integer() || *step != spec.fork_step) continue;
-            attempted.insert(spec.fork_id);
-            if (std::any_of(runs.begin(), runs.end(), [&](const auto& run) { return run.id == spec.fork_id; })) continue;
+            if (std::any_of(runs.begin(), runs.end(), [&](const auto& run) { return run.id == spec.fork_id; })) {
+                attempted.insert(spec.fork_id);
+                continue;
+            }
             cb::RunForkRequest request;
             request.parent = parent.id;
             request.id = spec.fork_id;
             request.step = spec.fork_step;
+            request.require_exact_step = true;
             request.params = json::parse(spec.fork_params_json);
             for (auto& [key, value] : request.params.items()) {
                 const auto approved = parent.params.find("fork_" + key);
@@ -151,6 +154,9 @@ std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
             }
             cb::RunEntry started;
             const auto error = runner.fork(request, &started);
+            // The step notification can arrive before the producer saves its checkpoint.
+            if (error.code == cb::kRunNotReady) continue;
+            attempted.insert(spec.fork_id);
             if (error) return error.message;
         }
     }

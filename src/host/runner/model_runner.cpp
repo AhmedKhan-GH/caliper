@@ -1039,6 +1039,9 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
                                 (oldest ? "; its oldest kept checkpoint is at step " + std::to_string(*oldest) + "."
                                         : "; it keeps checkpoints from its first training step on."),
                             "args.step");
+            if (request.require_exact_step && kept_step != *request.step)
+                return fail(cb::kRunNotReady, "The run " + request.parent + " has not kept checkpoint " +
+                            std::to_string(*request.step) + ".", "args.step");
             for (std::size_t i = 0; i < request.interventions.size(); ++i) {
                 const json& iv = request.interventions[i];
                 const auto u = iv.find("until_step");
@@ -1080,7 +1083,8 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
                 break;
             }
             std::optional<std::uint64_t> oldest;
-            if (attempt >= 2 || !newest_kept_checkpoint(parent->dir, *request.step, &kept, &kept_step, &kept_ext, &oldest)) {
+            if (attempt >= 2 || !newest_kept_checkpoint(parent->dir, *request.step, &kept, &kept_step, &kept_ext, &oldest) ||
+                (request.require_exact_step && kept_step != *request.step)) {
                 fs::remove_all(dir, ec);
                 return fail(cb::kRunStartFailed, "The kept checkpoint " + kept.filename().u8string() + " of " +
                                                      request.parent + " could not be read: " + lec.message() + ".");

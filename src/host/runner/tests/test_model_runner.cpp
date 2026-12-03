@@ -995,6 +995,11 @@ TEST_CASE("runner: a fork with a step starts at once from the newest kept checkp
     fr.step = 17;
     fr.interventions = one_ablate();
     cb::RunEntry fork;
+    // A scheduled fork must wait, even though checkpoint 15 can serve a normal fork at 17.
+    fr.require_exact_step = true;
+    CHECK(runner.fork(fr, &fork).code == cb::kRunNotReady);
+    CHECK(runner.list().size() == 1);
+    fr.require_exact_step = false;
     REQUIRE(!runner.fork(fr, &fork));
     CHECK(fork.parent == std::optional<std::string>("base"));
     REQUIRE(runner.wait_for(state_is(fork.id, "running"), 60000));

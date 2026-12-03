@@ -112,6 +112,7 @@ Open **Word Attribution** from **Instruments** during or after that capture to i
 Both instruments share one capture in the workspace session.
 **Fine-Tune** starts 200 steps, with a sample every 50 steps and a fork at step 100.
 Its review card includes the fork learning rate of `1e-3`.
+The parent retains checkpoint 100, and the scheduled fork waits for that exact checkpoint.
 
 Installed instruments have the **Demo** tag in the Instruments list.
 Their runs use the demo's virtual environment, cache paths from `env.sh`, and license receipt from `demo.json`.

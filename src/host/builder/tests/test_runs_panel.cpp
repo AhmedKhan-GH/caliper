@@ -65,7 +65,13 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     const auto ws = fresh_dir("demo-launch");
     write_text(fs::path(ws) / "capture.py", "print('capture')\n");
     auto session = open_session(ws);
-    FakeRunner runner;
+    struct ScheduledRunner : FakeRunner {
+        bool checkpoint_ready = false;
+        cb::Error fork(const cb::RunForkRequest& r, cb::RunEntry* out) override {
+            if (!checkpoint_ready) return cb::Error(cb::kRunNotReady, "The exact checkpoint is not ready.");
+            return FakeRunner::fork(r, out);
+        }
+    } runner;
     session->set_model_runner(&runner);
     RunsPanel panel;
     panel.frame(session.get(), &runner);
@@ -98,8 +104,13 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     CHECK(runner.forks.empty());
     runner.runs[0].step = 100;
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    CHECK(runner.forks.empty());
+    CHECK(attempted.empty());
+    runner.checkpoint_ready = true;
+    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     REQUIRE(runner.forks.size() == 1);
     CHECK(runner.forks[0].step == 100);
+    CHECK(runner.forks[0].require_exact_step);
     CHECK(runner.forks[0].params["lr"] == 0.001);
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.size() == 1);
