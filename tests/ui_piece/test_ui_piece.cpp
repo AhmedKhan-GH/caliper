@@ -6113,7 +6113,9 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             }
         }
         if (piece_name == "mnist_transform_probe") {
-            in.tensors["images"] = make_tensor({2, 28, 28}, std::vector<double>(2 * 784, 0.25));
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.25));
             in.tensors["labels"] = make_tensor({2}, {7, 4});
         }
         return in;
@@ -7052,7 +7054,10 @@ TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and meas
         // Distinct off-center impulses let the test identify integer translations without interpolation.
         images[9 * 28 + 8] = 1;
         images[784 + 18 * 28 + 17] = 0.75;
-        input.tensors["images"] = {{2, 28, 28}, "f32", images};
+        for (int page = 0; page < 8; ++page)
+            input.tensors["images_" + std::to_string(page)] =
+                {{64, 784}, "f32", std::vector<double>(64 * 784, 0.0)};
+        std::copy(images.begin(), images.end(), input.tensors["images_0"].values.begin());
         input.tensors["labels"] = {{2}, "f32", {7, 4}};
         auto frame = [&]() {
             ++input.frame;
