@@ -43,8 +43,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
         ("grand_tour", "class_projection", .50, .437, .66, .56),
         ("draw", "conv_layers", .12, .32, .40, .48),
         ("morph", "morph_stage", .35, .49, .65, .49),
-        ("digit_occlusion", "probe_stage", .24, .52, .33, .58),
-        ("spatial_invariance", "probe_stage", .24, .52, .28, .56),
+        ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
+        ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
     ]
     try:
         for name, panel, x, y, x2, y2 in specs:
@@ -115,8 +115,19 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             elif name == "draw":
                 gestures.append({"op": "drag", "panel": "draw_pad", "fx": .40, "fy": .30,
                                  "fx2": .65, "fy2": .40, "frames": 4})
-            check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": gestures})
-            (s.capture_dir / f"fix-pr9-{name}-check.json").write_text(json.dumps(check, indent=2))
+            checks = []
+            for width, height in [(960, 600), (1440, 900)]:
+                replay = [dict(gesture) for gesture in gestures]
+                if name == "grand_tour":
+                    replay[0]["fy"] = .499 if width == 960 else .437
+                elif name == "morph":
+                    replay[0].update(x=width * (.28 + .72 * .35), x2=width * (.28 + .72 * .65))
+                elif panel == "probe_stage" and width == 960:
+                    replay[0].update(fy=.48, fy2=.54)
+                check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
+                checks.append(check["ok"])
+                suffix = "" if width == 1440 else "-960x600"
+                (s.capture_dir / f"fix-pr9-{name}{suffix}-check.json").write_text(json.dumps(check, indent=2))
             if name == "grand_tour":
                 s.call("cursor_set", {"live": True})
                 s.pace(1)
@@ -138,7 +149,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             panels = {p["id"]: s.call("panel_data", {"panel": p["id"]}) for p in blueprint["panel"]}
             fixture = {"blueprints": {name: blueprint}, "data": {name: panels}, "requests": []}
             (s.capture_dir / f"fix-pr9-{name}-web.json").write_text(json.dumps(fixture))
-            results[name] = {"step": s.run_step(run), "check": check["ok"], "error": ready_error,
+            results[name] = {"step": s.run_step(run), "check": all(checks), "error": ready_error,
                              "capture": capture}
     finally:
         s.call("run_stop", {"run": run})

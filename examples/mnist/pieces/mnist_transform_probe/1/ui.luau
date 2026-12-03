@@ -170,7 +170,10 @@ return {
         if count < 1 then ui.text_muted("No probe digits.") return end
         local digit = state_typed.int("probe_digit", 0, 0, count - 1)
         local choice = state_typed.int("cover_index", 3, 1, #COVERS)
-        ui.area("controls", 0, 0, 1, 0.22, function()
+        local _, panel_h = ui.avail_size()
+        local controls_h = (theme.row_height * 3 + theme.space_2 * 2 + theme.space_1) / panel_h
+        local method_h = (theme.row_height * 3 + theme.space_2) / panel_h
+        ui.area("controls", 0, 0, 1, controls_h, function()
             local d, changed = ui.slider_int("Probe Digit", digit, 0, count - 1)
             if changed then digit = d state.set("probe_digit", d) end
             if not shift then
@@ -198,7 +201,7 @@ return {
         if label ~= label or label < 0 or label > 9 or label % 1 ~= 0 then ui.text("Invalid probe label.") return end
         state.set("true_class", label)
         state.set("probe_count", count)
-        ui.area("geometry", 0, 0.22, 1, 0.63, function()
+        ui.area("geometry", 0, controls_h, 1, 1 - controls_h - method_h, function()
             local w, h = ui.avail_size()
             local gap = theme.space_3
             local size = math.min((w - gap) / 2, h - theme.row_height * 3 - theme.space_2)
@@ -245,7 +248,7 @@ return {
         local selected = (if shift then digit * 9 else 0) + (y - lo) * side + x - lo + 1
         local total = if shift then count * 9 else side * side
         publish(selected, count, shift, label, digit)
-        ui.area("method", 0, 0.86, 1, 0.14, function()
+        ui.area("method", 0, 1 - method_h, 1, method_h, function()
             ui.text_muted(if shift then "Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)" else "Zeiler & Fergus (ECCV 2014), Section 4.2")
             ui.text_muted(string.format("%d / %d positions. Pause training for a full scan.", completed, total))
             ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag the object, or select a map cell.")

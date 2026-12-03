@@ -6,14 +6,18 @@ return {
         local x, y = state_typed.int("probe_x", 0), state_typed.int("probe_y", 0)
         local label = state_typed.int("true_class", 0, 0, 9)
         local shift = state_typed.str("probe_method", "occlusion") == "shift"
-        ui.area("position", 0, 0, 1, 0.19, function()
+        local _, panel_h = ui.avail_size()
+        local position_h = (theme.row_height * 3 + theme.space_2) / panel_h
+        local summary_h = (theme.row_height * 5 + theme.space_2) / panel_h
+        local gap = theme.space_2 / panel_h
+        ui.area("position", 0, 0, 1, position_h, function()
             ui.text(string.format("Probe %d  /  True Class %d", digit, label))
             ui.text(string.format("%s (%+d, %+d) px", if shift then "Shift" else "Cover Origin", x, y))
             if state_typed.bool("retained", false) then
                 ui.text_muted("Prior: " .. state_typed.str("score_origin", "No Result"))
             else ui.text_muted("Selected Position Scores") end
         end)
-        ui.area("probabilities", 0, 0.19, 1, 0.53, function()
+        ui.area("probabilities", 0, position_h, 1, 1 - position_h - summary_h - gap, function()
             local p: { number } = {}
             for c = 0, 9 do
                 local value = state_typed.number("score_" .. c, -1)
@@ -21,10 +25,10 @@ return {
             end
             local w, h = ui.avail_size()
             canvas.begin("scores", w, h)
-            class_bars.draw(0, 0, w, h, p, { index_base = 0, true_class = state_typed.int("score_label", label), retained = state_typed.bool("retained", false) })
+            class_bars.draw(0, 0, w, h, p, { orientation = "vertical", index_base = 0, true_class = state_typed.int("score_label", label), retained = state_typed.bool("retained", false) })
             canvas.finish()
         end)
-        ui.area("summary", 0, 0.74, 1, 0.26, function()
+        ui.area("summary", 0, 1 - summary_h, 1, summary_h, function()
             if shift then
                 local n = state_typed.int("complete_digits", 0)
                 ui.text(string.format("%d / %d Complete Digits", n, state_typed.int("probe_count", 0)))

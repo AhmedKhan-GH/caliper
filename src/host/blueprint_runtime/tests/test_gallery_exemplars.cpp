@@ -96,6 +96,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["x2"] = size.first * (0.28 + 0.72 * .65);
                 gestures[0]["y2"] = 230;
             }
+            if (std::string(spec.panel) == "probe_stage") {
+                gestures[0]["fy"] = size.first == 960 ? .48 : .42;
+                gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
+            }
             if (std::string(spec.name) == "draw")
                 gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
