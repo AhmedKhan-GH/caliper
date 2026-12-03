@@ -1418,3 +1418,23 @@ TEST_CASE("ui_gestures: right-button strokes retain capture through left release
     CHECK(step(40, 50).state.released);
     CHECK_FALSE(store.has_active_capture());
 }
+
+TEST_CASE("ui_gestures: lasso coordinates consume the cumulative resource guard") {
+    HeadlessImGui gui;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_resource_elements = 3;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"(
+return { draw = function(_ctx)
+    canvas.begin("surface", 260, 160)
+    pcall(function() canvas.lasso("region", {draw = false}) end)
+    canvas.finish()
+end }
+)", limits));
+    nlohmann::json states = nlohmann::json::object();
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 20, 20, false).ok());
+    REQUIRE(run_imgui_panel_frame(gui, vm, states, 20, 20, true).ok());
+    const auto result = run_imgui_panel_frame(gui, vm, states, 100, 20, true);
+    CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(result.guard_usage.at("resource_elements").used == 4);
+}

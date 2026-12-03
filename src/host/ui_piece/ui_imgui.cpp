@@ -981,6 +981,14 @@ void ImGuiUiBackend::set_key_space_view(const std::map<std::string, UiKeySpaceSn
         scene_provider_->set_key_spaces(spaces);
 }
 
+bool ImGuiUiBackend::begin_key_mask_frame() {
+    return !scene_provider_ || scene_provider_->begin_key_mask_frame();
+}
+
+void ImGuiUiBackend::finish_key_mask_frame(bool commit) {
+    if (scene_provider_) scene_provider_->finish_key_mask_frame(commit);
+}
+
 UiSourceMarkPick ImGuiUiBackend::consume_last_mark_pick() {
     UiSourceMarkPick out = std::move(last_mark_pick_);
     last_mark_pick_ = UiSourceMarkPick{};

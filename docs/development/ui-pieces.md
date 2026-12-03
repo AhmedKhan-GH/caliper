@@ -518,6 +518,13 @@ Furniture modules share the same VM, source aliases, and key spaces as the calle
 
 ### GPU Mask Access
 
+Mask exports and CPU mask construction share an 8 MiB byte guard per panel frame.
+The registry marks this allowance as an estimate.
+Gesture result keys and lasso coordinates count against the cumulative resource element guard.
+A failed frame restores GPU masks and their snapshot versions before `UiPanelHost` replays the last good frame.
+`UiSceneHost` retains an immutable script snapshot and a GPU copy during each frame attempt.
+
+
 A draw piece imports `pick@2` to read the GPU mask for its key space.
 Each backend owns one buffer per active key space.
 Numeric keys range from zero through 4,194,303.

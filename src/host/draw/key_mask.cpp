@@ -12,6 +12,8 @@ constexpr std::uint64_t kMaskBytes = ((16ull + (caliper_pick::kMaskKeysMax / 32u
 
 void decode(KeyMasks::Space& space, const std::uint8_t* bytes, std::uint32_t capacity,
             std::uint64_t version) {
+    // Published snapshots can belong to a frame that the host must replay.
+    space.snapshot = std::make_shared<caliper_pick::MaskSnapshot>();
     auto& snapshot = *space.snapshot;
     std::memcpy(&snapshot.hovered, bytes, 4);
     std::memcpy(&snapshot.count, bytes + 4, 4);
@@ -37,6 +39,8 @@ KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs) : gfx_(g
 }
 
 KeyMasks::~KeyMasks() {
+    for (auto& [name, space] : saved_spaces_)
+        if (space.buffer) gfx_.release(space.buffer);
     for (auto& [name, space] : spaces_) {
         if (space.pending) gfx_.release(space.pending);
         if (space.staging) gfx_.release(space.staging);
@@ -136,11 +140,65 @@ bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids
     op.capacity = space.capacity;
     gfx::Frame frame;
     const auto offset = frame.uniform(&op, sizeof(op));
-    const auto groups = (operation == 0 || operation == 3) ? (space.capacity + 2047u) / 2048u : 1u;
+    const auto groups = operation == 4 ? (4u + (space.capacity + 31u) / 32u + 63u) / 64u :
+        (operation == 0 || operation == 3) ? (space.capacity + 2047u) / 2048u : 1u;
     frame.dispatch(pipeline_, {&group, 1}, {&offset, 1}, std::max(1u, groups), 1, 1);
     const bool ok = gfx_.submit(std::move(frame)) != 0;
     gfx_.release(group);
     return ok;
+}
+
+bool KeyMasks::begin_frame() {
+    if (frame_active_) return false;
+    for (const auto& [name, space] : spaces_) {
+        auto saved = space;
+        saved.buffer = gfx_.create_buffer({kMaskBytes, gfx::kStorage, false, "saved key-space mask"});
+        saved.pending = {};
+        saved.staging = {};
+        saved_spaces_.emplace(name, saved);
+        // Copy the full allocation, including keys beyond the current capacity.
+        saved.capacity = caliper_pick::kMaskKeysMax;
+        if (!saved.buffer || !operation(saved, 4, {}, 0, -1, -1, space.buffer)) {
+            finish_frame(true);
+            return false;
+        }
+    }
+    frame_active_ = true;
+    return true;
+}
+
+void KeyMasks::finish_frame(bool commit) {
+    if (!commit && frame_active_) {
+        for (auto& [name, space] : spaces_) {
+            if (space.pending) gfx_.release(space.pending);
+            if (space.staging) gfx_.release(space.staging);
+            const auto buffer = space.buffer;
+            const auto consumer = space.consumer;
+            const auto saved = saved_spaces_.find(name);
+            if (saved != saved_spaces_.end()) {
+                auto target = space;
+                target.capacity = caliper_pick::kMaskKeysMax;
+                operation(target, 4, {}, 0, -1, -1, saved->second.buffer);
+                space = saved->second;
+            } else {
+                std::vector<std::uint32_t> words(kMaskBytes / 4, 0);
+                words[0] = caliper_pick::kNoKey;
+                gfx_.write_buffer(buffer, 0, words.data(), kMaskBytes);
+                space = Space{};
+            }
+            space.buffer = buffer;
+            space.consumer = consumer;
+            space.used_frame = frame_;
+            space.pending = {};
+            space.staging = {};
+        }
+        // The color cache must replay the restored bits, even when a version rolls back.
+        ++version_;
+    }
+    for (auto& [name, space] : saved_spaces_)
+        if (space.buffer) gfx_.release(space.buffer);
+    saved_spaces_.clear();
+    frame_active_ = false;
 }
 
 void KeyMasks::poll(std::uint64_t frame) {
@@ -148,7 +206,7 @@ void KeyMasks::poll(std::uint64_t frame) {
     // One complete frame lets new views acquire their tokens before retirement.
     for (auto it = spaces_.begin(); it != spaces_.end();) {
         auto& space = it->second;
-        if (space.consumer.use_count() == 1 && frame > space.used_frame + 1) {
+        if (!frame_active_ && space.consumer.use_count() == 1 && frame > space.used_frame + 1) {
             if (space.pending) gfx_.release(space.pending);
             if (space.staging) gfx_.release(space.staging);
             if (space.buffer) gfx_.release(space.buffer);

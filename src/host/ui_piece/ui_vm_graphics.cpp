@@ -4900,6 +4900,9 @@ UiRegionOptions parse_region_opts(
 }
 
 int push_region_result(lua_State* state, UiVm::Impl* self, UiRegionResult& res, bool is_lasso) {
+    self->consume_guard(state, res.keys.size() + (is_lasso ? 2 * res.state.points.size() : 0),
+                        self->limits.max_resource_elements, self->resource_elements_max_used,
+                        "gesture result elements");
     if (self->plot_open && (res.state.has_selection || res.state.active)) {
         const auto [px0, py0] = self->active_backend->local_pixels_to_plot(res.state.x0, res.state.y0);
         const auto [px1, py1] = self->active_backend->local_pixels_to_plot(res.state.x1, res.state.y1);

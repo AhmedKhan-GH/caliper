@@ -3389,13 +3389,23 @@ copies = [
 ]
 
 [limit.piece_ui_resource_elements_max]
-summary = "Maximum decoded resource elements exposed by sources.resource(name) during one UI piece panel frame."
+summary = "Maximum cumulative resource elements, pick keys, and gesture result coordinates exposed during one UI piece panel frame."
 source = "Measured via tests/ui_piece/bench_ui_guards.cpp 4-field structs at 100 ms (Mac arm64: 413,696 at 97.16 ms, load avg 3.59-4.82; WASM wasm32: 260,096 at 92.24 ms, load avg 3.28-3.51), clamped to 131,072 to fit inside the 64 MiB VM heap."
 status = "active"
 class = "input_safety"
 value = 131072
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kResourceElementsMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_pick_mask_bytes_max]
+summary = "Maximum cumulative bytes in script mask exports and CPU mask construction during one UI piece panel frame."
+source = "Estimate. The 8 MiB allowance holds sixteen full 4,194,304-key masks and leaves 56 MiB of the default VM heap for other data. It bounds repeated copies before allocation. No timing measurement establishes this allowance."
+status = "active"
+class = "input_safety"
+value = 8388608
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kPickMaskBytesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_heatmap_cells_max]

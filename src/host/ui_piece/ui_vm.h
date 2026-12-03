@@ -309,6 +309,7 @@ struct UiFrameLimits {
     std::size_t max_tensor_values = limits::kTensorValuesMax;
     std::size_t max_table_rows = limits::kTableRowsMax;
     std::size_t max_resource_elements = limits::kResourceElementsMax;
+    std::size_t max_pick_mask_bytes = limits::kPickMaskBytesMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
@@ -1433,6 +1434,8 @@ public:
 
     // Key-space hover/selection observation & same-frame hit reporting.
     virtual void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
+    virtual bool begin_key_mask_frame() { return true; }
+    virtual void finish_key_mask_frame(bool) {}
     virtual std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) { return {}; }
     virtual UiSourceMarkPick consume_last_mark_pick() { return {}; }
 

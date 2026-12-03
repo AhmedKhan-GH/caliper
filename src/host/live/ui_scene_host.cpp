@@ -623,6 +623,8 @@ struct UiSceneHost::Impl {
     };
 
     std::shared_ptr<const void> viewport_texture_lease;
+    bool mask_frame_active = false;
+    std::size_t saved_highlight_count = 0;
 #if defined(CALIPER_HAVE_DRAW)
     std::unique_ptr<caliper_draw::KeyMasks> masks;
 
@@ -1982,10 +1984,35 @@ void UiSceneHost::track_key_highlight(std::string_view space, const caliper_ui::
 
 caliper_draw::KeyMasks* UiSceneHost::ensure_key_masks() {
 #if defined(CALIPER_HAVE_DRAW)
-    if (!impl_->masks && impl_->ensure_backend())
+    if (!impl_->masks && impl_->ensure_backend()) {
         impl_->masks = std::make_unique<caliper_draw::KeyMasks>(*impl_->gfx, impl_->programs);
+        if (impl_->mask_frame_active) impl_->masks->begin_frame();
+    }
 #endif
     return key_masks();
+}
+
+bool UiSceneHost::begin_key_mask_frame() {
+    impl_->saved_highlight_count = impl_->highlight_frame == ImGui::GetFrameCount()
+        ? impl_->cpu_highlights.size() : 0;
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks && !impl_->masks->begin_frame()) return false;
+#endif
+    impl_->mask_frame_active = true;
+    return true;
+}
+
+void UiSceneHost::finish_key_mask_frame(bool commit) {
+    impl_->mask_frame_active = false;
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) impl_->masks->finish_frame(commit);
+    if (!commit) {
+        impl_->cpu_highlights.resize(std::min(impl_->saved_highlight_count, impl_->cpu_highlights.size()));
+        for (auto& [key, viewport] : impl_->viewports)
+            if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+        impl_->refresh_cpu_highlights();
+    }
+#endif
 }
 
 void UiSceneHost::flush_key_masks() {
@@ -3766,8 +3793,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             canvas_inp.hovered);
 
 #if defined(CALIPER_HAVE_DRAW)
-        if (!impl_->masks && impl_->ensure_backend())
-            impl_->masks = std::make_unique<caliper_draw::KeyMasks>(*impl_->gfx, impl_->programs);
+        ensure_key_masks();
         if (impl_->masks && &view->backend() == impl_->gfx) {
             const auto runtimes = view->draw_runtimes();
             used_gpu_pick = !vp.staged_marks.empty() || std::any_of(runtimes.begin(), runtimes.end(),

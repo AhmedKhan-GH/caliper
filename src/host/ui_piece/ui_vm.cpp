@@ -1497,6 +1497,18 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> read_mask(lua_State* state, in
     }
     if (!selected) return {};
     if (selected->mask) return selected->mask;
+    std::uint32_t capacity = 0;
+    const auto measure = [&](const UiPickKey& key) {
+        const auto value = key.as_int();
+        if (value && *value >= 0 && *value < caliper_pick::kMaskKeysMax)
+            capacity = std::max(capacity, std::uint32_t(*value) + 1);
+    };
+    if (selected->selection) {
+        if (selected->selection->key) measure(*selected->selection->key);
+        for (const auto& key : selected->selection->keys) measure(key);
+    }
+    self->consume_guard(state, ((capacity + 31u) / 32u) * 4u, self->limits.max_pick_mask_bytes,
+                        self->pick_mask_bytes_used, "pick mask bytes");
     auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
     mask->version = selected->version;
     const auto add = [&](const UiPickKey& key) {
@@ -1525,6 +1537,9 @@ int l_picks_mask(lua_State* state) {
     const auto mask = read_mask(state, 1);
     if (mask) {
         const auto bytes = (mask->capacity + 7u) / 8u;
+        auto* self = UiVm::Impl::from_state(state);
+        self->consume_guard(state, bytes, self->limits.max_pick_mask_bytes,
+                            self->pick_mask_bytes_used, "pick mask bytes");
         auto* buffer = static_cast<std::uint8_t*>(lua_newbuffer(state, bytes));
         for (std::size_t i = 0; i < bytes; ++i)
             buffer[i] = i / 4 < mask->bits.size() ? std::uint8_t(mask->bits[i / 4] >> ((i & 3u) * 8u)) : 0;
@@ -4476,6 +4491,17 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         return out;
     }
 
+    if (!backend.begin_key_mask_frame()) {
+        out.error.code = caliper_codes::kProgramUiError;
+        out.error.message = "Cannot preserve GPU masks for this frame.";
+        return out;
+    }
+    struct MaskFrame {
+        UiBackend& backend;
+        bool commit = false;
+        ~MaskFrame() { backend.finish_key_mask_frame(commit); }
+    } mask_frame{backend};
+
     impl_->steps = 0;
     impl_->steps_exceeded = false;
     impl_->time_exceeded = false;
@@ -4494,6 +4520,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->tensor_values_max_used = 0;
     impl_->table_rows_max_used = 0;
     impl_->resource_elements_max_used = 0;
+    impl_->pick_mask_bytes_used = 0;
     impl_->area_depth_max_used = 0;
     impl_->source_texture_side_max_used = 0;
     impl_->source_texture_texels_max_used = 0;
@@ -4607,6 +4634,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
         rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
         rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
+        rec("pick_mask_bytes", impl_->pick_mask_bytes_used, impl_->limits.max_pick_mask_bytes);
         rec("commands", impl_->commands_count, impl_->limits.max_commands);
         rec("cmd_array_values", dst.cmd_array_values_max_used, impl_->limits.max_cmd_array_values);
         rec("cmd_buffer_bytes", dst.cmd_buffer_bytes_used, impl_->limits.max_cmd_buffer_bytes);
@@ -4804,6 +4832,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
                        caliper_ui::UiClock::now() - impl_->frame_start)
                        .count();
     out.anim_settled = impl_->anim.all_settled_current_frame();
+    mask_frame.commit = true;
     out.slow_frame = (impl_->limits.quality_frame_ms > 0.0 && out.frame_ms > impl_->limits.quality_frame_ms);
     fill_guard_usage(out);
     out.missing_sources = std::move(impl_->missing_sources);

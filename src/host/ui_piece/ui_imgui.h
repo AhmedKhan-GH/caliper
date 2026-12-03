@@ -196,6 +196,8 @@ public:
     virtual void track_key_highlight(std::string_view, const UiPickKey&,
                                      std::function<void(bool, bool)>) {}
     virtual void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
+    virtual bool begin_key_mask_frame() { return true; }
+    virtual void finish_key_mask_frame(bool) {}
 
     virtual void pre_render_writes(
         std::string_view /*panel_id*/,

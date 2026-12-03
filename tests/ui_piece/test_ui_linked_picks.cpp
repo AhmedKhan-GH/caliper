@@ -1317,3 +1317,34 @@ end}
     const auto result = vm.frame(input, backend);
     CHECK_MESSAGE(result.ok(), result.error.message);
 }
+
+TEST_CASE("mask exports and sparse CPU masks consume a cumulative byte guard through pcall") {
+    for (bool sparse : {false, true}) {
+        CAPTURE(sparse);
+        caliper_ui::UiFrameLimits limits;
+        limits.max_pick_mask_bytes = 16;
+        caliper_ui::UiVm vm;
+        REQUIRE(vm.load(sparse ? R"(
+return { draw = function(_ctx)
+    picks.select({key = 64, space = "cloud"})
+    pcall(function() picks.count("cloud"); picks.count("cloud") end)
+end }
+)" : R"(
+return { draw = function(_ctx)
+    pcall(function() picks.mask("cloud"); picks.mask("cloud") end)
+end }
+)", limits));
+        caliper_ui::UiFrameInput input;
+        if (!sparse) {
+            auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask->capacity = 65;
+            mask->bits = {0, 0, 1};
+            input.key_spaces["cloud"].mask = mask;
+        }
+        NullBackend backend;
+        const auto result = vm.frame(input, backend);
+        CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK(result.guard_usage.at("pick_mask_bytes").used == (sparse ? 24 : 18));
+        CHECK(result.pick_writes.empty());
+    }
+}

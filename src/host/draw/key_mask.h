@@ -49,6 +49,8 @@ public:
     void poll(std::uint64_t frame);
     bool pending() const;
     std::uint64_t version() const { return version_; }
+    bool begin_frame();
+    void finish_frame(bool commit);
 
 private:
     caliper_gfx::Backend& gfx_;
@@ -57,6 +59,8 @@ private:
     caliper_gfx::Texture empty_ids_;
     caliper_gfx::Buffer empty_keys_;
     std::map<std::string, Space> spaces_;
+    std::map<std::string, Space> saved_spaces_;
+    bool frame_active_ = false;
     std::uint64_t version_ = 0, frame_ = 0;
     bool blocking_ = false;
 };

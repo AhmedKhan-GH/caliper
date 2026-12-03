@@ -571,6 +571,8 @@ public:
 
     void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
+    bool begin_key_mask_frame() override;
+    void finish_key_mask_frame(bool commit) override;
     UiSourceMarkPick consume_last_mark_pick() override;
 
     bool scene_begin(

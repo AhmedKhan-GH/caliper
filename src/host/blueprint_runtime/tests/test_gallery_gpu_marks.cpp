@@ -394,6 +394,12 @@ return { draw = function(_ctx)
     state.set("count", count)
     state.set("selected10", picks.is_selected(10, "sparse") and 1 or 0)
     state.set("selected20", picks.is_selected(20, "sparse") and 1 or 0)
+    if state.get("fail") == 1 then
+        picks.select({key = 10, space = "sparse"})
+        assert(picks.count("sparse") == 1)
+        assert(picks.is_selected(10, "sparse"))
+        while true do end
+    end
 end }
 )luau";
     piece.hash = caliper_builder::programs::piece_hash(piece);
@@ -404,7 +410,7 @@ end }
     program.panel = "p";
     program.piece = {piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
     bp.programs.push_back(program);
-    for (const char* name : {"x1", "x2", "y", "hit_key", "hit_index", "hover_key", "count", "selected10", "selected20"}) {
+    for (const char* name : {"x1", "x2", "y", "hit_key", "hit_index", "hover_key", "count", "selected10", "selected20", "fail"}) {
         blueprint::StateVar state;
         state.id = name;
         state.type = blueprint::StateType::number;
@@ -462,6 +468,25 @@ end }
         CHECK(value("hit_key") == key);
         CHECK(value("hit_index") == item);
     }
+    const auto before_failure = runtime->pick_mask_status().at("sparse");
+    REQUIRE(before_failure.count == 1);
+    REQUIRE(values.set_state("fail", 1, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    std::vector<std::uint8_t> failed_pixels;
+    std::string failure_why;
+    REQUIRE(offscreen->render_step(1.0f / 60.0f, nullptr,
+        [&](const ImRect& area) { runtime->draw(area, offscreen->look()); }, &failed_pixels, &failure_why));
+    const auto failed = runtime->ui_panel_output("p");
+    REQUIRE(failed);
+    CHECK(failed->kept_last_good_frame);
+    CHECK_FALSE(failed->error.ok());
+    const auto restored = runtime->pick_mask_status().at("sparse");
+    CHECK(restored.version == before_failure.version);
+    CHECK(restored.snapshot_version == before_failure.snapshot_version);
+    CHECK(restored.count == before_failure.count);
+    REQUIRE(values.set_state("fail", 0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    frame();
+    CHECK(value("selected20") == 1);
+    CHECK(value("selected10") == 0);
     offscreen->with_context([&] { runtime.reset(); ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
 }
 
@@ -541,7 +566,22 @@ TEST_CASE("GPU custom position opt-in preserves hover and click without a positi
         REQUIRE(view.read_pixels(&selected, &why));
         CHECK(selected != before);
         CHECK(selected != hovered);
+        const auto saved = masks.snapshot("custom");
+        REQUIRE(masks.begin_frame());
+        auto& failed_space = *masks.ensure("custom", 4096);
+        masks.change(failed_space, true);
+        REQUIRE(masks.operation(failed_space, 0));
+        masks.readback(1);
+        CHECK(masks.snapshot("custom")->count == 0);
+        CHECK(saved->selected(0));
+        masks.finish_frame(false);
+        CHECK(masks.snapshot("custom")->version == saved->version);
+        REQUIRE(view.refresh_key_colors());
+        std::vector<std::uint8_t> restored;
+        REQUIRE(view.read_pixels(&restored, &why));
+        CHECK(restored == selected);
         auto& space = *masks.ensure("custom", 1);
+        CHECK(space.capacity == 1);
         masks.change(space, true);
         REQUIRE(masks.operation(space, 0));
         draw(false, false, 1);
