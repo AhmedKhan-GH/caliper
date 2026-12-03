@@ -1,5 +1,5 @@
 // Tests of CommandRegistry: registration, every common error, handlers that
-// throw, undo and redo by closures and by inverse invocations, rollback of a
+// throw, undo and redo by record kind, rollback of a
 // failed undo or redo, approval (also of history moves) and the journal.
 #include <caliper_builder/commands/registry.h>
 
@@ -42,7 +42,7 @@ CommandDescriptor descriptor(const std::string& name, bool mutates, bool destruc
     return d;
 }
 
-// A store of integers edited by toy commands, each undone by a closure pair.
+// A store of integers edited by toy commands, with a handler for their undo records.
 struct Store {
     std::map<std::string, int> values;
     int fail_undo_of = -1;  // the value whose undo fails
@@ -64,26 +64,23 @@ CommandInvocation inv(const std::string& name, json args = json::object(), Comma
 
 // toy.set {key, value}: sets a value; undo restores the previous one.
 void add_toy(CommandRegistry& r, Store& s, bool destructive = false) {
+    r.bind_undo("set_value", [&s](const json& fields, bool undo) {
+        const std::string key = fields.at("key");
+        const int value = fields.at("value");
+        if (undo && value == s.fail_undo_of) return cb::Error("toy.conflict", "The value changed.");
+        if (!undo && value == s.fail_redo_of) return cb::Error("toy.conflict", "Cannot redo.");
+        if (undo && !fields.at("had").get<bool>()) s.values.erase(key);
+        else s.values[key] = undo ? fields.at("before").get<int>() : value;
+        return cb::Error();
+    });
     REQUIRE(r.add(descriptor("toy.set", true, destructive), [&s](const CommandContext& c) {
                  const std::string key = c.invocation.args.value("key", "k");
                  const int value = c.invocation.args.value("value", 0);
                  const bool had = s.values.count(key) > 0;
                  const int before = had ? s.values[key] : 0;
                  s.values[key] = value;
-                 return CommandOutput::ok(
-                     {{"key", key}},
-                     UndoRecord::closures(
-                         [&s, key, before, had, value] {
-                             if (value == s.fail_undo_of) return cb::Error("toy.conflict", "The value changed.");
-                             if (had) s.values[key] = before;
-                             else s.values.erase(key);
-                             return cb::Error();
-                         },
-                         [&s, key, value] {
-                             if (value == s.fail_redo_of) return cb::Error("toy.conflict", "Cannot redo.");
-                             s.values[key] = value;
-                             return cb::Error();
-                         }));
+                 return CommandOutput::ok({{"key", key}}, {"set_value", {{"key", key}, {"value", value},
+                                                                         {"had", had}, {"before", before}}});
              }).ok());
 }
 
@@ -221,7 +218,7 @@ TEST_CASE("results are checked against their schema when asked") {
     CHECK(bad.error.where == "result.n");
 }
 
-TEST_CASE("undo and redo by closure pairs, and the redo rule") {
+TEST_CASE("undo and redo by record kind, and the redo rule") {
     CommandRegistry r;
     Store s;
     add_toy(r, s);
@@ -287,23 +284,33 @@ TEST_CASE("groups undo as one step, and merge keys merge a drag") {
     CHECK(s.values["ratio"] == 50);
 }
 
-TEST_CASE("undo by an inverse invocation, and redo by running the command again") {
+TEST_CASE("undo and redo restore a panel through its registered handler") {
     CommandRegistry r;
     std::map<std::string, int> panels;
     int creates = 0;
+    r.bind_undo("panel", [&](const json& fields, bool undo) {
+        const std::string key = fields.at("key");
+        if (fields.at("created").get<bool>() == undo) {
+            if (!panels.erase(key)) return cb::Error("toy.not_found", "No such key.");
+        } else {
+            if (!panels.emplace(key, fields.at("value").get<int>()).second) return cb::Error("toy.exists", "It exists.");
+            ++creates;
+        }
+        return cb::Error();
+    });
     REQUIRE(r.add(descriptor("toy.add", true), [&](const CommandContext& c) {
                  const std::string key = c.invocation.args.value("key", "");
                  if (panels.count(key)) return CommandOutput::fail(cb::Error("toy.exists", "It exists."));
                  panels[key] = c.invocation.args.value("value", 0);
                  ++creates;
-                 return CommandOutput::ok({{"key", key}}, UndoRecord::inverse("toy.remove", {{"key", key}}));
+                 return CommandOutput::ok({{"key", key}}, {"panel", {{"key", key}, {"value", panels[key]}, {"created", true}}});
              }).ok());
     REQUIRE(r.add(descriptor("toy.remove", true), [&](const CommandContext& c) {
                  const std::string key = c.invocation.args.value("key", "");
                  if (!panels.count(key)) return CommandOutput::fail(cb::Error("toy.not_found", "No such key."));
                  const int value = panels[key];
                  panels.erase(key);
-                 return CommandOutput::ok({}, UndoRecord::inverse("toy.add", {{"key", key}, {"value", value}}));
+                 return CommandOutput::ok({}, {"panel", {{"key", key}, {"value", value}, {"created", false}}});
              }).ok());
     REQUIRE(r.invoke(inv("toy.add", {{"key", "heat"}, {"value", 7}})).ok);
     REQUIRE(r.invoke(inv("history.undo")).ok);
@@ -314,7 +321,7 @@ TEST_CASE("undo by an inverse invocation, and redo by running the command again"
     REQUIRE(r.invoke(inv("history.undo")).ok);
     CHECK(panels.empty());
 
-    // The workspace changed underneath: the inverse fails, and the history says so.
+    // The workspace changed underneath: the undo fails, and the history says so.
     REQUIRE(r.invoke(inv("history.redo")).ok);
     panels.erase("heat");  // changed outside the command layer
     const auto failed = r.invoke(inv("history.undo"));
@@ -411,6 +418,10 @@ TEST_CASE("an outcome with no effect is a read: the redo stack, the history and 
     Store s;
     add_toy(r, s);
     int undo_runs = 0;
+    r.bind_undo("preview", [&](const json&, bool undo) {
+        if (undo) ++undo_runs;
+        return cb::Error();
+    });
     // toy.preview: a dry run of toy.set. Its undo record, if any, is ignored.
     REQUIRE(r.add(descriptor("toy.preview", true), [&](const CommandContext& c) {
                  if (c.invocation.args.value("key", "") == "bad") {
@@ -419,7 +430,7 @@ TEST_CASE("an outcome with no effect is a read: the redo stack, the history and 
                      return failed;
                  }
                  CommandOutput out = CommandOutput::unchanged({{"preview", true}});
-                 out.undo = UndoRecord::closures([&] { ++undo_runs; return cb::Error(); }, [] { return cb::Error(); });
+                 out.undo = UndoRecord{"preview", json::object()};
                  return out;
              }).ok());
 

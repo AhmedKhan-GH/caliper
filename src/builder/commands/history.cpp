@@ -1,5 +1,7 @@
 #include <caliper_builder/commands/history.h>
 
+#include "../../caliper_versions.gen.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -13,24 +15,24 @@ std::size_t json_size(const json& v) { return v.dump(-1, ' ', false, json::error
 
 }  // namespace
 
-UndoRecord UndoRecord::closures(std::function<Error()> undo, std::function<Error()> redo, std::size_t bytes) {
-    UndoRecord r;
-    r.kind = Kind::closures;
-    r.undo = std::move(undo);
-    r.redo = std::move(redo);
-    r.bytes = bytes;
-    return r;
+json UndoRecord::to_json() const {
+    json value{{"version", caliper_versions::kUndoRecord}, {"kind", kind}, {"fields", fields}};
+    if (!merged_redo.is_null()) value["merged_redo"] = merged_redo;
+    return value;
 }
 
-UndoRecord UndoRecord::inverse(std::string name, json args) {
-    UndoRecord r;
-    r.kind = Kind::inverse;
-    r.inverse_name = std::move(name);
-    r.inverse_args = std::move(args);
-    return r;
+std::optional<UndoRecord> UndoRecord::from_json(const json& value) {
+    if (!value.is_object() || !value.contains("version") || !value["version"].is_number_integer() ||
+        value["version"] != caliper_versions::kUndoRecord || !value.contains("kind") || !value["kind"].is_string() ||
+        value["kind"].get_ref<const std::string&>().empty() || !value.contains("fields") || !value["fields"].is_object())
+        return std::nullopt;
+    UndoRecord record{value["kind"].get<std::string>(), value["fields"]};
+    if (value.contains("merged_redo")) {
+        if (!value["merged_redo"].is_object()) return std::nullopt;
+        record.merged_redo = value["merged_redo"];
+    }
+    return record;
 }
-
-UndoRecord UndoRecord::none() { return UndoRecord{}; }
 
 std::vector<std::uint64_t> HistoryStep::seqs() const {
     std::vector<std::uint64_t> out;
@@ -61,18 +63,20 @@ CommandHistory::CommandHistory(HistoryLimits limits) : limits_(limits) {
 }
 
 std::size_t CommandHistory::record_cost(const HistoryRecord& r) {
-    switch (r.undo.kind) {
-        case UndoRecord::Kind::closures: return std::max<std::size_t>(r.undo.bytes, 256);
-        case UndoRecord::Kind::inverse:
-            return json_size(r.undo.inverse_args) + json_size(r.invocation.args) + 128;
-        case UndoRecord::Kind::none: return 0;
-    }
-    return 0;
+    if (r.undo.kind.empty()) return 0;
+    // The existing estimate reserves 128 bytes for metadata and at least 256 for a record.
+    // Count long identifiers and all journal sequence numbers when they exceed that reserve.
+    const auto& inv = r.invocation;
+    const std::size_t metadata = r.undo.kind.size() + inv.id.size() + inv.name.size() + inv.group.size() +
+                                 inv.merge_key.size() + inv.preview.size() + inv.client.size() +
+                                 inv.source_panel.size() + r.seqs.size() * sizeof(std::uint64_t);
+    std::size_t bytes = std::max<std::size_t>(128, metadata) + json_size(r.undo.fields) + json_size(inv.args);
+    if (!r.undo.merged_redo.is_null()) bytes += json_size(r.undo.merged_redo);
+    return std::max<std::size_t>(256, bytes);
 }
 
 void CommandHistory::record(HistoryRecord rec, std::string at) {
     redo_.clear();
-    rec.cost = record_cost(rec);
     const CommandInvocation& inv = rec.invocation;
     if (!undo_.empty() && !sealed_) {
         HistoryStep& top = undo_.back();
@@ -83,10 +87,7 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
             const bool soon = rec.last >= last.last && rec.last - last.last <= limits_.merge_window;
             if (same && soon && last.merged < limits_.max_merged) {
                 // Keep the first undo; take the newest redo and invocation.
-                if (rec.undo.kind == UndoRecord::Kind::closures) {
-                    last.undo.redo = std::move(rec.undo.redo);
-                    last.undo.bytes = std::max(last.undo.bytes, rec.undo.bytes);
-                }
+                last.undo.merged_redo = std::move(rec.undo.fields);
                 last.invocation = std::move(rec.invocation);
                 last.seqs.insert(last.seqs.end(), rec.seqs.begin(), rec.seqs.end());
                 last.merged += 1;
@@ -99,6 +100,7 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
             }
         }
         if (!inv.group.empty() && top.group == inv.group) {
+            rec.cost = record_cost(rec);
             top.records.push_back(std::move(rec));
             top.at = std::move(at);
             open_step_ = top.id;
@@ -112,6 +114,7 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
     step.group = inv.group;
     step.origin = inv.origin;
     step.at = std::move(at);
+    rec.cost = record_cost(rec);
     step.records.push_back(std::move(rec));
     open_step_ = step.id;
     undo_.push_back(std::move(step));
@@ -137,6 +140,7 @@ void CommandHistory::undone() {
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     open_step_ = 0;
+    enforce(true);
 }
 
 void CommandHistory::redone() {
@@ -166,7 +170,7 @@ void CommandHistory::clear() {
     bytes_ = 0;
 }
 
-void CommandHistory::enforce() {
+void CommandHistory::enforce(bool keep_top_redo) {
     auto step_cost = [](HistoryStep& s) {
         s.cost = 0;
         for (const auto& r : s.records) s.cost += r.cost;
@@ -176,10 +180,16 @@ void CommandHistory::enforce() {
     std::size_t total = 0;
     for (auto& s : undo_) total += step_cost(s);
     for (auto& s : redo_) total += step_cost(s);
-    // Drop the oldest undo steps, never the newest, until the total fits.
-    std::size_t drop = 0;
-    while (total > limits_.max_bytes && drop + 1 < undo_.size()) total -= undo_[drop++].cost;
-    if (drop > 0) undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(drop));
+    // A document undo can capture a larger redo snapshot. Drop the oldest undo
+    // steps first, then the most distant redos. Always retain the step just moved.
+    auto trim = [&](std::vector<HistoryStep>& stack, bool keep_top) {
+        std::size_t drop = 0;
+        while (total > limits_.max_bytes && drop + (keep_top ? 1 : 0) < stack.size())
+            total -= stack[drop++].cost;
+        stack.erase(stack.begin(), stack.begin() + static_cast<std::ptrdiff_t>(drop));
+    };
+    trim(undo_, !keep_top_redo);
+    trim(redo_, keep_top_redo || undo_.empty());
     bytes_ = total;
 }
 

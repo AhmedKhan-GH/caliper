@@ -15,7 +15,6 @@ using caliper_builder::UndoRecord;
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
-namespace cb = caliper_builder;
 
 namespace {
 
@@ -27,25 +26,15 @@ HistoryRecord rec(const std::string& name, Clock::time_point at, const std::stri
     r.invocation.group = group;
     r.invocation.merge_key = merge_key;
     r.invocation.origin = origin;
-    r.undo = UndoRecord::closures([] { return cb::Error(); }, [] { return cb::Error(); });
+    r.undo = UndoRecord{"toy", json::object()};
     r.last = at;
     if (seq) r.seqs.push_back(seq);
     return r;
 }
 
-// A closure pair whose undo and redo report the values they would restore.
-HistoryRecord set_record(int before, int after, std::vector<int>& log, Clock::time_point at,
-                         const std::string& key) {
+HistoryRecord set_record(int before, int after, Clock::time_point at, const std::string& key) {
     HistoryRecord r = rec("toy.set", at, {}, key);
-    r.undo = UndoRecord::closures(
-        [&log, before] {
-            log.push_back(before);
-            return cb::Error();
-        },
-        [&log, after] {
-            log.push_back(after);
-            return cb::Error();
-        });
+    r.undo = {"toy", {{"before", before}, {"after", after}}};
     return r;
 }
 
@@ -78,24 +67,22 @@ TEST_CASE("each command without a group is a step, and a group joins the top ste
 
 TEST_CASE("commands with one merge key merge within the window into one record") {
     CommandHistory h;  // a 1000 ms window
-    std::vector<int> log;
     const auto t = Clock::now();
-    h.record(set_record(0, 1, log, t, "slider"), "a");
-    h.record(set_record(1, 2, log, t + milliseconds(16), "slider"), "b");
-    h.record(set_record(2, 3, log, t + milliseconds(900), "slider"), "c");
-    h.record(set_record(3, 4, log, t + milliseconds(1800), "slider"), "d");  // 900 ms after the last: still merges
+    h.record(set_record(0, 1, t, "slider"), "a");
+    h.record(set_record(1, 2, t + milliseconds(16), "slider"), "b");
+    h.record(set_record(2, 3, t + milliseconds(900), "slider"), "c");
+    h.record(set_record(3, 4, t + milliseconds(1800), "slider"), "d");  // 900 ms after the last: still merges
     REQUIRE(h.undo_stack().size() == 1);
     const auto& step = h.undo_stack()[0];
     REQUIRE(step.records.size() == 1);
     CHECK(step.records[0].merged == 4);
     CHECK(step.count() == 4);
     // The record keeps the first undo and the newest redo.
-    CHECK(step.records[0].undo.undo().ok());
-    CHECK(step.records[0].undo.redo().ok());
-    CHECK(log == std::vector<int>{0, 4});
+    CHECK(step.records[0].undo.fields.at("before") == 0);
+    CHECK(step.records[0].undo.merged_redo.at("after") == 4);
 
     // A pause longer than the window begins a new step.
-    h.record(set_record(4, 5, log, t + milliseconds(2801), "slider"), "e");
+    h.record(set_record(4, 5, t + milliseconds(2801), "slider"), "e");
     CHECK(h.undo_stack().size() == 2);
 }
 
@@ -158,7 +145,7 @@ TEST_CASE("merging needs the same key, name, origin and group, and an open step"
     }
 }
 
-TEST_CASE("a merged inverse record keeps its first inverse and takes the newest invocation") {
+TEST_CASE("a merged data record keeps its first undo fields and takes the newest invocation") {
     CommandHistory h;
     const auto t = Clock::now();
     for (int v = 1; v <= 3; ++v) {
@@ -166,14 +153,14 @@ TEST_CASE("a merged inverse record keeps its first inverse and takes the newest 
         r.invocation.name = "toy.set";
         r.invocation.merge_key = "k";
         r.invocation.args = {{"value", v}};
-        r.undo = UndoRecord::inverse("toy.set", {{"value", v - 1}});
+        r.undo = UndoRecord{"toy", {{"value", v - 1}}};
         r.last = t;
         r.seqs = {static_cast<std::uint64_t>(10 + v)};
         h.record(std::move(r), "");
     }
     REQUIRE(h.undo_stack().size() == 1);
     const auto& r = h.undo_stack()[0].records[0];
-    CHECK(r.undo.inverse_args == json{{"value", 0}});
+    CHECK(r.undo.fields == json{{"value", 0}});
     CHECK(r.invocation.args == json{{"value", 3}});
     CHECK(h.undo_stack()[0].seqs() == std::vector<std::uint64_t>{11, 12, 13});
 }
@@ -210,7 +197,10 @@ TEST_CASE("memory beyond max_bytes drops the oldest steps but keeps the newest")
     CommandHistory h(limits);
     auto big = [](std::size_t bytes) {
         HistoryRecord r = rec("a.big", Clock::now());
-        r.undo.bytes = bytes;
+        // The estimate includes the two JSON objects and 128 bytes of bookkeeping.
+        r.undo.fields["text"] = "";
+        const auto overhead = 128 + r.invocation.args.dump().size() + r.undo.fields.dump().size();
+        if (bytes > overhead) r.undo.fields["text"] = std::string(bytes - overhead, 'x');
         return r;
     };
     for (int i = 0; i < 5; ++i) h.record(big(3000), "");
@@ -219,13 +209,13 @@ TEST_CASE("memory beyond max_bytes drops the oldest steps but keeps the newest")
     h.record(big(50000), "");  // larger than the bound alone
     CHECK(h.undo_stack().size() == 1);
     CHECK(h.bytes() == 50000);
-    h.record(big(1), "");  // closures cost at least 256 bytes
+    h.record(big(1), "");  // records cost at least 256 bytes
     CHECK(h.undo_stack().size() == 1);
     CHECK(h.bytes() == 256);
 
     HistoryRecord inv = rec("a.inv", Clock::now());
     inv.invocation.args = {{"text", std::string(1000, 't')}};
-    inv.undo = UndoRecord::inverse("a.inv", {{"text", std::string(500, 'u')}});
+    inv.undo = UndoRecord{"toy", {{"text", std::string(500, 'u')}}};
     CHECK(CommandHistory::record_cost(inv) == 1011 + 511 + 128);
 }
 

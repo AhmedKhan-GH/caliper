@@ -11,6 +11,8 @@
 
 #include <doctest/doctest.h>
 
+#include <set>
+
 #include "../../../caliper_versions.gen.h"
 #include "helpers.h"
 
@@ -816,4 +818,44 @@ TEST_CASE("session: the program host reconciles after each change of the open bl
     s->set_program_host(nullptr);
     ok(*s, "program.remove", {{"id", "image"}});
     CHECK(programs.programs.back() == 1);   // no host, no call
+}
+
+TEST_CASE("each registered undo record preserves its fields through JSON text") {
+    Fixture f("undo-record-text");
+    const std::string recipe =
+        "caliper_loader = 0\n[loader]\nid = \"m\"\n[input]\npath = \"data/metrics.csv\"\n[[output]]\nname = \"m\"\n";
+    ok(*f.s, "loader.create", {{"text", recipe}});
+    ok(*f.s, "loader.update", {{"id", "m"}, {"text", recipe + "sql = \"SELECT step FROM input\"\n"}});
+    ok(*f.s, "loader.delete", {{"id", "m"}});
+    ok(*f.s, "blueprint.new");
+    for (const std::string title : {"First", "Second"}) {
+        const std::string text = "caliper_blueprint = " + std::to_string(blueprint::kFormatVersion) +
+                                 "\n[instrument]\ntitle = '" + title + "'";
+        REQUIRE(invoke(*f.s, "blueprint.set_text", {{"text", text}}, kUi, {}, "title").ok);
+    }
+    ok(*f.s, "blueprint.new");
+    ok(*f.s, "history.undo");  // The redo snapshot now holds the document that was open.
+
+    const auto history = f.s->registry().history_snapshot();
+    std::set<std::string> seen;
+    for (const auto* stack : {&history.undo_stack(), &history.redo_stack()}) {
+        for (const auto& step : *stack) {
+            for (const auto& item : step.records) {
+                const UndoRecord& record = item.undo;
+                CAPTURE(record.kind);
+                const json wire = json::parse(record.to_json().dump());
+                auto decoded = UndoRecord::from_json(wire);
+                REQUIRE(decoded);
+                CHECK(decoded->kind == record.kind);
+                CHECK(decoded->fields == record.fields);
+                CHECK(decoded->merged_redo == record.merged_redo);
+                json newer = wire;
+                newer["version"] = wire.at("version").get<int>() + 1;
+                CHECK_FALSE(UndoRecord::from_json(newer));
+                seen.insert(record.kind);
+            }
+        }
+    }
+    const auto kinds = f.s->registry().undo_kinds();
+    CHECK(seen == std::set<std::string>(kinds.begin(), kinds.end()));
 }

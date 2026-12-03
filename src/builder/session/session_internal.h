@@ -278,8 +278,10 @@ struct Session::Impl {
     LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const;
     LoadedBlueprint load_instrument(const std::string& id, const blueprint::SourceResolver& res) const;
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
+    void bind_document_undo();
+    void bind_loader_undo();
     UndoRecord replace_document(Document next);
-    UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes,
+    UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes = 0,
                                 std::optional<bool> set_staged = std::nullopt,
                                 CommandOrigin stage_origin = CommandOrigin::ui);
     bool instrument_saved(const std::string& id) const;

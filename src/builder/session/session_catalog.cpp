@@ -15,6 +15,17 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
+constexpr char kLoaderCreate[] = "loader_create";
+constexpr char kLoaderUpdate[] = "loader_update";
+constexpr char kLoaderDelete[] = "loader_delete";
+
+LoaderParse read_recorded_recipe(const std::string& id, const json& recipe) {
+    LoaderParse parsed = parse_loader(recipe.get_ref<const std::string&>());
+    if (!parsed.error && parsed.loader.id != id)
+        parsed.error = Error(caliper_codes::kLoaderIdMismatch, "The saved recipe names a different loader.", id);
+    return parsed;
+}
+
 }  // namespace
 
 // Checks the input path of a loader for its origin, and grants a path
@@ -152,34 +163,10 @@ CommandOutput Session::Impl::data_query(const CommandContext& ctx) {
 // The undo of commands that created loaders: deletes them if their recipes
 // are unchanged; the redo saves them again and runs those that ran.
 UndoRecord Session::Impl::made_loaders_undo(std::vector<MadeLoader> made) {
-    std::size_t bytes = 256;
-    for (const auto& m : made) bytes += m.recipe.size() + m.id.size();
-    auto undo = [this, made]() -> Error {
-        for (const auto& m : made) {
-            LoaderStore::LoaderGet got = store->get(m.id);
-            if (got.error.code == caliper_codes::kLoaderNotFound || got.record.recipe != m.recipe)
-                return Error(caliper_codes::kHistoryConflict,
-                             "The loader " + m.id + " changed since it was created.", m.id);
-        }
-        for (const auto& m : made)
-            if (Error e = store->remove(m.id)) return e;
-        provider->touch();
-        return {};
-    };
-    auto redo = [this, made]() -> Error {
-        for (const auto& m : made)
-            if (store->get(m.id).error.code != caliper_codes::kLoaderNotFound)
-                return Error(caliper_codes::kHistoryConflict, "A loader " + m.id + " exists again.", m.id);
-        for (const auto& m : made) {
-            LoaderParse p = parse_loader(m.recipe);
-            if (p.error) return p.error;
-            if (Error e = store->save(p.loader)) return e;
-            if (m.ran) run_loader(m.id, false);  // a redo never runs a Python script
-        }
-        provider->touch();
-        return {};
-    };
-    return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
+    json loaders = json::array();
+    for (auto& m : made)
+        loaders.push_back({{"id", std::move(m.id)}, {"recipe", std::move(m.recipe)}, {"ran", m.ran}});
+    return {kLoaderCreate, {{"loaders", std::move(loaders)}}};
 }
 
 CommandOutput Session::Impl::data_import(const CommandContext& ctx) {
@@ -351,28 +338,8 @@ CommandOutput Session::Impl::loader_update(const CommandContext& ctx) {
     json result{{"id", id}, {"outputs", std::move(outputs)}};
     LoaderParse old = parse_loader(previous);
     if (old.error) return CommandOutput::ok(std::move(result));  // a broken recipe cannot be saved back
-    auto undo = [this, id, previous, now]() -> Error {
-        if (store->get(id).record.recipe != now)
-            return Error(caliper_codes::kHistoryConflict, "The loader " + id + " changed since it was updated.", id);
-        LoaderParse p = parse_loader(previous);
-        if (p.error) return p.error;
-        Error e = store->save(p.loader);
-        provider->touch();
-        return e;
-    };
-    auto redo = [this, id, previous, now, run]() -> Error {
-        if (store->get(id).record.recipe != previous)
-            return Error(caliper_codes::kHistoryConflict,
-                         "The loader " + id + " changed since its update was undone.", id);
-        LoaderParse p = parse_loader(now);
-        if (p.error) return p.error;
-        if (Error e = store->save(p.loader)) return e;
-        if (run) run_loader(id, false);  // a redo never runs a Python script
-        provider->touch();
-        return {};
-    };
-    return CommandOutput::ok(std::move(result),
-                             UndoRecord::closures(std::move(undo), std::move(redo), previous.size() + now.size() + 256));
+    return CommandOutput::ok(std::move(result), {kLoaderUpdate, {{"id", id}, {"before", previous},
+                                                                 {"after", now}, {"run", run}}});
 }
 
 CommandOutput Session::Impl::loader_run(const CommandContext& ctx) {
@@ -412,26 +379,74 @@ CommandOutput Session::Impl::loader_delete(const CommandContext& ctx) {
     provider->touch();
     json result{{"id", id}, {"removed", removed}};
     if (got.error) return CommandOutput::ok(std::move(result));  // a broken recipe cannot be saved back
-    auto undo = [this, id, recipe]() -> Error {
-        if (store->get(id).error.code != caliper_codes::kLoaderNotFound)
-            return Error(caliper_codes::kHistoryConflict, "A loader " + id + " exists again.", id);
-        LoaderParse p = parse_loader(recipe);
-        if (p.error) return p.error;
-        Error e = store->save(p.loader);
+    return CommandOutput::ok(std::move(result), {kLoaderDelete, {{"id", id}, {"recipe", recipe}}});
+}
+
+void Session::Impl::bind_loader_undo() {
+    registry->bind_undo(kLoaderCreate, [this](const json& fields, bool undo) -> Error {
+        const auto& loaders = fields.at("loaders").get_ref<const json::array_t&>();
+        std::vector<std::pair<Loader, bool>> restore;
+        for (const auto& loader : loaders) {
+            const auto& id = loader.at("id").get_ref<const std::string&>();
+            const auto got = store->get(id);
+            const bool missing = got.error.code == caliper_codes::kLoaderNotFound;
+            if (undo) {
+                if (missing || got.record.recipe != loader.at("recipe"))
+                    return Error(caliper_codes::kHistoryConflict, "The loader " + id + " changed since it was created.", id);
+            } else {
+                if (!missing) return Error(caliper_codes::kHistoryConflict, "A loader " + id + " exists again.", id);
+                LoaderParse parsed = read_recorded_recipe(id, loader.at("recipe"));
+                if (parsed.error) return parsed.error;
+                restore.emplace_back(std::move(parsed.loader), loader.at("ran").get<bool>());
+            }
+        }
+        if (undo) {
+            for (const auto& loader : loaders)
+                if (Error e = store->remove(loader.at("id").get_ref<const std::string&>())) return e;
+        } else {
+            for (const auto& [loader, ran] : restore) {
+                if (Error e = store->save(loader)) return e;
+                if (ran) run_loader(loader.id, false);  // Redo never runs Python.
+            }
+        }
+        provider->touch();
+        return {};
+    });
+    registry->bind_undo(kLoaderUpdate, [this](const json& fields, bool undo) -> Error {
+        const auto& id = fields.at("id").get_ref<const std::string&>();
+        if (store->get(id).record.recipe != fields.at(undo ? "after" : "before")) {
+            const char* change = undo ? " changed since it was updated." : " changed since its update was undone.";
+            return Error(caliper_codes::kHistoryConflict, "The loader " + id + change, id);
+        }
+        const bool run = !undo && fields.at("run").get<bool>();
+        LoaderParse parsed = read_recorded_recipe(id, fields.at(undo ? "before" : "after"));
+        if (parsed.error) return parsed.error;
+        Error e = store->save(parsed.loader);
+        if (!undo && e) return e;
+        if (run) run_loader(id, false);
         provider->touch();
         return e;
-    };
-    auto redo = [this, id, recipe]() -> Error {
-        LoaderStore::LoaderGet now = store->get(id);
-        if (now.error.code == caliper_codes::kLoaderNotFound || now.record.recipe != recipe)
-            return Error(caliper_codes::kHistoryConflict,
-                         "The loader " + id + " changed since its deletion was undone.", id);
-        Error e = store->remove(id);
+    });
+    registry->bind_undo(kLoaderDelete, [this](const json& fields, bool undo) -> Error {
+        const auto& id = fields.at("id").get_ref<const std::string&>();
+        const auto& recipe = fields.at("recipe");
+        const auto got = store->get(id);
+        Error e;
+        if (undo) {
+            if (got.error.code != caliper_codes::kLoaderNotFound)
+                return Error(caliper_codes::kHistoryConflict, "A loader " + id + " exists again.", id);
+            LoaderParse parsed = read_recorded_recipe(id, recipe);
+            if (parsed.error) return parsed.error;
+            e = store->save(parsed.loader);
+        } else {
+            if (got.error.code == caliper_codes::kLoaderNotFound || got.record.recipe != recipe)
+                return Error(caliper_codes::kHistoryConflict,
+                             "The loader " + id + " changed since its deletion was undone.", id);
+            e = store->remove(id);
+        }
         provider->touch();
         return e;
-    };
-    return CommandOutput::ok(std::move(result),
-                             UndoRecord::closures(std::move(undo), std::move(redo), recipe.size() + 256));
+    });
 }
 
 }  // namespace caliper_builder

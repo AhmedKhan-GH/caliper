@@ -3,9 +3,9 @@
 // stack and one redo stack of steps, each step one or more records that undo
 // and redo together.
 //
-// A handler of a mutating command returns an UndoRecord: a closure pair, an
-// inverse invocation, or none. CommandHistory only keeps the records; the
-// registry runs them. record() files a successful command's record:
+// A command handler returns data for undo and redo. An empty record means
+// the command has no undo. CommandHistory keeps the records and the registry
+// runs the handler for each kind. record() files a successful command's record:
 //   - with a merge key, it merges into the last record of the top step when
 //     that record has the same key, name, origin and kind, the step has the
 //     same group and is still open (no undo or redo since), the last command
@@ -17,7 +17,7 @@
 // mutating command that cannot be undone, and also closes merging. seal()
 // makes the next record() begin a new step, whatever its group or merge key. The undo
 // stack holds at most max_steps steps, and both stacks at most max_bytes,
-// dropping the oldest undo steps first but never the newest one.
+// dropping the oldest undo steps first and keeping the step just recorded or moved.
 //
 // Not thread-safe: the registry guards it with its lock. No function throws.
 #include <caliper_builder/commands/command.h>
@@ -28,28 +28,21 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace caliper_builder {
 
 struct UndoRecord {
-    enum class Kind { none, closures, inverse };
-    Kind kind = Kind::none;
-    // A closure pair: each returns an empty Error on success. An undo must
-    // check that the state it replaces is the one its command left, and fail
-    // with "history.conflict" when it is not.
-    std::function<Error()> undo;
-    std::function<Error()> redo;
-    std::size_t bytes = 0;  // the memory the closures hold, as the handler estimates it
-    // An inverse invocation, run through the registry's handlers.
-    std::string inverse_name;
-    nlohmann::json inverse_args = nlohmann::json::object();
+    std::string kind;  // empty for a command without an undo
+    nlohmann::json fields = nlohmann::json::object();
+    // A merge keeps the first command's undo and the last command's redo.
+    // An unmerged record uses the same fields in both directions.
+    nlohmann::json merged_redo = nullptr;
 
-    static UndoRecord closures(std::function<Error()> undo, std::function<Error()> redo, std::size_t bytes = 0);
-    static UndoRecord inverse(std::string name, nlohmann::json args);
-    static UndoRecord none();
+    nlohmann::json to_json() const;
+    static std::optional<UndoRecord> from_json(const nlohmann::json& value);
 };
 
 struct HistoryLimits {
@@ -66,7 +59,6 @@ struct HistoryRecord {
     std::size_t merged = 1;
     std::chrono::steady_clock::time_point last;  // when the newest merged command ran
     bool destructive = false;                    // the command is destructive
-    bool inverse_destructive = false;            // its inverse names a destructive command
     std::size_t cost = 0;                        // set by the history
 };
 
@@ -126,12 +118,11 @@ public:
     std::vector<HistoryStepSummary> redo_summaries(std::size_t limit) const;
     static HistoryStepSummary summarize(const HistoryStep& step);
 
-    // A closure pair costs what its handler declares, at least 256 bytes; an
-    // inverse costs its arguments and the original's as JSON text, plus 128.
+    // Estimate from the retained fields and invocation arguments.
     static std::size_t record_cost(const HistoryRecord& record);
 
 private:
-    void enforce();
+    void enforce(bool keep_top_redo = false);
 
     HistoryLimits limits_;
     std::vector<HistoryStep> undo_;

@@ -14,7 +14,7 @@ namespace {
 
 using nlohmann::json;
 
-// Set while a handler, an undo closure or a redo closure runs on this thread,
+// Set while a command or history handler runs on this thread,
 // so that a handler cannot invoke a command.
 thread_local bool g_in_handler = false;
 
@@ -194,6 +194,18 @@ Error CommandRegistry::add_all(const std::vector<CommandDescriptor>& descriptors
     return {};
 }
 
+void CommandRegistry::bind_undo(std::string kind, UndoHandler handler) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    undo_handlers_.insert_or_assign(std::move(kind), std::move(handler));
+}
+
+std::vector<std::string> CommandRegistry::undo_kinds() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<std::string> kinds;
+    for (const auto& entry : undo_handlers_) kinds.push_back(entry.first);
+    return kinds;
+}
+
 Error CommandRegistry::bind(std::string_view name, CommandHandler handler) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     const auto it = commands_.find(name);
@@ -286,6 +298,11 @@ std::vector<PendingApproval> CommandRegistry::pending_approvals() const {
                                       p.requested_at, p.review});
     }
     return out;
+}
+
+CommandHistory CommandRegistry::history_snapshot() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return history_;
 }
 
 CommandRegistry::HistoryState CommandRegistry::history_state(std::size_t limit) const {
@@ -643,16 +660,12 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
         }
         const std::uint64_t seq = journal_this ? journal_do(kept, true, {}, allowed_by) : 0;
         if (changed) {
-            if (out.undo.kind == UndoRecord::Kind::none) {
+            if (out.undo.kind.empty()) {
                 history_.pass_by();
             } else {
                 HistoryRecord record;
                 record.invocation = kept;
                 record.destructive = entry.descriptor.destructive;
-                if (out.undo.kind == UndoRecord::Kind::inverse) {
-                    const auto inverse = commands_.find(out.undo.inverse_name);
-                    record.inverse_destructive = inverse != commands_.end() && inverse->second.descriptor.destructive;
-                }
                 record.undo = std::move(out.undo);
                 if (seq) record.seqs.push_back(seq);
                 record.last = options_.steady_now();
@@ -708,11 +721,11 @@ CommandResult CommandRegistry::run_follow_ups(const CommandInvocation& inv, cons
             // Undo the follow-ups that ran, newest first, so that a failed
             // invocation changes nothing.
             for (std::size_t j = outs.size(); j-- > 0;) {
-                if (outs[j].no_effect || outs[j].undo.kind == UndoRecord::Kind::none) continue;
+                if (outs[j].no_effect || outs[j].undo.kind.empty()) continue;
                 HistoryRecord r;
                 r.invocation = subs[j];
                 r.undo = std::move(outs[j].undo);
-                if (Error again = undo_record(r, inv)) {
+                if (Error again = apply_record(r, true)) {
                     history_.clear();
                     return fail(Error(caliper_codes::kHistoryInconsistent,
                                       subs[k].name + " failed (" + o.error.message + "), and undoing " + subs[j].name +
@@ -733,17 +746,13 @@ CommandResult CommandRegistry::run_follow_ups(const CommandInvocation& inv, cons
         CommandOutput& o = outs[k];
         if (o.no_effect) continue;  // a follow-up that changed nothing is a read
         const std::uint64_t seq = journal_do(subs[k], true, {});
-        if (o.undo.kind == UndoRecord::Kind::none) {
+        if (o.undo.kind.empty()) {
             history_.pass_by();
             continue;
         }
         HistoryRecord record;
         record.invocation = subs[k];
         record.destructive = false;
-        if (o.undo.kind == UndoRecord::Kind::inverse) {
-            const auto inverse = commands_.find(o.undo.inverse_name);
-            record.inverse_destructive = inverse != commands_.end() && inverse->second.descriptor.destructive;
-        }
         record.undo = std::move(o.undo);
         if (seq) record.seqs.push_back(seq);
         record.last = options_.steady_now();
@@ -768,81 +777,43 @@ std::pair<ApprovalDecision, std::vector<std::uint64_t>> CommandRegistry::history
         const HistoryStep& step = stack[stack.size() - 1 - i];
         ids.push_back(step.id);
         for (const auto& record : step.records) {
-            // The command that would really run: for an undo by inverse, the
-            // inverse; for a closure undo or any redo, the command itself.
-            std::string name = record.invocation.name;
-            bool destructive = record.destructive;
-            if (undo && record.undo.kind == UndoRecord::Kind::inverse) {
-                name = record.undo.inverse_name;
-                destructive = record.inverse_destructive;
-            }
-            if (!destructive) continue;
-            const auto it = commands_.find(name);
+            if (!record.destructive) continue;
+            const auto it = commands_.find(record.invocation.name);
             if (it == commands_.end()) continue;
             CommandInvocation as = inv;
-            as.name = name;
-            as.args = undo && record.undo.kind == UndoRecord::Kind::inverse ? record.undo.inverse_args
-                                                                              : record.invocation.args;
+            as.name = record.invocation.name;
+            as.args = record.invocation.args;
             decision = stricter(decision, ask_policy(it->second.descriptor, as));
         }
     }
     return {decision, ids};
 }
 
-Error CommandRegistry::undo_record(HistoryRecord& record, const CommandInvocation& by) {
-    if (record.undo.kind == UndoRecord::Kind::closures) {
-        if (!record.undo.undo) return Error(caliper_codes::kHistoryUndoFailed, "The record has no undo.", record.invocation.name);
-        HandlerScope scope;
-        try {
-            return record.undo.undo();
-        } catch (const std::exception& e) {
-            return Error(caliper_codes::kCommandHandlerFailed, e.what(), record.invocation.name);
-        } catch (...) {
-            return Error(caliper_codes::kCommandHandlerFailed, "The undo threw a non-standard exception.", record.invocation.name);
-        }
-    }
-    const auto it = commands_.find(record.undo.inverse_name);
-    if (it == commands_.end() || !it->second.handler)
-        return Error(caliper_codes::kHistoryUndoFailed, "The inverse command " + record.undo.inverse_name + " is not available.",
+Error CommandRegistry::apply_record(HistoryRecord& record, bool undo) {
+    const auto handler = undo_handlers_.find(record.undo.kind);
+    if (handler == undo_handlers_.end() || !handler->second)
+        return Error(undo ? caliper_codes::kHistoryUndoFailed : caliper_codes::kHistoryRedoFailed,
+                     "No history handler for " + record.undo.kind + ".", record.invocation.name);
+    HandlerScope scope;
+    try {
+        json& fields = !undo && !record.undo.merged_redo.is_null() ? record.undo.merged_redo : record.undo.fields;
+        Error error = handler->second(fields, undo);
+        if (!error) record.cost = CommandHistory::record_cost(record);
+        return error;
+    } catch (const std::exception& e) {
+        return Error(caliper_codes::kCommandHandlerFailed, e.what(), record.invocation.name);
+    } catch (...) {
+        return Error(caliper_codes::kCommandHandlerFailed, "The history handler threw a non-standard exception.",
                      record.invocation.name);
-    CommandInvocation inverse;
-    inverse.id = by.id + ".undo";
-    inverse.name = record.undo.inverse_name;
-    inverse.args = record.undo.inverse_args;
-    inverse.origin = by.origin;
-    inverse.group = record.invocation.group;
-    if (Error err = validate_command_value(it->second.descriptor.args, inverse.args, "args")) return err;
-    return call(it->second, inverse, false).error;
+    }
 }
 
-Error CommandRegistry::redo_record(HistoryRecord& record, const CommandInvocation& by) {
-    if (record.undo.kind == UndoRecord::Kind::closures) {
-        if (!record.undo.redo) return Error(caliper_codes::kHistoryRedoFailed, "The record has no redo.", record.invocation.name);
-        HandlerScope scope;
-        try {
-            return record.undo.redo();
-        } catch (const std::exception& e) {
-            return Error(caliper_codes::kCommandHandlerFailed, e.what(), record.invocation.name);
-        } catch (...) {
-            return Error(caliper_codes::kCommandHandlerFailed, "The redo threw a non-standard exception.", record.invocation.name);
-        }
-    }
-    // An inverse record redoes by running its command again; the inverse kept
-    // is the one from the first time it ran.
-    (void)by;
-    const auto it = commands_.find(record.invocation.name);
-    if (it == commands_.end() || !it->second.handler)
-        return Error(caliper_codes::kHistoryRedoFailed, "The command " + record.invocation.name + " is not available.",
-                     record.invocation.name);
-    return call(it->second, record.invocation, true).error;
-}
-
-Error CommandRegistry::undo_step(HistoryStep& step, const CommandInvocation& by) {
+Error CommandRegistry::undo_step(HistoryStep& step) {
     for (std::size_t k = step.records.size(); k-- > 0;) {
-        if (Error err = undo_record(step.records[k], by)) {
+        if (Error err = apply_record(step.records[k], true)) {
             // Roll back: redo the records already undone, oldest first.
             for (std::size_t j = k + 1; j < step.records.size(); ++j)
-                if (Error again = redo_record(step.records[j], by))
+                if (Error again = apply_record(step.records[j], false))
                     return Error(caliper_codes::kHistoryInconsistent,
                                  "The undo of " + step.records[k].invocation.name + " failed (" + err.message +
                                      "), and redoing " + step.records[j].invocation.name +
@@ -857,11 +828,11 @@ Error CommandRegistry::undo_step(HistoryStep& step, const CommandInvocation& by)
     return {};
 }
 
-Error CommandRegistry::redo_step(HistoryStep& step, const CommandInvocation& by) {
+Error CommandRegistry::redo_step(HistoryStep& step) {
     for (std::size_t k = 0; k < step.records.size(); ++k) {
-        if (Error err = redo_record(step.records[k], by)) {
+        if (Error err = apply_record(step.records[k], false)) {
             for (std::size_t j = k; j-- > 0;)
-                if (Error again = undo_record(step.records[j], by))
+                if (Error again = apply_record(step.records[j], true))
                     return Error(caliper_codes::kHistoryInconsistent,
                                  "The redo of " + step.records[k].invocation.name + " failed (" + err.message +
                                      "), and undoing " + step.records[j].invocation.name +
@@ -899,7 +870,7 @@ CommandResult CommandRegistry::run_history_move(const CommandInvocation& inv, bo
                                   undo ? "There is nothing to undo." : "There is nothing to redo.", ""));
             break;
         }
-        Error err = undo ? undo_step(*step, inv) : redo_step(*step, inv);
+        Error err = undo ? undo_step(*step) : redo_step(*step);
         const std::string group = step->group;
         if (err) {
             if (err.code == caliper_codes::kHistoryInconsistent) {
