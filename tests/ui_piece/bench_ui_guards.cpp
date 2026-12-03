@@ -1016,12 +1016,14 @@ int main(int argc, char** argv) {
                 "  canvas.drag('d', 10, 10, {path = pts, radius = 5})\n"
                 "  canvas.finish()\nend }";
             caliper_ui::UiPanelHost host;
-            host.set_piece("bench_drag_path", "h", src, lim);
+            caliper_ui::UiFrameLimits path_lim = lim;
+            path_lim.max_memory_bytes = 2u * 1024u * 1024u * 1024u;
+            host.set_piece("bench_drag_path", "h", src, path_lim);
             caliper_ui::UiFrameInput in;
             in.panel_id = "p";
             return run_panel_median_ms(ctx, host, in, look);
         };
-        record(search_budget("gesture_path_points", 16384, 1'048'576, kTargetMs, measure,
+        record(search_budget("gesture_path_points", 16384, 8'388'608, kTargetMs, measure,
                              "Luau path decode and host polyline projection"));
     }
     {
@@ -1045,7 +1047,7 @@ int main(int argc, char** argv) {
             (void)inside;
             return median_of(samples);
         };
-        record(search_budget("gesture_lasso_vertices", 256, 65536, kTargetMs, measure,
+        record(search_budget("gesture_lasso_vertices", 256, 131072, kTargetMs, measure,
                              "1024 marks on a 32 by 32 grid; selection cost also scales with marks"));
     }
     {
@@ -1075,6 +1077,34 @@ int main(int argc, char** argv) {
                              "CPU fallback, fresh source serial each frame; no GPU transfer measurement"));
         record(BenchResult{"source_texture_side_cpu", 8192, measure(8192), true,
                            "8192 by 1 source texture; WebGPU dimension ceiling"});
+    }
+    {
+        // The provider has no source renderer. This measures VM validation and dispatch only.
+        BenchSceneProvider scene_provider;
+        auto measure = [&](std::size_t n) {
+            std::vector<float> values(n * 3, 0.5f);
+            std::uint64_t serial = 0;
+            caliper_ui::UiFrameInput in;
+            in.panel_id = "p";
+            in.source_resolver = [&](std::string_view, caliper_ui::UiRawSource* out) {
+                out->source_id = "pts";
+                out->serial = ++serial;
+                out->shape = {static_cast<std::int64_t>(n), 3};
+                out->dtype = caliper_ui::UiRawDType::f32;
+                out->data = reinterpret_cast<const std::uint8_t*>(values.data());
+                out->byte_len = values.size() * sizeof(float);
+                return true;
+            };
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&scene_provider);
+            host.set_piece("bench_source_scene", "h",
+                "return {draw = function(_ctx: UiContext) "
+                "if scene.begin('s', 600, 400) then "
+                "scene.points('p', {source='pts'}) scene.finish() end end}", lim);
+            return run_panel_median_ms(ctx, host, in, look);
+        };
+        record(search_budget("source_scene_points_vm", 65536, 4'194'304, kTargetMs, measure,
+                             "VM validation and dispatch only; no host conversion, GPU submission, or draw"));
     }
 
     std::printf("=== JSON ===\n{\n  \"platform\": \"%s\",\n  \"target_ms\": %.1f,\n  \"metrics\": {\n", platform, kTargetMs);
