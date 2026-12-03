@@ -462,6 +462,30 @@ return {
 }
 ```
 
+### Host Loading Gate
+
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Sources with step stamps must agree on one step. Static sources have no step stamp and can serve every step.
+
+When source stamps differ, Caliper tries retained history at the oldest current stamp. It moves back through available stamps until every source agrees or no earlier candidate remains. This keeps a history window with the same step as a slower snapshot. The public cursor remains in live mode. A scalar history snapshot supplies one series sample at its recorded step.
+
+Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
+
+During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes. Scene previews use private values and cursor history until the complete frame appears.
+
+Retained draw resources stay on the GPU in Caliper App and Caliper Web. Caliper uploads retained versions before the first complete frame. A cursor change selects an existing allocation and does not wait for an upload. Immutable source textures also stay resident while their history owns the source bytes. Ordinary scene draws do not create an upload barrier.
+
+Resident allocations count against `draw.memory_mb` or the UI memory guard. History eviction releases unused versions. Source textures also use the registered cache limits for entries and bytes. A guard breach follows the existing program refusal or recovery path.
+
+Controls remain active when Caliper can retain the complete source input. They read the displayed snapshot while newer data waits. Caliper retains external program resources and uniforms for this frame. Borrowed entity scenes and source buffers without ownership use pixel replay until a complete replacement arrives.
+
+A declared live source or program resource without its first payload has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
+
+A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
+
+Borrowed scenes contribute their entity sources to the enclosing gate. Caliper App checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
+
+`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
+
 ### Host Gestures
 
 The C++ runtime owns pointer capture, drag constraints, region selection, and `Escape` cancellation in `src/host/ui_piece/ui_gestures.{h,cpp}`. Native targets and `caliper-views.wasm` compile this same gesture store. `canvas.drag`, `canvas.brush`, `canvas.lasso`, and `canvas.mark` work inside `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. Inside `plot.begin`, active host gestures suppress ImPlot pan, box-select, wheel zoom, and double-click fit automatically. Inside `scene.begin`, active host gestures suppress left-drag `SceneView` orbit and pan automatically. `canvas.input()` and `canvas.local_pointer()` remain available for raw pointer loops.
@@ -692,7 +716,7 @@ Every furniture module uses only Sternbild `theme` tokens and checks all numeric
 
 ### Same-Frame Continuous Channel
 
-Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. In Caliper App, `BlueprintRuntime` executes `state.set` and `cursor.*` writes directly against `ValueStore` and `StepHistory` before GPU scene panels draw. Slider drags, toggles, and cursor scrubs thus update bound WGSL `params` and resource steps on the same frame. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps. A person can scrub freely across hundreds of frames without clutter or confirmation prompts.
+Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. Caliper App previews state writes before GPU scene panels draw. A panel with stamped UI sources keeps its scene at the input step until that complete frame commits the cursor write. The next frame selects the new step for labels, images, and scene resources together. Panels without stamped UI sources can preview cursor writes before the scene draw. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps.
 
 Caliper Web mirrors this continuous channel inside the browser page with zero HTTP write requests. Each `panel.data` response for `ui` and `scene` panels carries `cursor_info`, thus the page knows the kept step range immediately. When a UI piece calls `state.set(id, value)`, `BlueprintPage` updates `localState` and pushes `{ op: "params" }` to `ProgramViews` synchronously. When a UI piece calls `cursor.set(target)`, `cursor.step(delta)`, or `cursor.follow()`, `BlueprintPage` updates `localCursor`, syncs sibling UI pieces, and calls `ProgramViews.setCursor`. `WebPrograms` holds a step-ordered ring of kept resource versions up to the `keep` limit of each piece (at most 4,096 steps). Both `state.set` and `cursor.*` writes thus change the WebGPU scene pixels on the next animation frame.
 
@@ -852,6 +876,8 @@ In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` o
 The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
+
+The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
 
 The merged features add `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, `source_scene_points`, `gesture_path_points`, `recorded_path_points`, and `gesture_lasso_vertices`. Animation telemetry reports retained channels against the LRU capacity. Area, source-view, and path refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 

@@ -479,6 +479,10 @@ void release_objects(DrawRuntime::Impl& m) {
     for (auto& s : m.slots) {
         if (s.buffer) g.release(s.buffer);
         if (s.tex) g.release(s.tex);
+        for (auto& r : s.resident) {
+            if (r.buffer) g.release(r.buffer);
+            if (r.tex) g.release(r.tex);
+        }
     }
     m.slots.clear();
     for (auto& b : m.buffers)
@@ -582,6 +586,60 @@ bool account(DrawRuntime::Impl& m, std::uint64_t drop, std::uint64_t add, const 
     }
     m.memory_bytes = base + add;
     m.status.memory_bytes = m.memory_bytes;
+    return true;
+}
+
+bool same_version(const ResourceVersion& a, const std::weak_ptr<const void>& owner, const ResourceVersion& b) {
+    return b.owner && !owner.expired() && !owner.owner_before(b.owner) && !b.owner.owner_before(owner) &&
+        a.step == b.step && a.serial == b.serial && a.count == b.count && a.size == b.size &&
+        a.bytes == b.bytes && a.width == b.width && a.height == b.height && a.format == b.format &&
+        a.elements == b.elements;
+}
+
+void prune_resident(DrawRuntime::Impl& m, DrawRuntime::Impl::Slot& s) {
+    for (auto it = s.resident.begin(); it != s.resident.end();) {
+        if (it->owner.expired() || s.resident.size() >= s.keep) {
+            if (it->buffer) m.gfx->release(it->buffer);
+            if (it->tex) m.gfx->release(it->tex);
+            m.memory_bytes -= s.texture ? s.declared_bytes : it->capacity;
+            it = s.resident.erase(it);
+        } else ++it;
+    }
+    m.status.memory_bytes = m.memory_bytes;
+}
+
+// Only immutable history owners retain an allocation. Weak ownership follows history eviction and run resets.
+bool retain_slot(DrawRuntime::Impl& m, DrawRuntime::Impl::Slot& s) {
+    if (!s.has_version || s.source_owner.expired() || s.keep <= 1) return false;
+    s.resident.push_back({s.source_version, s.source_owner, s.buffer, s.tex, s.capacity, s.tex_width, s.tex_height});
+    s.buffer = {};
+    s.tex = {};
+    s.capacity = 0;
+    s.tex_width = s.tex_height = 0;
+    s.source_owner.reset();
+    prune_resident(m, s);
+    return true;
+}
+
+bool restore_resident(DrawRuntime::Impl& m, DrawRuntime::Impl::Slot& s, const ResourceVersion& version) {
+    auto it = std::find_if(s.resident.begin(), s.resident.end(), [&](const auto& r) {
+        return same_version(r.version, r.owner, version);
+    });
+    if (it == s.resident.end()) return false;
+    auto cached = std::move(*it);
+    s.resident.erase(it);
+    if (!retain_slot(m, s)) {
+        if (s.buffer) m.gfx->release(s.buffer);
+        if (s.tex) m.gfx->release(s.tex);
+        m.memory_bytes -= s.texture ? s.declared_bytes : s.capacity;
+        m.status.memory_bytes = m.memory_bytes;
+    }
+    s.buffer = cached.buffer;
+    s.tex = cached.tex;
+    s.capacity = cached.capacity;
+    s.tex_width = cached.width;
+    s.tex_height = cached.height;
+    m.groups_dirty = true;
     return true;
 }
 
@@ -1204,6 +1262,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
         if (!res.publish) continue;
         Impl::Slot s;
         s.id = res.id;
+        s.keep = res.keep.value_or(pl::kKeepDefault);
         s.keep_cpu = cpu_ids.count(res.id) != 0;
         if (res.kind == cs::ResourceKind::texture) {
             // The manifest check bounds the sides by 8,192 and the texels by width * height, thus
@@ -1464,6 +1523,8 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
     const std::string where = "resources[" + s->id + "]";
     if (version.size > 0 && version.bytes == nullptr)
         return refusal(cp::kProgramBadResource, "A version of " + s->id + " has a size but no bytes.", where);
+    prune_resident(m, *s);
+    if (same_version(s->source_version, s->source_owner, version)) return {};
     std::uint32_t valid = version.count;   // the count that the frame's `counts` gives the draw half
     if (s->texture) {
         // The version's format and size against the manifest, each before any product: the sides are at
@@ -1496,7 +1557,10 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
                                " bytes; it holds at most " + std::to_string(s->declared_count) + " texels in " +
                                std::to_string(words * 4) + " bytes.",
                            where);
-        if (!empty) {
+        if (!restore_resident(m, *s, version) && !empty) {
+            const bool retained = retain_slot(m, *s);
+            if (retained && !account(m, 0, s->declared_bytes, "retained versions of " + s->id, where))
+                return m.status.error;
             if (version.width != s->tex_width || version.height != s->tex_height) {
                 gfx::Texture t = make_texture(*m.gfx, *s, version.width, version.height);
                 if (!t)
@@ -1512,6 +1576,7 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
             if (!m.gfx->write_texture(s->tex, version.bytes, row))
                 return refusal(cp::kProgramLayerRefused, "The graphics layer refused a version of " + s->id + ": " +
                                                              m.gfx->last_error(), where);
+            ++m.resource_uploads;
         }
         valid = std::uint32_t(texels);
     } else {
@@ -1549,30 +1614,34 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
                                std::to_string(version.count) + " elements of " + std::to_string(s->layout.stride) +
                                " bytes.",
                            where);
-        if (version.size > s->capacity) {
-            std::uint64_t cap = s->capacity;
-            while (cap < version.size) cap *= 2;
-            cap = std::min(cap, std::max<std::uint64_t>(version.size, (s->declared_bytes + 15) / 16 * 16));
-            if (!account(m, s->capacity, cap, "a version of " + s->id + " of " + std::to_string(version.size) + " bytes",
-                         where))
-                return m.status.error;
-            gfx::Buffer b =
-                make_buffer(*m.gfx, cap, gfx::kStorage | gfx::kCopyDst | (s->index ? gfx::kIndex : 0u), s->id.c_str());
-            if (!b) {
-                stop(m, cp::kProgramLayerRefused,
-                     "Stopped " + m.instance.program + ": the graphics layer refused a buffer of " + s->id + ": " +
-                         m.gfx->last_error(),
-                     -1, where);
-                return m.status.error;
+        if (!restore_resident(m, *s, version)) {
+            retain_slot(m, *s);
+            if (version.size > s->capacity || !s->buffer) {
+                std::uint64_t cap = std::max<std::uint64_t>(16, s->capacity);
+                while (cap < version.size) cap *= 2;
+                cap = std::min(cap, std::max<std::uint64_t>(version.size, (s->declared_bytes + 15) / 16 * 16));
+                if (!account(m, s->capacity, cap, "a version of " + s->id + " of " + std::to_string(version.size) + " bytes",
+                             where))
+                    return m.status.error;
+                gfx::Buffer b =
+                    make_buffer(*m.gfx, cap, gfx::kStorage | gfx::kCopyDst | (s->index ? gfx::kIndex : 0u), s->id.c_str());
+                if (!b) {
+                    stop(m, cp::kProgramLayerRefused,
+                         "Stopped " + m.instance.program + ": the graphics layer refused a buffer of " + s->id + ": " +
+                             m.gfx->last_error(),
+                         -1, where);
+                    return m.status.error;
+                }
+                m.gfx->release(s->buffer);
+                s->buffer = b;
+                s->capacity = cap;
+                m.groups_dirty = true;
             }
-            m.gfx->release(s->buffer);
-            s->buffer = b;
-            s->capacity = cap;
-            m.groups_dirty = true;
+            if (version.size && !m.gfx->write_buffer(s->buffer, 0, version.bytes, version.size))
+                return refusal(cp::kProgramLayerRefused, "The graphics layer refused a version of " + s->id + ": " +
+                                                             m.gfx->last_error(), where);
+            if (version.size) ++m.resource_uploads;
         }
-        if (version.size && !m.gfx->write_buffer(s->buffer, 0, version.bytes, version.size))
-            return refusal(cp::kProgramLayerRefused, "The graphics layer refused a version of " + s->id + ": " +
-                                                         m.gfx->last_error(), where);
     }
     (void)index;
     if (s->keep_cpu) s->cpu.assign(version.bytes, version.bytes + version.size);
@@ -1580,8 +1649,28 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
     s->step = version.step;
     s->count = valid;
     s->serial = ++m.versions;   // a version at the same step is another version
+    s->source_version = version;
+    s->source_version.owner.reset();
+    s->source_owner = version.owner;
     return {};
 }
+
+Verdict DrawRuntime::prefetch_resource(const ResourceVersion& version) {
+    for (auto& s : impl_->slots) {
+        if (s.id != version.resource) continue;
+        prune_resident(*impl_, s);
+        if (same_version(s.source_version, s.source_owner, version)) return {};
+        for (const auto& r : s.resident)
+            if (same_version(r.version, r.owner, version)) return {};
+    }
+    const auto before = impl_->resource_uploads;
+    const auto result = set_resource(version);
+    impl_->prefetch_uploads += impl_->resource_uploads - before;
+    return result;
+}
+
+std::uint64_t DrawRuntime::resource_uploads() const { return impl_->resource_uploads; }
+std::uint64_t DrawRuntime::presentation_uploads() const { return impl_->resource_uploads - impl_->prefetch_uploads; }
 
 // ---- one frame ---------------------------------------------------------------------------
 
@@ -1979,6 +2068,12 @@ std::int64_t DrawRuntime::resource_step(const std::string& resource) const {
     for (const Impl::Slot& s : impl_->slots)
         if (s.id == resource) return s.has_version ? s.step : -1;
     return -1;
+}
+
+std::uint64_t DrawRuntime::resource_revision(const std::string& resource) const {
+    for (const Impl::Slot& s : impl_->slots)
+        if (s.id == resource) return s.has_version ? s.serial : 0;
+    return 0;
 }
 
 caliper_builder::blueprint::CameraMode DrawRuntime::camera() const {

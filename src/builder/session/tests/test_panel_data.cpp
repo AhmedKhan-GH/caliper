@@ -429,3 +429,30 @@ TEST_CASE("the version of a panel's data follows the blueprint, the catalog's re
     CHECK(u["unchanged"] == true);
     CHECK(u["primitive"] == "table");
 }
+
+TEST_CASE("panel.data exposes scalar history snapshots as one-sample UI series") {
+    blueprint::Blueprint bp;
+    blueprint::Panel panel;
+    panel.id = "control";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    PanelData data;
+    data.panel = panel.id;
+    data.primitive = panel.primitive;
+    SlotData slot;
+    slot.slot = "lr";
+    slot.kind = SlotData::Kind::tensor;
+    auto scalar = TensorData::allocate(DType::f32, {});
+    REQUIRE(scalar.error.ok());
+    const float value = 0.25f;
+    std::memcpy(scalar.tensor.mutable_data(), &value, sizeof(value));
+    slot.tensor = std::move(scalar.tensor);
+    slot.snapshot_step = 88;
+    data.slots.push_back(std::move(slot));
+    const auto encoded = panel_data_result(bp, data, 1);
+    REQUIRE(encoded["error"].is_null());
+    const auto& series = encoded["data"]["series"]["lr"];
+    CHECK(numbers(series["x"], "f64", {1}) == std::vector<double>{88});
+    CHECK(numbers(series["y"], "f64", {1}) == std::vector<double>{0.25});
+    CHECK(encoded["data"]["tensors"]["lr"]["shape"].empty());
+}

@@ -1,0 +1,44 @@
+caliper_blueprint = 4
+layout = "main"
+
+[instrument]
+title = "Complete Step Views"
+description = "Two sources enter one view at the same step."
+
+[[source]]
+id = "left"
+catalog = "live:left"
+
+[[source]]
+id = "right"
+catalog = "live:right"
+
+[[panel]]
+id = "main"
+primitive = "ui"
+title = "Source Pair"
+bind = { left = "left", right = "right" }
+
+[[program]]
+id = "source_pair_ui"
+piece = { from = "inline", hash = "sha256:a48e51ec581f8b6e2945cc4f952e5c6d26e5db0835e2db13c3d4f5a104c4fc0e", name = "source_pair", version = 1 }
+panel = "main"
+
+[[piece]]
+name = "source_pair"
+version = 1
+
+[piece.ui]
+frame_ms = 16
+
+[piece.files]
+ui = """
+--!strict
+return { draw = function(ctx: UiContext): ()
+    ui.text(\"Step \" .. tostring(ctx.step or 0))
+    ui.row(function()
+        ui.image(\"Left Source\", \"left\", { width = 430, height = 460 })
+        ui.image(\"Right Source\", \"right\", { width = 430, height = 460 })
+    end)
+end }
+"""

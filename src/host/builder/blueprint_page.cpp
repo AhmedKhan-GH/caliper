@@ -1306,6 +1306,34 @@ bool BlueprintPage::scene_probe(const std::string& panel_id, ScenePanelProbe* pr
 
 std::string BlueprintPage::scene_panel_at(float x, float y) const { return impl_->runtime->scene_panel_at(x, y); }
 
+std::string BlueprintPage::source_frame_json() const {
+    nlohmann::json out = nlohmann::json::object();
+    const auto& blueprint = impl_->runtime->blueprint();
+    if (blueprint) {
+        for (const auto& panel : blueprint->panels) {
+            const auto frame = impl_->runtime->ui_panel_output(panel.id);
+            if (!frame) continue;
+            auto& value = out[panel.id];
+            value["shown_step"] = frame->shown_step ? nlohmann::json(*frame->shown_step) : nlohmann::json();
+            value["loading"] = frame->loading;
+            value["empty"] = frame->empty_state;
+            value["partial"] = frame->partial_frame;
+            value["held"] = frame->kept_last_good_frame;
+            for (const auto& widget : frame->widgets) {
+                if (widget.kind != "scene") continue;
+                if (const auto* scene = impl_->runtime->ui_viewport_scene(panel.id, widget.label))
+                    value["scene_steps"][widget.label] = scene->program_step();
+            }
+            if (impl_->bound) {
+                const auto cursor = impl_->bound->history().cursor();
+                value["cursor_step"] = cursor.step;
+                value["cursor_live"] = cursor.live;
+            }
+        }
+    }
+    return out.dump();
+}
+
 std::string BlueprintPage::browser_note() const { return impl_->browser_note(); }
 
 bool BlueprintPage::item_rect(const std::string& name, float rect[4]) const {
@@ -1506,6 +1534,7 @@ bool BlueprintPage::pick_scene(const std::string&, float, float) { return false;
 bool BlueprintPage::scene_ready(const std::string&) { return false; }
 bool BlueprintPage::scene_probe(const std::string&, ScenePanelProbe*) { return false; }
 std::string BlueprintPage::scene_panel_at(float, float) const { return {}; }
+std::string BlueprintPage::source_frame_json() const { return "{}"; }
 bool BlueprintPage::item_rect(const std::string&, float*) const { return false; }
 bool BlueprintPage::panel_rect(const std::string&, float*) const { return false; }
 std::string BlueprintPage::widget_state() const { return "idle"; }

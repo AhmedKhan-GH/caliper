@@ -108,6 +108,11 @@ struct BlueprintCheckLint {
 
 // Offscreen check telemetry and PNG output for a single panel.
 struct PanelCheckResult {
+    caliper::SourceGate source_gate;
+    bool loading = false;
+    bool empty_state = false;
+    bool partial_frame = false;
+    std::optional<std::int64_t> shown_step;
     std::string id;
     std::string primitive;
     int width = 0;

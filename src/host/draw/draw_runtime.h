@@ -120,6 +120,7 @@ struct ResourceVersion {
     // A number that the source gives each version, which differs for a version that replaces
     // another at the same step (the step history's ResourceVersion::serial); 0 when it has none.
     std::uint64_t serial = 0;
+    std::shared_ptr<const void> owner;  // Optional owner of immutable bytes for retained frames.
 };
 
 // What one frame showed of a program's item map: the copy of the version of its resource, with
@@ -273,6 +274,11 @@ public:
     // newest version at or before the cursor. A version larger than the
     // resource's declared bytes is program.resource_too_large.
     Verdict set_resource(const ResourceVersion& version);
+    // Uploads a retained version once. The caller then selects the displayed version with set_resource().
+    Verdict prefetch_resource(const ResourceVersion& version);
+    std::uint64_t resource_uploads() const;
+    // Uploads needed by the displayed version, excluding background history uploads.
+    std::uint64_t presentation_uploads() const;
 
     // Records the program's passes of one frame into frames that it appends to
     // `frames`: one frame, or one for each pass while it measures its passes.
@@ -314,6 +320,8 @@ public:
     // The step of the version of a resource or buffer input that the next frame shows; -1
     // before its first version.
     std::int64_t resource_step(const std::string& resource) const;
+    // Changes after each accepted resource update, including a retained version.
+    std::uint64_t resource_revision(const std::string& resource) const;
     // The camera that the piece selects, the instance and the pick id.
     caliper_builder::blueprint::CameraMode camera() const;
     const Instance& instance() const;

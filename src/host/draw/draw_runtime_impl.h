@@ -63,9 +63,24 @@ struct DrawRuntime::Impl {
         std::vector<std::uint8_t> cpu;               // the bytes of that version, when keep_cpu
         std::uint64_t drawn_serial = 0;              // the version that the last frame showed
         std::shared_ptr<const Shown> shown;          // its copy; null before a frame showed one
+        struct Resident {
+            ResourceVersion version;
+            std::weak_ptr<const void> owner;
+            caliper_gfx::Buffer buffer;
+            caliper_gfx::Texture tex;
+            std::uint64_t capacity = 0;
+            std::uint32_t width = 0, height = 0;
+        };
+        ResourceVersion source_version;
+        std::weak_ptr<const void> source_owner;
+        std::vector<Resident> resident;
+        // Buffer inputs follow their producer's history, up to the manifest's existing keep cap.
+        std::uint32_t keep = caliper_builder::blueprint::piece_limits::kKeepMax;
     };
     std::vector<Slot> slots;                         // published resources in order, then buffer inputs
     std::uint64_t versions = 0;                      // the versions set_resource() took, for Slot::serial
+    std::uint64_t resource_uploads = 0;
+    std::uint64_t prefetch_uploads = 0;
 
     // One draw buffer (`draw.buffers`), kept between frames.
     struct DrawBufferSlot {

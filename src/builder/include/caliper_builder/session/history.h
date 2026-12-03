@@ -201,6 +201,7 @@ public:
                          std::vector<ResourceField> fields, ResourceVersion version);
     // The newest kept version of "<program>/<resource>" at or before `step`.
     std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const;
+    std::vector<ResourceVersion> resource_versions(const std::string& key) const;
     // What each resource keeps, by key.
     std::vector<KeptResource> kept_resources() const;
 

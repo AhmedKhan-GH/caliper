@@ -475,7 +475,7 @@ export class BlueprintPage {
       } else {
         const r = env.result as PanelDataResult;
         if (!r.unchanged) {
-          e.prepared = preparePanel(blueprint, panel!, r);
+          e.prepared = preparePanel(blueprint, panel!, r, e.prepared);
           // An offline source of an instrument that the app does not have open: say that, not "Source offline".
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
           e.version = r.version;

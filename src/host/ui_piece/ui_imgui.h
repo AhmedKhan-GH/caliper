@@ -39,6 +39,9 @@ struct UiLookColors {
 
 UiLookColors sternbild_ui_look();
 
+void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
+                           const caliper::SourceGate& gate, const UiLookColors& look);
+
 void draw_ui_error_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -110,6 +113,11 @@ struct UiAreaLinkRegion {
 };
 
 struct UiPanelDrawOutput {
+    caliper::SourceGate source_gate;
+    bool loading = false;
+    bool empty_state = false;
+    bool partial_frame = false;
+    std::optional<std::int64_t> shown_step;
     UiDiagnostic error;
     bool error_card = false;
     bool foreign_approved = false;
@@ -152,6 +160,14 @@ class UiSceneProvider {
 public:
     virtual std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) { return {}; }
     virtual ~UiSceneProvider() = default;
+    virtual std::vector<caliper::BoundSource> panel_sources(std::string_view) const { return {}; }
+    virtual std::vector<caliper::BoundSource> frame_sources() const { return {}; }
+    struct SourceSnapshot { virtual ~SourceSnapshot() = default; };
+    virtual std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot>) const { return {}; }
+    virtual std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const { return {}; }
+    virtual void use_source_snapshot(std::shared_ptr<const SourceSnapshot>) {}
+    virtual void begin_panel_frame() {}
+    virtual std::function<bool()> end_panel_frame() { return {}; }
 
     struct BeginResult {
         bool ok = false;
@@ -189,6 +205,9 @@ public:
         const UiSourceImageRequest& /*req*/) {
         return {};
     }
+    virtual void set_source_texture_budget(std::size_t) {}
+    virtual std::size_t source_texture_memory(std::string_view) const { return 0; }
+    virtual bool source_texture_guard_exceeded() const { return false; }
 
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
@@ -199,6 +218,7 @@ public:
     virtual bool begin_key_mask_frame() { return true; }
     virtual void finish_key_mask_frame(bool) {}
     virtual std::uint64_t key_mask_readback_bytes() const { return 0; }
+    virtual std::uint64_t key_mask_memory() const { return 0; }
 
     virtual void pre_render_writes(
         std::string_view /*panel_id*/,

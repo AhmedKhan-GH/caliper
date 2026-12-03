@@ -60,6 +60,7 @@ export const CODES = {
   "blueprint.history_not_allowed": "blueprint.history_not_allowed",
   "blueprint.internal": "blueprint.internal",
   "blueprint.invalid_id": "blueprint.invalid_id",
+  "blueprint.lint_partial_frame": "blueprint.lint_partial_frame",
   "blueprint.lint_broken_link": "blueprint.lint_broken_link",
   "blueprint.lint_empty_render": "blueprint.lint_empty_render",
   "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
@@ -618,6 +619,7 @@ export const BLUEPRINT_DUPLICATE_PLACEMENT = "blueprint.duplicate_placement";
 export const BLUEPRINT_HISTORY_NOT_ALLOWED = "blueprint.history_not_allowed";
 export const BLUEPRINT_INTERNAL = "blueprint.internal";
 export const BLUEPRINT_INVALID_ID = "blueprint.invalid_id";
+export const BLUEPRINT_LINT_PARTIAL_FRAME = "blueprint.lint_partial_frame";
 export const BLUEPRINT_LINT_BROKEN_LINK = "blueprint.lint_broken_link";
 export const BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render";
 export const BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link";

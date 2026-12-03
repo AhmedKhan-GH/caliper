@@ -162,6 +162,7 @@ struct PreparedUiRawSource {
 };
 
 struct PreparedUi {
+    std::vector<caliper::BoundSource> bound_sources;
     std::map<std::string, caliper_ui::UiSeriesData> series;
     std::map<std::string, caliper_ui::UiTensorData> tensors;
     std::map<std::string, caliper_ui::UiTableData> tables;

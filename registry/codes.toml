@@ -906,6 +906,14 @@ copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kBlueprintInvalidId\b' },
 ]
 
+[entries."blueprint.lint_partial_frame"]
+summary = "A view cannot retain a complete frame behind its source gate."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kBlueprintLintPartialFrame\b' },
+]
+
 [entries."blueprint.lint_broken_link"]
 summary = "A replayed gesture changed linked state, pick, or cursor data, but no linked sibling panel updated its pixels in that frame."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"

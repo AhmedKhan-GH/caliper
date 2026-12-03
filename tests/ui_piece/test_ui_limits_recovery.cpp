@@ -55,6 +55,12 @@ struct HeadlessImGui {
 
     void end_frame() {
         ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
     }
 };
 
@@ -835,10 +841,19 @@ return {
     caliper_ui::UiFrameInput in1;
     in1.frame = 1;
     in1.tensors["img"] = t1;
-    const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(320.0f, 340.0f), in1, look);
+    auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(320.0f, 340.0f), in1, look);
     ImGui::End();
     ui.end_frame();
     REQUIRE(out1.error.ok());
+    REQUIRE(out1.loading);
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 480.0f));
+    ImGui::Begin("Pool Safety Host");
+    out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(320.0f, 340.0f), in1, look);
+    ImGui::End();
+    ui.end_frame();
+    REQUIRE_FALSE(out1.loading);
 
     ImTextureData* tex1 = find_user_image_tex(ImGui::GetDrawData());
     REQUIRE(tex1 != nullptr);
@@ -1287,4 +1302,232 @@ end}
         ui.end_frame();
     }
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: loading gate hides partial sources and swaps complete steps") {
+    struct ExternalSources final : caliper_ui::UiSceneProvider {
+        struct Snapshot : SourceSnapshot {
+            std::vector<caliper::BoundSource> sources;
+        };
+        std::vector<caliper::BoundSource> sources;
+        std::shared_ptr<const Snapshot> retained;
+        bool borrowed = false;
+        std::vector<caliper::BoundSource> panel_sources(std::string_view) const override {
+            return borrowed ? std::vector<caliper::BoundSource>{} : sources;
+        }
+        std::vector<caliper::BoundSource> frame_sources() const override { return retained ? retained->sources : sources; }
+        std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot>) const override {
+            return sources;
+        }
+        void begin_panel_frame() override { retained.reset(); }
+        std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view) const override {
+            auto out = std::make_shared<Snapshot>();
+            out->sources = frame_sources();
+            return out;
+        }
+        void use_source_snapshot(std::shared_ptr<const SourceSnapshot> value) override {
+            retained = std::static_pointer_cast<const Snapshot>(std::move(value));
+        }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    bool external = false;
+    SUBCASE("panel sources") {}
+    SUBCASE("external program sources") { external = true; }
+    SUBCASE("borrowed program sources") { external = true; provider.borrowed = true; }
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    if (external) host.set_scene_provider(&provider);
+    host.set_piece("loading", "loading", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    canvas.begin("step", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if ctx.step == 2 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("visible_step", ctx.step or 0)
+    if ui.button("Resume") then cmd.run("run.pause", { op = "resume" }) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "main";
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 1},
+                           {"right", "right", caliper::SourceState::pending, {}}};
+    auto draw = [&] {
+        provider.sources = input.bound_sources;
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("Gate Host");
+        auto frame_input = input;
+        if (external) frame_input.bound_sources.clear();
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), frame_input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    auto out = draw();
+    CHECK(out.loading);
+    CHECK(out.source_gate.ready == 1);
+    CHECK(out.source_gate.total == 2);
+    CHECK(out.state_writes.empty());
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    input.bound_sources[1] = {"right", "right", caliper::SourceState::ready, 1};
+    input.step = 1;
+    out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK(out.shown_step == 1);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    input.bound_sources[0].step = 2;
+    input.step = 2;
+    out = draw();
+    CHECK(out.loading);
+    CHECK(out.kept_last_good_frame);
+    CHECK(out.shown_step == 1);
+    REQUIRE(out.state_writes.size() == 1);
+    CHECK(out.state_writes.front().value == 1);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    const auto button = std::find_if(out.widgets.begin(), out.widgets.end(),
+        [](const auto& widget) { return widget.label == "Resume"; });
+    REQUIRE(button != out.widgets.end());
+    ImGui::GetIO().AddMousePosEvent(button->rect[0] + button->rect[2] * 0.5f,
+                                  button->rect[1] + button->rect[3] * 0.5f);
+    draw();
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    draw();
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    out = draw();
+    REQUIRE(out.commands.size() == 1);
+    CHECK(out.commands.front().name == "run.pause");
+    CHECK(out.commands.front().args["op"] == "resume");
+    CHECK(out.shown_step == 1);
+    input.bound_sources[1].step = 2;
+    out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK(out.shown_step == 2);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    input.bound_sources[1].state = caliper::SourceState::unavailable;
+    out = draw();
+    CHECK(out.empty_state);
+    CHECK(out.source_gate.missing == "right");
+    CHECK_FALSE(out.kept_last_good_frame);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+TEST_CASE("ui_piece: dynamic missing source cannot expose candidate pixels") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("dynamic", "dynamic", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    canvas.begin("partial", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    local value = sources.tensor("undeclared")
+    ui.text(if value then "Present" else "Absent")
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    ui.new_frame();
+    ImGui::Begin("Dynamic Gate");
+    const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), {}, caliper_ui::sternbild_ui_look());
+    ImGui::End();
+    ui.end_frame();
+    CHECK(out.empty_state);
+    CHECK_FALSE(out.missing_sources.empty());
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+}
+
+TEST_CASE("ui_piece: upload completion precedes whole-frame publication") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = false;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("upload", "upload", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if ctx.step == 5 then 0xFF2266CC else 0xFF228844)
+    canvas.text(190, 70, "Clipped Candidate Label", theme.text)
+    canvas.finish()
+    state.set("visible_step", ctx.step or 0)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Upload Gate");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    for (int frame = 0; frame < 3; ++frame) {
+        const auto out = draw();
+        CHECK(out.loading);
+        CHECK(out.state_writes.empty());
+        CHECK(host.frames_drawn() == 0);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    }
+    provider.complete = true;
+    const auto out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK(out.shown_step == 4);
+    CHECK(out.state_writes.size() == 1);
+    CHECK(host.frames_drawn() == 1);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(out.clipped_text.empty());
+    provider.complete = false;
+    input.bound_sources.front().step = 5;
+    CHECK(draw().loading);
+    // The live upload stays incomplete while the cursor returns to the resident step.
+    input.bound_sources.front().step = 4;
+    const auto scrub = draw();
+    CHECK_FALSE(scrub.loading);
+    CHECK_FALSE(scrub.kept_last_good_frame);
+    CHECK(scrub.shown_step == 4);
+    REQUIRE(scrub.state_writes.size() == 1);
+    CHECK(scrub.state_writes.front().value == 4);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
+    HeadlessImGui ui(true);
+    caliper_ui::UiImageTexturePool pool;
+    auto shown = std::make_shared<int>(1);
+    std::weak_ptr<int> retired = shown;
+    pool.begin_frame();
+    pool.retain_source_texture(shown);
+    pool.end_frame(false, true);
+    shown.reset();
+    pool.begin_frame();
+    pool.retain_source_texture(std::make_shared<int>(2));
+    pool.end_frame(true, true);
+    CHECK_FALSE(retired.expired());
+    pool.promote_pending();
+    CHECK(retired.expired());
 }

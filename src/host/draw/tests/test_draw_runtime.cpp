@@ -1845,3 +1845,114 @@ TEST_CASE("mask buffers retire after their last view releases its token") {
     CHECK(masks.spaces().empty());
     CHECK_FALSE(backend.alive(buffer));
 }
+
+TEST_CASE("declared program resources wait for their first payload") {
+    cs::Blueprint blueprint;
+    blueprint.programs = {instance_of("field", "attention_field", "panel")};
+    cd::DrawHost host;
+    host.set_resolver([](const cs::Blueprint&, const cs::Program&, cs::Piece* out) {
+        *out = ex::attention_field();
+        return cp::Verdict{};
+    });
+    host.reconcile(blueprint);
+    auto gate = [&] { return caliper::source_gate(host.feed("panel")->sources()); };
+    CHECK(gate().unavailable);
+    host.set_resources([](const std::string&, const std::string&, std::int64_t,
+                          cd::ResourceVersion*, std::uint64_t*) { return false; });
+    CHECK_FALSE(gate().unavailable);
+    CHECK_FALSE(gate().complete());
+    host.set_attachment(false);
+    CHECK(gate().unavailable);
+    host.set_attachment(true);
+    CHECK_FALSE(gate().unavailable);
+}
+
+TEST_CASE("retained program inputs own the displayed resource versions") {
+    cs::Blueprint blueprint;
+    blueprint.programs = {instance_of("field", "attention_field", "panel")};
+    cd::DrawHost host;
+    host.set_resolver([](const cs::Blueprint&, const cs::Program&, cs::Piece* out) {
+        *out = ex::attention_field();
+        return cp::Verdict{};
+    });
+    host.reconcile(blueprint);
+    auto values = ex::field_pattern();
+    std::int64_t step = 1;
+    host.set_resources([&](const std::string&, const std::string&, std::int64_t,
+                          cd::ResourceVersion* out, std::uint64_t*) {
+        *out = version("pattern", values, step);
+        return true;
+    });
+    const auto retained = host.feed("panel")->snapshot();
+    REQUIRE(retained != nullptr);
+    step = 2;
+    std::fill(values.begin(), values.end(), 0.0f);
+    CHECK(caliper::source_gate(host.feed("panel")->sources()).step == 2);
+    CHECK(caliper::source_gate(retained->sources()).step == 1);
+    Host h;
+    cd::DrawRuntime runtime(h.gfx, true, checks());
+    const auto p = retained->programs().front();
+    REQUIRE(runtime.install(p.piece, p.instance, p.pick_id).ok());
+    cd::FrameInputs input;
+    retained->frame(runtime, &input);
+    CHECK(runtime.resource_step("pattern") == 1);
+    const auto* snapshot = dynamic_cast<const cd::RetainedDrawFeed*>(retained.get());
+    REQUIRE(snapshot != nullptr);
+    const auto original = ex::field_pattern();
+    REQUIRE(snapshot->captured.front().resources.front().bytes.size() == original.size() * sizeof(float));
+    CHECK(std::memcmp(snapshot->captured.front().resources.front().bytes.data(), original.data(), original.size() * sizeof(float)) == 0);
+    // The live feed must restore a replacement at the same step after a retained draw.
+    step = 1;
+    host.feed("panel")->frame(runtime, &input);
+    retained->frame(runtime, &input);
+    const auto retained_revision = runtime.resource_revision("pattern");
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_revision("pattern") > retained_revision);
+    const auto live_revision = runtime.resource_revision("pattern");
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_revision("pattern") == live_revision);
+
+    // Retained history must select its own bytes without another GPU upload in either direction.
+    std::vector<cd::ResourceVersion> history;
+    for (std::int64_t kept_step : {1, 2, 3}) {
+        auto bytes = std::make_shared<std::vector<float>>(ex::field_pattern());
+        std::fill(bytes->begin(), bytes->end(), static_cast<float>(kept_step));
+        auto kept = version("pattern", *bytes, kept_step);
+        kept.owner = bytes;
+        kept.serial = kept_step;
+        history.push_back(std::move(kept));
+    }
+    host.set_resources([&](const std::string&, const std::string&, std::int64_t cursor,
+                          cd::ResourceVersion* out, std::uint64_t*) {
+        *out = history.at(static_cast<std::size_t>(cursor - 1));
+        return true;
+    });
+    host.set_resource_history([&](const std::string&, const std::string&) { return history; });
+    host.set_cursor({1, 3, false, 1});
+    host.feed("panel")->frame(runtime, &input);
+    // A new live version must not hold a frame that selects an older resident step.
+    auto next_bytes = std::make_shared<std::vector<float>>(ex::field_pattern());
+    auto next = version("pattern", *next_bytes, 4);
+    next.owner = next_bytes;
+    next.serial = 4;
+    history.push_back(next);
+    const auto uploads = runtime.resource_uploads();
+    const auto presentation_uploads = runtime.presentation_uploads();
+    host.feed("panel")->frame(runtime, &input);
+    CHECK(runtime.resource_uploads() > uploads);
+    CHECK(runtime.presentation_uploads() == presentation_uploads);
+    CHECK(runtime.resource_step("pattern") == 1);
+    for (std::int64_t cursor : {1, 2, 3, 2, 1}) {
+        h.gfx.clear_log();
+        host.set_cursor({cursor, 3, false, static_cast<std::uint64_t>(cursor)});
+        host.feed("panel")->frame(runtime, &input);
+        CHECK(runtime.resource_step("pattern") == cursor);
+        CHECK(h.gfx.count(gfx::RecordingBackend::OpKind::WriteBuffer) == 0);
+        CHECK(h.gfx.count(gfx::RecordingBackend::OpKind::WriteTexture) == 0);
+        const auto& expected = history.at(static_cast<std::size_t>(cursor - 1));
+        const auto actual = h.gfx.buffer_bytes(runtime.internals().slots.front().buffer);
+        REQUIRE(actual.size() >= expected.size);
+        CHECK(std::memcmp(actual.data(), expected.bytes, expected.size) == 0);
+        CHECK_FALSE(frame(h, runtime, input).empty());
+    }
+}

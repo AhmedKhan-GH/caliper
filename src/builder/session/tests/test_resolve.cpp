@@ -14,6 +14,7 @@
 
 #include <cstring>
 #include <limits>
+#include <map>
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -202,6 +203,7 @@ public:
         }
         out.generation = gen;
         out.tensor = newest;
+        out.step = stamp;
         return out;
     }
     void put(const TensorData& t) {
@@ -209,6 +211,7 @@ public:
         ++gen;
     }
     TensorData newest;
+    std::optional<std::int64_t> stamp;
     std::uint64_t gen = 0;
 };
 
@@ -343,11 +346,14 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     REQUIRE(d.error.ok());
     CHECK(d.slots[0].tensor.shape() == std::vector<std::int64_t>{2, 2});
     CHECK(values_of(d.slots[0].steps) == std::vector<double>{20, 30});
+    CHECK(d.slots[0].snapshot_step == 30);
+    CHECK(caliper::source_gate(d.sources).step == 30);
 
     ChainContext held{nullptr, &history, 20, false};
     d = resolve_panel(s, "trail", *opened.store, {}, &sources, &held);
     REQUIRE(d.error.ok());
     CHECK(values_of(d.slots[0].steps) == std::vector<double>{10, 20});
+    CHECK(d.slots[0].snapshot_step == 20);
     CHECK(values_of(d.slots[0].tensor) == std::vector<double>{10, 11, 20, 21});
 
     // The entities of a scene panel bind the window's columns; a tensor
@@ -370,6 +376,94 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     empty.configure(s);
     ChainContext none{nullptr, &empty, 0, true};
     CHECK(resolve_panel(s, "trail", *opened.store, {}, &sources, &none).error.code == "resolve.unavailable");
+}
+
+TEST_CASE("the loading gate aligns a live history window with a slower snapshot") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-aligned-window"));
+    REQUIRE(opened.error.ok());
+    auto parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    auto& bp = parsed.blueprint;
+    blueprint::Panel pair;
+    pair.id = "pair";
+    pair.primitive = blueprint::Primitive::ui;
+    pair.bind["latest"] = blueprint::SlotValue{{"act"}, false};
+    pair.bind["window"] = blueprint::SlotValue{{"recent"}, false};
+    bp.panels.push_back(pair);
+    auto live = std::make_shared<LiveFake>();
+    live->stamp = 20;
+    live->put(row(20));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(bp);
+    for (int step : {10, 20, 30}) history.append("live:act", step, row(float(step)));
+    ChainContext at_live{nullptr, &history, 30, true};
+    const auto data = resolve_panel(bp, "pair", *opened.store, {}, &sources, &at_live);
+    REQUIRE(data.error.ok());
+    REQUIRE(data.slots.size() == 2);
+    CHECK(caliper::source_gate(data.sources).complete());
+    CHECK(caliper::source_gate(data.sources).step == 20);
+    CHECK(values_of(data.slots[1].steps) == std::vector<double>{10, 20});
+    CHECK_FALSE(data.slots[0].step.has_value());
+    CHECK_FALSE(data.slots[0].live_only);
+    CHECK(data.generation == panel_generation(bp, "pair", sources, &at_live));
+    CHECK(panel_data_result(bp, data, 1)["data"]["cursor"]["step"].is_null());
+    CHECK(at_live.cursor_live);
+}
+
+TEST_CASE("the loading gate finds an older shared stamp and stops when history has none") {
+    class LivePair final : public CatalogDataSource {
+    public:
+        std::map<std::string, ServedData> values;
+        std::uint64_t generation(const std::string& id) override { return values.at(id).generation; }
+        ServedData read(const std::string& id, const ServedRequest&) override { return values.at(id); }
+    };
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-common-stamp"));
+    REQUIRE(opened.error.ok());
+    blueprint::Blueprint bp;
+    auto live = std::make_shared<LivePair>();
+    for (const auto& [id, step] : std::map<std::string, int>{{"a", 20}, {"b", 30}}) {
+        blueprint::Source source;
+        source.id = id;
+        source.catalog = "live:" + id;
+        bp.sources.push_back(source);
+        ServedData value;
+        value.tensor = row(float(step));
+        value.step = step;
+        value.generation = 1;
+        live->values[*source.catalog] = value;
+    }
+    blueprint::Panel panel;
+    panel.id = "pair";
+    panel.primitive = blueprint::Primitive::ui;
+    panel.bind["a"].bindings = {"a"};
+    panel.bind["b"].bindings = {"b"};
+    bp.panels.push_back(panel);
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(bp);
+    history.append("live:a", 10, row(10));
+    history.append("live:a", 20, row(20));
+    history.append("live:b", 10, row(10));
+    history.append("live:b", 30, row(30));
+    ChainContext current{nullptr, &history, 30, true};
+    const auto aligned = resolve_panel(bp, "pair", *opened.store, {}, &sources, &current);
+    REQUIRE(aligned.error.ok());
+    CHECK(caliper::source_gate(aligned.sources).complete());
+    CHECK(caliper::source_gate(aligned.sources).step == 10);
+    for (const auto& slot : aligned.slots) {
+        CHECK(values_of(slot.tensor) == std::vector<double>{10, 11});
+        CHECK_FALSE(slot.step.has_value());
+    }
+    history.clear();
+    history.append("live:a", 20, row(20));
+    history.append("live:b", 30, row(30));
+    const auto waiting = resolve_panel(bp, "pair", *opened.store, {}, &sources, &current);
+    REQUIRE(waiting.error.ok());
+    CHECK_FALSE(caliper::source_gate(waiting.sources).complete());
+    CHECK(current.cursor_live);
 }
 
 // A window whose steps read a state stops with resolve.out_of_range for a

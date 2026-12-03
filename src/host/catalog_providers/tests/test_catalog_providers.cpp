@@ -487,7 +487,8 @@ TEST_CASE("catalog/live: views list with their kinds; a view before its first sn
     CHECK_FALSE(w.shape);
     CHECK(w.origin.view_type == "series");
     CHECK(cat.sample("live:loss", {}).error.code == "catalog.no_data");
-    CHECK(cat.read("live:loss", {}).error.code == "resolve.unavailable");
+    CHECK(cat.read("live:loss", {}).error.code == "resolve.waiting");
+    CHECK(cat.read("live:none", {}).error.code == "resolve.unavailable");
     CHECK(cat.sample("live:none", {}).error.code == "catalog.not_found");
     CHECK_FALSE(cat.describe("live:none").entry);
 

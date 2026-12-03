@@ -469,7 +469,7 @@ features:
     title: Custom Interface Layer
     status: planned
     scope: core
-    summary: M15 (Custom Interface Layer) adds unified vector drawing, host gestures, linked hover and selection, anim motion, free ui.area layout, and host-loaded furniture modules. It also adds gesture replay, a gallery, and exemplar rebuilds, and it removes unused control kinds and C++ runtime paths.
+    summary: M15 adds unified vector drawing, gestures, linked selection, animation, free layout, furniture modules, and a loading gate for complete source steps. It also adds gesture replay, a gallery, exemplar rebuilds, and format cleanup.
     depends_on: [SPC-15]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null

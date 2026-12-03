@@ -858,7 +858,9 @@ void SceneView::draw_programs() {
         caliper_draw::DrawFeed* feed = slot_feed(*d);
         caliper_draw::FrameInputs in = base;
         in.time_s = std::chrono::duration<double>(now - d->installed).count();
+        const auto uploads_before = d->runtime->presentation_uploads();
         if (feed) feed->frame(*d->runtime, &in);
+        resource_uploads_ += d->runtime->presentation_uploads() - uploads_before;
         if (key_masks_ && !d->marks && d->runtime->uses_key_mask()) {
             PickBinding binding;
             #if defined(CALIPER_SCENE_PIECES)
@@ -1549,6 +1551,9 @@ void SceneView::apply_entity_filter() {
 
 bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint32_t clear_rgba, std::string* why) {
     if (width == 0 || height == 0) return true;
+#if defined(CALIPER_HAVE_DRAW)
+    if (draw_feed_ && !caliper::source_gate(draw_feed_->sources()).complete()) return true;
+#endif
     apply_entity_filter();
     const bool depth = tree_.space() == Space::k3D;
     const bool resize_target = !color_ || width != width_ || height != height_ || bool(depth_) != depth;

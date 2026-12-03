@@ -904,7 +904,7 @@ public:
     static constexpr const char* kFrameLogHeader =
         "frame\tt_ms\tframe_ms\twork_ms\twait_ms\twait\tpoll_ms\tdrawable_ms\tdrawable\tpage\tfocused\toccluded\t"
         "moves\tbuttons\twheel\tother\tmouse_x\tmouse_y\tmouse_down\tpopup\tpanel\tpanel_down\tpick_pending\t"
-        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera";
+        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources";
 
     void log_frame() {
         if (!frame_log_.on()) return;
@@ -951,6 +951,7 @@ public:
             line += "\t-\t-\t-\t-\t-\t-\t-\t-\t-";
             log_panel_.clear();
         }
+        line += "\t" + (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
         frame_log_.line(line);
     }
 

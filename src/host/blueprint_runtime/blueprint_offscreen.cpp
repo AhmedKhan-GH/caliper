@@ -294,6 +294,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
     key.reset(s);
     BlueprintPanelView view;
     view.data = prepare_panel(s, *panel, data, limits_);
+    view.source_gate = caliper::source_gate(data.sources);
     view.key = &key;
     // The annotations, the cursor line and the bound texts, as the page draws them.
     BlueprintLiveHost host;
@@ -316,7 +317,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
         3,
         [&](const ImRect& area) {
             const BlueprintPanelFrame f = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
-            draw_panel_overlays(*panel, f.content, canvas_->look(), host);
+            if (view.source_gate.complete()) draw_panel_overlays(*panel, f.content, canvas_->look(), host);
         },
         &rgba, &why);
     canvas_->with_context([&] {
@@ -351,7 +352,7 @@ void push_unique_str(std::vector<std::string>& dst, std::string value) {
     if (std::find(dst.begin(), dst.end(), value) == dst.end()) dst.push_back(std::move(value));
 }
 
-std::string blueprint_source_origin(const blueprint::Blueprint& bp, const std::string& source_id) {
+std::string check_source_origin(const blueprint::Blueprint& bp, const std::string& source_id) {
     std::string cur = source_id;
     const std::size_t max_hops = bp.sources.size() + 1;
     for (std::size_t hop = 0; hop < max_hops; ++hop) {
@@ -388,7 +389,7 @@ std::string slot_origin(const blueprint::Blueprint& bp, const blueprint::Panel& 
     const std::string unwrapped = unwrap_ui_source_slot(slot_name);
     const auto it = panel.bind.find(unwrapped);
     if (it == panel.bind.end() || it->second.bindings.empty()) return {};
-    return blueprint_source_origin(bp, binding_root_source(it->second.bindings.front()));
+    return check_source_origin(bp, binding_root_source(it->second.bindings.front()));
 }
 
 std::string extract_eval_identifier(const std::string& text) {
@@ -413,7 +414,7 @@ std::string eval_error_source(const blueprint::Blueprint& bp,
                               const caliper_builder::Error& err) {
     if (const std::string id = extract_eval_identifier(err.where); !id.empty()) return id;
     if (!err.where.empty()) {
-        const std::string src_origin = blueprint_source_origin(bp, err.where);
+        const std::string src_origin = check_source_origin(bp, err.where);
         if (is_eval_origin(src_origin)) return src_origin;
         const std::string bind_origin = slot_origin(bp, panel, err.where);
         if (is_eval_origin(bind_origin)) return bind_origin;
@@ -456,7 +457,7 @@ void scan_slot_data(const blueprint::Blueprint& bp,
                     std::vector<std::string>& empty_sources,
                     std::vector<std::string>& nan_sources) {
     const std::string label = !slot.binding.empty() ? slot.binding : slot.slot;
-    const std::string origin = blueprint_source_origin(bp, slot.source);
+    const std::string origin = check_source_origin(bp, slot.source);
     const bool eval_src = is_eval_origin(origin);
 
     if (slot.kind == caliper_builder::SlotData::Kind::tensor) {
@@ -1305,12 +1306,17 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             }
         }
 
+        pr.source_gate = caliper::source_gate(pd.sources);
+        pr.loading = !pr.source_gate.complete() && !pr.source_gate.unavailable;
+        pr.empty_state = pr.source_gate.unavailable;
+        pr.shown_step = pr.source_gate.complete() ? pr.source_gate.step : std::nullopt;
         std::vector<uint8_t> rgba;
         BlueprintPanelFrame last_frame;
         bool handled_entities = false;
 
 #if defined(__APPLE__)
-        if (panel.primitive == blueprint::Primitive::scene && !panel.entities.empty() && canvas_->native_device()) {
+        if (panel.primitive == blueprint::Primitive::scene && !panel.entities.empty() &&
+            pr.source_gate.complete() && canvas_->native_device()) {
             handled_entities = true;
             auto gfx = caliper_gfx::make_metal_backend(canvas_->native_device(), canvas_->native_queue());
             if (!gfx) {
@@ -1358,6 +1364,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
 
             BlueprintPanelView view;
             view.data = prepare_panel(s, panel, pd, limits_);
+            view.source_gate = caliper::source_gate(pd.sources);
             view.key = &key;
             view.show_title = !is_tab;
             view.blueprint_panel = &panel;
@@ -1394,11 +1401,16 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     clear_last_drawn_component_output();
                     const auto t0 = caliper_ui::UiClock::now();
                     last_frame = draw_blueprint_panel(view, area, canvas_->look(), canvas_->textures());
-                    draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
+                    if (view.source_gate.complete())
+                        draw_panel_overlays(panel, last_frame.content, canvas_->look(), live_host);
                     const auto t1 = caliper_ui::UiClock::now();
                     last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                     if (ui_session && ui_session->has_program()) {
-                        merge_guard_usage(pr.guard_usage, ui_session->last_output().guard_usage);
+                        const auto& output = ui_session->last_output();
+                        if (output.partial_frame)
+                            pr.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintPartialFrame,
+                                "Caliper cannot retain a complete view frame.", "panel." + panel.id, 0, 0});
+                        merge_guard_usage(pr.guard_usage, output.guard_usage);
                         if ((render_frame_idx + 1) % caliper_ui::limits::kLintHeapSampleFrames == 0) {
                             const auto heap = ui_session->collect_garbage();
                             heap_samples.push_back(heap);
@@ -1471,6 +1483,16 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     pr.frame_ms = last_draw_ms;
                 } else {
                     pr.frame_ms = ui_out.frame_ms > 0.0 ? ui_out.frame_ms : last_draw_ms;
+                    pr.source_gate = ui_out.source_gate;
+                    pr.loading = ui_out.loading;
+                    pr.empty_state = ui_out.empty_state;
+                    pr.partial_frame = ui_out.partial_frame;
+                    pr.shown_step = ui_out.shown_step;
+                    if (!ui_out.source_gate.missing.empty()) {
+                        const auto origin = check_source_origin(s, ui_out.source_gate.missing);
+                        if (is_eval_origin(origin)) push_unique_str(pr.empty_sources, origin);
+                        else push_unique_str(pr.missing_sources, ui_out.source_gate.missing);
+                    }
                     if (!ui_out.error.ok() && pr.runtime_error.empty()) {
                         pr.runtime_error = ui_out.error.code + ": " + ui_out.error.message;
                     }
@@ -1977,6 +1999,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                         if (uo->frame_ms > frame_cap)
                             replay_finding(caliper_codes::kPieceUiLintSlowFrame, "Replay frame exceeded the panel quality budget.");
+                        if (uo->partial_frame) {
+                            out.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintPartialFrame,
+                                "Gesture replay found an incomplete view frame.", "panel." + p.id, 0, 0});
+                            return false;
+                        }
                     }
                     if (uo && !uo->error.ok()) {
                         const std::string err_str = uo->error.code + ": " + uo->error.message;
@@ -2156,7 +2183,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 for (const blueprint::Panel& p : bp_replay.panels) {
                     if (p.primitive != blueprint::Primitive::ui) continue;
                     const auto uo = rt->ui_panel_output(p.id);
-                    if (uo && !uo->anim_settled) return false;
+                    if (uo && (!uo->anim_settled || uo->loading)) return false;
                 }
                 return true;
             };
@@ -2385,6 +2412,12 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
             {"heap_growth_bytes", p.heap_growth_bytes},
             {"guard_usage", guard_usage_to_json(p.guard_usage)},
             {"runtime_error", p.runtime_error},
+            {"sources_ready", p.source_gate.ready},
+            {"sources_bound", p.source_gate.total},
+            {"loading", p.loading},
+            {"empty_state", p.empty_state},
+            {"partial_frame", p.partial_frame},
+            {"shown_step", p.shown_step ? nlohmann::json(*p.shown_step) : nlohmann::json(nullptr)},
             {"missing_sources", p.missing_sources},
             {"empty_sources", p.empty_sources},
             {"nan_sources", p.nan_sources},

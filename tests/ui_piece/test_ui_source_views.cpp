@@ -164,6 +164,12 @@ struct HeadlessImguiScope {
     void end_frame() {
         ImGui::End();
         ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
     }
 };
 
@@ -578,6 +584,11 @@ return {
     const ImVec2 pmin(0.0f, 0.0f);
     const ImVec2 pmax(640.0f, 480.0f);
 
+    input.frame = 1;
+    scope.begin_frame();
+    CHECK(host.draw(pmin, pmax, input, look).loading);
+    scope.end_frame();
+
     // Frame 1: locate image widget rect.
     ImVec2 target_pt(0.0f, 0.0f);
     {
@@ -760,6 +771,11 @@ return {
         const ImVec2 pmin(0.0f, 0.0f);
         const ImVec2 pmax(640.0f, 480.0f);
 
+        input.frame = 1;
+        scope.begin_frame();
+        CHECK(host.draw(pmin, pmax, input, look).loading);
+        scope.end_frame();
+
         // Frame 1: locate canvas rect.
         ImVec2 target_pt(0.0f, 0.0f);
         {
@@ -929,6 +945,11 @@ return {
         const caliper_ui::UiLookColors look{};
         const ImVec2 pmin(0.0f, 0.0f);
         const ImVec2 pmax(640.0f, 480.0f);
+
+        input.frame = 1;
+        scope.begin_frame();
+        CHECK(host.draw(pmin, pmax, input, look).loading);
+        scope.end_frame();
 
         // Frame 1: capture screen coordinates of texel (tx = 2, ty = 1).
         ImVec2 target_pt(0.0f, 0.0f);

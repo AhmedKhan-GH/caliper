@@ -86,6 +86,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_ui_scene_views.cpp
         tests/test_gesture_replay_gallery.cpp
         tests/test_gallery_exemplars.cpp
+        tests/test_gallery_loading_gate.cpp
         tests/test_gallery_motion.cpp
         tests/test_gallery_free_layout.cpp
         tests/test_gallery_source_views.cpp
@@ -119,6 +120,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu")
+    # Reference-image bounds run in the nightly lane.
     add_test(NAME caliper_blueprint_runtime_gpu_nightly COMMAND caliper_blueprint_runtime_tests --test-suite=gpu_nightly)
     set_tests_properties(caliper_blueprint_runtime_gpu_nightly PROPERTIES
         LABELS "builder;blueprint_runtime;nightly" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT

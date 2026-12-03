@@ -59,6 +59,7 @@ interface UiHandle {
   readonly stats: { ui?: string | ModuleUiStats; programs?: string | ModuleProgram[]; [k: string]: unknown };
   feedUiPiece(piece: UiPieceDescriptor | null): boolean;
   feedUiData(data: {
+    bound_sources?: UiPiecePayload['bound_sources'];
     series: Record<string, unknown>;
     tensors: Record<string, unknown>;
     raw_sources?: Record<string, unknown>;
@@ -442,6 +443,7 @@ export class UiPieceViews {
       : (payload.step ?? null);
 
     const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
+      bound_sources: payload.bound_sources ?? [],
       series: payload.series ?? {},
       tensors: payload.tensors ?? {},
       raw_sources: payload.raw_sources ?? {},
@@ -484,11 +486,11 @@ export class UiPieceViews {
     }
     for (const p of programs) {
       if (p.state !== 'ready' || !p.instance) continue;
-      const pin = JSON.stringify((p.instance as { piece?: unknown }).piece ?? null);
+      const pin = JSON.stringify([(p.instance as { piece?: unknown }).piece ?? null, p.run_attached]);
       const params = { ...(p.params ?? {}), ...this.localParams(p.id, effectiveCursor) };
       const paramsJson = JSON.stringify(params);
       if (m.fedPrograms.get(p.id) !== pin) {
-        if (!h.feedProgram({ ...p.instance, params })) continue;
+        if (!h.feedProgram({ ...p.instance, params, run_attached: p.run_attached })) continue;
         m.fedPrograms.set(p.id, pin);
         m.programParams.set(p.id, paramsJson);
         for (const k of [...m.versions.keys()]) {

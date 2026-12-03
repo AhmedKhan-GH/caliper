@@ -192,6 +192,8 @@ export interface PreparedPanel {
   /** A UI panel: the UI piece payload rendered by UiPieceViews (ui_pieces.ts). */
   uiPiece?: UiPiecePayload;
   bounds: string[];
+  sourceGate?: PanelDataResult['source_gate'];
+  hasCompleteFrame?: boolean;
 }
 
 /** The catalog id at the root of a source's chain of `from`, "sql" for a query, or the id itself. */
@@ -275,7 +277,7 @@ function mapValues(values: ArrayLike<number>, vmin: number, vmax: number, table:
   }
 }
 
-export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result: PanelDataResult): PreparedPanel {
+export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result: PanelDataResult, previous?: PreparedPanel | null): PreparedPanel {
   const o = panel.options ?? {};
   const p: PreparedPanel = {
     id: panel.id, title: panelTitle(blueprint, panel), primitive: panel.primitive, state: null, info: '',
@@ -283,6 +285,15 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
     xLog: !!o.x_log, yLog: !!o.y_log, xRange: o.x_range ?? null, yRange: o.y_range ?? null, bounds: result.bounds ?? [],
   };
   const name = (binding: string) => bindingName(blueprint, binding);
+  if (panel.primitive !== 'ui' && panel.primitive !== 'scene') {
+    p.sourceGate = result.source_gate;
+    if (p.sourceGate && !p.sourceGate.complete) {
+      if (!p.sourceGate.unavailable && previous?.hasCompleteFrame)
+        return { ...previous, sourceGate: p.sourceGate };
+      return p;
+    }
+    p.hasCompleteFrame = !result.error && !result.state;
+  }
   if (result.error) {
     p.state = stateForError(result.error.code, result.error.where ? sourceOrigin(blueprint, result.error.where) : result.error.code);
     return p;
@@ -507,6 +518,7 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
       const d = data as UiPiecePayload;
       p.uiPiece = {
         ui_piece: d.ui_piece ?? null,
+        bound_sources: d.bound_sources,
         states: d.states && typeof d.states === 'object' ? d.states : {},
         series: d.series && typeof d.series === 'object' ? d.series : {},
         step: typeof d.step === 'number' ? d.step : null,

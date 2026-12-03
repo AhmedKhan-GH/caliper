@@ -867,6 +867,15 @@ std::optional<ResourceVersion> StepHistory::resource_at(const std::string& key, 
     return std::prev(v)->second;
 }
 
+std::vector<ResourceVersion> StepHistory::resource_versions(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<ResourceVersion> out;
+    const auto it = impl_->resources.find(key);
+    if (it != impl_->resources.end())
+        for (const auto& [step, version] : it->second.versions) out.push_back(version);
+    return out;
+}
+
 std::vector<KeptResource> StepHistory::kept_resources() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptResource> out;

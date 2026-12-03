@@ -416,6 +416,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (it == views_.end()) continue;
         View& v = it->second;
         v.copy = std::move(tensor);
+        v.copy_step = v.step;
         v.generation = next_generation_++;
         v.copied_updates = f->updates;
         v.copied_at = t;
@@ -544,7 +545,12 @@ ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request
     View v;
     std::string why;
     if (!find_copy(id, &v, &why)) {
-        out.error = Error(caliper_codes::kResolveUnavailable, why);
+        const auto name = view_name(id);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = name ? views_.find(*name) : views_.end();
+        const bool pending = attached_ && it != views_.end() &&
+            !it->second.copy_too_large && (!it->second.has_payload || it->second.readable);
+        out.error = Error(pending ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable, why);
         return out;
     }
     if (v.copy.nbytes() > request.max_bytes) {
@@ -555,6 +561,7 @@ ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request
     }
     out.tensor = v.copy;
     out.generation = v.generation;
+    out.step = v.copy_step;
     return out;
 }
 

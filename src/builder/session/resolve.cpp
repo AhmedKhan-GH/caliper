@@ -288,6 +288,7 @@ struct ChainValue {
     TensorData steps;
     GeometryArrays geometry;
     std::optional<std::int64_t> step;
+    std::optional<std::int64_t> snapshot_step;
     bool live_only = false;
 };
 
@@ -326,13 +327,12 @@ public:
             if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
             return out;
         }
-        // A ui panel reads slots as nullable values in Luau, so an unavailable
-        // served source is omitted instead of failing the whole panel.
+        // Every panel supplies source states, including when resolution must wait.
         const bool optional_unavailable = panel->primitive == blueprint::Primitive::ui;
         // First, what each tabular root must give, so that each is read once.
         for (const BoundSlot& b : bound)
             if (Error err = note_binding(*panel, b.slot, b.binding)) {
-                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) continue;
+                if (err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting) continue;
                 out.error = err;
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
@@ -349,8 +349,13 @@ public:
             data.source = parts.source;
             data.column = parts.column;
             bool slot_served = false;
-            if (Error err = fill(*panel, data, &slot_served)) {
-                if (optional_unavailable && err.code == caliper_codes::kResolveUnavailable) {
+            Error err = fill(*panel, data, &slot_served);
+            out.sources.push_back({data.source, data.slot,
+                !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
+            if (err) {
+                if (err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting) {
+                    if (!optional_unavailable && !out.error) out.error = err;
                     const Chain c = chain_of(data.source);
                     if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
                     if (slot_served) {
@@ -371,6 +376,7 @@ public:
             }
             out.slots.push_back(std::move(data));
         }
+        if (out.error) out.slots.clear();
         std::vector<std::string> bindings;
         for (const BoundSlot& b : bound) bindings.push_back(b.binding);
         out.generation = panel_mix(served, generation, history, ctx,
@@ -445,7 +451,12 @@ private:
         for (std::size_t i = 0; i < panel.entities.size(); ++i) out.entities[i].path = panel.entities[i].path;
         for (const auto& [i, b] : bound) {
             EntityData& e = out.entities[i];
-            if (errors.count(i)) continue;
+            if (errors.count(i)) {
+                out.sources.push_back({split_binding(b.binding).source, b.slot,
+                    errors[i].code == caliper_codes::kResolveWaiting ? caliper::SourceState::pending
+                                                                  : caliper::SourceState::unavailable, {}});
+                continue;
+            }
             SlotData data;
             data.slot = b.slot;
             data.binding = b.binding;
@@ -453,7 +464,11 @@ private:
             data.source = parts.source;
             data.column = parts.column;
             bool slot_served = false;
-            if (Error err = fill(panel, data, &slot_served)) {
+            Error err = fill(panel, data, &slot_served);
+            out.sources.push_back({data.source, data.slot,
+                !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
+            if (err) {
                 errors[i] = err;
                 continue;
             }
@@ -486,6 +501,7 @@ private:
                 one.tensor = array;
                 one.steps = data.steps;
                 one.step = data.step;
+                one.snapshot_step = data.snapshot_step;
                 one.live_only = data.live_only;
                 one.generation = data.generation;
                 e.slots.push_back(std::move(one));
@@ -543,6 +559,7 @@ private:
             if (Error err = value_of(chain, &v, &data.generation)) return err;
             data.kind = SlotData::Kind::tensor;
             data.step = v.step;
+            data.snapshot_step = v.snapshot_step ? v.snapshot_step : v.step;
             data.live_only = v.live_only;
             data.steps = v.steps;
             data.geometry = v.geometry;
@@ -593,6 +610,7 @@ private:
                 }
                 q = &held;
                 data.step = chain_.cursor_step;
+                data.snapshot_step = data.step;
             }
         }
         auto column_index = [&](const std::string& name, std::size_t* out) -> Error {
@@ -655,7 +673,7 @@ private:
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
         const std::uint64_t now = source->generation(chain.catalog);
-        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor)) {
+        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
             *generation = now;
             return {};
         }
@@ -678,8 +696,9 @@ private:
                              " bytes, past the limit of " + std::to_string(limits_.max_tensor_bytes) + ".",
                          root.id);
         out->tensor = std::move(data.tensor);
+        out->snapshot_step = data.step;
         if (Error err = run_steps(steps, 0, *out)) return err;
-        if (cached_form) sources_->store_cached(key, data.generation, out->tensor);
+        if (cached_form) sources_->store_cached(key, data.generation, out->tensor, out->snapshot_step);
         *generation = data.generation;
         return {};
     }
@@ -723,6 +742,8 @@ private:
                 if (err.where.empty()) err.where = step_where(w);
                 return err;
             }
+            if (v.steps.valid() && v.steps.numel() > 0)
+                v.snapshot_step = static_cast<std::int64_t>(v.steps.element(v.steps.numel() - 1));
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
         } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor) {
@@ -997,17 +1018,20 @@ DataSources::CacheStats DataSources::cache_stats() const {
     return out;
 }
 
-bool DataSources::find_cached(const std::string& key, std::uint64_t generation, TensorData* out) {
+bool DataSources::find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
+                              std::optional<std::int64_t>* step) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = cache_.find(key);
     if (it == cache_.end() || it->second.generation != generation) return false;
     uses_.splice(uses_.begin(), uses_, it->second.use);
     *out = it->second.tensor;
+    if (step) *step = it->second.step;
     ++reused_;
     return true;
 }
 
-void DataSources::store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor) {
+void DataSources::store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
+                               std::optional<std::int64_t> step) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++computed_;
     const auto old = cache_.find(key);
@@ -1025,7 +1049,7 @@ void DataSources::store_cached(const std::string& key, std::uint64_t generation,
         uses_.pop_back();
     }
     uses_.push_front(key);
-    cache_[key] = Cached{generation, tensor, uses_.begin()};
+    cache_[key] = Cached{step, generation, tensor, uses_.begin()};
     cache_bytes_ += tensor.nbytes();
 }
 
@@ -1100,7 +1124,39 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
                         const ResolveLimits& limits, DataSources* sources, const ChainContext* chain) {
     try {
         PanelResolver r(s, store, limits, sources, chain);
-        return r.run(panel_id);
+        PanelData latest = r.run(panel_id);
+        if (latest.error || !chain || !chain->history || !chain->cursor_live ||
+            caliper::source_gate(latest.sources).complete()) return latest;
+        auto oldest_ready_step = [](const PanelData& data) -> std::optional<std::int64_t> {
+            std::optional<std::int64_t> step;
+            for (const auto& source : data.sources) {
+                if (source.state != caliper::SourceState::ready) return std::nullopt;
+                if (source.step) step = step ? std::min(*step, *source.step) : source.step;
+            }
+            return step;
+        };
+        auto step = oldest_ready_step(latest);
+        // Each mismatch moves strictly backward to an available stamp. A shared
+        // step cannot lie between that stamp and the previous candidate.
+        ChainContext at_step = *chain;
+        at_step.cursor_live = false;
+        while (step) {
+            at_step.cursor_step = *step;
+            PanelData aligned = PanelResolver(s, store, limits, sources, &at_step).run(panel_id);
+            if (aligned.error) break;
+            if (caliper::source_gate(aligned.sources).complete()) {
+                aligned.generation = latest.generation;
+                auto live_cursor = [](SlotData& slot) { slot.step.reset(); slot.live_only = false; };
+                for (auto& slot : aligned.slots) live_cursor(slot);
+                for (auto& entity : aligned.entities)
+                    for (auto& slot : entity.slots) live_cursor(slot);
+                return aligned;
+            }
+            const auto older = oldest_ready_step(aligned);
+            if (!older || *older >= *step) break;
+            step = older;
+        }
+        return latest;
     } catch (const std::exception& e) {
         PanelData out;
         out.panel = std::string(panel_id);

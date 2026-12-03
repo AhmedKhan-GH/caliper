@@ -164,6 +164,34 @@
       "gestures": "tests/gallery/linked_picks/gestures.json",
       "step": 1,
       "reference": "linked_picks/hovered.png"
+    },
+    {
+      "id": "loading_gate/loading",
+      "kind": "loading_gate",
+      "workspace": "tests/gallery/loading_gate",
+      "blueprint": "tests/gallery/loading_gate/loading_gate.blueprint.toml",
+      "reference": "loading_gate/loading.png"
+    },
+    {
+      "id": "loading_gate/live_held",
+      "kind": "loading_gate",
+      "workspace": "tests/gallery/loading_gate",
+      "blueprint": "tests/gallery/loading_gate/loading_gate.blueprint.toml",
+      "reference": "loading_gate/live_held.png"
+    },
+    {
+      "id": "loading_gate/live_swap",
+      "kind": "loading_gate",
+      "workspace": "tests/gallery/loading_gate",
+      "blueprint": "tests/gallery/loading_gate/loading_gate.blueprint.toml",
+      "reference": "loading_gate/live_swap.png"
+    },
+    {
+      "id": "loading_gate/empty",
+      "kind": "loading_gate",
+      "workspace": "tests/gallery/loading_gate",
+      "blueprint": "tests/gallery/loading_gate/loading_gate.blueprint.toml",
+      "reference": "loading_gate/empty.png"
     }
   ]
 }

@@ -381,3 +381,14 @@ TEST_CASE("prepare: a scene panel names its live scene and keeps its options, wi
     CHECK(prepared.title == "model");
     CHECK(prepared.info == "live:model");
 }
+
+TEST_CASE("prepare: scalar history snapshots remain readable as UI series") {
+    const auto bp = one_panel(kTensor, "primitive = \"ui\"\nbind = { value = \"w\" }");
+    auto slot = f32("value", "w", {}, {0.25f});
+    slot.snapshot_step = 88;
+    const auto prepared = prep(bp, data({slot}, blueprint::Primitive::ui));
+    REQUIRE(prepared.ui.series.count("value") == 1);
+    CHECK(prepared.ui.series.at("value").x == std::vector<double>{88});
+    CHECK(prepared.ui.series.at("value").y == std::vector<double>{0.25});
+    CHECK(prepared.ui.tensors.at("value").shape.empty());
+}

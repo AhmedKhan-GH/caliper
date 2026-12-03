@@ -46,6 +46,7 @@
 #include "web_input.h"
 #include "web_programs.h"
 #include "web_ui_piece.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/programs/pieces.h>   // kMaxSelected
 
@@ -865,8 +866,14 @@ void draw_page_scene(float w, float h, float scale) {
             }, g.cfg.view.c_str(), type, detail.c_str());
             g.publish_soon = true;
         };
-        caliper_live_views::draw_scene_view_in_rect(*g.page_view, scale, "##page.scene", ImVec2(0.0f, 0.0f), ImVec2(w, h),
-                                                    g.page_options, g.page_state, sink);
+        const auto gate = g.page_options.draw_feed
+            ? caliper::source_gate(g.page_options.draw_feed->sources()) : caliper::SourceGate{};
+        if (!gate.complete() && (gate.unavailable || !g.page_view->has_target())) {
+            caliper_ui::draw_ui_loading_state(ImVec2(0, 0), ImVec2(w, h), gate, caliper_ui::sternbild_ui_look());
+        } else {
+            caliper_live_views::draw_scene_view_in_rect(*g.page_view, scale, "##page.scene", ImVec2(0.0f, 0.0f), ImVec2(w, h),
+                                                        g.page_options, g.page_state, sink);
+        }
     }
     const auto same_label = [](const caliper_live_views::DrawnLabel& a, const caliper_live_views::DrawnLabel& b) {
         return a.text == b.text && a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
@@ -1397,6 +1404,8 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_program(const char* json) {
     auto text = [&](const char* k, std::optional<std::string>* out) {
         if (const caliper_net::Json* v = j.find(k); v && v->is_string()) *out = v->as_string();
     };
+    if (const auto* attached = j.find("run_attached"); attached && attached->is_bool())
+        g.programs->set_attachment(attached->as_bool());
     obj("piece", &m.piece);
     obj("manifest", &m.manifest);
     obj("bind", &m.bind);

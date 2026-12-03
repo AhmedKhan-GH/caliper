@@ -64,6 +64,12 @@ Use brush or lasso for regions that include occluded marks. Custom draw pieces n
 Without that function, they retain hover and click support. Use `pick@2` to read the shared mask in WGSL.
 Include each dependent area in gesture replay, and check browser behavior separately.
 
+### Complete Source Frames
+
+Bind every required source and give related snapshots the same step. The loading gate waits for all sources and GPU uploads before it shows the first complete frame. A later request keeps the last complete frame and its controls visible until the next complete step arrives. A confirmed missing source shows an empty state with the source name.
+
+Retained steps reuse resident GPU data within the history and memory guards. A UI panel with step-stamped sources commits cursor writes after its complete frame. Its labels and scene then change together on the next frame. Check `shown_step`, `loading`, and `partial_frame` in `blueprint.check` results. Resolve `blueprint.lint_partial_frame` before reveal.
+
 ## Reference Examples
 
 The [MNIST workspace](../examples/mnist.md) supplies these reference instruments. Open the nearest geometry, then replace its question-specific logic and data bindings. Preserve the cited method and verify each changed interaction.
@@ -152,5 +158,6 @@ Token checks resolve immutable aliases and numeric colors in any notation. They 
 | `piece.ui_lint_text_clipped` | Text extends beyond its clip rectangle |
 | `piece.ui_lint_text_overlap` | Distinct text items overlap |
 | `blueprint.lint_empty_render` | Blank content area |
+| `blueprint.lint_partial_frame` | Candidate frame cannot be retained safely |
 | `piece.ui_lint_slow_frame` | Frame exceeds its quality budget |
 | `piece.ui_lint_heap_growth` | Sustained post-GC heap growth beyond the allowance |

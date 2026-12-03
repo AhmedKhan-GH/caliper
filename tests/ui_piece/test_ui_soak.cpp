@@ -153,6 +153,20 @@ caliper_ui::UiTensorData make_logits_tensor(std::size_t batch, int peak_class) {
     return td;
 }
 
+caliper_ui::UiTensorData make_classification_tensor(const caliper_ui::UiTensorData& input,
+                                                   const caliper_ui::UiTensorData& probabilities,
+                                                   std::int64_t step) {
+    // _watch_eval._classification_snapshot stores the step, 784 input values, and ten probabilities per row.
+    const std::size_t batch = input.values.size() / 784u;
+    caliper_ui::UiTensorData paired{{static_cast<std::int64_t>(batch), 795}, "f32", std::vector<double>(batch * 795)};
+    for (std::size_t row = 0; row < batch; ++row) {
+        paired.values[row * 795] = static_cast<double>(step);
+        std::copy_n(input.values.begin() + row * 784, 784, paired.values.begin() + row * 795 + 1);
+        std::copy_n(probabilities.values.begin() + row * 10, 10, paired.values.begin() + row * 795 + 785);
+    }
+    return paired;
+}
+
 caliper_ui::UiSeriesData make_series(std::size_t n, double start, double end) {
     caliper_ui::UiSeriesData s;
     s.x.resize(n);
@@ -272,11 +286,17 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.tensors["eval_output"] = make_logits_tensor(1, 4);
         in.tensors["eval_input"] = make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5);
         in.tensors["eval_fc1"] = make_synthetic_tensor({1, 128}, 1.0, 0.3);
+        in.tensors["eval_result"] = make_classification_tensor(in.tensors.at("eval_input"), in.tensors.at("eval_probs"), 100);
     }
     if (name == "digit_occlusion" || name == "spatial_invariance") {
         for (int page = 0; page < 8; ++page)
             in.tensors["images_" + std::to_string(page)] = make_synthetic_tensor({64, 784}, 0.4, 0.5);
         in.tensors["labels"] = {{512}, "f32", std::vector<double>(512, 4)};
+        // The probe blueprint binds both sources from an initialized MNIST run.
+        in.tensors["loss"] = {{}, "f32", {0.12}};
+        in.tensors["loss"].generation = 100;
+        in.tensors["eval_result"] = make_classification_tensor(
+            make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5), make_probs_tensor(1, 4), 100);
         in.states["probe_method"] = name == "spatial_invariance" ? "shift" : "occlusion";
     }
     if (name == "mnist_probe_scores") {
@@ -310,13 +330,8 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
         ev_in.shape = {static_cast<std::int64_t>(batch), 1, 28, 28};
         ev_in.dtype = "f32";
         auto probabilities = make_probs_tensor(batch, 4);
-        caliper_ui::UiTensorData paired{{static_cast<std::int64_t>(batch), 795}, "f32", std::vector<double>(batch * 795)};
+        auto paired = make_classification_tensor(ev_in, probabilities, in.step.value_or(-1));
         paired.generation = in.tensors["eval_result"].generation + 1;
-        for (std::size_t row = 0; row < batch; ++row) {
-            paired.values[row * 795] = static_cast<double>(in.step.value_or(-1));
-            std::copy_n(ev_in.values.begin() + row * 784, 784, paired.values.begin() + row * 795 + 1);
-            std::copy_n(probabilities.values.begin() + row * 10, 10, paired.values.begin() + row * 795 + 785);
-        }
         in.tensors["eval_result"] = std::move(paired);
         in.tensors["eval_input"] = std::move(ev_in);
         in.tensors["eval_probs"] = std::move(probabilities);
@@ -346,6 +361,7 @@ TEST_CASE("MNIST probes recover discarded evaluations with a paused model") {
         ImGui::End();
         ui.end_frame();
         REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
         service_synthetic_eval(out, in);
         if (!out.commands.empty()) {
             ++requests;
@@ -457,6 +473,7 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
         ui.end_frame();
         REQUIRE_MESSAGE(out.error.ok(), out.error.message);
         for (const auto& sw : out.state_writes) in.states[sw.id] = sw.value;
+        REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
     };
     frame();
     auto& io = ImGui::GetIO();
@@ -525,6 +542,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
             REQUIRE_MESSAGE(out.error.ok(),
                             name << " warmup frame " << f << ": " << out.error.code << ": " << out.error.message);
             REQUIRE_FALSE(out.error_card);
+            REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
             service_synthetic_eval(out, in);
             warmup_frames = f;
             if (f >= kWarmupFrames && (!probe || in.states.at("completed") == expected)) break;

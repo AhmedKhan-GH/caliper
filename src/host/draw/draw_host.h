@@ -1,4 +1,5 @@
 #pragma once
+#include <caliper_builder/source_gate.h>
 // caliper_draw: the host of the draw halves of a blueprint's programs in the app's
 // scene views (design/programmable-graphics.md, Program Instances, Render
 // Graph, Draw State and Safety of Draws).
@@ -35,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <set>
 #include <vector>
 
 namespace caliper_draw {
@@ -69,7 +71,53 @@ public:
     // draw counts of its last encode.
     virtual void status(const DrawRuntime& runtime) = 0;
     // The checks that the view's runtimes run before they make anything.
+    virtual std::vector<caliper::BoundSource> sources() const { return {}; }
     virtual DrawChecks checks() const { return DrawChecks::pieces(); }
+    virtual std::shared_ptr<DrawFeed> snapshot() const { return {}; }
+};
+
+// A displayed frame owns its resource bytes until a complete frame replaces it.
+class RetainedDrawFeed final : public DrawFeed {
+public:
+    struct Resource {
+        ResourceVersion version;
+        std::vector<std::uint8_t> bytes;
+        explicit Resource(const ResourceVersion& value) : version(value) {
+            if (!value.owner && value.bytes && value.size) bytes.assign(value.bytes, value.bytes + value.size);
+        }
+    };
+    struct Program {
+        PanelProgram program;
+        FrameInputs inputs;
+        std::vector<Resource> resources;
+    };
+    std::uint64_t revision_value = 0;
+    std::vector<caliper::BoundSource> bound_sources;
+    std::vector<Program> captured;
+    std::uint64_t revision() const override { return revision_value; }
+    std::vector<caliper::BoundSource> sources() const override { return bound_sources; }
+    std::vector<PanelProgram> programs() const override {
+        std::vector<PanelProgram> out;
+        for (const auto& p : captured) out.push_back(p.program);
+        return out;
+    }
+    void frame(DrawRuntime& runtime, FrameInputs* input) override {
+        for (auto& p : captured) {
+            if (p.program.instance.program != runtime.instance().program) continue;
+            for (auto& r : p.resources) {
+                if (!r.version.owner) r.version.bytes = r.bytes.data();
+                runtime.set_resource(r.version);
+            }
+            input->params = p.inputs.params;
+            input->selection = p.inputs.selection;
+            input->cursor_step = p.inputs.cursor_step;
+            input->latest_step = p.inputs.latest_step;
+            input->live = p.inputs.live;
+            input->cursor_moved = false;
+            input->epoch = p.inputs.epoch;
+        }
+    }
+    void status(const DrawRuntime&) override {}
 };
 
 // The `draw` object of program.status for one program.
@@ -93,6 +141,7 @@ public:
     // step, which the host gives again.
     using Resources = std::function<bool(const std::string& program, const std::string& resource,
                                          std::int64_t cursor, ResourceVersion* out, std::uint64_t* epoch)>;
+    using ResourceHistory = std::function<std::vector<ResourceVersion>(const std::string&, const std::string&)>;
     // The value of a params' reference (a control, a selection or a state), as the session's
     // values give it; null gives each reference the parameter's default.
     using Evaluate = std::function<nlohmann::json(const caliper_builder::blueprint::Reference&)>;
@@ -109,6 +158,8 @@ public:
 
     void set_resolver(Resolver resolver);
     void set_resources(Resources resources);
+    void set_resource_history(ResourceHistory history);
+    void set_attachment(std::optional<bool> attached);
     void set_evaluate(Evaluate evaluate);
     void set_events(caliper_builder::EventSink* sink);
     void set_cursor(const Cursor& cursor);
@@ -137,6 +188,9 @@ private:
 
     Resolver resolver_;
     Resources resources_;
+    ResourceHistory resource_history_;
+    std::optional<bool> attached_;
+    std::set<std::string> published_;
     Evaluate evaluate_;
     caliper_builder::EventSink* events_ = nullptr;
     Cursor cursor_;

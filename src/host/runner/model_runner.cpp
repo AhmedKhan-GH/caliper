@@ -523,6 +523,7 @@ public:
         }
         out.tensor = std::move(t.tensor);
         out.generation = copied.generation;
+        out.step = copied.step;
         return out;
     }
 
@@ -537,6 +538,7 @@ private:
     };
 
     struct CopiedTensor {
+        std::optional<std::int64_t> step;
         cb::CatalogDtype catalog_dtype = cb::CatalogDtype::f32;
         cb::DType dtype = cb::DType::f32;
         std::vector<std::int64_t> shape;
@@ -622,6 +624,7 @@ private:
             out->dtype = is_u8 ? cb::DType::u8 : cb::DType::f32;
             out->shape = snap.shape;
             out->bytes = snap.bytes;
+            out->step = snap.step;
             out->generation = g == r.snapshot_gen.end() ? 0 : g->second.generation;
             return CopyStatus::ok;
         }

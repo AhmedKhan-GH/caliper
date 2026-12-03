@@ -242,6 +242,8 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
                      {"error", nullptr},
                      {"instance", nullptr},
                      {"resources", json::array()}};
+        if (in.run_attached) item["run_attached"] = *in.run_attached;
+        mix(&h, in.run_attached.value_or(true) ? "attached" : "detached");
         auto refuse = [&](const std::string& state, const std::string& code, const std::string& message) {
             item["state"] = state;
             item["error"] = error_json(code, message);

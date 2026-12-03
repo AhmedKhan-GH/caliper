@@ -39,6 +39,9 @@ public:
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
+    void promote_pending();
+    void discard_pending();
+    bool uploads_ready() const;
     unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
@@ -50,6 +53,7 @@ private:
         int h = 0;
         bool used_this_frame = false;
         bool pinned_by_cache = false;
+        bool pinned_by_pending = false;
         int idle_frames = 0;
         std::string source_key;
         std::uint64_t source_digest = 0;
@@ -57,6 +61,7 @@ private:
     unsigned int source_texture_bank_ = 0;
     std::vector<std::shared_ptr<const void>> used_source_textures_;
     std::vector<std::shared_ptr<const void>> pinned_source_textures_;
+    std::vector<std::shared_ptr<const void>> pending_source_textures_;
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
     std::shared_ptr<UiTextureRetirement> retirement_;
@@ -572,6 +577,8 @@ public:
     void set_key_space_view(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
     bool begin_key_mask_frame() override;
+    bool defer_key_mask_commit = false;
+    void commit_key_mask_frame();
     void finish_key_mask_frame(bool commit) override;
     std::uint64_t key_mask_readback_bytes() const override;
     UiSourceMarkPick consume_last_mark_pick() override;
@@ -920,6 +927,7 @@ public:
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;
+    bool key_mask_frame_active_ = false;
     UiImageTexturePool* image_pool_ = nullptr;
     bool next_scene_suppress_left_drag_ = false;
     const std::map<std::string, UiKeySpaceSnapshot>* key_spaces_ = nullptr;

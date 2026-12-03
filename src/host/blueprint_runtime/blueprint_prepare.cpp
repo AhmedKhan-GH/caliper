@@ -721,6 +721,7 @@ void prepare_text(PreparedPanel& p, const blueprint::Panel& panel, const PanelDa
 }
 
 void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) {
+    p.ui.bound_sources = d.sources;
     static std::atomic<std::uint64_t> g_raw_source_serial{1};
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
@@ -731,6 +732,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
             PreparedUiRawSource raw;
             raw.source_id = resolved_source_id;
+            raw.step = s.snapshot_step ? s.snapshot_step : s.step;
             raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
             raw.tensor = s.tensor;  // O(1) shared_ptr copy; zero byte copy
             p.ui.raw_sources[s.slot] = std::move(raw);
@@ -752,6 +754,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
             PreparedUiRawSource raw;
             raw.source_id = resolved_source_id;
+            raw.step = s.snapshot_step ? s.snapshot_step : s.step;
             raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
             for (const auto& col : s.columns) {
                 raw.column_names.push_back(col.name);
@@ -792,7 +795,12 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         std::vector<double> raw_x;
         std::vector<double> raw_y;
         bool has_x = false;
-        if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
+        if (s.kind == SlotData::Kind::tensor && s.tensor.valid() && s.tensor.rank() == 0) {
+            // Series history keeps the latest sample as a scalar snapshot.
+            raw_y.push_back(s.tensor.element(0));
+            raw_x.push_back(static_cast<double>(s.snapshot_step.value_or(s.step.value_or(0))));
+            has_x = true;
+        } else if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
             if (!vector_of(s, &raw_y)) continue;
             if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
                 raw_x.reserve((size_t)s.steps.numel());

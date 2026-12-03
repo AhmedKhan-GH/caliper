@@ -469,6 +469,23 @@ bool WebUiPieceController::feed_data(const char* data_json) {
     const nlohmann::json j = nlohmann::json::parse(data_json, data_json + len, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return false;
 
+    ++source_revision_;
+    if (const auto it = j.find("bound_sources"); it != j.end() && it->is_array()) {
+        bound_sources_.clear();
+        for (const auto& value : *it) {
+            if (!value.is_object()) continue;
+            caliper::BoundSource source;
+            source.source = string_field(value, "source");
+            source.slot = string_field(value, "slot");
+            const auto state = string_field(value, "state");
+            source.state = state == "ready" ? caliper::SourceState::ready :
+                           state == "pending" ? caliper::SourceState::pending : caliper::SourceState::unavailable;
+            if (value.contains("step") && value["step"].is_number_integer())
+                source.step = value["step"].get<std::int64_t>();
+            bound_sources_.push_back(std::move(source));
+        }
+    }
+
     if (const auto sit = j.find("step"); sit != j.end()) {
         if (sit->is_number_integer()) {
             step_ = sit->get<std::int64_t>();
@@ -661,12 +678,15 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (!has_piece_) return false;
 
     caliper_ui::UiFrameInput input;
+    input.bound_sources = bound_sources_;
+    input.source_revision = source_revision_;
     input.panel_id = panel_id_;
     input.width = std::max(0.0f, content_max.x - content_min.x);
     input.height = std::max(0.0f, content_max.y - content_min.y);
     input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
     input.frame = host_.frames_drawn();
     input.step = step_;
+    if (const auto gate = caliper::source_gate(bound_sources_); gate.step) input.step = gate.step;
     input.viewer_only = true;
     input.states = states_.is_object() ? states_ : nlohmann::json::object();
     input.params = params_;
@@ -930,7 +950,8 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
 
     const caliper_ui::UiDiagnostic& diag = out ? out->error : host_.diagnostic();
     const bool error_card = out ? out->error_card : !diag.ok();
-    const char* state_str = !has_piece_ ? "waiting" : (error_card ? "error" : "ready");
+    const char* state_str = !has_piece_ ? "waiting" : error_card ? "error" :
+        out && out->empty_state ? "empty" : out && out->loading ? "loading" : "ready";
     const std::uint64_t frames = out ? std::max(out->frames, rendered_frames_) : rendered_frames_;
     const std::string pick_key = !panel_id_.empty() ? panel_id_ : program_id_;
     nlohmann::json pick_value = nullptr;
@@ -956,6 +977,11 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"frameMs", out ? out->frame_ms : 0.0},
         {"slowFrame", out ? out->slow_frame : false},
         {"errorCard", error_card},
+        {"sourcesReady", out ? out->source_gate.ready : 0},
+        {"sourcesBound", out ? out->source_gate.total : 0},
+        {"partialFrame", out && out->partial_frame},
+        {"keptLastGoodFrame", out && out->kept_last_good_frame},
+        {"shownStep", out && out->shown_step ? nlohmann::json(*out->shown_step) : nlohmann::json(nullptr)},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"cursorState", cursor_info_json(cursor_)},
         {"pickValue", std::move(pick_value)},

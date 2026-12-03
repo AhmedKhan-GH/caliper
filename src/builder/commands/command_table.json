@@ -3392,6 +3392,10 @@
                   },
                   "type": "array"
                 },
+                "empty_state": {
+                  "description": "A required source cannot arrive.",
+                  "type": "boolean"
+                },
                 "frame_ms": {
                   "description": "Settle-frame render time for this panel, in milliseconds.",
                   "type": "number"
@@ -4200,6 +4204,10 @@
                   "description": "The panel's id.",
                   "type": "string"
                 },
+                "loading": {
+                  "description": "The panel awaits sources or GPU uploads.",
+                  "type": "boolean"
+                },
                 "missing_sources": {
                   "description": "Missing or unresolved source names encountered by this panel.",
                   "items": {
@@ -4221,6 +4229,10 @@
                   },
                   "type": "array"
                 },
+                "partial_frame": {
+                  "description": "Caliper refused a candidate that it could not retain safely.",
+                  "type": "boolean"
+                },
                 "peak_heap_bytes": {
                   "description": "Peak Luau VM heap bytes for this panel during the check.",
                   "minimum": 0,
@@ -4237,6 +4249,23 @@
                 "runtime_error": {
                   "description": "Runtime or piece error message for this panel, or empty when none.",
                   "type": "string"
+                },
+                "shown_step": {
+                  "description": "The complete step on display, or null for static data.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "sources_bound": {
+                  "description": "Sources required by the panel.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sources_ready": {
+                  "description": "Sources ready for the candidate step.",
+                  "minimum": 0,
+                  "type": "integer"
                 },
                 "width": {
                   "description": "Rendered panel width in pixels.",
@@ -9183,6 +9212,53 @@
           "primitive": {
             "description": "The panel's primitive, such as series or table.",
             "type": "string"
+          },
+          "source_gate": {
+            "additionalProperties": false,
+            "description": "Source readiness for one complete panel frame.",
+            "properties": {
+              "complete": {
+                "description": "All bound sources are ready at one step.",
+                "type": "boolean"
+              },
+              "detail": {
+                "description": "The shared readiness count or absent source instruction.",
+                "type": "string"
+              },
+              "ready": {
+                "description": "The number of unique sources ready at the selected step.",
+                "type": "integer"
+              },
+              "step": {
+                "description": "The selected snapshot step, or null for static sources.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "The shared title for the loading or empty state.",
+                "type": "string"
+              },
+              "total": {
+                "description": "The number of unique bound sources.",
+                "type": "integer"
+              },
+              "unavailable": {
+                "description": "At least one bound source has a confirmed absence.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ready",
+              "total",
+              "complete",
+              "unavailable",
+              "step",
+              "title",
+              "detail"
+            ],
+            "type": "object"
           },
           "state": {
             "additionalProperties": false,

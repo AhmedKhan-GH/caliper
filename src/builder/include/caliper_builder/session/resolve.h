@@ -41,6 +41,7 @@
 // resolve.unavailable, resolve.too_large, resolve.query_failed,
 // resolve.timeout and the transform.* and loader.* codes of the libraries
 // below. Nothing here throws.
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
@@ -87,10 +88,10 @@ struct SlotData {
     std::uint64_t generation = 0;       // of the served source it was read from; 0 for a loader output
     // After a `window` step: the step of each row of `tensor` (W); empty otherwise.
     TensorData steps;
-    // While the cursor is held (design/instrument-interface.md, Latest at the
-    // Cursor): the kept step whose value the slot shows; empty while the
-    // cursor is live or when the source keeps no steps.
+    // The step of the kept value while the cursor is held.
     std::optional<std::int64_t> step;
+    // The source snapshot stamp, also present in live mode.
+    std::optional<std::int64_t> snapshot_step;
     // The cursor is held but the source keeps no step at or before it, so the
     // slot shows the newest value; the panel's info line says "Live only".
     bool live_only = false;
@@ -111,6 +112,7 @@ struct EntityData {
 };
 
 struct PanelData {
+    std::vector<caliper::BoundSource> sources;
     Error error;
     std::string panel;
     blueprint::Primitive primitive = blueprint::Primitive::series;
@@ -134,7 +136,8 @@ struct ServedRequest {
 
 // The current data of one served source.
 struct ServedData {
-    Error error;                     // resolve.unavailable when the source is gone or has no data yet
+    std::optional<std::int64_t> step;
+    Error error;                     // resolve.waiting before data, resolve.unavailable when absent
     std::uint64_t generation = 0;    // of the data given
     bool tabular = false;
     TensorData tensor;                                // a tensor-shaped source: owned, never changed after
@@ -195,11 +198,14 @@ public:
     // (named by `key`) computed from one generation of its served root. A
     // tensor larger than max_cache_bytes is not kept; the least recently used
     // entries go first.
-    bool find_cached(const std::string& key, std::uint64_t generation, TensorData* out);
-    void store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor);
+    bool find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
+                     std::optional<std::int64_t>* step = nullptr);
+    void store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
+                      std::optional<std::int64_t> step = std::nullopt);
 
 private:
     struct Cached {
+        std::optional<std::int64_t> step;
         std::uint64_t generation = 0;
         TensorData tensor;
         std::list<std::string>::iterator use;

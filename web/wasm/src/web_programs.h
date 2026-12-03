@@ -104,6 +104,7 @@ public:
     void set_selection(std::vector<caliper_draw::Selected> selection) { selection_ = std::move(selection); }
     // Page-local step cursor for scrubbing kept resource versions without server writes.
     void set_cursor(std::int64_t step, bool live);
+    void set_attachment(bool attached) { attached_ = attached; }
     std::uint32_t pick_id_of(const std::string& program) const;
 
     static constexpr std::uint64_t kKeptBytesMax = caliper_builder::blueprint::piece_limits::kPublishedBytesMax;
@@ -120,6 +121,7 @@ public:
     };
 
 private:
+    bool attached_ = true;
     class PanelFeed;
     WGPUDevice device_ = nullptr;
     std::map<std::string, std::unique_ptr<Program>> programs_;

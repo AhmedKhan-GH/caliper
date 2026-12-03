@@ -597,6 +597,7 @@ int l_sources_series(lua_State* state) {
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
     self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
+    if (self->active_input->source_read) self->active_input->source_read(slot_name);
     const auto it = self->active_input->series.find(slot_name);
     if (it == self->active_input->series.end()) {
         self->record_missing_source("sources.series(" + slot_name + ")");
@@ -712,6 +713,7 @@ int l_sources_tensor(lua_State* state) {
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
     self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
+    if (self->active_input->source_read) self->active_input->source_read(slot_name);
     const auto it = self->active_input->tensors.find(slot_name);
     UiTensorData fallback_tensor;
     const UiTensorData* entry_ptr = nullptr;
@@ -844,6 +846,7 @@ int l_sources_table(lua_State* state) {
     const char* slot = luaL_checklstring(state, 1, &len);
     const std::string slot_name(slot, len);
     self->active_backend->area_link_read(UiLinkReadKind::source, slot_name);
+    if (self->active_input->source_read) self->active_input->source_read(slot_name);
     const auto it = self->active_input->tables.find(slot_name);
     if (it == self->active_input->tables.end()) {
         self->record_missing_source("sources.table(" + slot_name + ")");
@@ -915,6 +918,7 @@ int l_sources_resource(lua_State* state) {
     const char* name = luaL_checklstring(state, 1, &len);
     const std::string res_name(name, len);
     self->active_backend->area_link_read(UiLinkReadKind::source, res_name);
+    if (self->active_input->source_read) self->active_input->source_read(res_name);
     const auto it = self->active_input->resources.find(res_name);
     if (it == self->active_input->resources.end()) {
         self->record_missing_source("sources.resource(" + res_name + ")");
@@ -2084,6 +2088,7 @@ const char* ui_colormap_names_text() {
 bool resolve_ui_raw_source(const UiFrameInput& input, std::string_view slot, UiRawSource* out) {
     if (!out || slot.empty())
         return false;
+    if (input.source_read) input.source_read(slot);
     if (input.source_resolver && input.source_resolver(slot, out))
         return true;
     const auto it = input.raw_sources.find(std::string(slot));

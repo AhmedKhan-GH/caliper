@@ -33,6 +33,7 @@ public:
     struct BorrowedScene {
         SceneView* view = nullptr;
         caliper_draw::DrawFeed* feed = nullptr;
+        std::vector<caliper::BoundSource> sources;
     };
 
     using BackendOpener = std::function<bool(
@@ -58,6 +59,14 @@ public:
     ~UiSceneHost() override;
     UiSceneHost(const UiSceneHost&) = delete;
     UiSceneHost& operator=(const UiSceneHost&) = delete;
+
+    std::vector<caliper::BoundSource> panel_sources(std::string_view panel) const override;
+    std::vector<caliper::BoundSource> current_sources(std::shared_ptr<const SourceSnapshot> snapshot) const override;
+    std::vector<caliper::BoundSource> frame_sources() const override;
+    void begin_panel_frame() override;
+    std::shared_ptr<const SourceSnapshot> snapshot_sources(std::string_view panel) const override;
+    void use_source_snapshot(std::shared_ptr<const SourceSnapshot> snapshot) override;
+    std::function<bool()> end_panel_frame() override;
 
     void set_backend(caliper_gfx::Backend* gfx, const caliper_gfx::ProgramDesc* programs);
     void set_backend_opener(BackendOpener opener);
@@ -87,6 +96,7 @@ public:
     bool begin_key_mask_frame() override;
     void finish_key_mask_frame(bool commit) override;
     std::uint64_t key_mask_readback_bytes() const override;
+    std::uint64_t key_mask_memory() const override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
     void merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces);
     // Returns the latest staged region gesture (canvas.brush / canvas.lasso) for a viewport, if any.
@@ -115,6 +125,9 @@ public:
         std::string_view panel_id,
         std::string_view widget_id,
         const caliper_ui::UiSourceImageRequest& req) override;
+    void set_source_texture_budget(std::size_t bytes) override;
+    std::size_t source_texture_memory(std::string_view panel) const override;
+    bool source_texture_guard_exceeded() const override;
 
     std::pair<float, float> world_to_pixels(double x, double y, double z) const override;
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override;

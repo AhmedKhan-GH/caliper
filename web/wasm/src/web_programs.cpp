@@ -213,6 +213,104 @@ public:
         return out;
     }
 
+    std::vector<caliper::BoundSource> sources() const override {
+        std::vector<caliper::BoundSource> out;
+        auto add = [&](const std::string& id, const std::string& resource, const std::string& slot) {
+            caliper::BoundSource source{"program:" + id + "/" + resource, slot, caliper::SourceState::unavailable, {}};
+            const auto from = owner_.programs_.find(id);
+            if (from != owner_.programs_.end()) {
+                for (const auto& declaration : from->second->piece.resources)
+                    if (owner_.attached_ && declaration.id == resource && declaration.publish)
+                        source.state = caliper::SourceState::pending;
+                const auto it = from->second->versions.find(resource);
+                if (it != from->second->versions.end()) {
+                    for (const auto& value : it->second) {
+                        if (!owner_.cursor_live_ && value.step > owner_.cursor_step_) break;
+                        source.step = value.step;
+                        source.state = caliper::SourceState::ready;
+                    }
+                }
+            }
+            out.push_back(std::move(source));
+        };
+        for (const auto& [id, p] : owner_.programs_) {
+            if (p->panel != panel_ || !p->refused.ok()) continue;
+            for (const auto& resource : p->piece.resources)
+                if (resource.publish) add(id, resource.id, resource.id);
+            for (const auto& input : p->piece.inputs) {
+                if (input.kind != cs::InputKind::buffer) continue;
+                const auto binding = p->instance.bind.find(input.name);
+                if (binding == p->instance.bind.end() || binding->second.rfind("program:", 0) != 0) continue;
+                const auto slash = binding->second.find('/', 8);
+                if (slash != std::string::npos)
+                    add(binding->second.substr(8, slash - 8), binding->second.substr(slash + 1), input.name);
+            }
+        }
+        return out;
+    }
+
+    std::shared_ptr<cd::DrawFeed> snapshot() const override {
+        auto out = std::make_shared<cd::RetainedDrawFeed>();
+        out->revision_value = revision();
+        out->bound_sources = sources();
+        for (const auto& program : programs()) {
+            const auto& original = *owner_.programs_.at(program.instance.program);
+            cd::RetainedDrawFeed::Program p;
+            p.program = program;
+            p.inputs.params = pack_params(original.piece, original.values);
+            p.inputs.selection = owner_.selection_;
+            p.inputs.live = owner_.cursor_live_;
+            std::optional<std::int64_t> first;
+            std::int64_t latest = -1;
+            auto add = [&](const std::string& id, const std::string& resource, const std::string& slot) {
+                const auto from = owner_.programs_.find(id);
+                if (from == owner_.programs_.end()) return;
+                const auto versions = from->second->versions.find(resource);
+                if (versions == from->second->versions.end()) return;
+                if (!versions->second.empty()) {
+                    const auto low = versions->second.front().step;
+                    first = first ? std::min(*first, low) : low;
+                    latest = std::max(latest, versions->second.back().step);
+                }
+                const Version* chosen = nullptr;
+                for (const auto& value : versions->second) {
+                    if (!owner_.cursor_live_ && value.step > owner_.cursor_step_) break;
+                    chosen = &value;
+                }
+                if (!chosen || !chosen->bytes) return;
+                cd::ResourceVersion value;
+                value.resource = slot;
+                value.step = chosen->step;
+                value.serial = chosen->serial;
+                value.count = chosen->count;
+                value.width = chosen->width;
+                value.height = chosen->height;
+                value.format = chosen->format;
+                value.elements = chosen->elements;
+                value.owner = chosen->bytes;
+                value.bytes = chosen->bytes->data();
+                value.size = chosen->bytes->size();
+                p.resources.emplace_back(value);
+                p.inputs.epoch = std::max(p.inputs.epoch, from->second->epoch);
+            };
+            for (const auto& resource : original.piece.resources)
+                if (resource.publish) add(original.id, resource.id, resource.id);
+            for (const auto& input : original.piece.inputs) {
+                if (input.kind != cs::InputKind::buffer) continue;
+                const auto binding = original.instance.bind.find(input.name);
+                if (binding == original.instance.bind.end() || binding->second.rfind("program:", 0) != 0) continue;
+                const auto slash = binding->second.find('/', 8);
+                if (slash != std::string::npos)
+                    add(binding->second.substr(8, slash - 8), binding->second.substr(slash + 1), input.name);
+            }
+            p.inputs.latest_step = latest;
+            p.inputs.cursor_step = owner_.cursor_live_ ? (first ? latest : owner_.cursor_step_)
+                : (first ? std::clamp(owner_.cursor_step_, *first, latest) : owner_.cursor_step_);
+            out->captured.push_back(std::move(p));
+        }
+        return out;
+    }
+
     void frame(cd::DrawRuntime& rt, cd::FrameInputs* in) override {
         auto it = owner_.programs_.find(rt.instance().program);
         if (it == owner_.programs_.end()) return;
@@ -266,23 +364,43 @@ public:
             const auto vit = src.from->versions.find(src.resource);
             if (vit == src.from->versions.end() || vit->second.empty()) continue;
             const std::vector<Version>& ring = vit->second;
+            auto resource_version = [&](const Version& v) {
+                cd::ResourceVersion r;
+                r.resource = src.as;
+                r.step = v.step;
+                r.serial = v.serial;
+                r.count = v.count;
+                r.width = v.width;
+                r.height = v.height;
+                r.format = v.format;
+                r.elements = v.elements;
+                r.owner = v.bytes;
+                r.bytes = v.bytes->data();
+                r.size = v.bytes->size();
+                return r;
+            };
             const auto up = std::upper_bound(ring.begin(), ring.end(), cursor_step,
                                              [](std::int64_t s, const Version& v) { return s < v.step; });
             const Version& chosen = (up == ring.begin()) ? ring.front() : *std::prev(up);
             const auto version = std::make_pair(src.from->epoch, chosen.serial);
-            if (rt.resource_step(src.as) == chosen.step && given_[p.id + "/" + src.as] == version) continue;
-            cd::ResourceVersion r;
-            r.resource = src.as;
-            r.step = chosen.step;
-            r.serial = chosen.serial;
-            r.count = chosen.count;
-            r.width = chosen.width;
-            r.height = chosen.height;
-            r.format = chosen.format;
-            r.elements = chosen.elements;
-            r.bytes = chosen.bytes->data();
-            r.size = chosen.bytes->size();
-            if (rt.set_resource(r).ok()) given_[p.id + "/" + src.as] = version;
+            const auto key = p.id + "/" + src.as;
+            const cd::ResourceVersion r = resource_version(chosen);
+            if (rt.resource_step(src.as) != chosen.step || given_[key] != version ||
+                given_revisions_[key] != rt.resource_revision(src.as)) {
+                if (!rt.set_resource(r).ok()) continue;
+            }
+            const auto selected_revision = rt.resource_revision(src.as);
+            bool prefetched = true;
+            for (const auto& retained : ring) {
+                if (!rt.prefetch_resource(resource_version(retained)).ok()) {
+                    prefetched = false;
+                    break;
+                }
+            }
+            if (!prefetched) continue;
+            if (rt.resource_revision(src.as) != selected_revision && !rt.set_resource(r).ok()) continue;
+            given_[key] = version;
+            given_revisions_[key] = rt.resource_revision(src.as);
         }
 
         in->params = pack_params(p.piece, p.values);
@@ -307,6 +425,7 @@ private:
     WebPrograms& owner_;
     std::string panel_;
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> given_;
+    std::map<std::string, std::uint64_t> given_revisions_;
     std::map<std::string, std::uint64_t> given_moves_;
 };
 

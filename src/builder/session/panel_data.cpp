@@ -643,7 +643,12 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
         std::vector<double> raw_x;
         std::vector<double> raw_y;
         bool has_x = false;
-        if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
+        if (s.kind == SlotData::Kind::tensor && s.tensor.valid() && s.tensor.rank() == 0) {
+            // Series history keeps the latest sample as a scalar snapshot.
+            raw_y.push_back(s.tensor.element(0));
+            raw_x.push_back(static_cast<double>(s.snapshot_step.value_or(s.step.value_or(0))));
+            has_x = true;
+        } else if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
             if (!vector_of(s, &raw_y)) continue;
             if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
                 raw_x.reserve(static_cast<std::size_t>(s.steps.numel()));
@@ -719,6 +724,10 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                 {"state", nullptr},
                 {"bounds", json::array()},
                 {"data", nullptr}};
+    const auto gate = caliper::source_gate(data.sources);
+    out["source_gate"] = {{"ready", gate.ready}, {"total", gate.total}, {"complete", gate.complete()},
+                          {"unavailable", gate.unavailable}, {"step", gate.step ? json(*gate.step) : json(nullptr)},
+                          {"title", caliper::source_gate_title(gate)}, {"detail", caliper::source_gate_detail(gate)}};
     if (data.error || !panel) {
         const Error err =
             data.error ? data.error : Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + data.panel + ".", "");
@@ -754,6 +763,14 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                         {"message", "The panel's data could not be encoded."},
                         {"where", ""}};
         return out;
+    }
+    if (e.data.is_object()) {
+        e.data["bound_sources"] = json::array();
+        for (const auto& source : data.sources)
+            e.data["bound_sources"].push_back({{"source", source.source}, {"slot", source.slot},
+                {"state", source.state == caliper::SourceState::ready ? "ready" :
+                          source.state == caliper::SourceState::pending ? "pending" : "unavailable"},
+                {"step", source.step ? json(*source.step) : json(nullptr)}});
     }
     out["state"] = std::move(e.state);
     out["bounds"] = std::move(e.bounds);
