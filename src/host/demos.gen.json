@@ -89,8 +89,8 @@
       "summary": "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning.",
       "bundled_path": "",
       "repository": "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
-      "commit": "58bdce089ddd0d4d2c745391cc9f0487d11fb4fd",
-      "caliper_min": "f50a75c9b",
+      "commit": "39e55a3350a61defd5c0bac4302bb2717ae90377",
+      "caliper_min": "b93a8634b",
       "python_version": "3.12",
       "install_args": [
         "-e",

@@ -127,7 +127,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
         )
         self.assertIn(
             'href="https://github.com/AhmedKhan-GH/caliper-stable-diffusion/tree/'
-            '58bdce089ddd0d4d2c745391cc9f0487d11fb4fd"',
+            '39e55a3350a61defd5c0bac4302bb2717ae90377"',
             rendered,
         )
         self.assertIn("https://AhmedKhan-GH.github.io/organization/assets/fonts/SternbildDisplay-Regular.woff2", rendered)
