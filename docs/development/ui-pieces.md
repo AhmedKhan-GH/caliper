@@ -558,6 +558,9 @@ This scope includes instrument panels in Caliper App and views inside one mount 
 Separate browser mounts do not share a backend.
 Cross-mount sharing belongs to the Browser Parity milestone, M22.
 Native canvas and plot highlights use a blocking snapshot in the gesture frame.
+Stock `points` panels use this snapshot and retain source row keys after sampling.
+Stock `scene` panels share the GPU mask with UI views.
+Both stock panels show linked hover and lasso results in the gesture frame.
 Browser canvas and plot highlights use the latest completed asynchronous snapshot.
 Escape restores the previous region, including an empty selection.
 Views retain their mask buffers while their draw resources reference them.

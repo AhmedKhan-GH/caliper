@@ -249,6 +249,157 @@ TEST_CASE("GPU mark gallery selects occluded million-point rows in both views on
     step(2, 0, {});
     offscreen->with_context([&] { runtime.reset(); ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
 }
+TEST_CASE("GPU hover and lasso reach stock points and scene panels" * doctest::test_suite("gpu")) {
+    Pool pool;
+    auto* offscreen = canvas();
+    REQUIRE(offscreen);
+    REQUIRE(offscreen->resize(960, 600));
+    bool prior_trickle = true;
+    offscreen->with_context([&] {
+        prior_trickle = ImGui::GetIO().ConfigInputTrickleEventQueue;
+        ImGui::GetIO().ConfigInputTrickleEventQueue = false;
+    });
+    for (bool three_d : {false, true}) {
+        CAPTURE(three_d);
+        auto bp = parse(R"(caliper_blueprint = 4
+[[source]]
+id = "cloud"
+catalog = "live:cloud"
+[[source]]
+id = "alias"
+from = "cloud"
+[[panel]]
+id = "ui"
+primitive = "ui"
+[[panel]]
+id = "points"
+primitive = "points"
+bind = { positions = "alias" }
+[[panel]]
+id = "scene"
+primitive = "scene"
+options = { axes = false, labels = false }
+[[panel.entity]]
+path = "cloud"
+draw = "points"
+bind = "alias"
+options = { size_px = 12.0 }
+[layout]
+split = "horizontal"
+children = ["points", "scene", "ui"]
+)");
+        blueprint::Piece piece;
+        piece.name = "stock_mask_probe";
+        piece.version = 1;
+        piece.ui = blueprint::Ui{16.0};
+        piece.files["ui.luau"] = R"luau(
+return { draw = function(ctx)
+    if scene.begin("view", 256, 200, {half_height = 1, lock_view = true, axes = false, labels = false}) then
+        scene.points("cloud", {xs = {-0.5, 0.5}, ys = {0, 0}, key_space = "cloud", size = 12})
+        canvas.lasso("select", {key_space = "cloud"})
+        scene.finish()
+    end
+end }
+)luau";
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+        bp.pieces.push_back(piece);
+        blueprint::Program program;
+        program.id = "probe";
+        program.panel = "ui";
+        program.piece = {piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(program);
+        struct StockSource : BlueprintPanelSource {
+            bool three_d = false;
+            caliper_builder::PanelData resolve(const blueprint::Blueprint&, std::string_view panel) override {
+                if (panel == "points") {
+                    return three_d
+                        ? data({f32("positions", "alias", {2, 3}, {-0.5f, 0, 0, 0.5f, 0, 0})}, blueprint::Primitive::points, "points")
+                        : data({f32("positions", "alias", {2, 2}, {-0.5f, 0, 0.5f, 0})}, blueprint::Primitive::points, "points");
+                }
+                if (panel == "scene") {
+                    auto out = data({}, blueprint::Primitive::scene, "scene");
+                    caliper_builder::EntityData entity;
+                    entity.path = "cloud";
+                    entity.slots = {f32("positions", "alias", {2, 3}, {-0.5f, 0, 0, 0.5f, 0, 0})};
+                    out.entities.push_back(std::move(entity));
+                    return out;
+                }
+                return data({}, blueprint::Primitive::ui, "ui");
+            }
+            std::uint64_t revision() const override { return 1; }
+        } source;
+        source.three_d = three_d;
+        std::unique_ptr<BlueprintRuntime> runtime;
+        offscreen->with_context([&] {
+            runtime = std::make_unique<BlueprintRuntime>(offscreen->textures());
+            runtime->set_source(&source);
+            runtime->set_scene_layer([&](auto* owner, auto** backend, auto** programs, std::string*) {
+                *owner = caliper_gfx::make_metal_backend(offscreen->native_device(), offscreen->native_queue());
+                *backend = owner->get();
+                *programs = caliper_gfx::shaders::kMetalPrograms;
+                return *backend != nullptr;
+            });
+            runtime->set_blueprint(bp);
+        });
+        std::vector<std::uint8_t> rgba;
+        std::string why;
+        auto frame = [&](const std::function<void(ImGuiIO&)>& input = nullptr) {
+            REQUIRE_MESSAGE(offscreen->render_step(1.0f / 60.0f, input,
+                [&](const ImRect& area) { runtime->draw(area, offscreen->look()); }, &rgba, &why), why);
+            const auto output = runtime->ui_panel_output("ui");
+            REQUIRE(output);
+            REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        };
+        frame([](ImGuiIO& io) { io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false); });
+        for (int i = 0; i < 3; ++i) frame();
+        std::array<float, 4> rect{};
+        const auto output = runtime->ui_panel_output("ui");
+        for (const auto& widget : output->widgets)
+            if (widget.kind == "scene") rect = widget.rect;
+        REQUIRE(rect[2] == 256);
+        auto* ui_view = runtime->ui_viewport_scene("ui", "view");
+        auto* stock_view = runtime->scene_view_of("scene");
+        REQUIRE(ui_view);
+        REQUIRE(stock_view);
+        REQUIRE_FALSE(stock_view->shape_runtimes().empty());
+        REQUIRE_FALSE(ui_view->shape_runtimes().empty());
+        CHECK(stock_view->shape_runtimes().front()->internals().bound_key_mask ==
+              ui_view->shape_runtimes().front()->internals().bound_key_mask);
+        auto stock_pixels = [&](const char* panel) {
+            const auto* layout = runtime->layout().find(panel);
+            REQUIRE(layout);
+            std::vector<std::uint8_t> pixels;
+            const auto& r = layout->rect;
+            for (int y = int(r.y); y < int(r.bottom()); ++y)
+                for (int x = int(r.x); x < int(r.right()); ++x)
+                    pixels.insert(pixels.end(), rgba.begin() + (y * 960 + x) * 4, rgba.begin() + (y * 960 + x + 1) * 4);
+            return pixels;
+        };
+        const auto points_before = stock_pixels("points"), scene_before = stock_pixels("scene");
+        frame([&](ImGuiIO& io) { io.AddMousePosEvent(rect[0] + 78, rect[1] + 100); });
+        CHECK(stock_pixels("points") != points_before);
+        CHECK(stock_pixels("scene") != scene_before);
+        auto move = [&](float x, float y, int button = -1) {
+            frame([&](ImGuiIO& io) {
+                io.AddMousePosEvent(rect[0] + x, rect[1] + y);
+                if (button >= 0) io.AddMouseButtonEvent(0, button != 0);
+            });
+        };
+        move(50, 60);
+        move(50, 60, 1);
+        move(106, 60);
+        move(106, 140);
+        move(50, 140);
+        move(50, 60);
+        move(50, 60, 0);
+        CHECK(runtime->pick_mask_status().at("cloud").count == 1);
+        CHECK(stock_pixels("points") != points_before);
+        CHECK(stock_pixels("scene") != scene_before);
+        offscreen->with_context([&] { runtime.reset(); });
+    }
+    offscreen->with_context([&] { ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
+}
+
 TEST_CASE("GPU sparse keys retain item readback and refresh stationary hover and bindings" * doctest::test_suite("gpu")) {
     Pool pool;
     auto* offscreen = canvas();

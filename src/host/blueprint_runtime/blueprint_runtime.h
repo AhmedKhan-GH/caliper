@@ -254,6 +254,9 @@ struct BlueprintPanelView {
     uint64_t version = 0;        // grows with each new data
     // Scene provider for stock components; null uses component_scene_provider().
     caliper_ui::UiSceneProvider* scene_provider = nullptr;
+    const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* key_spaces = nullptr;
+    std::string points_key_space;
+    uint64_t packed_points_pick_version = 0;
     // Cached zero-copy buffers for lowered panel_points@1 and panel_table@1, rebuilt when version changes.
     std::shared_ptr<const std::vector<uint8_t>> packed_points;
     uint64_t packed_points_version = 0;

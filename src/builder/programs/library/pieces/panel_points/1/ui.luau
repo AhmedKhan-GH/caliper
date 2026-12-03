@@ -185,6 +185,7 @@ local function draw(ctx: UiContext): ()
 
     local three_d = prop_bool(props, "three_d", false)
     local has_rgba = prop_bool(props, "has_rgba", false)
+    local has_pick_colors = prop_bool(props, "has_pick_colors", false)
     local has_scale = prop_bool(props, "has_scale", false)
     local x_label = prop_string(props, "x_label", "")
     local y_label = prop_string(props, "y_label", "")
@@ -231,7 +232,7 @@ local function draw(ctx: UiContext): ()
             x = 1,
             y = 2,
             z = 3,
-            color_col = if has_rgba then 4 else nil,
+            color_col = if has_rgba or has_pick_colors then 4 else nil,
             size_col = if has_scale then 5 else nil,
             color = th.flat_point,
             size = base_px,
@@ -316,7 +317,7 @@ local function draw(ctx: UiContext): ()
             local scatter_opts: PlotScatterSourceOpts = {
                 x = 1,
                 y = 2,
-                color_col = if has_rgba then 4 else nil,
+                color_col = if has_rgba or has_pick_colors then 4 else nil,
                 size_col = if has_scale then 5 else nil,
                 color = th.flat_point,
                 size = base_px,

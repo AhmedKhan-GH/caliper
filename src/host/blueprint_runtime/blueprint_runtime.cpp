@@ -1102,6 +1102,7 @@ void draw_panel_component(
     input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
     input.frame = static_cast<std::uint64_t>(std::max(0, ImGui::GetFrameCount()));
     input.flush_padding = true;
+    if (view.key_spaces) input.key_spaces = *view.key_spaces;
 
     nlohmann::json props = nlohmann::json::object();
 
@@ -1235,7 +1236,14 @@ void draw_panel_component(
             if (!(y1 >= y0)) { y0 = -1.0; y1 = 1.0; }
             if (!(z1 >= z0)) { z0 = -1.0; z1 = 1.0; }
 
-            if (!view.packed_points || view.packed_points_version != view.version) {
+            const caliper_ui::UiKeySpaceSnapshot* picks = nullptr;
+            if (view.key_spaces) {
+                const auto it = view.key_spaces->find(view.points_key_space);
+                if (it != view.key_spaces->end()) picks = &it->second;
+            }
+            const auto pick_version = picks ? picks->version + (picks->mask ? picks->mask->version : 0) : 0;
+            if (!view.packed_points || view.packed_points_version != view.version ||
+                view.packed_points_pick_version != pick_version) {
                 auto bytes = std::make_shared<std::vector<uint8_t>>(n * sizeof(PackedPanelPoint));
                 auto* dst = reinterpret_cast<PackedPanelPoint*>(bytes->data());
                 for (std::size_t i = 0; i < n; ++i) {
@@ -1244,6 +1252,9 @@ void draw_panel_component(
                     dst[i].z = (P.three_d && i < P.z.size()) ? P.z[i] : 0.0f;
                     dst[i].rgba = (i < P.rgba.size()) ? static_cast<std::uint32_t>(P.rgba[i])
                                                       : static_cast<std::uint32_t>(L.flat_point);
+                    const auto key = caliper_ui::UiPickKey::from_int(static_cast<std::int64_t>(i * P.stride));
+                    if (picks && picks->is_key_selected(key)) dst[i].rgba = sternbild::col::bronze;
+                    else if (picks && picks->is_key_hovered(key)) dst[i].rgba = sternbild::col::focus;
                     const float sc = (i < P.scale.size() && std::isfinite(P.scale[i]) && P.scale[i] > 0.0f)
                         ? P.scale[i]
                         : 1.0f;
@@ -1251,11 +1262,12 @@ void draw_panel_component(
                 }
                 view.packed_points = std::move(bytes);
                 view.packed_points_version = view.version;
+                view.packed_points_pick_version = pick_version;
             }
 
             if (view.packed_points && !view.packed_points->empty()) {
                 caliper_ui::UiRawSource rs;
-                rs.source_id = p.id + ".points";
+                rs.source_id = view.points_key_space.empty() ? p.id + ".points" : view.points_key_space;
                 rs.serial = view.version;
                 rs.dtype = caliper_ui::UiRawDType::f32;
                 rs.shape = {static_cast<std::int64_t>(n), 5};
@@ -1279,6 +1291,7 @@ void draw_panel_component(
             const int ci = std::clamp(P.colormap, 0, static_cast<int>(cnames.size()) - 1);
             props["three_d"] = P.three_d;
             props["has_rgba"] = !P.rgba.empty();
+            props["has_pick_colors"] = picks != nullptr;
             props["has_scale"] = !P.scale.empty();
             props["x_label"] = p.x_label;
             props["y_label"] = p.y_label;
@@ -2428,7 +2441,7 @@ struct BlueprintRuntime::UiPanelStates {
             return out;
         }
     };
-    // isolated_host and scene_backend MUST be declared before scene_host so owned
+    // isolated_host MUST be declared before scene_host so owned
     // SceneViews release their DrawFeed and Backend handles before teardown.
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
@@ -3730,7 +3743,23 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
             ui_states_->scene_host.set_pixel_scale(fb_scale);
             e.view.scene_provider = &ui_states_->scene_host;
+            const bool stock = e.view.data.primitive != blueprint::Primitive::ui;
+            if (stock) {
+                ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
+                e.view.key_spaces = &ui_states_->key_spaces.snapshots;
+                e.view.points_key_space.clear();
+                for (const char* slot : {"positions", "x", "y"}) {
+                    const auto binding = e.panel.bind.find(slot);
+                    if (binding != e.panel.bind.end() && !binding->second.bindings.empty()) {
+                        e.view.points_key_space = blueprint_root_source_id(shown, binding->second.bindings.front());
+                        break;
+                    }
+                }
+                ui_states_->scene_host.set_key_spaces(e.view.key_spaces);
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
+            e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
             e.view.ui = nullptr;
             ui_states_->last_draw_links.panel_rects[lp.id] = f.rect;
