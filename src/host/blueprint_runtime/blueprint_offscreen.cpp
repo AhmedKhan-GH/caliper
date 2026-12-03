@@ -1215,8 +1215,18 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                             captured_warmup_heap = true;
                         }
                     }
-                    ++render_frame_idx;
                     comp_out = last_drawn_component_output();
+                    if (comp_out) {
+                        merge_guard_usage(pr.guard_usage, comp_out->guard_usage);
+                        pr.peak_heap_bytes = std::max<std::uint64_t>(pr.peak_heap_bytes, comp_out->peak_memory_bytes);
+                        if (auto* host = last_drawn_component_host()) {
+                            const auto heap = host->collect_garbage();
+                            if (render_frame_idx == 0) heap_after_warmup = heap;
+                            pr.heap_growth_bytes = static_cast<std::int64_t>(heap) -
+                                                   static_cast<std::int64_t>(heap_after_warmup);
+                        }
+                    }
+                    ++render_frame_idx;
                 },
                 &rgba, &why);
 
@@ -1399,6 +1409,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         }
 
         std::vector<uint8_t> ctrl_rgba;
+        std::optional<std::size_t> control_heap_baseline;
+        std::size_t control_heap = 0;
         double last_draw_ms = 0.0;
         std::optional<caliper_ui::UiPanelDrawOutput> comp_out;
         const bool drawn = canvas_->render(
@@ -1410,8 +1422,23 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 const auto t1 = caliper_ui::UiClock::now();
                 last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 comp_out = last_drawn_component_output();
+                if (comp_out) {
+                    out.peak_heap_bytes = std::max<std::uint64_t>(out.peak_heap_bytes, comp_out->peak_memory_bytes);
+                    for (const auto& [key, usage] : comp_out->guard_usage) {
+                        auto& peak = out.guard_usage[key];
+                        if (usage.used >= peak.used) peak = usage;
+                    }
+                    if (auto* host = last_drawn_component_host()) {
+                        control_heap = host->collect_garbage();
+                        if (!control_heap_baseline) control_heap_baseline = control_heap;
+                    }
+                }
             },
             &ctrl_rgba, &why);
+        if (control_heap_baseline) {
+            out.heap_growth_bytes += static_cast<std::int64_t>(control_heap) -
+                                     static_cast<std::int64_t>(*control_heap_baseline);
+        }
         if (!drawn) {
             out.error = "The control '" + control.id + "' could not be drawn: " + why + ".";
             return out;

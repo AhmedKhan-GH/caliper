@@ -77,6 +77,7 @@ struct ComponentHostStore {
     std::unordered_map<ImGuiID, ComponentHostEntry> entries;
     int last_collect_frame = -1;
     std::optional<caliper_ui::UiPanelDrawOutput> last_drawn;
+    ImGuiID last_drawn_id = 0;
     caliper_ui::UiSceneProvider* scene_provider = nullptr;
     ComponentBackendOpener backend_opener;
 };
@@ -355,6 +356,7 @@ void record_component_draw_output(ImGuiID host_id, const caliper_ui::UiPanelDraw
     ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
     if (!store) return;
     store->last_drawn = output;
+    store->last_drawn_id = host_id;
     const auto it = store->entries.find(host_id);
     if (it != store->entries.end()) {
         it->second.last_output = output;
@@ -379,6 +381,13 @@ std::optional<caliper_ui::UiPanelDrawOutput> last_drawn_component_output() {
     ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
     if (!store) return std::nullopt;
     return store->last_drawn;
+}
+
+caliper_ui::UiPanelHost* last_drawn_component_host() {
+    ComponentHostStore* store = find_host_store(ImGui::GetCurrentContext());
+    if (!store || !store->last_drawn) return nullptr;
+    const auto it = store->entries.find(store->last_drawn_id);
+    return it == store->entries.end() ? nullptr : it->second.host.get();
 }
 
 std::size_t collect_component_hosts(int max_idle_frames) {

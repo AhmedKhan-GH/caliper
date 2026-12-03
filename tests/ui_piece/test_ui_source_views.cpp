@@ -1163,3 +1163,37 @@ end }
     CHECK_FALSE(backend.plot3d_options[1].fit);
     CHECK(backend.plot3d_options[0].z_label == "depth");
 }
+
+TEST_CASE("source views: native plots and tables share cumulative guards across pcall") {
+    caliper_ui::UiFrameInput input;
+    input.series["line"] = {{0, 1, 2}, {0, 1, 2}};
+    const std::vector<float> data(9, 0.5f);
+    const nlohmann::json rows = {{1}, {2}, {3}};
+    auto& raw = input.raw_sources["source"];
+    raw.shape = {3, 3};
+    raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    raw.byte_len = data.size() * sizeof(float);
+    raw.table_rows = &rows;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_plot_points = 4;
+    limits.max_table_rows = 4;
+    std::string call;
+    std::string key = "plot_points";
+    SUBCASE("source line") { call = "plot.line('line', 'line')"; }
+    SUBCASE("source scatter") { call = "plot.scatter('points', 'source')"; }
+    SUBCASE("source scatter3d") { call = "plot.scatter3d('points', 'source')"; }
+    SUBCASE("source table") {
+        call = "if ui.begin_table('table', 1) then ui.table_source_rows('source') ui.end_table() end";
+        key = "table_rows";
+    }
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load("return {draw = function(_ctx: UiContext) " + call +
+                           " pcall(function() " + call + " end) end}", limits), vm.diagnostic().message);
+    RecordingSourceBackend backend;
+    const auto result = vm.frame(input, backend);
+    CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+    REQUIRE(result.guard_usage.count(key) == 1);
+    const std::uint64_t reported = key == "table_rows" ? 6 : 3;
+    CHECK(result.guard_usage.at(key).used == reported);
+    CHECK(result.guard_usage.at(key).limit == 4);
+}

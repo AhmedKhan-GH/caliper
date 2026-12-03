@@ -744,7 +744,7 @@ int l_plot_line(lua_State* state) {
         const std::size_t count = std::min(series.x.size(), series.y.size());
         if (count == 0) self->record_empty_source("plot.line(" + slot + ")");
         const UiPlotSpec style = lua_isnoneornil(state, 3) ? UiPlotSpec{} : parse_plot_style(state, 3);
-        // Native source rows do not allocate Luau arrays or consume the array-point budget.
+        self->consume_plot_points(state, count);
         const bool standalone = !self->plot_open;
         if (standalone) self->consume_widget(state);
         if (!standalone || self->active_backend->plot_begin(std::string_view(label, len), {})) {
@@ -833,6 +833,9 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
         UiPlotSourcePoints req;
         if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
             return 0;
+        const auto rows = req.source.shape.empty() ? 0 : std::max<std::int64_t>(0, req.source.shape[0]);
+        self->consume_plot_points(state, static_cast<std::size_t>(std::min<std::uint64_t>(
+            rows, std::numeric_limits<std::size_t>::max())));
         if (!lua_isnoneornil(state, 3)) {
             luaL_checktype(state, 3, LUA_TTABLE);
             auto read_col = [&](const char* key, UiColumnRef& dst) {

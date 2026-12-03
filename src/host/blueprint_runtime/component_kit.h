@@ -92,6 +92,7 @@ std::optional<caliper_ui::UiPanelDrawOutput> last_component_draw_output(ImGuiID 
 // current ImGui context, regardless of host_id.
 void clear_last_drawn_component_output();
 std::optional<caliper_ui::UiPanelDrawOutput> last_drawn_component_output();
+caliper_ui::UiPanelHost* last_drawn_component_host();
 
 // Evicts cached component hosts on the current ImGui context that have been idle
 // for more than `max_idle_frames` frames. Returns the number of evicted hosts.

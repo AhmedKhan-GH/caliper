@@ -601,6 +601,9 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
         CHECK_MESSAGE(res.overlapping_text.empty(),
                       (res.overlapping_text.empty() ? std::string() : res.overlapping_text[0]));
         REQUIRE(res.controls.size() == parsed.blueprint.controls.size());
+        CHECK(res.peak_heap_bytes > 0);
+        REQUIRE(res.guard_usage.count("widgets") == 1);
+        CHECK(res.guard_usage.at("widgets").used > 0);
 
         int sliders_checked = 0;
         double max_slider_ms = 0.0;
@@ -647,7 +650,7 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
     }
 }
 
-TEST_CASE("component kit: every saved blueprint across examples and tests loads, validates, and passes blueprint.check") {
+TEST_CASE("component kit: every saved blueprint across examples, tests, and docs loads, validates, and passes blueprint.check") {
     caliper_host::BlueprintOffscreen* canvas = blueprint_test::canvas();
     if (!canvas) return;
 
@@ -658,6 +661,7 @@ TEST_CASE("component kit: every saved blueprint across examples and tests loads,
         fs::path(CALIPER_TEST_FIXTURES),
         fs::path(CALIPER_GALLERY_DIR),
         fs::path(CALIPER_EXAMPLES_DIR),
+        fs::path(CALIPER_EXAMPLES_DIR).parent_path() / "docs",
         fs::path(CALIPER_TEST_FIXTURES).parent_path() / "draw_parity" / "dashboard",
     };
     for (const fs::path& root : roots) {
@@ -711,6 +715,12 @@ TEST_CASE("component kit: every saved blueprint across examples and tests loads,
         CHECK_MESSAGE(res.runtime_errors.empty(),
                       path.filename().string() << ": " <<
                           (res.runtime_errors.empty() ? std::string() : res.runtime_errors[0]));
+        for (const auto& panel : res.panels) {
+            if (panel.primitive != "ui" && panel.primitive != "scene" && panel.runtime_error.empty()) {
+                CHECK_MESSAGE(panel.peak_heap_bytes > 0, panel.id);
+                CHECK_MESSAGE(!panel.guard_usage.empty(), panel.id);
+            }
+        }
         ++checked;
     }
     caliper_host::set_program_workspace({});

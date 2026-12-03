@@ -760,6 +760,9 @@ int l_ui_table_source_rows(lua_State* state) {
     UiTableSourceRows req;
     if (!self->active_input || !resolve_ui_raw_source(*self->active_input, std::string_view(slot, slen), &req.source))
         return 0;
+    const std::size_t rows = req.source.table_rows && req.source.table_rows->is_array()
+        ? req.source.table_rows->size() : 0;
+    self->consume_guard(state, rows, self->limits.max_table_rows, self->table_rows_max_used, "table rows");
     if (!lua_isnoneornil(state, 2)) {
         luaL_checktype(state, 2, LUA_TTABLE);
         lua_pushstring(state, "row_height");

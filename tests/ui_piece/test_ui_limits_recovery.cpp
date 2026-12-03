@@ -1249,3 +1249,42 @@ TEST_CASE("ui_piece: source fallback shares the image pool and preserves pinned 
     CHECK(pool.resolve("map", req, &w, &h) == tentative);
     CHECK(*static_cast<const std::uint32_t*>(tentative->GetPixels()) != pixels.front());
 }
+
+TEST_CASE("ui_piece: control chrome restores style stacks after guard recovery") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    auto look = caliper_ui::sternbild_ui_look();
+    look.ui_font = ImGui::GetIO().Fonts->Fonts[0];
+    caliper_ui::UiFrameLimits limits;
+    limits.max_widgets = 1;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("control", "control", R"luau(
+return {draw = function(ctx: UiContext)
+    ui.text("First")
+    if ctx.frame > 1 then ui.text("Overflow") end
+end}
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    for (int frame = 1; frame <= 3; ++frame) {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(480, 360));
+        ImGui::Begin("Control Host");
+        const int colors = GImGui->ColorStack.Size;
+        const int styles = GImGui->StyleVarStack.Size;
+        const int fonts = GImGui->FontStack.Size;
+        caliper_ui::UiFrameInput input;
+        input.control_chrome = true;
+        input.frame = frame;
+        const auto out = host.draw(ImVec2(20, 40), ImVec2(440, 320), input, look);
+        CHECK(GImGui->ColorStack.Size == colors);
+        CHECK(GImGui->StyleVarStack.Size == styles);
+        CHECK(GImGui->FontStack.Size == fonts);
+        if (frame == 1) CHECK(out.error.ok());
+        if (frame == 2) CHECK(out.kept_last_good_frame);
+        if (frame == 3) CHECK(out.error_card);
+        ImGui::End();
+        ui.end_frame();
+    }
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}

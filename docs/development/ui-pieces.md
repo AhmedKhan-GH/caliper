@@ -295,7 +295,7 @@ return {
 
 ### Native Source Plots
 
-Source plots keep large arrays in native memory. `plot.line(label, slot, style)` reads the paired coordinates of a series source directly. Use a `PlotSpec` variable for the style argument. The array-point limit does not apply to this form. The source retains the limits of its resolver, and each call counts as part of the script frame.
+Source plots keep large arrays in native memory. `plot.line(label, slot, style)` reads the paired coordinates of a series source directly. Use a `PlotSpec` variable for the style argument. Source lines and scatter plots share the plot point guard with array plots. The measured guard permits all 64 series lines at 8,192 points each. Source table rows use the table row guard.
 
 `sources.series_bounds(slot, x_log?, y_log?)` returns the paired row count and finite bounds for each axis. A logarithmic axis excludes values at or below zero. The result has `count`, `x_min`, `x_max`, `y_min`, and `y_max` fields. An axis without valid values has no bounds. `sources.series_nearest(slot, x)` returns the coordinates of the nearest finite sample, or two nil values for an empty source.
 
