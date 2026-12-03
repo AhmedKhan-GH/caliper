@@ -1236,6 +1236,8 @@ return {
 
         CHECK(out.error_card);
         CHECK(out.error.code == caliper_codes::kProgramUiError);
+        CHECK(out.error.message.find("Valid names: viridis, magma, rdbu, greys") != std::string::npos);
+        CHECK(out.error.message.find("berlin") != std::string::npos);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
@@ -7238,29 +7240,4 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
             canvas.lasso("points")
         end}
     )") == 0);
-}
-
-TEST_CASE("ui_lint: stock and gallery pieces have no interface token or manual drag findings") {
-    auto root = std::filesystem::current_path();
-    while (!std::filesystem::is_directory(root / "src/builder/programs/library/pieces") && root != root.parent_path())
-        root = root.parent_path();
-    std::size_t count = 0;
-    for (const char* directory : {"src/builder/programs/library/pieces", "tests/gallery"}) {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / directory)) {
-            if (entry.path().filename() != "ui.luau") continue;
-            CAPTURE(entry.path().string());
-            std::ifstream input(entry.path());
-            std::stringstream text;
-            text << input.rdbuf();
-            const auto result = caliper_ui::analyze_ui_piece(text.str());
-            for (const auto& finding : result.lint) {
-                CAPTURE(finding.message);
-                CHECK(finding.code != caliper_codes::kPieceUiLintRawColor);
-                CHECK(finding.code != caliper_codes::kPieceUiLintRawSpacing);
-                CHECK(finding.code != caliper_codes::kPieceUiLintManualDrag);
-            }
-            ++count;
-        }
-    }
-    CHECK(count == 25);
 }

@@ -838,6 +838,8 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
 
 `blueprint.check` accepts an optional `gestures` array that replays pointer, wheel, and keyboard actions offscreen without a window. The replay engine clones the live `ValueStore` and `StepHistory` and runs an isolated `BlueprintRuntime` instance. As a result, `state.set`, `picks.select`, and `cursor.*` writes propagate across panels in the same frame and never mutate the open session.
 
+`expect_linked_change` also accepts a companion `ui.area` when no sibling panel supplies the linked update. Replay excludes the current and previous bounds of areas that write state, picks, or cursor values. A companion area must change pixels in every changed input frame. A delayed update or movement of the control alone fails the check.
+
 ### Size and Data Probes
 
 `blueprint.check` accepts `check_sizes: true` for 960×600 and 1440×900, or an explicit `sizes` array of width-height pairs. Each dimension must fit the existing viewport limits. At most four pairs are accepted.

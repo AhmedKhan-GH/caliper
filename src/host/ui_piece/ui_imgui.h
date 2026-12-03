@@ -99,6 +99,12 @@ struct UiPlot3DView {
     std::array<double, 4> rotation = {};
 };
 
+struct UiAreaLinkRegion {
+    std::string id;
+    std::array<float, 4> rect = {};  // Screen-space min x, min y, max x, max y.
+    bool writes_links = false;
+};
+
 struct UiPanelDrawOutput {
     UiDiagnostic error;
     bool error_card = false;
@@ -133,6 +139,7 @@ struct UiPanelDrawOutput {
     std::vector<std::string> overlapping_text;
     std::vector<UiWidgetRect> widgets;
     std::vector<UiPlot3DView> plots3d;
+    std::vector<UiAreaLinkRegion> area_links;
 };
 
 // Abstract GPU scene viewport provider injected into UiPanelHost / ImGuiUiBackend

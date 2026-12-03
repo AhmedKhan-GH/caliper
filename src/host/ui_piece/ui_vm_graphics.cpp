@@ -1458,7 +1458,7 @@ UiHeatmapOptions parse_heatmap_opts(lua_State* state, int idx) {
     lua_pop(state, 1);
 
     if (lookup_ui_colormap_lut(opts.colormap) == nullptr)
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     bool has_scale_min = false;
     bool has_scale_max = false;
@@ -5585,7 +5585,7 @@ int l_scene_points(lua_State* state) {
             pts.colormap.assign(cs, clen);
             lua_pop(state, 1);
             if (lookup_ui_colormap_id(pts.colormap) < 0)
-                luaL_error(state, "unknown colormap '%s'", pts.colormap.c_str());
+                luaL_error(state, "unknown colormap '%s'. Valid names: %s", pts.colormap.c_str(), ui_colormap_names_text());
         } else {
             lua_pop(state, 1);
         }
@@ -5839,7 +5839,7 @@ int l_scene_lines(lua_State* state) {
             lines.colormap.assign(cs, clen);
             lua_pop(state, 1);
             if (lookup_ui_colormap_id(lines.colormap) < 0)
-                luaL_error(state, "unknown colormap '%s'", lines.colormap.c_str());
+                luaL_error(state, "unknown colormap '%s'. Valid names: %s", lines.colormap.c_str(), ui_colormap_names_text());
         } else {
             lua_pop(state, 1);
         }
@@ -6244,7 +6244,7 @@ int l_theme_colormap(lua_State* state) {
         : evaluate_ui_colormap(name_sv, t, &rgba);
     if (!ok) {
         const std::string bad_name(name_sv);
-        luaL_error(state, "unknown colormap '%s'", bad_name.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", bad_name.c_str(), ui_colormap_names_text());
     }
 
     lua_pushnumber(state, static_cast<double>(rgba));

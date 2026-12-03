@@ -2362,6 +2362,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     out.plots3d = std::move(backend->plots3d);
     backend->finalize_areas();
+    out.area_links = std::move(backend->area_links);
     impl_->holding_last_good_frame = false;
     capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);

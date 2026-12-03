@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -566,6 +567,8 @@ int l_state_set(lua_State* state) {
 
     if (!self->working_states.is_object())
         self->working_states = nlohmann::json::object();
+    if (!self->working_states.contains(key) || self->working_states[key] != value)
+        self->active_backend->area_link_write();
     self->working_states[key] = value;
     self->state_writes.push_back(UiStateWrite{key, std::move(value)});
     return 0;
@@ -1493,6 +1496,7 @@ struct CursorFrameState {
     UiVm::Impl* owner = nullptr;
     UiCursorInfo working_cursor;
     std::optional<UiCursorWrite> folded_write;
+    UiCursorWrite area_cursor;
     std::size_t write_count = 0;
 };
 
@@ -1508,6 +1512,12 @@ UiCursorWrite fold_working_cursor(const UiCursorInfo& cur) {
 }
 
 void record_cursor_write(CursorFrameState* cf, UiCursorWrite w) {
+    const auto current = fold_working_cursor(cf->working_cursor);
+    const auto& previous = cf->area_cursor;
+    if (current.step != previous.step || current.live != previous.live ||
+        current.playing != previous.playing || current.speed != previous.speed)
+        cf->owner->active_backend->area_link_write();
+    cf->area_cursor = current;
     ++cf->write_count;
     if (cf->write_count == 1) {
         cf->folded_write = std::move(w);
@@ -1925,18 +1935,33 @@ const std::uint32_t* lookup_ui_colormap_lut(std::string_view name) {
     return lookup_colormap_lut(name);
 }
 
+namespace {
+constexpr std::string_view kUiColormapNames[] = {
+    "viridis", "magma", "rdbu", "greys",
+    "cividis", "inferno", "plasma", "turbo",
+    "twilight", "coolwarm", "batlow", "vik",
+    "roma", "oslo", "lajolla", "berlin",
+};
+}  // namespace
+
 int lookup_ui_colormap_id(std::string_view name) {
-    static constexpr std::string_view kNames[16] = {
-        "viridis", "magma", "rdbu", "greys",
-        "cividis", "inferno", "plasma", "turbo",
-        "twilight", "coolwarm", "batlow", "vik",
-        "roma", "oslo", "lajolla", "berlin",
-    };
-    for (int i = 0; i < 16; ++i) {
-        if (kNames[i] == name)
-            return i;
+    for (std::size_t i = 0; i < std::size(kUiColormapNames); ++i) {
+        if (kUiColormapNames[i] == name)
+            return static_cast<int>(i);
     }
     return -1;
+}
+
+const char* ui_colormap_names_text() {
+    static const std::string names = [] {
+        std::string text;
+        for (const auto name : kUiColormapNames) {
+            if (!text.empty()) text += ", ";
+            text += name;
+        }
+        return text;
+    }();
+    return names.c_str();
 }
 
 bool resolve_ui_raw_source(const UiFrameInput& input, std::string_view slot, UiRawSource* out) {
@@ -2918,7 +2943,7 @@ UiImageOptions parse_ui_image_opts(
     }
 
     if (!lookup_colormap_lut(opts.colormap))
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     return opts;
 }
@@ -3186,7 +3211,7 @@ DecodedUiImage parse_and_rasterize_ui_image(
 
     const std::uint32_t* lut = lookup_colormap_lut(opts.colormap);
     if (!lut)
-        luaL_error(state, "unknown colormap '%s'", opts.colormap.c_str());
+        luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
     const std::size_t total_elems = pixels * static_cast<std::size_t>(channels);
     const int avail_elems = lua_objlen(state, values_idx);
@@ -3628,6 +3653,10 @@ std::string UiVm::Impl::resolve_key_space(std::string_view raw, std::string_view
 }
 
 void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
+    const auto before_version = working_picks_global_version;
+    const auto record_changed_area = [&] {
+        if (active_backend && before_version != working_picks_global_version) active_backend->area_link_write();
+    };
     const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
     w.space = resolved_space;
     if (w.clear) {
@@ -3708,9 +3737,14 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
     }
     pending_pick_write = w;
     pending_pick_writes.push_back(std::move(w));
+    record_changed_area();
 }
 
 void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
+    const auto before_version = working_picks_global_version;
+    const auto record_changed_area = [&] {
+        if (active_backend && before_version != working_picks_global_version) active_backend->area_link_write();
+    };
     const std::string resolved_space = w.space.empty() ? std::string() : resolve_key_space(w.space, w.space);
     w.space = resolved_space;
     if (w.clear || !w.pick.has_value()) {
@@ -3775,6 +3809,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             }
         }
         pending_hover_writes.push_back(std::move(w));
+        record_changed_area();
         return;
     }
 
@@ -3812,6 +3847,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             w.pick = pk;
             pending_hover_pick = pk;
             pending_hover_writes[run.write_index] = std::move(w);
+            record_changed_area();
             return;
         }
 
@@ -3839,6 +3875,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
         pending_hover_pick = pk;
         pending_hover_writes.push_back(std::move(w));
         active_implicit_hover_runs[eff_space] = std::move(run);
+        record_changed_area();
         return;
     }
 
@@ -3862,6 +3899,7 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
     w.pick = pk;
     pending_hover_pick = pk;
     pending_hover_writes.push_back(std::move(w));
+    record_changed_area();
 }
 
 void UiVm::Impl::ingest_mark_pick(const UiSourceMarkPick& mp, bool selectable) {
@@ -4405,6 +4443,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
     cursor_frame.working_cursor = input.cursor;
+    cursor_frame.area_cursor = fold_working_cursor(input.cursor);
     if (cursor_frame.working_cursor.steps.size() > impl_->limits.max_resource_elements) {
         const std::size_t drop = cursor_frame.working_cursor.steps.size() - impl_->limits.max_resource_elements;
         cursor_frame.working_cursor.steps.erase(

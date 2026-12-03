@@ -3,6 +3,7 @@
 
 Reads:
   - src/host/ui_piece/ui_defs.h
+  - src/host/ui_piece/ui_vm.cpp
   - src/builder/include/caliper_builder/blueprint/piece.h
   - src/builder/include/caliper_builder/programs/pieces.h
   - src/builder/programs/piece_checks.cpp
@@ -33,6 +34,7 @@ SCHEMA_REL = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json"
 OUTPUT_REL = "docs/reference/piece-format.md"
 UI_DEFS_REL = "src/host/ui_piece/ui_defs.h"
 CALL_CARD_REL = "docs/reference/ui-call-card.md"
+UI_VM_REL = "src/host/ui_piece/ui_vm.cpp"
 
 LIMIT_RE = re.compile(
     r"^\s*inline constexpr\s+[A-Za-z0-9_:]+\s+(k[A-Za-z0-9_]+)\s*=\s*([^;]+);(?:\s*//\s*(.*))?$"
@@ -445,8 +447,12 @@ def render_markdown(parsed: dict) -> str:
     return "\n".join(lines)
 
 
-def render_call_card(text: str) -> str:
+def render_call_card(text: str, colormap_source: str) -> str:
     """Read public module fields, including overloads and named furniture types."""
+    match = re.search(r"constexpr std::string_view kUiColormapNames\[\] = \{(.*?)\};", colormap_source, re.S)
+    if not match:
+        raise ValueError("no public UI colormap names parsed")
+    colormaps = re.findall(r'"([^"\n]+)"', match.group(1))
     records = dict(re.findall(r"^export type (\w+) = \{\n(.*?)^\}", text, re.M | re.S))
     declarations = list(re.finditer(r"^declare (\w+): (?:\{\n(.*?)^\}|(\w+))", text, re.M | re.S))
     if not declarations:
@@ -479,6 +485,10 @@ def render_call_card(text: str) -> str:
             signature = " ".join(signature.strip().rstrip(",").split())
             lines.append("| `%s.%s%s` | `%s` |" % (module, name, "()" if "->" in signature else "", signature.replace("|", "\\|")))
         lines.append("")
+    lines += ["## Colormap Names", "",
+              "These names apply to `theme.colormap()` and image, plot, and scene colormap options.",
+              "Names are case-sensitive. Use `greys` for grayscale.", "",
+              ", ".join("`" + name + "`" for name in colormaps) + ".", ""]
     return "\n".join(lines)
 
 
@@ -488,7 +498,8 @@ def run(root: pathlib.Path, write: bool) -> tuple[list[str], str]:
         return problems, ""
     rendered = render_markdown(parsed)
     try:
-        card = render_call_card((root / UI_DEFS_REL).read_text(encoding="utf-8"))
+        card = render_call_card((root / UI_DEFS_REL).read_text(encoding="utf-8"),
+                                (root / UI_VM_REL).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return ["%s: %s" % (UI_DEFS_REL, exc)], rendered
     for relative, contents in ((OUTPUT_REL, rendered), (CALL_CARD_REL, card)):

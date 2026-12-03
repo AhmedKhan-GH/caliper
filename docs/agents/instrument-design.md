@@ -111,7 +111,7 @@ For example, use this check request after you replace the panel ID and gesture c
 
 `check_sizes` adds 960×600 and 1440×900. An explicit `sizes` array selects other dimensions. The `checks` array reports each size and fixture. Bad-data probes replace resolved slots with empty, NaN, constant, and oversized data. Expected empty and NaN inputs stay in those reports. Runtime errors, clipped text, overlapping text, and blank content still fail the check.
 
-Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The linked-change flag requires a changed sibling panel. For views inside one panel, inspect the replay images for the shared update.
+Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The linked-change assertion also accepts a companion `ui.area` within a writer panel. It excludes pixels inside each area that writes state, picks, or cursor values. A companion area must update on each changed input frame.
 
 The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 2 KiB allowance. This bounded check does not replace the longer exemplar soak test.
 

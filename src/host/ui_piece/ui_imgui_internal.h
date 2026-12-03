@@ -142,6 +142,8 @@ public:
         float h,
         const UiAreaOptions& opts) override;
     void area_end() override;
+    void area_link_write() override;
+    std::vector<UiAreaLinkRegion> area_links;
     void finalize_areas();
     bool begin_table(std::string_view id, int cols, const UiTableOptions& opts) override;
     void table_setup_column(std::string_view label, float width) override;

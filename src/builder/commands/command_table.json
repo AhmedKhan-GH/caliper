@@ -2145,7 +2145,7 @@
                   "type": "number"
                 },
                 "expect_linked_change": {
-                  "description": "Require at least one linked sibling panel to change rendered pixels on the same frame.",
+                  "description": "Require a linked panel or companion area to change rendered pixels on the same frame.",
                   "type": "boolean"
                 },
                 "frames": {
@@ -2445,7 +2445,7 @@
                         "type": "array"
                       },
                       "linked_changed": {
-                        "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                        "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
                         "type": "boolean"
                       },
                       "mutated_links": {
@@ -4233,7 +4233,7 @@
                   "type": "array"
                 },
                 "linked_changed": {
-                  "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                  "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
                   "type": "boolean"
                 },
                 "mutated_links": {

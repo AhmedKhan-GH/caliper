@@ -591,7 +591,7 @@ ImGuiKey parse_gesture_key(std::string_view name) {
 }
 
 bool rect_pixels_changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int img_w, int img_h,
-                         const ImRect& rect) {
+                         const ImRect& rect, const std::vector<ImRect>& excluded = {}) {
     const std::size_t expected = static_cast<std::size_t>(img_w) * static_cast<std::size_t>(img_h) * 4u;
     if (a.size() < expected || b.size() < expected) return false;
     const int x0 = std::clamp(static_cast<int>(std::floor(rect.Min.x)), 0, img_w);
@@ -604,6 +604,9 @@ bool rect_pixels_changed(const std::vector<uint8_t>& a, const std::vector<uint8_
     for (int y = y0; y < y1; ++y) {
         const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(img_w) * 4u;
         for (int x = x0; x < x1; ++x) {
+            if (std::any_of(excluded.begin(), excluded.end(), [&](const ImRect& mask) {
+                    return mask.Contains(ImVec2(static_cast<float>(x), static_cast<float>(y)));
+                })) continue;
             const std::size_t idx = row + static_cast<std::size_t>(x) * 4u;
             const int dr = std::abs(static_cast<int>(a[idx + 0]) - static_cast<int>(b[idx + 0]));
             const int dg = std::abs(static_cast<int>(a[idx + 1]) - static_cast<int>(b[idx + 1]));
@@ -1824,7 +1827,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             bool first_expected_link_updated = true;
             bool any_expected_link_frame = false;
             bool any_expected_link_updated = false;
-            bool any_sibling_changed_on_mutated_frame = false;
+            bool any_linked_view_changed_on_mutated_frame = false;
             bool broken_on_single_frame = false;
             std::set<caliper_builder::InputKey> step_mutated_keys;
             std::set<std::string> step_mutated_spaces;
@@ -1837,6 +1840,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 const caliper_builder::CursorState before_cur = rh->cursor();
                 const auto before_ks = rt->key_space_channel_versions();
                 std::vector<uint8_t> prev_rgba = curr_rgba;
+                std::map<std::string, std::vector<caliper_ui::UiAreaLinkRegion>> previous_areas;
+                for (const auto& panel : bp_replay.panels)
+                    if (const auto ui = rt->ui_panel_output(panel.id)) previous_areas[panel.id] = ui->area_links;
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
                 }
@@ -1949,11 +1955,15 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                     }
 
+                    bool frame_sibling_changed = false;
                     std::set<std::string> frame_changed;
                     for (const auto& [pid, prect] : links.panel_rects) {
                         if (rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h, prect)) {
                             frame_changed.insert(pid);
-                            if (!frame_writers.count(pid)) any_sibling_changed_on_mutated_frame = true;
+                            if (!frame_writers.count(pid)) {
+                                frame_sibling_changed = true;
+                                any_linked_view_changed_on_mutated_frame = true;
+                            }
                         }
                     }
 
@@ -1989,6 +1999,55 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             last_broken_keys = mutated;
                             last_broken_spaces = mutated_spaces;
                             if (st.op != "drag") broken_on_single_frame = true;
+                        }
+                    }
+                    if (st.expect_linked_change && expected_siblings.empty() && !frame_sibling_changed) {
+                        // An explicit link assertion can target areas within one panel.
+                        // Exclude each writer's current and previous rectangle,
+                        // including nested control regions.
+                        // A moving handle alone must never certify a companion view.
+                        for (const auto& pid : frame_writers) {
+                            const auto dep = panel_deps.find(pid);
+                            if (dep == panel_deps.end() || !panel_depends_on_mutated(
+                                    dep->second, mutated, mutated_hover_spaces, mutated_selection_spaces, frame_writers)) continue;
+                            const auto ui = rt->ui_panel_output(pid);
+                            if (!ui) continue;
+                            auto region_rect = [](const caliper_ui::UiAreaLinkRegion& area) {
+                                return ImRect(ImVec2(area.rect[0], area.rect[1]), ImVec2(area.rect[2], area.rect[3]));
+                            };
+                            std::vector<ImRect> writer_rects;
+                            for (const auto& area : ui->area_links) {
+                                if (!area.writes_links) continue;
+                                writer_rects.push_back(region_rect(area));
+                                for (const auto& previous : previous_areas[pid])
+                                    if (previous.id == area.id) writer_rects.push_back(region_rect(previous));
+                            }
+                            if (writer_rects.empty()) continue;
+                            std::set<std::string> expected_areas;
+                            bool updated = false;
+                            for (const auto& area : ui->area_links) {
+                                if (area.writes_links) continue;
+                                expected_areas.insert(pid + "/area." + area.id);
+                                updated |= rect_pixels_changed(prev_rgba, curr_rgba, target_w, target_h,
+                                                               region_rect(area), writer_rects);
+                            }
+                            if (expected_areas.empty()) continue;
+                            any_expected_link_frame = true;
+                            if (!saw_first_expected_link_frame) {
+                                saw_first_expected_link_frame = true;
+                                first_expected_link_updated = updated;
+                            }
+                            if (updated) {
+                                any_expected_link_updated = true;
+                                any_linked_view_changed_on_mutated_frame = true;
+                            } else {
+                                // Check every changed input frame, including the middle
+                                // of a drag. A later catch-up frame cannot erase a failure.
+                                broken_on_single_frame = true;
+                                last_broken_siblings = std::move(expected_areas);
+                                last_broken_keys = mutated;
+                                last_broken_spaces = mutated_spaces;
+                            }
                         }
                     }
                 }
@@ -2139,18 +2198,18 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 }
                 broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
                                 format_mutated_keys(last_broken_keys, last_broken_spaces) +
-                                ", but linked sibling panel(s) [" + sibs +
+                                ", but linked panel or area view(s) [" + sibs +
                                 "] did not change rendered pixels on the same frame.";
             } else if (st.expect_linked_change) {
                 if (!step_mutated_links) {
                     linked_ok = false;
                     broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op +
                                     ") expected a linked update, but no state, pick, hover, or cursor write occurred.";
-                } else if (!any_sibling_changed_on_mutated_frame) {
+                } else if (!any_linked_view_changed_on_mutated_frame) {
                     linked_ok = false;
                     broken_reason = "Gesture step " + std::to_string(si) + " (" + st.op + ") mutated " +
                                     format_mutated_keys(step_mutated_keys, step_mutated_spaces) +
-                                    ", but no sibling panel changed rendered pixels on the same frame.";
+                                    ", but no linked panel or area changed rendered pixels on the same frame.";
                 }
             }
             step_res.linked_changed = linked_ok;

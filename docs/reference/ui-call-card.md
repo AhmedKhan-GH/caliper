@@ -306,3 +306,10 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 | `state_typed.bool()` | `(id: string, fallback: boolean) -> boolean` |
 | `state_typed.str()` | `(id: string, fallback: string, max_len: number?) -> string` |
 | `state_typed.numbers()` | `(id: string, fallback: { read [number]: number }, max_len: number?) -> { number }` |
+
+## Colormap Names
+
+These names apply to `theme.colormap()` and image, plot, and scene colormap options.
+Names are case-sensitive. Use `greys` for grayscale.
+
+`viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, `turbo`, `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, `berlin`.

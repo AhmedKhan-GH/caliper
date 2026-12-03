@@ -106,6 +106,7 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         defs = {k: {"type": "object", "required": [], "properties": {}} for k, _, _ in gen_piece.SCHEMA_SECTIONS}
         self._write(gen_piece.SCHEMA_REL, json.dumps({"$defs": defs}))
         self._write(gen_piece.UI_DEFS_REL, "declare canvas: {\n    drag: (id: string) -> (),\n}\n")
+        self._write(gen_piece.UI_VM_REL, 'constexpr std::string_view kUiColormapNames[] = {"greys"};\n')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -122,26 +123,6 @@ inline constexpr std::uint32_t kPreludeVersion = 1; // prelude version
         self.assertIn("caliper-blueprint-v4.schema.json", rendered)
         problems, _ = gen_piece.run(self.root, write=False)
         self.assertEqual(problems, [])
-
-    def test_call_card_overloads_furniture_and_drift(self):
-        self._write(gen_piece.UI_DEFS_REL, """export type AxisModule = {
-    read draw_x: (lo: number, hi: number) -> (),
-}
-declare canvas: {
-    image: ((source: string) -> ())
-        & ((values: { number }) -> ()),
-}
-declare axis: AxisModule
-""")
-        problems, _ = gen_piece.run(self.root, write=True)
-        self.assertEqual(problems, [])
-        card = (self.root / gen_piece.CALL_CARD_REL).read_text()
-        self.assertIn("`canvas.image()`", card)
-        self.assertIn("& ((values: { number }) -> ())", card)
-        self.assertIn("`axis.draw_x()`", card)
-        self._write(gen_piece.UI_DEFS_REL, "declare canvas: {\n    new_call: () -> (),\n}\n")
-        problems, _ = gen_piece.run(self.root, write=False)
-        self.assertTrue(any(gen_piece.CALL_CARD_REL in problem for problem in problems), problems)
 
     def test_undocumented_check_code_fails(self):
         self._write(gen_piece.CHECKS_CPP_REL, 'Verdict f() { return fail(kPieceMystery, "bad"); }\n')

@@ -1006,7 +1006,7 @@ const Row kRows[] = {
               "key": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Key name for key (for example Escape, Space, LeftArrow, RightArrow, Return)."},
               "frames": {"type": "integer", "minimum": 1, "maximum": 240, "description": "Interpolation frames for drag (default 4, max 32), idle frames for wait (default 1, max 32), or maximum settle frames for settle (default 60, max 240)."},
               "dt": {"type": "number", "minimum": 0.001, "maximum": 1.0, "description": "Per-frame delta time in seconds; 1/60 when absent."},
-              "expect_linked_change": {"type": "boolean", "description": "Require at least one linked sibling panel to change rendered pixels on the same frame."}}}},
+              "expect_linked_change": {"type": "boolean", "description": "Require a linked panel or companion area to change rendered pixels on the same frame."}}}},
         "check_sizes": {"type": "boolean", "description": "Check 960x600 and 1440x900 in addition to the requested viewport. Explicit sizes replace this pair."},
         "sizes": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 240, "maximum": 4096}}, "description": "Window sizes as [width, height]. Width is at least 320 and height is at least 240."},
         "check_bad_data": {"type": "boolean", "description": "Probe empty, NaN, constant, and oversized sources at each selected size. Report expected source faults in checks and fail on runtime or layout faults."}}})json",
@@ -1048,7 +1048,7 @@ const Row kRows[] = {
               "png_base64": {"type": "string", "description": "Full-frame rendered PNG image after this step, encoded in base64."},
               "changed_panels": {"type": "array", "items": {"type": "string"}, "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame."},
               "mutated_links": {"type": "boolean", "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step."},
-              "linked_changed": {"type": "boolean", "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred."},
+              "linked_changed": {"type": "boolean", "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred."},
               "anim_settled": {"type": "boolean", "description": "True when every UI panel reports that all active host animations have reached their targets after this step."}}}},
         "runtime_errors": {"type": "array", "items": {"type": "string"}, "description": "Runtime errors aggregated across all panels."},
         "missing_sources": {"type": "array", "items": {"type": "string"}, "description": "Missing or unresolved sources aggregated across all panels."},
@@ -1123,7 +1123,7 @@ const Row kRows[] = {
                       "type": "array"
                     },
                     "linked_changed": {
-                      "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                      "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
                       "type": "boolean"
                     },
                     "mutated_links": {
