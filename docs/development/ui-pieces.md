@@ -466,7 +466,7 @@ return {
 
 Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Sources with step stamps must agree on one step. Static sources have no step stamp and can serve every step.
 
-When source stamps differ, Caliper tries retained history at the oldest current stamp. It accepts that candidate only when every source agrees. This keeps a history window with the same step as a slower snapshot. The public cursor remains in live mode. A scalar history snapshot supplies one series sample at its recorded step.
+When source stamps differ, Caliper tries retained history at the oldest current stamp. It moves back through available stamps until every source agrees or no earlier candidate remains. This keeps a history window with the same step as a slower snapshot. The public cursor remains in live mode. A scalar history snapshot supplies one series sample at its recorded step.
 
 Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
 
