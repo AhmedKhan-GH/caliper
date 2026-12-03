@@ -1759,6 +1759,8 @@ fn mask_fs() -> @location(0) vec4<f32> {
     return vec4<f32>(f32(pick::selected_count()), select(0.0, 1.0, pick::selected(257u)),
                      select(0.0, 1.0, pick::hovered(257u)), 1.0);
 }
+
+
 )";
         const auto mask = h.gfx.create_buffer({64, gfx::kStorage | gfx::kCopyDst, false, "shared mask"});
         REQUIRE(mask);
@@ -1819,4 +1821,24 @@ TEST_CASE("position opt-in dispatches all marks and color replay excludes comput
             h.gfx.release(mask);
         }
     }
+}
+
+TEST_CASE("mask buffers retire after their last view releases its token") {
+    gfx::RecordingBackend backend;
+    cd::KeyMasks masks(backend, nullptr);
+    auto* shared = masks.ensure("shared", 21);
+    REQUIRE(shared);
+    const auto buffer = shared->buffer;
+    auto first = shared->consumer, second = shared->consumer;
+    first.reset();
+    for (std::uint64_t frame = 1; frame < 64; ++frame) {
+        masks.poll(frame);
+        REQUIRE(masks.ensure(std::to_string(frame), 21));
+        CHECK(masks.spaces().size() <= 3);
+        CHECK(backend.alive(buffer));
+    }
+    second.reset();
+    masks.poll(65);
+    CHECK(masks.spaces().empty());
+    CHECK_FALSE(backend.alive(buffer));
 }

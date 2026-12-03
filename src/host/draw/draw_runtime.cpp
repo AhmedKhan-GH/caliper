@@ -1992,6 +1992,7 @@ std::uint32_t DrawRuntime::pick_id() const { return impl_->pick_id; }
 DrawStatus DrawRuntime::status() const { return impl_->status; }
 
 bool DrawRuntime::uses_key_mask() const { return impl_->uses_key_mask; }
+gfx::Buffer DrawRuntime::pick_keys() const { return impl_->pick_keys; }
 bool DrawRuntime::supports_region() const { return impl_->region_pass.has_value(); }
 
 std::uint32_t DrawRuntime::pick_capacity() const {

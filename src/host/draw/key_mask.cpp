@@ -31,6 +31,9 @@ KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs) : gfx_(g
     empty_ids_ = gfx_.create_texture({1, 1, gfx::Format::RG32Uint, gfx::kSampled | gfx::kCopyDstTex, "empty pick IDs"});
     const std::uint32_t zero[2] = {};
     if (empty_ids_) gfx_.write_texture(empty_ids_, zero, sizeof(zero));
+    empty_keys_ = gfx_.create_buffer({16, gfx::kStorage | gfx::kCopyDst, false, "identity pick keys"});
+    const std::uint32_t keys[4] = {};
+    if (empty_keys_) gfx_.write_buffer(empty_keys_, 0, keys, sizeof(keys));
 }
 
 KeyMasks::~KeyMasks() {
@@ -40,6 +43,7 @@ KeyMasks::~KeyMasks() {
         if (space.buffer) gfx_.release(space.buffer);
     }
     if (empty_ids_) gfx_.release(empty_ids_);
+    if (empty_keys_) gfx_.release(empty_keys_);
     if (pipeline_) gfx_.release(pipeline_);
     if (program_) gfx_.release(program_);
 }
@@ -47,6 +51,7 @@ KeyMasks::~KeyMasks() {
 KeyMasks::Space* KeyMasks::ensure(const std::string& name, std::uint32_t capacity) {
     if (name.empty() || capacity > caliper_pick::kMaskKeysMax) return nullptr;
     auto& space = spaces_[name];
+    space.used_frame = frame_;
     if (!space.buffer) {
         space.buffer = gfx_.create_buffer({kMaskBytes, gfx::kStorage | gfx::kCopyDst | gfx::kCopySrc,
                                           blocking_, "key-space mask"});
@@ -105,18 +110,21 @@ void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot&
     gfx_.write_buffer(space->buffer, 12, &version, 4);
 }
 
-bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids, std::uint32_t pick_id, int x, int y) {
+bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids, std::uint32_t pick_id, int x, int y,
+                         gfx::Buffer keys) {
     if (!pipeline_ || !space.buffer) return false;
     gfx::BindGroupDesc desc;
     desc.program = program_;
     desc.group = 0;
-    desc.entry_count = 3;
+    desc.entry_count = 4;
     desc.entries[0].binding = 0;
     desc.entries[0].buffer = gfx::kArena;
     desc.entries[1].binding = 1;
     desc.entries[1].buffer = space.buffer;
     desc.entries[2].binding = 2;
     desc.entries[2].texture = ids ? ids : empty_ids_;
+    desc.entries[3].binding = 3;
+    desc.entries[3].buffer = keys ? keys : empty_keys_;
     auto group = gfx_.create_bind_group(desc);
     if (!group) return false;
     gfx::shaders::KeyMaskOp op{};
@@ -137,6 +145,16 @@ bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids
 
 void KeyMasks::poll(std::uint64_t frame) {
     frame_ = frame;
+    // One complete frame lets new views acquire their tokens before retirement.
+    for (auto it = spaces_.begin(); it != spaces_.end();) {
+        auto& space = it->second;
+        if (space.consumer.use_count() == 1 && frame > space.used_frame + 1) {
+            if (space.pending) gfx_.release(space.pending);
+            if (space.staging) gfx_.release(space.staging);
+            if (space.buffer) gfx_.release(space.buffer);
+            it = spaces_.erase(it);
+        } else ++it;
+    }
     for (auto& [name, space] : spaces_) {
         if (!space.pending) continue;
         std::vector<std::uint8_t> bytes;

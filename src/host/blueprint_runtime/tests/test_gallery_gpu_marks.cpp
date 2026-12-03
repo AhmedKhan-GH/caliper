@@ -6,7 +6,9 @@
 #include "draw/draw_host.h"
 #include "draw/library_pieces.h"
 #include "draw/key_mask.h"
+#include "draw/draw_runtime_impl.h"
 #include <cstring>
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/values.h>
 #include <doctest/doctest.h>
@@ -18,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #if defined(__APPLE__)
 #include "gfx/metal_backend.h"
@@ -68,6 +71,11 @@ TEST_CASE("GPU mark gallery selects occluded million-point rows in both views on
     auto* offscreen = canvas();
     REQUIRE(offscreen);
     REQUIRE(offscreen->resize(960, 600));
+    bool prior_trickle = true;
+    offscreen->with_context([&] {
+        prior_trickle = ImGui::GetIO().ConfigInputTrickleEventQueue;
+        ImGui::GetIO().ConfigInputTrickleEventQueue = false;
+    });
     const auto workspace = fs::path(CALIPER_GALLERY_DIR) / "gpu_mark_selection";
     const auto bp = parse(read(workspace / "gpu_lasso_1m.blueprint.toml"));
     std::vector<float> points;
@@ -127,61 +135,336 @@ TEST_CASE("GPU mark gallery selects occluded million-point rows in both views on
     for (const auto& p : fractions) polygon.push_back({
         (std::floor(rect[0] + p[0] * rect[2]) - rect[0]) * front->width() / rect[2],
         (std::floor(rect[1] + p[1] * rect[3]) - rect[1]) * front->height() / rect[3]});
-    auto move = [&](std::size_t i, int button) {
-        std::vector<std::uint8_t> a, b;
-        REQUIRE(front->read_pixels(&a, &why));
-        REQUIRE(side->read_pixels(&b, &why));
-        const auto prior = runtime->pick_mask_status().at("manifold").count;
-        frame([&](ImGuiIO& io) {
-            io.AddMousePosEvent(rect[0] + fractions[i][0] * rect[2], rect[1] + fractions[i][1] * rect[3]);
-            if (button >= 0) io.AddMouseButtonEvent(0, button != 0);
-        });
-        const auto status = runtime->pick_mask_status().at("manifold");
-        CHECK(status.version == status.snapshot_version);
-        CHECK(status.convergence_frames == 0);
-        if (status.count && status.count != prior) {
-            std::vector<std::uint8_t> aa, bb;
-            REQUIRE(front->read_pixels(&aa, &why));
-            REQUIRE(side->read_pixels(&bb, &why));
-            CHECK(aa != a);
-            CHECK(bb != b);
-            if (status.count > 500000) {
-                Image image{960, 600, rgba};
-                const auto gold = [](std::uint32_t rgb) {
-                    const auto r = rgb & 255, g = (rgb >> 8) & 255, b = (rgb >> 16) & 255;
-                    return r > g + 10 && g > b + 20;
-                };
-                CHECK(image.count(gold, 0, 546, 76, 600).n > 20);
-                CHECK(image.count(gold, 90, 546, 278, 600).n > 10);
-            }
-        }
-    };
-    move(0, -1);
-    move(0, 1);
-    for (std::size_t i = 1; i < fractions.size(); ++i) move(i, -1);
-    move(0, 0);
     const auto camera = caliper_scene::camera_matrices(front->effective_camera(), front->tree(), front->width(), front->height());
     const auto clip = camera.proj * camera.view;
     std::array<float, 16> matrix;
     for (int i = 0; i < 16; ++i) matrix[i] = float(clip.m[i]);
-    std::uint32_t expected = 0;
-    for (std::size_t i = 0; i < points.size(); i += 3) {
-        float c[4];
-        for (int row = 0; row < 4; ++row)
-            c[row] = matrix[row] * points[i] + matrix[4 + row] * points[i + 1] + matrix[8 + row] * points[i + 2] + matrix[12 + row];
-        if (c[3] <= 0 || c[2] < 0) continue;
-        const auto x = (c[0] / c[3] * 0.5f + 0.5f) * front->width();
-        const auto y = (0.5f - c[1] / c[3] * 0.5f) * front->height();
-        expected += inside(x, y, polygon);
+    auto reference = [&](const std::vector<std::array<float, 2>>& region) {
+        caliper_pick::MaskSnapshot result;
+        result.capacity = 1000000;
+        result.bits.resize((result.capacity + 31u) / 32u);
+        if (region.size() < 3) return result;
+        for (std::size_t i = 0; i < points.size(); i += 3) {
+            float c[4];
+            for (int row = 0; row < 4; ++row)
+                c[row] = matrix[row] * points[i] + matrix[4 + row] * points[i + 1] + matrix[8 + row] * points[i + 2] + matrix[12 + row];
+            if (c[3] <= 0 || c[2] < 0) continue;
+            const auto x = (c[0] / c[3] * 0.5f + 0.5f) * front->width();
+            const auto y = (0.5f - c[1] / c[3] * 0.5f) * front->height();
+            if (inside(x, y, region)) {
+                const auto key = i / 3;
+                result.bits[key / 32] |= 1u << (key % 32);
+                ++result.count;
+            }
+        }
+        return result;
+    };
+    auto check_frame = [&](const caliper_pick::MaskSnapshot& expected) {
+        const auto status = runtime->pick_mask_status().at("manifold");
+        CHECK(status.count == expected.count);
+        CHECK(status.version == status.snapshot_version);
+        CHECK(status.convergence_frames == 0);
+        // Compare each GPU image with a color pass over the independent CPU mask.
+        // Restore the original bytes after the reference pass.
+        for (auto* view : {front, side}) {
+            CAPTURE(view == front);
+            std::vector<std::uint8_t> actual, reference_image;
+            REQUIRE(view->read_pixels(&actual, &why));
+            const auto draws = view->shape_runtimes();
+            REQUIRE_FALSE(draws.empty());
+            const auto buffer = draws.front()->internals().bound_key_mask;
+            auto& gfx = view->backend();
+            REQUIRE(gfx.wait(gfx.submit(caliper_gfx::Frame{})));
+            const auto* data = static_cast<const std::uint32_t*>(gfx.mapped(buffer));
+            REQUIRE(data);
+            std::vector<std::uint32_t> saved(data, data + 4 + expected.bits.size()), words = saved;
+            CHECK(std::equal(expected.bits.begin(), expected.bits.end(), saved.begin() + 4));
+            words[1] = expected.count;
+            std::copy(expected.bits.begin(), expected.bits.end(), words.begin() + 4);
+            auto repaint = [&](const std::vector<std::uint32_t>& mask) {
+                REQUIRE(gfx.write_buffer(buffer, 0, mask.data(), mask.size() * 4));
+                caliper_gfx::Frame frame;
+                caliper_gfx::RenderTarget target;
+                target.color = view->color();
+                target.depth = view->depth_target();
+                target.clear_rgba = offscreen->look().deep | 0xff000000u;
+                frame.render(caliper_gfx::DrawList(target));
+                for (const auto* draw : draws) draw->encode_color(&frame);
+                REQUIRE(gfx.submit(std::move(frame)));
+            };
+            repaint(words);
+            REQUIRE(view->read_pixels(&reference_image, &why));
+            CHECK(actual == reference_image);
+            repaint(saved);
+        }
+        const Image image{960, 600, rgba};
+        const auto gold = [](std::uint32_t rgb) {
+            const auto r = rgb & 255, g = (rgb >> 8) & 255, b = (rgb >> 16) & 255;
+            return r > g + 10 && g > b + 20;
+        };
+        // The canvas and plot precede the GPU views in script order.
+        const bool selected = expected.selected(5050);
+        CHECK((image.count(gold, 8, 480, 225, 590).n > 10) == selected);
+        CHECK((image.count(gold, 255, 480, 570, 590).n > 10) == selected);
+    };
+    int replay_frame = 0;
+    auto step = [&](std::size_t i, int button, const std::vector<std::array<float, 2>>& region, bool escape = false) {
+        ++replay_frame;
+        INFO("Replay frame " << replay_frame << ", button " << button << ", escape " << escape);
+        const auto expected = reference(region);
+        REQUIRE(values.set_state("reference_count", expected.count, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+        frame([&](ImGuiIO& io) {
+            io.AddMousePosEvent(rect[0] + fractions[i][0] * rect[2], rect[1] + fractions[i][1] * rect[3]);
+            if (button >= 0) io.AddMouseButtonEvent(0, button != 0);
+            io.AddKeyEvent(ImGuiKey_Escape, escape);
+        });
+        check_frame(expected);
+    };
+    step(0, -1, {});
+    step(0, 1, {});
+    std::vector<std::array<float, 2>> active{polygon[0]};
+    for (std::size_t i = 1; i < polygon.size(); ++i) {
+        active.push_back(polygon[i]);
+        step(i, -1, active);
     }
+    step(0, 0, polygon);
+    step(0, -1, polygon); // An unchanged count still requires all four image checks.
     const auto status = runtime->pick_mask_status().at("manifold");
-    CHECK(expected > 10000);
-    CHECK(status.count == expected);
-    MESSAGE("GPU marks: CPU count=" << expected << ", GPU count=" << status.count
+    REQUIRE(status.count > 10000);
+    MESSAGE("GPU marks: CPU count=" << reference(polygon).count << ", GPU count=" << status.count
         << ", region_gpu_ms=" << status.region_gpu_ms << ", readback_us=" << status.readback_us << ", convergence_frames=" << status.convergence_frames);
     save_gallery(workspace / "after_lasso.png", rgba);
-    offscreen->with_context([&] { runtime.reset(); });
+    // Cancel a replacement gesture and restore the nonempty selection.
+    step(0, 1, {});
+    step(1, -1, {polygon[0], polygon[1]});
+    step(1, -1, polygon, true);
+    step(1, 0, polygon);
+    // An empty click clears it. Escape must then restore that empty selection.
+    step(0, 1, {});
+    step(0, 0, {});
+    step(0, 1, {});
+    step(1, -1, {polygon[0], polygon[1]});
+    step(2, -1, {polygon[0], polygon[1], polygon[2]});
+    step(2, -1, {}, true);
+    step(2, 0, {});
+    offscreen->with_context([&] { runtime.reset(); ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
 }
+TEST_CASE("GPU sparse keys retain item readback and refresh stationary hover and bindings" * doctest::test_suite("gpu")) {
+    Pool pool;
+    auto* offscreen = canvas();
+    REQUIRE(offscreen);
+    auto backend = caliper_gfx::make_metal_backend(offscreen->native_device(), offscreen->native_queue());
+    REQUIRE(backend);
+    caliper_draw::KeyMasks masks(*backend, caliper_gfx::shaders::kMetalPrograms);
+    using View = caliper_live_views::SceneView;
+    View front(*backend, caliper_gfx::shaders::kMetalPrograms);
+    View linked(*backend, caliper_gfx::shaders::kMetalPrograms);
+    std::string why;
+    std::vector<float> points{-0.5f, 0, 0.5f, 0};
+    auto update = [&](View& view, std::uint64_t seq) {
+        caliper_net::wire::SceneUpdate u;
+        u.path = "cloud";
+        u.part = CALIPER_NET_PART_POINTS;
+        u.seq = seq;
+        u.params = caliper_net::Json::object();
+        caliper_net::wire::Section positions;
+        positions.name = "positions";
+        positions.dtype = CALIPER_NET_DTYPE_F32;
+        positions.shape = {2, 2};
+        positions.data = reinterpret_cast<const std::uint8_t*>(points.data());
+        positions.size = points.size() * sizeof(float);
+        u.arrays.push_back(positions);
+        REQUIRE_MESSAGE(view.apply(u, &why), why);
+    };
+    View::PickBinding binding;
+    binding.space = "sparse";
+    binding.keys = {10, 20};
+    auto bind = [&](View& view) {
+        view.set_pick_bindings({{{"cloud", int(caliper_scene::Primitive::Points)}, binding}}, "", 0xff00ff00u, 0xff00ff00u);
+    };
+    for (auto* view : {&front, &linked}) {
+        REQUIRE(view->init(&why));
+        caliper_net::wire::SceneView info;
+        info.space = CALIPER_NET_SPACE_2D;
+        view->describe(info);
+        caliper_scene::PanZoom camera;
+        camera.half_height = 1;
+        view->restore_camera(camera, true);
+        update(*view, 1);
+        view->set_key_masks(&masks);
+        bind(*view);
+    }
+    std::uint64_t frame = 0;
+    auto draw = [&](bool hover, bool click = false) {
+        front.set_pointer(32, 64, click, hover);
+        front.set_gpu_pick_input(hover, click, 0, {}, {}, "", 0);
+        REQUIRE(linked.render(128, 128, 1, 0xff000000, &why));
+        REQUIRE(front.render(128, 128, 1, 0xff000000, &why));
+        linked.refresh_key_colors();
+        masks.readback(++frame);
+    };
+    draw(false);
+    std::vector<std::uint8_t> baseline, hovered;
+    REQUIRE(linked.read_pixels(&baseline, &why));
+    draw(true);
+    REQUIRE(masks.snapshot("sparse"));
+    CHECK(masks.snapshot("sparse")->hovered == 10);
+    REQUIRE(linked.read_pixels(&hovered, &why));
+    CHECK(hovered != baseline);
+    REQUIRE(front.request_pick(32, 64, &why));
+    REQUIRE(backend->wait(backend->submit(caliper_gfx::Frame{})));
+    caliper_scene::Hit hit;
+    CHECK(front.poll_pick(&hit) == caliper_scene::PickResult::Hit);
+    CHECK(hit.item == 0);
+    draw(true, true);
+    CHECK(masks.snapshot("sparse")->count == 1);
+    CHECK(masks.snapshot("sparse")->selected(10));
+    CHECK_FALSE(masks.snapshot("sparse")->selected(0));
+    // A tensor update moves the point away from a stationary pointer.
+    points[0] = 0;
+    update(front, 2);
+    draw(true);
+    CHECK(masks.snapshot("sparse")->hovered == caliper_pick::kNoKey);
+    points[0] = -0.5f;
+    update(front, 3);
+    draw(true);
+    CHECK(masks.snapshot("sparse")->hovered == 10);
+    // A camera change must resolve the same pointer against the new ID pass.
+    auto camera = std::get<caliper_scene::PanZoom>(front.camera());
+    camera.center[0] = 0.5;
+    front.restore_camera(camera, true);
+    draw(true);
+    CHECK(masks.snapshot("sparse")->hovered == caliper_pick::kNoKey);
+    camera.center[0] = 0;
+    front.restore_camera(camera, true);
+    draw(true);
+    binding.keys = {30, 40};
+    bind(front);
+    draw(true);
+    CHECK(masks.snapshot("sparse")->hovered == 30);
+    binding.space = "replacement";
+    bind(front);
+    draw(true);
+    REQUIRE(masks.snapshot("replacement"));
+    CHECK(masks.snapshot("replacement")->hovered == 30);
+    CHECK(masks.snapshot("sparse")->hovered == caliper_pick::kNoKey);
+    draw(true, true);
+    CHECK(masks.snapshot("replacement")->selected(30));
+}
+
+TEST_CASE("GPU sparse keys reach UI picks and versioned mask reads" * doctest::test_suite("gpu")) {
+    Pool pool;
+    auto* offscreen = canvas();
+    REQUIRE(offscreen);
+    REQUIRE(offscreen->resize(400, 300));
+    bool prior_trickle = true;
+    offscreen->with_context([&] {
+        prior_trickle = ImGui::GetIO().ConfigInputTrickleEventQueue;
+        ImGui::GetIO().ConfigInputTrickleEventQueue = false;
+    });
+    blueprint::Piece piece;
+    piece.name = "sparse_keys";
+    piece.version = 1;
+    piece.ui = blueprint::Ui{16.0};
+    piece.files["ui.luau"] = R"luau(
+return { draw = function(_ctx)
+    if scene.begin("view", 256, 200, {center_x = 0, center_y = 0, half_height = 1,
+        lock_view = true, axes = false, labels = false}) then
+        scene.points("cloud", {xs = {-0.5, 0.5}, ys = {0, 0}, keys = {10, 20},
+            key_space = "sparse", size = 24, color = theme.series_color(1)})
+        local r = scene.rect()
+        if state.get("y") == -1 then
+        for i, x in ipairs({-0.5, 0.5}) do
+            local px, py = scene.world_to_pixels(x, 0)
+            state.set("x" .. i, r.x + px)
+            state.set("y", r.y + py)
+        end
+        end
+        local input = scene.finish()
+        if input.pick then
+            state.set("hit_key", input.pick.key or -1)
+            state.set("hit_index", input.pick.index or -1)
+        end
+    end
+    local h = picks.hovered("sparse")
+    if h then state.set("hover_key", h.key or -1) end
+    local count, version = picks.count("sparse")
+    local mask, mask_version = picks.mask("sparse")
+    assert(mask == nil or mask_version == version)
+    state.set("count", count)
+    state.set("selected10", picks.is_selected(10, "sparse") and 1 or 0)
+    state.set("selected20", picks.is_selected(20, "sparse") and 1 or 0)
+end }
+)luau";
+    piece.hash = caliper_builder::programs::piece_hash(piece);
+    auto bp = one_panel("", "primitive = \"ui\"");
+    bp.pieces.push_back(piece);
+    blueprint::Program program;
+    program.id = "ui";
+    program.panel = "p";
+    program.piece = {piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(program);
+    for (const char* name : {"x1", "x2", "y", "hit_key", "hit_index", "hover_key", "count", "selected10", "selected20"}) {
+        blueprint::StateVar state;
+        state.id = name;
+        state.type = blueprint::StateType::number;
+        state.default_value = -1;
+        bp.states.push_back(state);
+    }
+    caliper_builder::ValueStore values;
+    values.reset(bp);
+    Source source;
+    source.panel = data({}, blueprint::Primitive::ui);
+    std::unique_ptr<BlueprintRuntime> runtime;
+    offscreen->with_context([&] {
+        runtime = std::make_unique<BlueprintRuntime>(offscreen->textures());
+        runtime->set_source(&source);
+        runtime->set_instrument_state(&values, nullptr);
+        runtime->set_scene_layer([&](auto* owner, auto** backend, auto** programs, std::string*) {
+            *owner = caliper_gfx::make_metal_backend(offscreen->native_device(), offscreen->native_queue());
+            *backend = owner->get();
+            *programs = caliper_gfx::shaders::kMetalPrograms;
+            return *backend != nullptr;
+        });
+        runtime->set_blueprint(bp);
+    });
+    auto value = [&](const char* name) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = name;
+        return values.value(ref).get<double>();
+    };
+    auto frame = [&](const std::function<void(ImGuiIO&)>& input = nullptr) {
+        std::vector<std::uint8_t> rgba;
+        std::string why;
+        REQUIRE_MESSAGE(offscreen->render_step(1.0f / 60.0f, input,
+            [&](const ImRect& area) { runtime->draw(area, offscreen->look()); }, &rgba, &why), why);
+        const auto output = runtime->ui_panel_output("p");
+        REQUIRE(output);
+        REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+    };
+    frame([](ImGuiIO& io) { io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false); });
+    for (int item = 0; item < 2; ++item) {
+        const int key = (item + 1) * 10;
+        frame([&](ImGuiIO& io) { io.AddMousePosEvent(float(value(item ? "x2" : "x1")), float(value("y"))); });
+        for (int i = 0; i < 8; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            frame();
+        }
+        CHECK(value("hover_key") == key);
+        frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); });
+        frame([](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); });
+        INFO("Key " << key << ", GPU count " << runtime->pick_mask_status().at("sparse").count);
+        CHECK(value("count") == 1);
+        CHECK(value(item ? "selected20" : "selected10") == 1);
+        CHECK(value(item ? "selected10" : "selected20") == 0);
+        for (int i = 0; i < 4; ++i) frame();
+        CHECK(value("hit_key") == key);
+        CHECK(value("hit_index") == item);
+    }
+    offscreen->with_context([&] { runtime.reset(); ImGui::GetIO().ConfigInputTrickleEventQueue = prior_trickle; });
+}
+
 TEST_CASE("GPU custom position opt-in preserves hover and click without a position function" * doctest::test_suite("gpu")) {
     Pool pool;
     auto* offscreen = canvas();

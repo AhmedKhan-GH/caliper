@@ -1,23 +1,25 @@
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
-        ui.area("cpu_area", 0.0, 0.91, 0.08, 0.09, {}, function()
+        ui.area("cpu_area", 0.0, 0.74, 0.24, 0.26, {}, function()
+            ui.text("Canvas Key 5050")
             local w, h = ui.avail_size()
             canvas.begin("cpu_mark", w, h)
-            canvas.rect_filled(4, 4, w - 8, h - 8, theme.deep)
-            canvas.mark(4, 4, w - 8, h - 8, {key = 505050, key_space = "manifold"})
+            canvas.rect_filled(12, 12, w - 24, h - 24, theme.series_color(1))
+            canvas.mark(12, 12, w - 24, h - 24, {key = 5050, key_space = "manifold"})
             canvas.finish()
         end)
-        ui.area("cpu_plot_area", 0.09, 0.91, 0.20, 0.09, {}, function()
+        ui.area("cpu_plot_area", 0.26, 0.74, 0.34, 0.26, {}, function()
+            ui.text("Plot Key 5050")
             local w, h = ui.avail_size()
             if plot.begin("cpu_plot", {width = w, height = h, x_min = -1, x_max = 1,
                 y_min = -1, y_max = 1, legend = false}) then
-                plot.scatter("center", {0}, {0}, {keys = {505050}, key_space = "manifold",
-                    color = theme.series_color(1), marker_size = 3})
+                plot.scatter("center", {0}, {0}, {keys = {5050}, key_space = "manifold",
+                    color = theme.series_color(1), marker_size = 5})
                 plot.finish()
             end
         end)
-        ui.area("front_area", 0.0, 0.0, 0.5, 0.90, {}, function()
+        ui.area("front_area", 0.0, 0.0, 0.5, 0.71, {}, function()
             local w, h = ui.avail_size()
             if scene.begin("front", w, h, {
                 camera = "orbit", azimuth = 0, elevation = 0, distance = 3.2,
@@ -29,7 +31,7 @@ return {
                 scene.finish()
             end
         end)
-        ui.area("side_area", 0.5, 0.0, 0.5, 0.90, {}, function()
+        ui.area("side_area", 0.5, 0.0, 0.5, 0.71, {}, function()
             local w, h = ui.avail_size()
             if scene.begin("side", w, h, {
                 camera = "orbit", azimuth = 48, elevation = 24, distance = 3.2,
@@ -40,11 +42,14 @@ return {
                 scene.finish()
             end
         end)
-        ui.area("count_area", 0.30, 0.91, 0.70, 0.09, {}, function()
+        ui.area("count_area", 0.63, 0.74, 0.37, 0.26, {}, function()
             local count, version = picks.count("manifold")
             local mask, mask_version = picks.mask("manifold")
             assert(mask == nil or mask_version == version)
-            ui.text(string.format("1,000,000 points   |   %d selected   |   version %d", count, version))
+            ui.text("Selection Readout")
+            ui.text(string.format("Selected: %d", count))
+            ui.text(string.format("CPU reference: %d", state.get("reference_count") or 0))
+            ui.text(string.format("Version: %d", version))
         end)
     end,
 }

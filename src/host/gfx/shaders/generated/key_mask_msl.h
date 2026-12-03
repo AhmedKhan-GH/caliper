@@ -18,6 +18,7 @@ using metal::uint;
 
 struct _mslBufferSizes {
     uint size1;
+    uint size3;
 };
 
 struct KeyMaskOp {
@@ -30,6 +31,7 @@ struct KeyMaskOp {
     uint pad1_;
 };
 typedef metal::atomic_uint type_3[1];
+typedef uint type_5[1];
 uint naga_div(uint lhs, uint rhs) {
     return lhs / metal::select(rhs, 1u, rhs == 0u);
 }
@@ -42,10 +44,11 @@ struct key_mask_opInput {
 , constant KeyMaskOp& op [[buffer(0)]]
 , device type_3& mask [[buffer(1)]]
 , metal::texture2d<uint, metal::access::sample> ids [[texture(0)]]
+, device type_5 const& keys [[buffer(2)]]
 , constant _mslBufferSizes& _buffer_sizes [[buffer(15)]]
 ) {
     bool local = {};
-    bool local_1 = {};
+    uint key = {};
     uint i = gid.x;
     uint _e4 = op.operation;
     if (_e4 == 0u) {
@@ -85,31 +88,38 @@ struct key_mask_opInput {
     metal::uint4 _e70 = ids.read(metal::uint2(_e68), 0);
     metal::uint2 hit = _e70.xy;
     uint _e75 = op.pick_id;
-    if (!((hit.x != _e75))) {
-        uint _e83 = op.capacity;
-        local_1 = hit.y >= _e83;
-    } else {
-        local_1 = true;
-    }
-    bool _e86 = local_1;
-    if (_e86) {
+    if (hit.x != _e75) {
         return;
     }
-    uint _e89 = op.operation;
-    if (_e89 == 3u) {
-        uint word = hit.y >> 5u;
-        uint _e97 = op.capacity;
-        if (i < naga_div(_e97 + 31u, 32u)) {
-            metal::atomic_store_explicit(&mask[4u + i], (i == word) ? (1u << (hit.y & 31u)) : 0u, metal::memory_order_relaxed);
+    key = hit.y;
+    uint _e82 = keys[0];
+    if (hit.y < _e82) {
+        uint _e91 = keys[1u + (hit.y * 2u)];
+        key = _e91;
+    }
+    uint _e92 = key;
+    uint _e95 = op.capacity;
+    if (_e92 >= _e95) {
+        return;
+    }
+    uint _e99 = op.operation;
+    if (_e99 == 3u) {
+        uint _e102 = key;
+        uint word = _e102 >> 5u;
+        uint _e107 = op.capacity;
+        if (i < naga_div(_e107 + 31u, 32u)) {
+            uint _e119 = key;
+            metal::atomic_store_explicit(&mask[4u + i], (i == word) ? (1u << (_e119 & 31u)) : 0u, metal::memory_order_relaxed);
         }
         if (i == 0u) {
             metal::atomic_store_explicit(&mask[1], 1u, metal::memory_order_relaxed);
         }
     }
     if (i == 0u) {
-        metal::atomic_store_explicit(&mask[0], hit.y, metal::memory_order_relaxed);
-        uint _e129 = op.version;
-        metal::atomic_store_explicit(&mask[3], _e129, metal::memory_order_relaxed);
+        uint _e134 = key;
+        metal::atomic_store_explicit(&mask[0], _e134, metal::memory_order_relaxed);
+        uint _e139 = op.version;
+        metal::atomic_store_explicit(&mask[3], _e139, metal::memory_order_relaxed);
         return;
     } else {
         return;

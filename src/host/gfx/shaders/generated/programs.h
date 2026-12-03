@@ -77,6 +77,7 @@ inline constexpr BindingDesc kKeyMaskBindings[] = {
     {0, 0, BindingType::Uniform, uint8_t(kStageCompute), true, 32, Format::RGBA8Unorm, 0},  // op
     {0, 1, BindingType::StorageReadWrite, uint8_t(kStageCompute), false, 4, Format::RGBA8Unorm, 1},  // mask
     {0, 2, BindingType::UintTexture, uint8_t(kStageCompute), false, 0, Format::RGBA8Unorm, 0},  // ids
+    {0, 3, BindingType::Storage, uint8_t(kStageCompute), false, 4, Format::RGBA8Unorm, 2},  // keys
 };
 
 // The descriptions by program id, with no sources, for code that needs no backend.
@@ -92,7 +93,7 @@ inline constexpr ProgramDescription kProgramDescriptions[kProgramCount] = {
     {"colormap_probe", kColormapProbeEntries, 1, kColormapProbeBindings, 3, nullptr, 0, nullptr, 0, nullptr, 0, true, false},
     {"colormap_texture", kColormapTextureEntries, 1, kColormapTextureBindings, 4, nullptr, 0, nullptr, 0, nullptr, 0, false, true},
     {"fill_texture", kFillTextureEntries, 1, kFillTextureBindings, 3, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
-    {"key_mask", kKeyMaskEntries, 1, kKeyMaskBindings, 3, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
+    {"key_mask", kKeyMaskEntries, 1, kKeyMaskBindings, 4, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
 };
 
 }  // namespace caliper_gfx::shaders

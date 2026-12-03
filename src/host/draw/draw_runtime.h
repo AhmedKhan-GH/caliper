@@ -319,6 +319,7 @@ public:
     const Instance& instance() const;
     std::uint32_t pick_id() const;
     bool uses_key_mask() const;
+    caliper_gfx::Buffer pick_keys() const;
     bool supports_region() const;
     std::uint32_t pick_capacity() const;
     void set_pick_keys(const std::vector<std::uint32_t>& keys,

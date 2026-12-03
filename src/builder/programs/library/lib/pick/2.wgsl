@@ -2,7 +2,7 @@
 // Each word after the header holds 32 selection bits.
 
 fn pick__id(item: u32) -> vec2<u32> {
-    return vec2<u32>(caliper_view.frame.z, pick__key(item));
+    return vec2<u32>(caliper_view.frame.z, item);
 }
 
 fn pick__word(i: u32) -> u32 { return caliper_key_mask[i]; }

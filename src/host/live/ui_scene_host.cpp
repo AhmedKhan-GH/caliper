@@ -630,7 +630,9 @@ struct UiSceneHost::Impl {
         if (!masks || !key_spaces) return;
         for (const auto& [name, snapshot] : *key_spaces) {
             const auto found = masks->spaces().find(name);
-            if (found != masks->spaces().end() && found->second.cpu_hover_seq == snapshot.hover_seq * 4 + snapshot.hovered.has_value() * 2 + snapshot.hover_gpu &&
+            // A stored CPU selection alone does not allocate a GPU consumer.
+            if (found == masks->spaces().end()) continue;
+            if (found->second.cpu_hover_seq == snapshot.hover_seq * 4 + snapshot.hovered.has_value() * 2 + snapshot.hover_gpu &&
                 found->second.cpu_selection_seq == snapshot.selection_seq * 4 + snapshot.selection.has_value() * 2 + snapshot.selection_gpu) continue;
             caliper_pick::MaskSnapshot copy;
             const auto add = [&](const caliper_ui::UiPickKey& key) {
@@ -3817,7 +3819,6 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                 kind = gesture.kind == caliper_ui::UiRegionGestureKind::Brush ? 1 :
                        gesture.kind == caliper_ui::UiRegionGestureKind::Lasso ? 2 :
                        gesture.kind == caliper_ui::UiRegionGestureKind::Clear ? 3 : 0;
-                if (gesture.cancelled) kind = 0;
                 const float sx = float(pw) / rect_w, sy = float(ph) / rect_h;
                 bounds = {gesture.x0 * sx, gesture.y0 * sy, gesture.x1 * sx, gesture.y1 * sy};
                 for (const auto& point : gesture.vertices) polygon.push_back({point.first * sx, point.second * sy});
@@ -3839,6 +3840,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 
 #if defined(CALIPER_HAVE_DRAW)
         if (impl_->masks) {
+            impl_->sync_cpu_masks();
             // A later viewport can mutate a mask that an earlier viewport already drew.
             for (auto& [key, viewport] : impl_->viewports)
                 if (viewport->owned_view) viewport->owned_view->refresh_key_colors();

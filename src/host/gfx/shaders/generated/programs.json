@@ -334,6 +334,19 @@
           "storage_format": null,
           "msl_index": 0,
           "dynamic": false
+        },
+        {
+          "group": 0,
+          "binding": 3,
+          "name": "keys",
+          "type": "Storage",
+          "stages": [
+            "compute"
+          ],
+          "size": 4,
+          "storage_format": null,
+          "msl_index": 2,
+          "dynamic": false
         }
       ],
       "entries": [
@@ -357,6 +370,10 @@
             [
               0,
               2
+            ],
+            [
+              0,
+              3
             ]
           ],
           "inputs": [],

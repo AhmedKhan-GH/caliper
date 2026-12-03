@@ -29,6 +29,9 @@ public:
         caliper_gfx::Serial region_serial = 0;
         std::uint64_t changed_frame = 0, pending_changed_frame = 0;
         std::uint64_t hover_owner = 0;
+        // Views hold this token while their draw groups reference the buffer.
+        std::shared_ptr<const int> consumer = std::make_shared<const int>(0);
+        std::uint64_t used_frame = 0;
     };
 
     KeyMasks(caliper_gfx::Backend& gfx, const caliper_gfx::ProgramDesc* programs);
@@ -40,7 +43,7 @@ public:
                 bool mirror_hover = true, bool mirror_selection = true);
     std::uint64_t change(Space& space, bool selection = false);
     bool operation(Space& space, std::uint32_t operation, caliper_gfx::Texture ids = {},
-                   std::uint32_t pick_id = 0, int x = -1, int y = -1);
+                   std::uint32_t pick_id = 0, int x = -1, int y = -1, caliper_gfx::Buffer keys = {});
     // Native waits only for the script copy, after all GPU highlight passes submit.
     void readback(std::uint64_t frame);
     void poll(std::uint64_t frame);
@@ -52,6 +55,7 @@ private:
     caliper_gfx::Program program_;
     caliper_gfx::Pipeline pipeline_;
     caliper_gfx::Texture empty_ids_;
+    caliper_gfx::Buffer empty_keys_;
     std::map<std::string, Space> spaces_;
     std::uint64_t version_ = 0, frame_ = 0;
     bool blocking_ = false;

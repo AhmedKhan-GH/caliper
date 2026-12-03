@@ -538,7 +538,10 @@ Selection uses the full theme color and takes priority when a key also has hover
 A draw without a shared mask reads an empty selection.
 
 The ID pass runs before the GPU copies the pointer ID into the mask.
+The ID image stores item indices, and the copy maps each item to its mark key.
+Thus, sparse keys such as `10` and `20` retain their meaning through hover, selection, and script readback.
 The final color pass reads that mask on the same queue.
+Camera, tensor, and key changes refresh the hit under a stationary pointer.
 Brush and lasso passes test projected positions without a depth test.
 Thus, selection includes hidden and overlapping marks.
 Points use their centers, and lines use their midpoints.
@@ -550,6 +553,9 @@ Separate browser mounts do not share a backend.
 Cross-mount sharing belongs to the Browser Parity milestone, M22.
 Native canvas and plot highlights use a blocking snapshot in the gesture frame.
 Browser canvas and plot highlights use the latest completed asynchronous snapshot.
+Escape restores the previous region, including an empty selection.
+Views retain their mask buffers while their draw resources reference them.
+Unused masks retire after one complete frame without a consumer.
 
 ### Custom Position Function
 
@@ -582,7 +588,7 @@ Bit `key & 7` in byte `key >> 3` identifies a selected numeric key.
 Source slot names resolve to their shared key space.
 Omit the space to read the latest snapshot.
 
-Caliper App waits for the GPU after its color passes and then copies the mask.
+Caliper App submits a fence after its color passes and CPU writes, then waits before it copies the mask.
 A script after `scene.finish()` can read the new selection in that frame.
 Caliper Web returns the last completed copy while the next copy remains in flight.
 A version describes the returned count and bits, and never describes an incomplete copy.
@@ -595,10 +601,10 @@ SwiftShader reached three frames with 10,000 rows.
 Intermediate copies reached six frames while the gesture continued.
 The replay gate measures the final version, and reports intermediate copy ages separately.
 
-The native gallery selected 718,193 of 1,000,000 points, exactly equal to the CPU reference count.
-Its last lasso dispatch took 0.9715 ms.
-The blocking readback took 7,042.58 microseconds for a 125,016-byte snapshot and includes the wait for prior color passes.
-The machine used an Apple M5 Max, with 78 percent free memory and load averages of 3.92, 5.35, and 6.12.
+The native gallery selected 715,300 of 1,000,000 points, exactly equal to the CPU reference count.
+Its last lasso dispatch took 0.962417 ms.
+The blocking readback took 8,475.62 microseconds for a 125,016-byte snapshot and includes the wait for prior color passes.
+The machine used an Apple M5 Max, with 80 percent free memory and load averages of 3.64, 4.13, and 4.28.
 These values are one replay measurement, not performance limits.
 The gallery includes CPU canvas and plot marks, and checks all four views in the gesture frame.
 

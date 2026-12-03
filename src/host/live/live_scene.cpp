@@ -848,6 +848,7 @@ void SceneView::draw_programs() {
 #endif
     struct PickDraw { caliper_draw::DrawRuntime* runtime; PickBinding binding; caliper_draw::KeyMasks::Space* space; };
     std::vector<PickDraw> pick_draws;
+    std::vector<std::shared_ptr<const int>> consumers;
     const auto unpack = [](std::uint32_t color) {
         return std::array<float, 4>{float(color & 255u) / 255.0f, float((color >> 8u) & 255u) / 255.0f,
                                     float((color >> 16u) & 255u) / 255.0f, float(color >> 24u) / 255.0f};
@@ -877,6 +878,7 @@ void SceneView::draw_programs() {
                 d->runtime->set_pick_keys(binding.keys, binding.secondary_keys);
                 if (auto* space = key_masks_->ensure(binding.space, d->runtime->pick_capacity())) {
                     in.key_mask = space->buffer;
+                    consumers.push_back(space->consumer);
                     if (binding.highlight) {
                         in.pick_hover = unpack(pick_hover_color_);
                         in.pick_selection = unpack(pick_selection_color_);
@@ -904,7 +906,19 @@ void SceneView::draw_programs() {
         report_state(feed, &d->reported, &d->reported_step, &d->reported_ms, &d->reported_frames,
                      &d->reported_draws, &d->reported_instances, &d->reported_warning, *d->runtime);
     }
-    if (key_masks_ && gpu_pick_dirty_) {
+    key_mask_consumers_ = std::move(consumers);
+    if (key_masks_) {
+        for (const auto& [name, space] : key_masks_->spaces()) {
+            if (space.hover_owner != serial_ || std::any_of(pick_draws.begin(), pick_draws.end(),
+                [&](const auto& draw) { return draw.binding.space == name; })) continue;
+            auto* unused = key_masks_->ensure(name, space.capacity);
+            key_masks_->change(*unused);
+            key_masks_->operation(*unused, 1);
+            unused->hover_owner = 0;
+        }
+    }
+    // Every new ID pass can change the hit under a stationary pointer.
+    if (key_masks_ && (gpu_pick_dirty_ || gpu_hovered_)) {
         std::set<std::string> touched;
         const bool region = gpu_region_kind_ != 0;
         for (auto& draw : pick_draws) {
@@ -931,7 +945,8 @@ void SceneView::draw_programs() {
                 }
                 if (gpu_hovered_)
                     key_masks_->operation(space, gpu_clicked_ && draw.binding.selectable ? 3 : 2,
-                                          id_, draw.runtime->pick_id(), int(gpu_pointer_x_), int(gpu_pointer_y_));
+                                          id_, draw.runtime->pick_id(), int(gpu_pointer_x_), int(gpu_pointer_y_),
+                                          draw.runtime->pick_keys());
             }
         }
         gpu_pick_dirty_ = false;
@@ -945,10 +960,14 @@ void SceneView::draw_programs() {
 
 void SceneView::set_pick_bindings(std::map<std::pair<std::string, int>, PickBinding> bindings,
                                    std::string program_space, std::uint32_t hover, std::uint32_t selection) {
+    if (pick_bindings_ == bindings && program_pick_space_ == program_space &&
+        pick_hover_color_ == hover && pick_selection_color_ == selection) return;
     pick_bindings_ = std::move(bindings);
     program_pick_space_ = std::move(program_space);
     pick_hover_color_ = hover;
     pick_selection_color_ = selection;
+    gpu_pick_dirty_ = true;
+    changed();
 }
 
 void SceneView::set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kind,

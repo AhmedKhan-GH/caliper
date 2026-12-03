@@ -314,8 +314,17 @@ public:
         std::vector<std::uint32_t> secondary_keys;
         bool highlight = true;
         bool selectable = true;
+        bool operator==(const PickBinding& other) const {
+            return space == other.space && keys == other.keys && secondary_keys == other.secondary_keys &&
+                   highlight == other.highlight && selectable == other.selectable;
+        }
     };
-    void set_key_masks(caliper_draw::KeyMasks* masks) { key_masks_ = masks; }
+    void set_key_masks(caliper_draw::KeyMasks* masks) {
+        if (key_masks_ == masks) return;
+        key_mask_consumers_.clear();
+        key_masks_ = masks;
+        changed();
+    }
     void set_pick_bindings(std::map<std::pair<std::string, int>, PickBinding> bindings,
                            std::string program_space, std::uint32_t hover, std::uint32_t selection);
     void set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kind,
@@ -356,6 +365,7 @@ private:
 
     caliper_gfx::Backend& gfx_;
     caliper_draw::KeyMasks* key_masks_ = nullptr;
+    std::vector<std::shared_ptr<const int>> key_mask_consumers_;
     std::map<std::pair<std::string, int>, PickBinding> pick_bindings_;
     std::string program_pick_space_;
     std::uint32_t pick_hover_color_ = 0, pick_selection_color_ = 0;
