@@ -794,7 +794,7 @@ The `tests/gallery/` folder stores reference PNG files at `960x600` and a manife
 
 Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 
-The GPU suite `caliper_blueprint_runtime_gpu` (`test_gesture_replay_gallery.cpp`, `test_gallery_motion.cpp`, `test_gallery_free_layout.cpp`, `test_gallery_source_views.cpp`, `test_gallery_unified_draw.cpp`, `test_gallery_gestures.cpp`, and `test_gallery_furniture.cpp` in `src/host/blueprint_runtime/tests/`) renders every gallery target and compares pixels against stored references. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+The `caliper_blueprint_runtime_gpu` suite renders every gallery target and compares pixels against stored references. Its test files are in `src/host/blueprint_runtime/tests/`. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
 
 Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
 
