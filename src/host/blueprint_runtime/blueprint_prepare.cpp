@@ -795,7 +795,12 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
         std::vector<double> raw_x;
         std::vector<double> raw_y;
         bool has_x = false;
-        if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
+        if (s.kind == SlotData::Kind::tensor && s.tensor.valid() && s.tensor.rank() == 0) {
+            // Series history keeps the latest sample as a scalar snapshot.
+            raw_y.push_back(s.tensor.element(0));
+            raw_x.push_back(static_cast<double>(s.snapshot_step.value_or(s.step.value_or(0))));
+            has_x = true;
+        } else if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
             if (!vector_of(s, &raw_y)) continue;
             if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
                 raw_x.reserve((size_t)s.steps.numel());
