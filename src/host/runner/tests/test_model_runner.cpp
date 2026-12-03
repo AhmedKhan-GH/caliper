@@ -999,7 +999,8 @@ TEST_CASE("runner: a fork with a step starts at once from the newest kept checkp
     fr.require_exact_step = true;
     CHECK(runner.fork(fr, &fork).code == cb::kRunNotReady);
     CHECK(runner.list().size() == 1);
-    fr.require_exact_step = false;
+    SUBCASE("ordinary fork uses the previous checkpoint") { fr.require_exact_step = false; }
+    SUBCASE("exact fork resumes the checkpoint at its real step") { fr.step = 15; }
     REQUIRE(!runner.fork(fr, &fork));
     CHECK(fork.parent == std::optional<std::string>("base"));
     REQUIRE(runner.wait_for(state_is(fork.id, "running"), 60000));
