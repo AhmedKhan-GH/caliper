@@ -66,8 +66,17 @@ struct UiVm::Impl {
     std::string active_plot_hit_key;
     std::string active_scene_hit_key;
     std::string active_canvas_cached_hit;
+    float active_canvas_cached_hit_x = 0.0f;
+    float active_canvas_cached_hit_y = 0.0f;
+    bool active_canvas_cached_hit_has_pos = false;
     UiCoordSpace active_coord_space = UiCoordSpace::Pixels;
     std::size_t canvas_transform_depth = 0;
+
+    bool path_has_bounds = false;
+    float path_min_x = 0.0f;
+    float path_max_x = 0.0f;
+    float path_min_y = 0.0f;
+    float path_max_y = 0.0f;
 
     struct RecordedPathCmd {
         enum class Kind {
@@ -103,9 +112,17 @@ struct UiVm::Impl {
     std::optional<UiCoordSpace> path_explicit_space;
     double path_explicit_z = 0.0;
 
-    std::unordered_map<std::string, std::string> last_canvas_hits;
-    std::unordered_map<std::string, std::string> staged_canvas_hits;
+    struct CachedCanvasHit {
+        std::string id;
+        float local_x = 0.0f;
+        float local_y = 0.0f;
+        bool has_pos = false;
+    };
+
+    std::unordered_map<std::string, CachedCanvasHit> last_canvas_hits;
+    std::unordered_map<std::string, CachedCanvasHit> staged_canvas_hits;
     UiAnimTable anim;
+    UiGestureStore gestures;
     int table_depth = 0;
     int tab_bar_depth = 0;
     int tab_item_depth = 0;
@@ -138,6 +155,16 @@ struct UiVm::Impl {
         return canvas_reserved || plot_open || scene_open;
     }
 
+    std::string active_surface_scope_key() const {
+        if (scene_open)
+            return active_scene_hit_key;
+        if (plot_open)
+            return active_plot_hit_key;
+        if (canvas_reserved)
+            return "canvas:" + active_canvas_id;
+        return {};
+    }
+
     void reset_path_recording() {
         recorded_path.clear();
         recorded_path_subpaths = 0;
@@ -147,6 +174,21 @@ struct UiVm::Impl {
         path_materialized_z = 0.0;
         path_explicit_space.reset();
         path_explicit_z = 0.0;
+        path_has_bounds = false;
+        path_min_x = path_max_x = path_min_y = path_max_y = 0.0f;
+    }
+
+    void expand_path_bounds(float px, float py) {
+        if (!path_has_bounds) {
+            path_min_x = path_max_x = px;
+            path_min_y = path_max_y = py;
+            path_has_bounds = true;
+        } else {
+            if (px < path_min_x) path_min_x = px;
+            if (px > path_max_x) path_max_x = px;
+            if (py < path_min_y) path_min_y = py;
+            if (py > path_max_y) path_max_y = py;
+        }
     }
 
     void require_frame(lua_State* state);

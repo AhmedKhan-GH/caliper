@@ -98,6 +98,7 @@ endforeach()
 target_link_libraries(caliper_view_layer PUBLIC nlohmann_json::nlohmann_json PRIVATE Luau.VM Luau.Compiler Luau.Analysis)
 target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/ui_piece/ui_anim.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_gestures.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_lint.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_widgets.cpp

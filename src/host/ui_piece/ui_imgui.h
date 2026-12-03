@@ -165,6 +165,10 @@ public:
         const std::optional<UiPickWrite>& /*pick_write*/,
         const std::vector<UiCursorWrite>& /*cursor_writes*/) {}
 
+    virtual void set_next_suppress_left_drag(bool /*suppress*/) {}
+    virtual void suppress_left_drag_camera() {}
+    virtual void stage_region_gesture(const UiRegionGesture& /*gesture*/) {}
+
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
     virtual void abort_viewport() = 0;
 };

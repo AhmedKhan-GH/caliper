@@ -68,6 +68,42 @@
       "gestures": "tests/gallery/unified_drawing/gestures.json",
       "step": 3,
       "reference": "unified_drawing/reference.png"
+    },
+    {
+      "id": "host_gestures/baseline",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/host_gestures",
+      "blueprint": "tests/gallery/host_gestures/host_gestures.blueprint.toml",
+      "gestures": "tests/gallery/host_gestures/gestures.json",
+      "step": 0,
+      "reference": "host_gestures/baseline.png"
+    },
+    {
+      "id": "host_gestures/path_drag",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/host_gestures",
+      "blueprint": "tests/gallery/host_gestures/host_gestures.blueprint.toml",
+      "gestures": "tests/gallery/host_gestures/gestures.json",
+      "step": 1,
+      "reference": "host_gestures/path_drag.png"
+    },
+    {
+      "id": "host_gestures/plot_brush",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/host_gestures",
+      "blueprint": "tests/gallery/host_gestures/host_gestures.blueprint.toml",
+      "gestures": "tests/gallery/host_gestures/gestures.json",
+      "step": 2,
+      "reference": "host_gestures/plot_brush.png"
+    },
+    {
+      "id": "host_gestures/scene_lasso",
+      "kind": "gesture_replay",
+      "workspace": "tests/gallery/host_gestures",
+      "blueprint": "tests/gallery/host_gestures/host_gestures.blueprint.toml",
+      "gestures": "tests/gallery/host_gestures/gestures.json",
+      "step": 9,
+      "reference": "host_gestures/scene_lasso.png"
     }
   ]
 }

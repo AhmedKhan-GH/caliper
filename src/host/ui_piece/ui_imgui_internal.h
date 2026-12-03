@@ -228,6 +228,9 @@ public:
     std::pair<float, float> plot_to_pixels(double x, double y) override;
     std::pair<float, float> plot_to_local_pixels(double x, double y) override;
     std::pair<double, double> pixels_to_plot(float px, float py) override;
+    std::pair<double, double> local_pixels_to_plot(float lx, float ly) override;
+    void set_next_plot_suppress_pan(bool suppress) override;
+    void set_next_plot_capture_active(bool active) override;
     UiPlotLimits plot_limits() override;
     void plot_draw_line(
         float x1,
@@ -284,6 +287,12 @@ public:
     bool canvas_scale(float sx, float sy, std::string* error_out) override;
     std::pair<float, float> canvas_to_local(float sx, float sy) const override;
     std::pair<float, float> canvas_to_screen(float lx, float ly) const override;
+    std::pair<float, float> canvas_to_surface_pixels(float lx, float ly) const override;
+    bool escape_pressed() const override;
+    UiGesturePointer gesture_pointer() const override;
+    void suppress_surface_navigation() override;
+    void stage_scene_region_gesture(const UiRegionGesture& gesture) override;
+    void set_next_scene_suppress_left_drag(bool suppress) override;
 
     void canvas_begin_path() override;
     bool canvas_move_to(float x, float y, std::string* error_out) override;
@@ -537,6 +546,7 @@ public:
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
     void finish_open_canvas_for_imgui();
+    void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
     bool use_legacy_canvas_path(bool has_opts) const;
     TextOptions resolve_vector_text_options(const UiCanvasTextOptions& opts) const;
@@ -681,7 +691,19 @@ public:
     std::optional<double> plot_explicit_x_span_;
     std::optional<double> plot_explicit_y_span_;
     std::size_t canvas_source_image_seq_ = 0;
+    bool next_plot_suppress_pan_ = false;
+    bool plot_pan_suppressed_ = false;
+    bool next_plot_capture_active_ = false;
+    bool plot_capture_active_ = false;
+    bool plot_input_map_saved_ = false;
+    ImPlotInputMap saved_plot_input_map_{};
+    bool plot_has_pre_pan_limits_ = false;
+    double plot_pre_pan_x_min_ = 0.0;
+    double plot_pre_pan_x_max_ = 1.0;
+    double plot_pre_pan_y_min_ = 0.0;
+    double plot_pre_pan_y_max_ = 1.0;
     ImVec2 plot_rect_min_{0.0f, 0.0f};
+    ImVec2 plot_rect_max_{0.0f, 0.0f};
     ImVec2 plot_clip_min_{0.0f, 0.0f};
     ImVec2 plot_clip_max_{0.0f, 0.0f};
 
@@ -691,6 +713,7 @@ public:
     bool canvas_vector_finished_ = false;
     std::string canvas_saved_hit_;
     ImVec2 canvas_rect_min_{0.0f, 0.0f};
+    ImVec2 canvas_rect_max_{0.0f, 0.0f};
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
@@ -699,6 +722,7 @@ public:
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;
     UiCpuTextureCache* cpu_textures_ = nullptr;
+    bool next_scene_suppress_left_drag_ = false;
     bool scene_open_ = false;
     bool scene_splitter_active_ = false;
     ImDrawList* scene_draw_list_ = nullptr;

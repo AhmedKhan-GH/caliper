@@ -280,7 +280,7 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
 #if defined(CALIPER_HAVE_UI_VM)
     if (!has_continuous_link) {
         for (const ResolvedUiPanel& up : ui_panels) {
-            if (up.analysis.has_continuous_gesture) {
+            if (up.analysis.has_continuous_gesture || up.analysis.has_continuous_ui_gesture) {
                 has_continuous_link = true;
                 break;
             }

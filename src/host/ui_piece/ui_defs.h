@@ -124,6 +124,8 @@ export type PlotOpts = {
     legend: boolean?,
 }
 
+export type MarkKey = number | string
+
 export type PlotSpec = {
     color: number?,
     line_weight: number?,
@@ -133,6 +135,9 @@ export type PlotSpec = {
     marker_size: number?,
     bar_size: number?,
     horizontal: boolean?,
+    key: MarkKey?,
+    keys: ({ number } | { string } | { MarkKey })?,
+    space_id: string?,
 }
 
 export type CanvasRect = {
@@ -164,6 +169,8 @@ export type FillOpts = {
     space: CoordSpace?,
     z: number?,
     screen_space: boolean?,
+    key: MarkKey?,
+    space_id: string?,
 }
 
 export type StrokeOpts = {
@@ -175,6 +182,8 @@ export type StrokeOpts = {
     hit_padding: number?,
     space: CoordSpace?,
     z: number?,
+    key: MarkKey?,
+    space_id: string?,
 }
 
 export type CanvasTextOpts = {
@@ -185,6 +194,90 @@ export type CanvasTextOpts = {
     id: string?,
     space: CoordSpace?,
     z: number?,
+    key: MarkKey?,
+    space_id: string?,
+}
+
+export type CanvasMarkOpts = {
+    space: CoordSpace?,
+    z: number?,
+    space_id: string?,
+}
+
+export type DragOpts = {
+    space: CoordSpace?,
+    z: number?,
+    axis: ("x" | "y")?,
+    path: { { number } }?,
+    min_x: number?,
+    max_x: number?,
+    min_y: number?,
+    max_y: number?,
+    snap_x: number?,
+    snap_y: number?,
+    snap_values: { number }?,
+    radius: number?,
+}
+
+export type DragState = {
+    active: boolean,
+    started: boolean,
+    changed: boolean,
+    released: boolean,
+    cancelled: boolean,
+    hovered: boolean,
+    dx: number,
+    dy: number,
+    t: number?,
+}
+
+export type GestureMark = {
+    key: MarkKey,
+    x: number,
+    y: number,
+    z: number?,
+    space_id: string?,
+}
+
+export type BrushOpts = {
+    space: CoordSpace?,
+    z: number?,
+    space_id: string?,
+    draw: boolean?,
+    clear_on_click: boolean?,
+    marks: { GestureMark }?,
+}
+
+export type LassoOpts = {
+    space: CoordSpace?,
+    z: number?,
+    space_id: string?,
+    draw: boolean?,
+    clear_on_click: boolean?,
+    marks: { GestureMark }?,
+}
+
+export type RegionBounds = {
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+}
+
+export type RegionGestureState = {
+    active: boolean,
+    started: boolean,
+    changed: boolean,
+    released: boolean,
+    cancelled: boolean,
+    cleared: boolean,
+    has_selection: boolean,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    plot_bounds: RegionBounds?,
+    points: { { number } }?,
 }
 
 export type CanvasLocalPointer = {
@@ -272,6 +365,8 @@ export type ImageOpts = {
     selectable: boolean?,
     space: CoordSpace?,
     z: number?,
+    key: MarkKey?,
+    space_id: string?,
 }
 
 export type HeatmapOpts = {
@@ -510,6 +605,10 @@ declare canvas: {
     reserve: (id: string, w: number, h: number) -> (CanvasRect, CanvasInput),
     input: () -> CanvasInput,
     local_pointer: () -> CanvasLocalPointer,
+    drag: (id: string, x: number, y: number, opts: DragOpts?) -> (number, number, DragState),
+    brush: (id: string, opts: BrushOpts?) -> ({ MarkKey }, RegionGestureState),
+    lasso: (id: string, opts: LassoOpts?) -> ({ MarkKey }, RegionGestureState),
+    mark: (key: MarkKey, x: number, y: number, opts: CanvasMarkOpts?) -> (),
     set_space: (space: CoordSpace) -> (),
     get_space: () -> CoordSpace,
     with_space: (space: CoordSpace, fn: () -> ()) -> (),
@@ -609,7 +708,7 @@ declare state: {
     get: (id: string) -> any,
     set: (
         id: string,
-        value: number | boolean | string | { number } | { string } | { boolean } | { number | string | boolean }
+        value: number | boolean | string | { number } | { string } | { boolean } | { number | string } | { number | string | boolean }
     ) -> (),
 }
 

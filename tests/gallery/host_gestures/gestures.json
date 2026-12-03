@@ -1,0 +1,69 @@
+[
+  {
+    "op": "wait",
+    "frames": 1
+  },
+  {
+    "op": "drag",
+    "panel": "stage",
+    "fx": 0.082,
+    "fy": 0.644,
+    "fx2": 0.252,
+    "fy2": 0.452,
+    "frames": 6,
+    "expect_linked_change": true
+  },
+  {
+    "op": "drag",
+    "panel": "stage",
+    "fx": 0.520,
+    "fy": 0.210,
+    "fx2": 0.640,
+    "fy2": 0.490,
+    "frames": 6,
+    "expect_linked_change": true
+  },
+  {
+    "op": "down",
+    "panel": "stage",
+    "fx": 0.700,
+    "fy": 0.360
+  },
+  {
+    "op": "move",
+    "panel": "stage",
+    "fx": 0.775,
+    "fy": 0.220
+  },
+  {
+    "op": "move",
+    "panel": "stage",
+    "fx": 0.865,
+    "fy": 0.290,
+    "expect_linked_change": true
+  },
+  {
+    "op": "move",
+    "panel": "stage",
+    "fx": 0.870,
+    "fy": 0.480
+  },
+  {
+    "op": "move",
+    "panel": "stage",
+    "fx": 0.785,
+    "fy": 0.565
+  },
+  {
+    "op": "move",
+    "panel": "stage",
+    "fx": 0.700,
+    "fy": 0.500
+  },
+  {
+    "op": "up",
+    "panel": "stage",
+    "fx": 0.700,
+    "fy": 0.500
+  }
+]

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui_piece/ui_gestures.h"
 #include "ui_piece/ui_limits.h"
 
 #include <nlohmann/json.hpp>
@@ -44,6 +45,7 @@ struct UiPieceAnalysis {
     bool has_geometric_view = false;       // canvas.begin, canvas.reserve, scene.begin, plot.begin, or ui.image
     bool has_custom_geometry = false;      // canvas.begin, canvas.reserve, scene.begin, or plot.drag_*
     bool has_continuous_gesture = false;   // direct continuous gesture or slider feeding local geometry
+    bool has_continuous_ui_gesture = false;// host-owned canvas.drag, canvas.brush, or canvas.lasso gesture
     bool has_slider_control = false;       // ui.slider, ui.slider_int, or ui.range
     bool reads_cursor = false;             // cursor.get
     bool reads_picks = false;              // picks.selection or picks.hovered
@@ -269,6 +271,9 @@ struct UiPlotSpec {
     std::optional<float> marker_size;
     double bar_size = 0.67;
     bool horizontal = false;
+    std::optional<UiMarkKey> key;
+    std::vector<UiMarkKey> keys;
+    std::string space_id;
 };
 
 struct UiCanvasRect {
@@ -308,12 +313,6 @@ enum class UiCanvasLineCap {
     Square,
 };
 
-enum class UiCoordSpace {
-    Pixels,
-    Plot,
-    World,
-};
-
 struct UiCanvasFillOptions {
     UiCanvasFillRule rule = UiCanvasFillRule::NonZero;
     std::string id;
@@ -321,6 +320,8 @@ struct UiCanvasFillOptions {
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
     bool screen_space = false;
+    std::optional<UiMarkKey> key;
+    std::string space_id;
 };
 
 struct UiCanvasStrokeOptions {
@@ -332,6 +333,8 @@ struct UiCanvasStrokeOptions {
     float hit_padding = 0.0f;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
+    std::optional<UiMarkKey> key;
+    std::string space_id;
 };
 
 struct UiCanvasTextOptions {
@@ -342,6 +345,8 @@ struct UiCanvasTextOptions {
     std::string id;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
+    std::optional<UiMarkKey> key;
+    std::string space_id;
 };
 
 struct UiCanvasLocalPointer {
@@ -420,6 +425,8 @@ struct UiImageOptions {
     bool selectable = true;
     std::optional<UiCoordSpace> space;
     std::optional<double> z;
+    std::optional<UiMarkKey> key;
+    std::string space_id;
 };
 
 struct UiSourceImageRequest {
@@ -813,6 +820,11 @@ public:
     virtual std::pair<double, double> pixels_to_plot(float px, float py) {
         return {static_cast<double>(px), static_cast<double>(py)};
     }
+    virtual std::pair<double, double> local_pixels_to_plot(float lx, float ly) {
+        return pixels_to_plot(lx, ly);
+    }
+    virtual void set_next_plot_suppress_pan(bool /*suppress*/) {}
+    virtual void set_next_plot_capture_active(bool /*active*/) {}
     virtual UiPlotLimits plot_limits() { return UiPlotLimits{}; }
     virtual void plot_draw_line(
         float /*x1*/,
@@ -894,6 +906,29 @@ public:
     virtual bool canvas_scale(float /*sx*/, float /*sy*/, std::string* /*error_out*/) { return true; }
     virtual std::pair<float, float> canvas_to_local(float sx, float sy) const { return {sx, sy}; }
     virtual std::pair<float, float> canvas_to_screen(float lx, float ly) const { return {lx, ly}; }
+    virtual std::pair<float, float> canvas_to_surface_pixels(float lx, float ly) const {
+        return canvas_to_screen(lx, ly);
+    }
+    virtual bool escape_pressed() const { return false; }
+    virtual UiGesturePointer gesture_pointer() const {
+        const UiCanvasInput inp = canvas_input();
+        UiGesturePointer ptr;
+        ptr.valid = true;
+        ptr.hovered = inp.hovered;
+        ptr.surface_active = inp.active;
+        ptr.local_x = inp.x;
+        ptr.local_y = inp.y;
+        ptr.screen_x = inp.x;
+        ptr.screen_y = inp.y;
+        ptr.left_down = inp.down.left;
+        ptr.left_pressed = inp.pressed.left;
+        ptr.left_released = inp.released.left;
+        ptr.escape_pressed = escape_pressed();
+        return ptr;
+    }
+    virtual void suppress_surface_navigation() {}
+    virtual void stage_scene_region_gesture(const UiRegionGesture& /*gesture*/) {}
+    virtual void set_next_scene_suppress_left_drag(bool /*suppress*/) {}
 
     virtual void canvas_begin_path() {}
     virtual bool canvas_move_to(float /*x*/, float /*y*/, std::string* /*error_out*/) { return true; }
@@ -1289,6 +1324,7 @@ public:
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
     std::string last_canvas_hit(std::string_view canvas_id) const;
+    bool has_active_gesture_capture() const;
 
     struct Impl;
 

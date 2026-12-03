@@ -69,6 +69,10 @@ public:
     SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // Returns true when any cached viewport has an unresolved GPU click pick in flight.
     bool has_pending_click_pick() const;
+    // Returns the latest staged region gesture (canvas.brush / canvas.lasso) for a viewport, if any.
+    std::optional<caliper_ui::UiRegionGesture> viewport_region_gesture(
+        const std::string& panel_id,
+        const std::string& viewport_id) const;
 
     BeginResult begin_viewport(
         std::string_view panel_id,
@@ -100,6 +104,10 @@ public:
         const std::vector<caliper_ui::UiStateWrite>& state_writes,
         const std::optional<caliper_ui::UiPickWrite>& pick_write,
         const std::vector<caliper_ui::UiCursorWrite>& cursor_writes) override;
+
+    void set_next_suppress_left_drag(bool suppress) override;
+    void suppress_left_drag_camera() override;
+    void stage_region_gesture(const caliper_ui::UiRegionGesture& gesture) override;
 
     caliper_ui::UiSceneInput finish_viewport(ImDrawList* dl) override;
     void abort_viewport() override;
