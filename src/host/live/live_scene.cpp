@@ -1551,7 +1551,9 @@ void SceneView::apply_entity_filter() {
 
 bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint32_t clear_rgba, std::string* why) {
     if (width == 0 || height == 0) return true;
+#if defined(CALIPER_HAVE_DRAW)
     if (draw_feed_ && !caliper::source_gate(draw_feed_->sources()).complete()) return true;
+#endif
     apply_entity_filter();
     const bool depth = tree_.space() == Space::k3D;
     const bool resize_target = !color_ || width != width_ || height != height_ || bool(depth_) != depth;
