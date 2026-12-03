@@ -2055,6 +2055,13 @@ std::uint64_t UiSceneHost::key_mask_readback_bytes() const {
     return 0;
 }
 
+std::uint64_t UiSceneHost::key_mask_memory() const {
+#if defined(CALIPER_HAVE_DRAW)
+    if (impl_->masks) return impl_->masks->memory_bytes();
+#endif
+    return 0;
+}
+
 void UiSceneHost::flush_key_masks() {
 #if defined(CALIPER_HAVE_DRAW)
     if (!impl_->masks) return;

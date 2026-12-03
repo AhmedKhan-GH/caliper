@@ -267,4 +267,22 @@ bool KeyMasks::pending() const {
         if (space.pending || space.snapshot->version != space.version) return true;
     return false;
 }
+
+std::uint64_t KeyMasks::memory_bytes() const {
+    std::uint64_t bytes = (empty_ids_ ? 8u : 0u) + (empty_keys_ ? 16u : 0u);
+    const auto count = [&](const auto& spaces, bool saved) {
+        for (const auto& [name, space] : spaces) {
+            if (space.buffer) bytes += kMaskBytes;
+            const auto staging_bytes = ((16ull + ((space.pending_capacity + 31ull) / 32ull) * 4ull + 255ull) / 256ull) * 256ull;
+            if (space.staging) bytes += staging_bytes;
+            if (space.pending) bytes += staging_bytes;
+            const auto current = spaces_.find(name);
+            if (space.snapshot && (!saved || current == spaces_.end() || current->second.snapshot != space.snapshot))
+                bytes += sizeof(caliper_pick::MaskSnapshot) + space.snapshot->bits.capacity() * sizeof(std::uint32_t);
+        }
+    };
+    count(spaces_, false);
+    count(saved_spaces_, true);
+    return bytes;
+}
 }  // namespace caliper_draw

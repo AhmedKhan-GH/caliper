@@ -96,6 +96,7 @@ public:
     bool begin_key_mask_frame() override;
     void finish_key_mask_frame(bool commit) override;
     std::uint64_t key_mask_readback_bytes() const override;
+    std::uint64_t key_mask_memory() const override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
     void merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces);
     // Returns the latest staged region gesture (canvas.brush / canvas.lasso) for a viewport, if any.

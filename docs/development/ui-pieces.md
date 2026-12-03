@@ -877,6 +877,8 @@ The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` fo
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
+The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
+
 The merged features add `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, `source_scene_points`, `gesture_path_points`, `recorded_path_points`, and `gesture_lasso_vertices`. Animation telemetry reports retained channels against the LRU capacity. Area, source-view, and path refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 
 The last good frame includes child windows from `ui.area`, scroll regions, and tables. The CPU fallback for source images shares the large-image texture pool. The pool pins textures until a replacement frame succeeds. GPU source textures use two cache banks to preserve the last good frame during a failed attempt.

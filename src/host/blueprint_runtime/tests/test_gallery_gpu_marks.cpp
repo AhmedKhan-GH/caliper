@@ -44,7 +44,8 @@ std::string read(const fs::path& path) {
 struct Source : BlueprintPanelSource {
     caliper_builder::PanelData panel;
     caliper_builder::PanelData resolve(const blueprint::Blueprint&, std::string_view) override { return panel; }
-    std::uint64_t revision() const override { return 1; }
+    std::uint64_t rev = 1;
+    std::uint64_t revision() const override { return rev; }
 };
 bool inside(float x, float y, const std::vector<std::array<float, 2>>& polygon) {
     bool hit = false;
@@ -550,6 +551,7 @@ return { draw = function(_ctx)
         end
     end
     end)
+    ui.image("Frame", "frame", {width = 8, height = 8})
     local h = picks.hovered("sparse")
     if h then state.set("hover_key", h.key or -1) end
     local count, version = picks.count("sparse")
@@ -558,6 +560,10 @@ return { draw = function(_ctx)
     state.set("count", count)
     state.set("selected10", picks.is_selected(10, "sparse") and 1 or 0)
     state.set("selected20", picks.is_selected(20, "sparse") and 1 or 0)
+    if state.get("fail") == 2 then
+        picks.select({key = 10, space = "sparse"})
+        sources.tensor("missing")
+    end
     if state.get("fail") == 1 then
         picks.select({key = 10, space = "sparse"})
         assert(picks.count("sparse") == 1)
@@ -567,7 +573,7 @@ return { draw = function(_ctx)
 end }
 )luau";
     piece.hash = caliper_builder::programs::piece_hash(piece);
-    auto bp = one_panel("", "primitive = \"ui\"");
+    auto bp = one_panel("[[source]]\nid = \"frame\"\ncatalog = \"live:frame\"", "primitive = \"ui\"\nbind = { frame = \"frame\" }");
     bp.pieces.push_back(piece);
     blueprint::Program program;
     program.id = "ui";
@@ -584,7 +590,15 @@ end }
     caliper_builder::ValueStore values;
     values.reset(bp);
     Source source;
-    source.panel = data({}, blueprint::Primitive::ui);
+    auto source_frame = [](std::int64_t step) {
+        auto slot = tensor<std::uint8_t>("frame", "frame", caliper_builder::DType::u8,
+            {1, 1, 4}, {std::uint8_t(step), 0, 0, 255});
+        slot.step = step;
+        auto panel = data({slot}, blueprint::Primitive::ui);
+        panel.sources = {{"frame", "frame", caliper::SourceState::ready, step}};
+        return panel;
+    };
+    source.panel = source_frame(1);
     std::unique_ptr<BlueprintRuntime> runtime;
     offscreen->with_context([&] {
         runtime = std::make_unique<BlueprintRuntime>(offscreen->textures());
@@ -612,6 +626,7 @@ end }
         const auto output = runtime->ui_panel_output("p");
         REQUIRE(output);
         REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        if (output->loading || output->empty_state) return;
         const auto area = std::find_if(output->area_links.begin(), output->area_links.end(),
             [](const auto& item) { return item.name == "gpu_view"; });
         REQUIRE(area != output->area_links.end());
@@ -619,6 +634,15 @@ end }
         CHECK(area->reads.count({caliper_ui::UiLinkReadKind::selection, "sparse"}) == 1);
     };
     frame([](ImGuiIO& io) { io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false); });
+    auto complete_frame = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        do {
+            frame();
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+        } while (runtime->ui_panel_output("p")->loading);
+        REQUIRE_MESSAGE(!runtime->ui_panel_output("p")->empty_state, runtime->ui_panel_output("p")->source_gate.missing);
+    };
+    complete_frame();
     for (int item = 0; item < 2; ++item) {
         const int key = (item + 1) * 10;
         frame([&](ImGuiIO& io) { io.AddMousePosEvent(float(value(item ? "x2" : "x1")), float(value("y"))); });
@@ -640,6 +664,32 @@ end }
         CHECK(value("hit_key") == key);
         CHECK(value("hit_index") == item);
     }
+    std::vector<caliper_builder::PanelData> retained{source.panel};
+    source.panel.sources.front().state = caliper::SourceState::pending;
+    ++source.rev;
+    frame();
+    CHECK(runtime->ui_panel_output("p")->loading);
+    CHECK(runtime->ui_panel_output("p")->kept_last_good_frame);
+    CHECK(runtime->ui_panel_output("p")->shown_step == 1);
+    CHECK(value("selected20") == 1);
+    for (std::int64_t step : {2, 3}) {
+        source.panel = source_frame(step);
+        retained.push_back(source.panel);
+        ++source.rev;
+        complete_frame();
+        CHECK(value("selected20") == 1);
+    }
+    for (std::int64_t step : {1, 3, 2, 1}) {
+        source.panel = retained.at(std::size_t(step - 1));
+        ++source.rev;
+        frame();
+        const auto output = runtime->ui_panel_output("p");
+        CHECK_FALSE(output->loading);
+        CHECK(output->shown_step == step);
+        CHECK(value("selected20") == 1);
+        CHECK(runtime->pick_mask_status().at("sparse").count == 1);
+        CHECK(output->guard_usage.at("memory_bytes").used > output->memory_bytes);
+    }
     const auto before_failure = runtime->pick_mask_status().at("sparse");
     REQUIRE(before_failure.count == 1);
     REQUIRE(values.set_state("fail", 1, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
@@ -656,6 +706,13 @@ end }
     CHECK(restored.version == before_failure.version);
     CHECK(restored.snapshot_version == before_failure.snapshot_version);
     CHECK(restored.count == before_failure.count);
+    REQUIRE(values.set_state("fail", 0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    frame();
+    CHECK(value("selected20") == 1);
+    CHECK(value("selected10") == 0);
+    REQUIRE(values.set_state("fail", 2, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    frame();
+    CHECK(runtime->ui_panel_output("p")->empty_state);
     REQUIRE(values.set_state("fail", 0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
     frame();
     CHECK(value("selected20") == 1);

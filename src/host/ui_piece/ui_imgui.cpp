@@ -511,6 +511,7 @@ ImGuiUiBackend::ImGuiUiBackend(
 }
 
 ImGuiUiBackend::~ImGuiUiBackend() {
+    if (key_mask_frame_active_) finish_key_mask_frame(false);
     scene_abort();
     canvas_unwind();
     if (plot_style_active_ && ImGui::GetCurrentContext() && ImGui::GetCurrentContext()->WithinFrameScope)
@@ -1007,11 +1008,19 @@ void ImGuiUiBackend::set_key_space_view(const std::map<std::string, UiKeySpaceSn
 }
 
 bool ImGuiUiBackend::begin_key_mask_frame() {
-    return !scene_provider_ || scene_provider_->begin_key_mask_frame();
+    key_mask_frame_active_ = !scene_provider_ || scene_provider_->begin_key_mask_frame();
+    return key_mask_frame_active_;
 }
 
 void ImGuiUiBackend::finish_key_mask_frame(bool commit) {
+    if (!key_mask_frame_active_ || (commit && defer_key_mask_commit)) return;
     if (scene_provider_) scene_provider_->finish_key_mask_frame(commit);
+    key_mask_frame_active_ = false;
+}
+
+void ImGuiUiBackend::commit_key_mask_frame() {
+    defer_key_mask_commit = false;
+    finish_key_mask_frame(true);
 }
 
 std::uint64_t ImGuiUiBackend::key_mask_readback_bytes() const {
@@ -2495,20 +2504,22 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->scene_provider,
             &impl_->image_pool,
             vlim);
+        backend_out->defer_key_mask_commit = true;
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
             backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
         backend_out->plot3d_store = &impl_->plots3d;
         if (impl_->scene_provider) {
-            const auto heap = impl_->vm.current_memory_bytes();
+            const auto heap = impl_->vm.current_memory_bytes() + impl_->scene_provider->key_mask_memory();
             impl_->scene_provider->set_source_texture_budget(
-                impl_->limits.max_memory_bytes - std::min(heap, impl_->limits.max_memory_bytes));
+                impl_->limits.max_memory_bytes - std::min<std::uint64_t>(heap, impl_->limits.max_memory_bytes));
         }
         res_out = impl_->vm.frame(*active_input, *backend_out);
         if (impl_->scene_provider) {
             const auto total_bytes = res_out.memory_bytes +
-                impl_->scene_provider->source_texture_memory(active_input->panel_id);
+                impl_->scene_provider->source_texture_memory(active_input->panel_id) +
+                impl_->scene_provider->key_mask_memory();
             auto& memory_usage = res_out.guard_usage["memory_bytes"];
             memory_usage.used = std::max<std::uint64_t>(memory_usage.used, total_bytes);
             memory_usage.limit = impl_->limits.max_memory_bytes;
@@ -2516,7 +2527,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             if (res_out.ok() && (total_bytes > impl_->limits.max_memory_bytes ||
                 impl_->scene_provider->source_texture_guard_exceeded())) {
                 res_out.error.code = caliper_codes::kProgramUiOverMemory;
-                res_out.error.message = "Source texture residency exceeds the cache or UI memory guard.";
+                res_out.error.message = "Source textures and GPU masks exceed the cache or UI memory guard.";
             }
         }
         for (const auto& [key, value] : res_out.guard_usage) {
@@ -2636,6 +2647,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     out.source_gate = caliper::source_gate(bound_sources);
     if (!out.source_gate.complete()) {
+        backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
         hold_frame();
@@ -2646,12 +2658,14 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.total += out.missing_sources.size();
         out.source_gate.missing = out.missing_sources.front();
         out.source_gate.unavailable = true;
+        backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
         hold_frame();
         return out;
     }
 
+    backend->commit_key_mask_frame();
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);

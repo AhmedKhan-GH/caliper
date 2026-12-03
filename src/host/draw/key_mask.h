@@ -50,6 +50,7 @@ public:
     bool pending() const;
     std::uint64_t version() const { return version_; }
     std::uint64_t readback_bytes() const { return readback_bytes_; }
+    std::uint64_t memory_bytes() const;
     bool begin_frame();
     void finish_frame(bool commit);
 
