@@ -617,7 +617,9 @@ A Luau error inside a widget or layout callback stops `draw(ctx)` while Dear ImG
 
 Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth and draw-list cursor. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.area`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error or runaway guard breach, `UiCheckpoint`, `VectorSurface::unwind`, and `ImDrawList` cursor rollback discard partial draw output and restore all scopes.
 
-Runaway guards (`program.ui_over_memory`, `program.ui_over_steps`, `program.ui_over_time`, and `program.ui_over_limits`) follow a three-stage recovery sequence. First, `UiPanelHost` unwinds the failed attempt, runs full Luau garbage collection, and retries `draw(ctx)` once on the same frame. On `program.ui_over_time` with a cached frame, `UiPanelHost` skips the same-frame retry and defers that single retry to the next frame. Second, if the retry trips a guard and a cached frame exists, `UiPanelHost` replays the relocated last good `ImDrawList`. Third, if a guard trips on the next frame or with no cached frame, `UiPanelHost` shows the Sternbild error card.
+Runaway guards (`program.ui_over_memory`, `program.ui_over_steps`, `program.ui_over_time`, and `program.ui_over_limits`) use the same recovery sequence. `UiPanelHost` unwinds the failed attempt and displays the last good frame. It runs full Luau garbage collection, then retries `draw(ctx)` once on the next frame. If that retry trips a guard, the host shows the Sternbild error card. Without a cached frame, the host collects and retries once in the current frame before it shows an error card.
+
+Source reads, command arrays, and vector operations use cumulative counts for each frame. A breach refuses the frame instead of a partial result. A Luau `pcall` cannot suppress a guard breach.
 
 The error card uses a `plate` fill and a 1 px `status_error` border inside the panel rectangle. Its title uses `error_text` to show the refusal code and 1-based line number, followed by a wrapped plain-text message. Adjacent panels and Caliper App chrome keep normal frame cadence.
 
@@ -635,7 +637,9 @@ In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` o
 
 The merged features add `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, `source_scene_points`, `gesture_path_points`, `recorded_path_points`, and `gesture_lasso_vertices`. Animation telemetry reports retained channels against the LRU capacity. Area, source-view, and path refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 
-The last good frame includes child windows from `ui.area`, scroll regions, and tables. The CPU fallback for source images shares the large-image texture pool. The pool pins textures until a replacement frame succeeds. GPU source textures use two cache banks to preserve the last good frame during a failed attempt. Texture leases prevent cache eviction while the saved frame needs those textures. A persistent error clears the saved frame before texture release.
+The last good frame includes child windows from `ui.area`, scroll regions, and tables. The CPU fallback for source images shares the large-image texture pool. The pool pins textures until a replacement frame succeeds. GPU source textures use two cache banks to preserve the last good frame during a failed attempt.
+
+Scene views also retain separate color targets for tentative frames. Texture leases keep cached targets alive after viewport eviction. A persistent error clears the saved frame before texture release. The texture retirement owner survives panel closure until the renderer releases uploaded textures.
 
 The soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) runs 2,000 frames after warmup on all eight MNIST exemplar pieces. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, `morph_boundary_stage`, `morph_digit_selector`, and `pool_and_channel_detail`. Every exemplar finishes 2,000 frames with zero refusals and a flat post-GC heap. Six exemplars stay at `+0 B`, and the other two stay within `560 B` of live allocation variation. Acceptance tests in `caliper_ui_tests` and `caliper_blueprint_runtime_gpu` verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal.
 
@@ -649,7 +653,9 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table below lists measured UI guards, documented runtime ceilings, and limits that still need paired calibration. The benchmark suite runs `caliper_ui_bench` (`tests/ui_piece/bench_ui_guards.cpp`), `caliper_ui_gpu_bench` (`tests/ui_piece/bench_ui_gpu.cpp`), and the Emscripten `6.0.13` binary `caliper-ui-bench.cjs`. Each benchmark finds the count where one panel needs `100 ms` per frame. Reference runs use Mac `arm64` Release (load average `3.59` to `4.82`, Metal GPU `3.60`) and WebAssembly `wasm32` (load average `3.28` to `3.51`). A calibrated guard takes the lower measured count, or a tighter memory or GPU cache ceiling when one applies. The registry marks uncalibrated caps and visual quality thresholds as estimates.
+The table below lists measured UI guards, documented runtime ceilings, and limits that still need paired calibration. The benchmark suite runs `caliper_ui_bench` (`tests/ui_piece/bench_ui_guards.cpp`), `caliper_ui_gpu_bench` (`tests/ui_piece/bench_ui_gpu.cpp`), and the Emscripten `6.0.13` binary `caliper-ui-bench.cjs`. Each benchmark finds the count where one panel needs `100 ms` per frame.
+
+The original runs use Mac `arm64` Release and WebAssembly `wasm32`. Their load ranges were `3.59-4.82` and `3.28-3.51`, with `3.60` for Metal. The seven updated measurements use the quiet calibration below. A calibrated guard takes the lower measured count, or a tighter memory or GPU cache ceiling when one applies. The registry marks uncalibrated caps and visual quality thresholds as estimates.
 
 | Guard | Chosen Limit | Mac `100 ms` Benchmark | WASM `100 ms` Benchmark | Enforcement and Ceiling Source |
 |---|---:|---:|---:|---|
@@ -664,7 +670,7 @@ The table below lists measured UI guards, documented runtime ceilings, and limit
 | Widget guard (`kWidgetsMax`) | `262,144` widgets | `512,000` (`99.72 ms`) | `294,912` (`98.37 ms`) | Counter checked on every `ui.*` call (`piece_ui_widgets_max`) |
 | Canvas primitive guard (`kCanvasPrimitivesMax`) | `200,000` primitives | `290,816` (`96.79 ms`) | `221,184` (`99.74 ms`) | Counter checked on `canvas.*`, `plot.draw_*`, and `scene.draw_*` (`piece_ui_canvas_primitives_max`) |
 | Vector primitive guard (`kVectorPrimitivesMax`) | `200,000` primitives | `319,488` (`98.65 ms`) | `243,712` (`96.75 ms`) | Counter checked in `VectorSurface` (`piece_ui_vector_primitives_max`) |
-| Path point guard (`kVectorPathPointsMax`) | `524,288` points | `851,968` (`99.33 ms`) | `630,784` (`99.09 ms`) | Counter checked on flattened vertices (`piece_ui_vector_path_points_max`) |
+| Path point guard (`kVectorPathPointsMax`) | `524,288` points | `786,432` (`99.76 ms`) | `581,632` (`98.94 ms`) | Counter checked on flattened vertices (`piece_ui_vector_path_points_max`) |
 | Vector subpath guard (`kVectorSubpathsMax`) | `3,072` subpaths | `3,456` (`98.45 ms`) | `3,136` (`97.74 ms`) | Counter checked on contour starts (`piece_ui_vector_subpaths_max`) |
 | Transform depth guard (`kVectorTransformDepthMax`) | `16,384` levels | `303,104` (`97.09 ms`) | `194,560` (`93.45 ms`) | Clamped below `LUAI_MAXCALLS = 20,000` (`piece_ui_vector_transform_depth_max`) |
 | Plot point guard (`kPlotPointsMax`) | `1,048,576` points | `> 4,194,304` (`68.50 ms`) | `1,048,576` (`24.78 ms`) | Clamped by 32-bit WASM vertex buffer budget (`piece_ui_plot_points_max`) |
@@ -690,16 +696,16 @@ The table below lists measured UI guards, documented runtime ceilings, and limit
 | Parser recursion limit | `1,000` levels | N/A | N/A | Luau `0.748` (`FInt::LuauRecursionLimit`) |
 | Type-solver constraint and recursion limits | `1,000` / `500` | N/A | N/A | Luau `0.748` (`ConstraintSolver.cpp`) |
 | Type normalizer fuel | `3,000` units | N/A | N/A | Luau `0.748` (`Normalize.cpp`) |
-| Host animation channel cap | `262,144` channels | `737,280` (`98.39 ms`) | `491,520` (`99.32 ms`) | LRU eviction at the lower measured count, rounded down to a power of two (`piece_ui_anim_channels_max`) |
-| Area depth cap | `32` levels | `32` (`0.04 ms`) | `32` (`0.08 ms`) | Both builds reach `kMaxLayoutDepth` before `100 ms` (`piece_ui_area_depth_max`) |
-| Source texture side cap | `8,192` texels | `8,192` (`0.02 ms`, CPU) | `8,192` (`0.04 ms`, CPU) | Estimate at the WebGPU dimension ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_side_max`) |
-| Source texture texel cap | `16,777,216` texels | `16,777,216` (`22.11 ms`, CPU) | `16,777,216` (`27.89 ms`, CPU) | Estimate at the published texture ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_texels_max`) |
+| Host animation channel cap | `262,144` channels | `507,904` (`98.75 ms`) | `405,504` (`99.21 ms`) | LRU eviction at the lower measured count, rounded down to a power of two (`piece_ui_anim_channels_max`) |
+| Area depth cap | `32` levels | `32` (`0.04 ms`) | `32` (`0.19 ms`) | Both builds reach `kMaxLayoutDepth` before `100 ms` (`piece_ui_area_depth_max`) |
+| Source texture side cap | `8,192` texels | `8,192` (`0.02 ms`, CPU) | `8,192` (`0.03 ms`, CPU) | Estimate at the WebGPU dimension ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_side_max`) |
+| Source texture texel cap | `16,777,216` texels | `16,777,216` (`25.11 ms`, CPU) | `16,777,216` (`29.90 ms`, CPU) | Estimate at the published texture ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_texels_max`) |
 | Source scene batch vertex cap | `4,194,304` vertices | `4,194,304` (`0.01 ms`, VM) | `4,194,304` (`0.02 ms`, VM) | Estimate at the storage ceiling. Only VM validation and dispatch were measured (`piece_ui_source_scene_points_max`) |
-| Lasso polygon vertex cap | `32,768` vertices | `67,584` (`99.28 ms`) | `50,688` (`99.27 ms`) | Even-odd selection for `1,024` marks. Complete panel and GPU costs remain estimates (`piece_ui_gesture_lasso_vertices_max`) |
+| Lasso polygon vertex cap | `32,768` vertices | `62,464` (`99.42 ms`) | `46,080` (`99.62 ms`) | Even-odd selection for `1,024` marks. Complete panel and GPU costs remain estimates (`piece_ui_gesture_lasso_vertices_max`) |
 
-The paired calibration uses the native arm64 benchmark and the wasm32 benchmark under Node. The `QUIET` gate excludes other heavy jobs. The one-minute load spans `3.53-3.97` on Mac and `3.04-3.53` for WebAssembly. Each source in `registry/limits.toml` records its own load range and workload. The area, texture, and source-scene tests reach their API or storage ceilings before `100 ms`. These counts identify ceilings, not measured `100 ms` crossings.
+The paired calibration uses the native arm64 benchmark and the wasm32 benchmark under Node. The `QUIET` gate excludes other heavy jobs. The one-minute load spans `6.16-6.96` on Mac and `5.10-6.16` for WebAssembly. Each source in `registry/limits.toml` records its own load range and workload. The area, texture, and source-scene tests reach their API or storage ceilings before `100 ms`. These counts identify ceilings, not measured `100 ms` crossings.
 
-Gesture-path decode and projection reach `6,815,744` points on Mac (`96.84 ms`) and `5,111,808` on WebAssembly (`98.87 ms`). The shared path guard stays at `524,288` because polygon fill and stroke reach the budget first. Source texture and source-scene caps remain estimates because the benchmark omits GPU costs. Source-scene measurements also omit host conversion. Lasso measurements cover the selection kernel for `1,024` marks, but complete panel frames and GPU selection remain unmeasured. Lasso cost also scales with mark count.
+Gesture-path decode and projection reach `6,422,528` points on Mac (`99.44 ms`) and `4,718,592` on WebAssembly (`99.03 ms`). The shared path guard stays at `524,288` because polygon fill and stroke reach the budget first. Source texture and source-scene caps remain estimates because the benchmark omits GPU costs. Source-scene measurements also omit host conversion. Lasso measurements cover the selection kernel for `1,024` marks, but complete panel frames and GPU selection remain unmeasured. Lasso cost also scales with mark count.
 
 Inside the `64 MiB` guard, `UiVm` paces incremental Luau GC and reclaims unreachable tables before large `sources.*` allocations and across frame boundaries. On a guard breach, `UiPanelHost` runs a full GC pass before retry.
 

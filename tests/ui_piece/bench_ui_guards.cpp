@@ -356,7 +356,8 @@ std::string generate_luau_source_of_bytes(std::size_t target_bytes) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const bool extended_only = argc > 1 && std::string_view(argv[1]) == "--extended-only";
+    const bool calibration_only = argc > 1 && std::string_view(argv[1]) == "--calibration-only";
+    const bool extended_only = calibration_only || (argc > 1 && std::string_view(argv[1]) == "--extended-only");
     constexpr double kTargetMs = 100.0;
     BenchImGuiContext ctx;
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -566,6 +567,8 @@ int main(int argc, char** argv) {
         record(search_budget("vector_primitives", 8192, 1'048'576, kTargetMs, measure, "VectorSurface direct"));
     }
 
+    }
+    if (!extended_only || calibration_only) {
     // 7. vector_path_points (non-convex wavy closed path fill + stroke)
     {
         auto measure = [&](std::size_t n) -> double {
@@ -581,6 +584,8 @@ int main(int argc, char** argv) {
                     vl.max_subpaths = 200'000;
                     vl.max_transform_depth = 100'000;
                     vs.set_limits(vl);
+                    caliper_ui::VectorFrameUsage usage;
+                    vs.set_frame_usage(&usage);
                     const auto t0 = Clock::now();
                     vs.begin(dl, ImVec2(0, 0), ImVec2(800, 600), ImVec2(0, 0), caliper_ui::VectorPointerScreen{});
                     vs.begin_path();
@@ -608,6 +613,8 @@ int main(int argc, char** argv) {
         record(search_budget("vector_path_points", 4096, 1'048'576, kTargetMs, measure, "wavy polygon fill+stroke"));
     }
 
+    }
+    if (!extended_only) {
     // 8. vector_subpaths (outer rect + N-1 hole subpaths + fill)
     {
         auto measure = [&](std::size_t n) -> double {
