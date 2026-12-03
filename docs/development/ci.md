@@ -1,18 +1,19 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Nine workflows validate native binaries, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
+Caliper builds and checks code on GitHub Actions. Ten workflows validate native binaries, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
 
 ## Workflows
 
 | Workflow | File | Triggers | Scope |
 |---|---|---|---|
-| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Py, builder, parity, packaged install, and Caliper SDK targets on macOS and Windows. |
+| Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Py, builder, packaged install, and Caliper SDK targets on macOS and Windows. |
 | `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper JS at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
+| Nightly Tests | `.github/workflows/nightly.yml` | Daily at 09:23 UTC and manual runs | Runs native tests with the `nightly` label on macOS and Windows, plus browser bounds and pixel parity on macOS. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
 | WGSL Library | `.github/workflows/wgsl.yml` | Pull requests and pushes to `main` that change `tools/shaders/caliper-wgsl/`, `cmake/CaliperWgsl.cmake`, `tests/wgsl/`, or generated shaders, plus manual runs | Builds prebuilt `caliper_wgsl` archives on macOS and Windows, runs Rust and C tests, uploads archives, and publishes a release when requested on `main`. |
 | Interpretability | `.github/workflows/interp.yml` | Pull requests and pushes to `main` that change `python/`, `tools/interp/`, `tests/interp/`, library pieces, or `pyproject.toml`, plus manual runs | Runs offline CPU interpretability fixtures on `macos-15` and `windows-latest`. |
 | Release | `.github/workflows/release.yml` | Tag pushes matching `v*` and manual runs | Builds `Caliper.app`, `Caliper-cpp-macos-arm64.tar.gz`, the Caliper Py wheel, WebAssembly views, `install.sh`, and `SHA256SUMS` on `macos-15`, runs `scripts/acceptance_packaged_install.py`, and creates a draft release. |
-| Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs. A change to `site/` alone runs Site instead. | Runs roadmap, heading, symbol-reference, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
+| Docs | `.github/workflows/docs.yml` | Pull requests that change `docs/`, `design/`, `roadmap/`, reference sources, or doc scripts, plus manual runs. A change to `site/` alone runs Site instead. | Runs roadmap, heading, generated-reference, stale-reference, unit-test, and strict MkDocs checks without publication. |
 | Site | `.github/workflows/site.yml` | Pull requests that change `site/`, `examples/`, `registry/`, or the site check scripts, plus manual runs | Builds the examples page, checks that every site script parses and every local file a page names exists, runs the site examples tests, and opens the landing page in headless Chrome. It builds no docs, so it finishes in under a minute. |
 | Deploy Pages | `.github/workflows/pages.yml` | Pushes to `main` that change `site/`, `docs/`, `design/`, `roadmap/`, or embedded sources, plus manual runs | Checks headings and roadmap, builds docs and design sites strictly, and deploys `site/` and `build/wiki-site/` to GitHub Pages. |
 
@@ -24,29 +25,37 @@ GitHub selects the workflows of a pull request from the files that it changes. E
 
 Branch protection is off on `main`, so GitHub does not require checks. The person or agent that merges waits until every check that ran on the pull request passes, then merges. A required check would block a pull request on which its workflow does not run, because path filters skip that workflow.
 
-## Two Lanes
+## Test Lanes
 
-| Lane | Runner | LibTorch | Graphics and GPU | Builder |
+Pull requests and pushes use the merge lane. The scheduled workflow calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class only.
+
+The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, SDK checks, and packaged install checks. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
+
+Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
+
+The nightly macOS parity job builds WebAssembly views and compares native captures with headless SwiftShader output. It sets `CALIPER_REQUIRE_PARITY_APP=1`, thus missing fixtures or Metal fail the comparison. It uploads parity metrics and failure captures. It also runs the browser memory soak on the machine’s GPU. The other nightly browser job uses SwiftShader and Canvas 2D. An owner must inspect each nightly failure before the next merge.
+
+## Platforms
+
+| Platform | Runner | LibTorch | Graphics and GPU | Builder |
 |---|---|---|---|---|
 | macOS | `macos-15` (Apple Silicon) | Prebuilt `arm64` archive | Metal backend and MPS cases run when a Metal device exists | Enabled (`CALIPER_WITH_BUILDER=ON`) with C++ and Python suites |
 | Windows | `windows-latest` (MSVC) | Prebuilt CPU archive | Vulkan through `volk` with fetched `Vulkan-Headers`, and `glslang` in-tree. `USE_CUDA` turns off without a toolkit | Disabled by default (`CALIPER_WITH_BUILDER=OFF`) |
 
 On macOS, `scripts/check_macos_min.py` fails unless `caliper`, `caliper-viewer`, `libcaliper_cpp.dylib`, `libcaliper_producer.dylib`, `libcaliper_embed.dylib`, and binaries built with Caliper SDK target macOS 14.0. The `Browser views` wheel job checks the wheel platform tag and bundled binaries in the same way. On Windows, `tests/CMakeLists.txt` copies LibTorch DLLs beside test binaries because Windows has no rpath.
 
-Both lanes in `.github/workflows/build.yml` run these core steps:
+Both platforms in `.github/workflows/build.yml` use these core steps. The external SDK probes run only in the merge lane:
 
 1. Check out the repository and run `./init-submodules.sh`, which clears `third_party/` and build directories before submodule setup.
 2. Restore the shared LibTorch cache at `~/.cache/caliper/libtorch` and initialize `sccache`.
 3. Configure with `cmake --preset release`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`, `CALIPER_CPP_PROBE_DIR`).
 4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
-5. Run `ctest --test-dir cmake-build-release --output-on-failure --timeout 600`.
+5. Run CTest with `-LE '^(nightly|manual)$'` for the merge lane or `-L '^nightly$'` for the nightly lane.
 6. Upload `Testing/Temporary/LastTest.log` on failure.
 7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper SDK.
-8. Run `scripts/check_host_names_no_instrument.py` to check host-instrument naming isolation.
-9. Run `scripts/check_theme_colors.py` to check theme color tokens and generated color drift, like `scripts/shared_colors.py --check`.
-10. Print `sccache --show-stats`.
+8. Print `sccache --show-stats`.
 
-The macOS lane adds Python, builder, interpretability, and browser-parity checks:
+The macOS merge lane adds Python, builder, and interpretability checks:
 
 - Creates a Python 3.12 environment with `torch==2.15.0`, `torchvision`, interpretability packages (`transformers`, `transformer-lens`, `sae-lens`, `nnsight`, `circuit-tracer`), the `[agent]` and `[test]` extras in `pyproject.toml`, and `caliper._netio` (`scripts/build_netio.py`). Configure passes this interpreter as `CALIPER_ACCEPTANCE_PYTHON` and `CALIPER_BUILDER_TEST_PYTHON`.
 - Verifies Rust tools and sets `CALIPER_WGSL_FROM_SOURCE=ON` to compile the runtime WGSL library.
@@ -55,7 +64,6 @@ The macOS lane adds Python, builder, interpretability, and browser-parity checks
 - Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_acceptance`), and fails on any skip except a missing Metal device.
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
-- Builds WebAssembly views with pinned Emscripten and runs draw parity and dashboard parity on SwiftShader (`web/test/draw_parity.spec.ts`, `web/test/interp_pieces.spec.ts`, `web/test/draw_parity_dashboard.spec.ts`). The step sets `CALIPER_REQUIRE_PARITY_APP=1`, thus a missing Metal device or a skipped comparison with the app fails the step. The next step writes the `metrics` lines of both browser logs into the job summary and uploads the files `parity-metrics-*.json` as the artifact `macos-parity-metrics`, also when the comparison fails.
 
 A separate `macos-package` job in `.github/workflows/build.yml` runs on `macos-15`. It packages `Caliper.app`, `Caliper-cpp-macos-arm64.tar.gz`, the wheel, and `install.sh` with `scripts/package_macos.py`, then runs the clean-prefix packaged acceptance check (`scripts/acceptance_packaged_install.py`).
 
@@ -92,12 +100,11 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 
 - `sternbild-docs check-roadmap`: Validates `roadmap/*.yml`, `roadmap/coverage/`, and `candidates/*.yml` against schemas and rules.
 - `sternbild-docs check-headings`: Rejects headings that break declarative Title Case rules.
-- `python scripts/check_api_reference.py`: Checks that every public Python and C interface symbol has documentation and a reference page.
 - `python scripts/generate_mcp_reference.py --check`: Fails if `docs/reference/mcp-commands.md` drifts from `src/builder/commands/command_table.json`.
 - `python scripts/generate_piece_reference.py --check`: Fails if `docs/reference/piece-format.md` drifts from piece headers, validator checks, or JSON Schema.
 - `python scripts/registry.py --check`: Fails if generated registry files or listed literal copies drift from `registry/`.
 - `python scripts/check_doc_references.py`: Fails on broken links or anchors, stale paths, unknown commands or Caliper CLI subcommands, or unknown Python symbols in `docs/`, `CONTRIBUTING.md`, and `README.md`.
-- `python -m unittest scripts/test_check_api_reference.py scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests. The site examples tests run in the Site workflow.
+- `python -m unittest scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py -v`: Runs generator, registry, and checker unit tests. The site examples tests run in the Site workflow.
 - `mkdocs build --strict` and `mkdocs build --strict -f design/mkdocs.yml`: Checks strict builds of both sites, and generates [Packages and Dependencies](../reference/packages-and-dependencies.md) through `mkdocs-gen-files`.
 
 ## Caliper JS Tests
@@ -106,7 +113,7 @@ The Caliper JS Playwright tests run in two steps on a hosted macOS runner with t
 
 The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing blueprints, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
 
-The second step runs the `canvas2d` project with WebGPU off on two workers across all blueprints. Protocol blueprints (`codec`, `controls`, and `e2e`) and frame-rate checks run here so software rasterization does not stall protocol checks.
+The second step runs the `canvas2d` project with WebGPU off on two workers across all blueprints. Protocol blueprints (`codec`, `controls`, and `e2e`) run here. Both browser projects apply the selected lane filter.
 
 `web/playwright.config.ts` applies this split when `CI` is set. Locally, every project runs every blueprint, and `webgpu` runs on the local GPU. Failed runs upload Playwright HTML reports, screenshots, and traces in `browser-views-report`.
 

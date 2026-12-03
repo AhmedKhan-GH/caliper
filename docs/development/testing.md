@@ -19,6 +19,41 @@ Caliper tests use doctest, pytest, and Playwright across native C++, Caliper Py,
 
 To run standalone pytest suites without `python/tests/conftest.py`, pass `--noconftest`. For example, run `pytest --noconftest -q python/tests/test_assets.py python/tests/test_wasm_scripts.py`.
 
+## Test Lanes
+
+The merge lane runs deterministic behavior tests on macOS and Windows. It keeps wire golden tests, crash and data-loss tests, hang guards, and acceptance suites. SDK and packaged install checks, the macOS minimum version check, registry checks, and documentation links also remain in this lane.
+
+The nightly lane runs native and browser tests with measured bounds, soak runs, saved image comparisons, and pixel parity. Mixed doctest binaries have separate CTest entries, which select cases through the `nightly` test suite. Other behavior cases remain in the original entry. Mock clock tests and product resource limits remain in the merge lane because they check deterministic behavior.
+
+Run either native lane with these commands:
+
+```sh
+ctest --test-dir cmake-build-release -LE '^(nightly|manual)$' --output-on-failure
+ctest --test-dir cmake-build-release -L '^nightly$' --output-on-failure --no-tests=error
+```
+
+Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium on macOS with the `swiftshader` and `canvas2d` projects. The nightly parity job supplies native captures and requires each comparison to run. It also runs the memory soak on the machine’s GPU.
+
+The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `check_api_reference.py` remain available for local use. CI does not run them. The host-name and theme checks have CTest entries with the `manual` label. An unfiltered local CTest run still includes all entries.
+
+`caliper_tests`, `caliper_app_session` (from `test_app_session.cpp`), and `caliper_api_commands` use `RUN_SERIAL`. Thus their network and timer cases do not compete with other CTest entries.
+
+## Local Real-Model Gate
+
+Before each merge, run all eight acceptance suites on a Mac with Metal. Configure `CALIPER_ACCEPTANCE_PYTHON` with an interpreter that has the test dependencies and native Python modules. Build the WebAssembly views for the UI acceptance suite. [Setup and Build](setup-and-build.md) gives these steps.
+
+```sh
+cmake --preset release -DCALIPER_ACCEPTANCE_PYTHON="$PWD/.venv/bin/python"
+cmake --build cmake-build-release --parallel 6
+CALIPER_REQUIRE_GPU=1 CALIPER_HIDDEN=1 CALIPER_TEST_NO_WINDOW=1 CALIPER_AGENT_OFFLINE=1 \
+  ctest --test-dir cmake-build-release --output-on-failure -V \
+  -R '^caliper_(instrument|instrument_building|hosted_runs|gpu_programs|piece_path|mnist_agent|mnist_ui_piece|grand_tour)_acceptance$'
+```
+
+Record a pass for each suite in the pull request. A skip fails this local gate, including a skip for a missing runtime module. Hosted CI can skip without Metal, thus its result does not replace this gate.
+
+The three MNIST instrument suites check real data in their panels and retained sources. Each fixture sets a history capacity of eight steps and fills it before the run pauses. The expected kept count comes from that capacity, and test comments identify the source. This check permits the live path to coalesce updates through its adaptive cadence.
+
 ## Environment Variables
 
 | Variable | Effect |
@@ -350,7 +385,7 @@ A third case compares the scene fixtures that `caliper_scene_parity_app` draws w
 
 Each test records its figures in the file `parity-metrics-<test>-<project>.json`, in the shots folder and in `CALIPER_DRAW_PARITY_CAPTURES` when it is set. The test also attaches the figures as `parity-metrics` and prints them in one line that starts with `metrics`. The file holds the counts that the test checks and the values that it only reports. These values are the shares of edge pixels, the ID cover gap, the gap of a picked position and a histogram of ΔE*ab. In CI, the job summary shows the `metrics` lines, and the artifact `macos-parity-metrics` holds the files.
 
-The test runs in the macOS lane of CI with the browser on SwiftShader. It waits on a written frame and never on a fixed time.
+The test runs in the nightly macOS lane with the browser on SwiftShader. It waits on a written frame and never on a fixed time.
 
 A second pixel test compares the whole MNIST probe dashboard, the app against the browser, on one recorded run in `tests/draw_parity/dashboard` with workspace pieces in `tests/draw_parity/pieces`. The folder holds the blueprint and the `panel.data` answer of every leaf, recorded once from a short seeded run of `python/caliper/examples/mnist.py`, thus nothing trains in the test. The app's side is the tool `caliper_dashboard_parity_app` (`tests/draw_parity/dashboard_parity_app.cpp`), which ctest runs as `caliper_draw_parity_dashboard_app`. It draws the recording with the blueprint runtime of the app offscreen on Metal, and it exits with 77 without a Metal device. It also writes the rectangle of each scene panel and the labels that the panel drew over its programs, with their boxes. The browser side is `web/test/draw_parity_dashboard.spec.ts`.
 
