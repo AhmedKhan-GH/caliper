@@ -1744,8 +1744,8 @@ entries:
   - STR-58
   - PLT-22
 - page: docs/roadmap/milestones.md#built-in-demos
-  item: Canonical demos table and feature-to-demo status for M16 Demo Manager (started early), external demo
-    installation, and planned features of the Stable Diffusion demo.
+  item: Canonical demos table and feature-to-demo status for M16 Demo Manager, external demo
+    installation, and shipped features of the Stable Diffusion demo.
   ids:
   - PLT-22
   - STR-59

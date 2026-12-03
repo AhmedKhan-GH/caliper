@@ -103,7 +103,7 @@ M13 (Caliper C++) delivered one CMake package (`Caliper`) with two components: `
 
 M14 (On-the-Spot Generation) delivered the [Instrument Design](../agents/instrument-design.md) method page, question-only agent briefs, `blueprint.check` offscreen self-checks, and static and rendered UI lint. It also added a `staged: true` display gate, bounded-heap Luau GC reclamation, and isolated fresh-agent trials on live MNIST runs. M15 (Custom Interface Layer) is in progress and unifies vector drawing across `canvas`, `plot`, and `scene`. It adds host gestures, linked hover and selection, `anim` motion, `ui.area` layout, and furniture modules. It also adds `blueprint.check` gesture replay, a reference gallery, rebuilt exemplars, and format cleanup, and native chrome and C++ instruments stay intact.
 
-M16 (Stable Diffusion Demo) is in progress because its first deliverable, Demo Manager, started early. Demo Manager lets users list, install, remove, and update demos from Caliper CLI and Settings. M16 also makes the demo of the site hero run in Caliper App on a real Stable Diffusion 1.5 run. It shows the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork. That demo ships as an optional external example in its own repository, like Circuit Trace.
+M16 (Stable Diffusion Demo) is in progress while final end-to-end verification runs on the merged repositories. Demo Manager lets users list, install, remove, and update built-in and external demos from Caliper CLI and Settings. The external [Stable Diffusion](../examples/stable-diffusion.md) example runs Stable Diffusion 1.5 live in Caliper App. It streams 18 U-Net activation slabs, clean-image x0 previews, and DAAM word maps across all 51 PNDM evaluations. Three Caliper App views show the U-Net in 3D, cross-attention word attribution, and hosted LoRA forks with adapter-only checkpoints. The demo lives in its own repository and installs on demand through Demo Manager, like Circuit Trace.
 
 M17 (Saved Instruments) adds saved and editable instruments and workspace pieces, and it lets users open any built-in exemplar as a saved instrument. It also adds undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`), completing the full local app.
 
@@ -122,7 +122,7 @@ Caliper has two canonical demos. MNIST is built into Caliper App, and Stable Dif
 | Demo | Model | Role |
 |---|---|---|
 | MNIST | The published PyTorch MNIST network, in `examples/mnist/` | The demo of the docs, built into Caliper App. Its PyTorch dependency installs on first open through the `examples` Python feature (`caliper setup examples`) |
-| Stable Diffusion | Stable Diffusion 1.5 | The demo of the site hero, an optional external example in its own repository. Users install it through Demo Manager only if they choose to, and it is listed in `registry/examples.toml` when published |
+| Stable Diffusion | Stable Diffusion 1.5 | The demo of the site hero, an optional external example in its own repository ([Stable Diffusion](../examples/stable-diffusion.md)). Users install it on demand through Demo Manager, and `registry/examples.toml` pins its published commit |
 
 The table maps each feature to its place in a demo. A row with the status Gap marks a shipped feature that no demo shows yet.
 
@@ -131,9 +131,9 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | Live linked views | MNIST | Grand Tour | M11 | Done |
 | Free-form drawing and model input | MNIST | Draw and Morph | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Done |
-| Demo Manager | Stable Diffusion | Demo Manager (started early) | M16 | In progress |
-| The U-Net in 3D | Stable Diffusion | U-Net | M16 | Planned |
-| Cross-attention word attribution | Stable Diffusion | Word Attribution | M16 | Planned |
-| LoRA fine-tune and fork | Stable Diffusion | Fine-Tune | M16 | Planned |
+| Demo Manager | Stable Diffusion | Demo Manager | M16 | Done |
+| The U-Net in 3D | Stable Diffusion | U-Net | M16 | Done |
+| Cross-attention word attribution | Stable Diffusion | Word Attribution | M16 | Done |
+| LoRA fine-tune and fork | Stable Diffusion | Fine-Tune | M16 | Done |
 | Training debugging | MNIST | Training Debugger | M23 | Planned |
 | Run control, hosted runs and forks, GPU programs, library scene pieces, and UI pieces | MNIST | Not placed yet | M1 to M10 | Gap |
