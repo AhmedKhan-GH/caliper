@@ -293,6 +293,16 @@ return {
 }
 ```
 
+### Native Source Plots
+
+Source plots keep large arrays in native memory. `plot.line(label, slot, style)` reads the paired coordinates of a series source directly. Use a `PlotSpec` variable for the style argument. The array-point limit does not apply to this form. The source retains the limits of its resolver, and each call counts as part of the script frame.
+
+`sources.series_bounds(slot, x_log?, y_log?)` returns the paired row count and finite bounds for each axis. A logarithmic axis excludes values at or below zero. The result has `count`, `x_min`, `x_max`, `y_min`, and `y_max` fields. An axis without valid values has no bounds. `sources.series_nearest(slot, x)` returns the coordinates of the nearest finite sample, or two nil values for an empty source.
+
+`plot.scatter3d(label, slot, opts)` draws a complete ImPlot3D plot through the Caliper renderer. It needs no GPU scene provider. Native and WebAssembly hosts use the same normalized box, orthographic projection, and square markers. Each axis has independent data limits, and `fit = true` resets these limits after a data change. The plot retains its rotation across refits.
+
+The options include `width`, `height`, `x_label`, `y_label`, `z_label`, and `fit`. The `x`, `y`, `z`, `color_col`, and `size_col` fields select source columns by name or one-based index. The `color` field supplies a uniform packed RGBA value. The `size` field supplies the marker diameter in pixels before the square-marker factor of `1 / sqrt(2)`. A size column multiplies this value for each point.
+
 ### GPU Scene Views
 
 The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport renders Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel. In Caliper App, `state.set` and `cursor.*` update embedded `[draw]` shaders on the same frame, while Caliper Web applies `cursor.*` on the next frame.
@@ -891,7 +901,7 @@ Saved blueprints keep their eight frozen declarative `[[panel]]` primitives ([Pa
 |---|---|---|
 | `series` | `panel_series@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.line`, `plot.shaded`, `plot.plot_to_pixels`, `plot.draw_*`, `cmd.run` |
 | `heatmap` | `panel_heatmap@1` (`piece.toml`, `ui.luau`) | `canvas.begin`, `canvas.image`, `canvas.rect`, `canvas.text`, `ui.tooltip`, `theme.colormap` |
-| `points` | `panel_points@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.scatter`, `scene.begin`, `scene.points`, `canvas.begin`, `cmd.run` |
+| `points` | `panel_points@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.scatter`, `plot.scatter3d`, `canvas.begin`, `cmd.run` |
 | `histogram` | `panel_histogram@1` (`piece.toml`, `ui.luau`) | `plot.begin`, `plot.bars`, `plot.draw_text`, `ui.tooltip` |
 | `table` | `panel_table@1` (`piece.toml`, `ui.luau`) | `ui.begin_table`, `ui.table_setup_column`, `ui.table_headers_row`, `ui.table_source_rows` |
 | `image` | `panel_image@1` (`piece.toml`, `ui.luau`) | `canvas.begin`, `canvas.image`, `canvas.rect`, `canvas.text`, `ui.tooltip` |

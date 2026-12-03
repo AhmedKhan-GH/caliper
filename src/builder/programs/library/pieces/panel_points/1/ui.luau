@@ -4,8 +4,6 @@
 local selecting: boolean = false
 local select_from_x: number = 0
 local select_from_y: number = 0
-local last_vp_w: number = 0
-local last_vp_h: number = 0
 
 local function is_finite(v: number): boolean
     return v == v and math.abs(v) < math.huge
@@ -190,6 +188,7 @@ local function draw(ctx: UiContext): ()
     local has_scale = prop_bool(props, "has_scale", false)
     local x_label = prop_string(props, "x_label", "")
     local y_label = prop_string(props, "y_label", "")
+    local z_label = prop_string(props, "z_label", "")
     local color_name = prop_string(props, "color_name", "")
     local cmap = prop_string(props, "colormap", "viridis")
     local cmin = prop_number(props, "cmin", 0.0)
@@ -201,8 +200,6 @@ local function draw(ctx: UiContext): ()
     local x1 = prop_number(props, "x_max", 1.0)
     local y0 = prop_number(props, "y_min", -1.0)
     local y1 = prop_number(props, "y_max", 1.0)
-    local z0 = prop_number(props, "z_min", -1.0)
-    local z1 = prop_number(props, "z_max", 1.0)
 
     local classes: { number } = {}
     if type(props["classes"]) == "table" then
@@ -223,79 +220,60 @@ local function draw(ctx: UiContext): ()
     local plot_w = math.max(1, ctx.width - key_w)
 
     if three_d then
-        local cx = (x0 + x1) * 0.5
-        local cy = (y0 + y1) * 0.5
-        local cz = (z0 + z1) * 0.5
-        local ex = math.max(1e-6, (x1 - x0) * 0.5)
-        local ey = math.max(1e-6, (y1 - y0) * 0.5)
-        local ez = math.max(1e-6, (z1 - z0) * 0.5)
-        local radius = math.sqrt(ex * ex + ey * ey + ez * ez)
-        local aspect = math.max(0.1, plot_w / math.max(1, ctx.height))
-        local half_fovy = math.rad(22.5)
-        local half_fovx = math.atan(math.tan(half_fovy) * aspect)
-        local dist = (radius / math.sin(math.min(half_fovy, half_fovx))) * 1.08
-
-        local refit = (plot_w ~= last_vp_w or ctx.height ~= last_vp_h)
-        last_vp_w = plot_w
-        last_vp_h = ctx.height
-
         ui.set_cursor_pos(0, 0)
-        if scene.begin("points3d", plot_w, ctx.height, {
-            camera = "orbit",
-            lock_view = refit,
-            target = { cx, cy, cz },
-            distance = dist,
-            azimuth = 35.0,
-            elevation = 25.0,
-            axes = true,
-            labels = false,
-        }) then
-            scene.points("cloud", {
-                source = "points",
-                x = 1,
-                y = 2,
-                z = 3,
-                color_col = if has_rgba then 4 else nil,
-                size_col = if has_scale then 5 else nil,
-                color = th.flat_point,
-                size = base_px,
-            })
+        plot.scatter3d("points3d", "points", {
+            width = plot_w,
+            height = ctx.height,
+            x_label = x_label,
+            y_label = y_label,
+            z_label = z_label,
+            fit = fit,
+            x = 1,
+            y = 2,
+            z = 3,
+            color_col = if has_rgba then 4 else nil,
+            size_col = if has_scale then 5 else nil,
+            color = th.flat_point,
+            size = base_px,
+        })
 
-            if #classes > 0 then
-                local sw = math.round(7 * s)
-                local gap = math.round(5 * s)
-                local pad = math.round(6 * s)
-                local line_h = math.round(th.mono_size + 5 * s)
-                local lw = ui.text_width(color_name, true)
-                for _, c in ipairs(classes) do
-                    local cw = sw + gap + ui.text_width(tostring(c), true)
-                    if cw > lw then
-                        lw = cw
-                    end
-                end
-                local max_rows = math.max(0, math.floor((ctx.height - 2 * pad) / line_h - 1))
-                local rows = math.min(#classes, max_rows)
-                local box_w = math.round(lw + 2 * pad)
-                local box_h = math.round(2 * pad + line_h * (rows + 1))
-                local bx = plot_w - math.round(8 * s) - box_w
-                local by = math.round(8 * s)
-                scene.draw_rect_filled(bx, by, box_w, box_h, th.with_alpha(th.ground, 230))
-                scene.draw_rect(bx, by, box_w, box_h, th.rule, th.rule_width)
-                local y = by + pad
-                if color_name ~= "" then
-                    scene.draw_text(bx + pad, y, color_name, th.faint, true)
-                end
-                y = y + line_h
-                for i = 1, rows do
-                    local t = tostring(classes[i])
-                    local cy_sw = math.round(y + th.mono_size * 0.5)
-                    scene.draw_rect_filled(bx + pad, cy_sw - sw * 0.5, sw, sw, class_color(classes[i]))
-                    scene.draw_text(bx + pad + sw + gap, y, t, th.secondary, true)
-                    y = y + line_h
+        if #classes > 0 then
+            local sw = math.round(7 * s)
+            local gap = math.round(5 * s)
+            local pad = math.round(6 * s)
+            local line_h = math.round(th.mono_size + 5 * s)
+            local lw = ui.text_width(color_name, true)
+            for _, c in ipairs(classes) do
+                local cw = sw + gap + ui.text_width(tostring(c), true)
+                if cw > lw then
+                    lw = cw
                 end
             end
-
-            scene.finish()
+            local max_rows = math.max(0, math.floor((ctx.height - 2 * pad) / line_h - 1))
+            local rows = math.min(#classes, max_rows)
+            local box_w = math.round(lw + 2 * pad)
+            local box_h = math.round(2 * pad + line_h * (rows + 1))
+            local bx = plot_w - math.round(8 * s) - box_w
+            local by = math.round(8 * s)
+            ui.set_cursor_pos(bx, by)
+            canvas.begin("##points.classes", box_w, box_h)
+            bx = 0
+            by = 0
+            canvas.rect_filled(bx, by, box_w, box_h, th.with_alpha(th.ground, 230))
+            canvas.rect(bx, by, box_w, box_h, th.rule, th.rule_width)
+            local y = by + pad
+            if color_name ~= "" then
+                canvas.text(bx + pad, y, color_name, th.faint, { mono = true, size = th.mono_size })
+            end
+            y = y + line_h
+            for i = 1, rows do
+                local t = tostring(classes[i])
+                local cy_sw = math.round(y + th.mono_size * 0.5)
+                canvas.rect_filled(bx + pad, cy_sw - sw * 0.5, sw, sw, class_color(classes[i]))
+                canvas.text(bx + pad + sw + gap, y, t, th.secondary, { mono = true, size = th.mono_size })
+                y = y + line_h
+            end
+            canvas.finish()
         end
     else
         local allow_select = prop_bool(props, "allow_select", false)

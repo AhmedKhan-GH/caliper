@@ -5,6 +5,7 @@
 
 #include <imgui.h>
 #include <implot.h>
+#include <implot3d.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,17 @@ private:
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
     std::shared_ptr<UiTextureRetirement> retirement_;
+};
+
+struct UiPlot3DStore {
+    ImPlot3DContext* context = nullptr;
+    struct Press {
+        bool down = false, restorable = false;
+        float max_d2 = 0;
+        std::array<double, 4> start = {}, last = {};
+    };
+    std::map<ImGuiID, Press> presses;
+    ~UiPlot3DStore() { if (context) ImPlot3D::DestroyContext(context); }
 };
 
 class ImGuiUiBackend final : public UiBackend {
@@ -228,6 +240,9 @@ public:
         const double* ys,
         std::size_t count,
         const UiPlotSpec& spec) override;
+    void plot_scatter3d_source(std::string_view label, const UiPlotSourcePoints& pts, const UiPlot3DOptions& opts) override;
+    UiPlot3DStore* plot3d_store = nullptr;
+    std::vector<UiPlot3DView> plots3d;
     void plot_scatter_source(
         std::string_view label,
         const UiPlotSourcePoints& pts) override;

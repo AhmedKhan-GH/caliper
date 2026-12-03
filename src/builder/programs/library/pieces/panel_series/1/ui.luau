@@ -84,27 +84,6 @@ local function fit_limits(vals: { number }, log_axis: boolean, pad: number): (bo
     end
 end
 
-local function nearest_index(xs: { number }, target: number): number
-    local n = #xs
-    if n <= 1 then
-        return 1
-    end
-    local lo = 1
-    local hi = n
-    while lo < hi do
-        local mid = math.floor((lo + hi) * 0.5)
-        if xs[mid] < target then
-            lo = mid + 1
-        else
-            hi = mid
-        end
-    end
-    if lo > 1 and math.abs(xs[lo - 1] - target) < math.abs(xs[lo] - target) then
-        return lo - 1
-    end
-    return lo
-end
-
 local function draw_standalone(ctx: UiContext): ()
     local xs: { number } = {}
     local ys: { number } = {}
@@ -170,52 +149,39 @@ local function draw(ctx: UiContext): ()
         line_specs = props["lines"]
     end
 
-    local loaded: { { name: string, color_idx: number, x: { number }, y: { number } } } = {}
+    local loaded: { { slot: string, name: string, color_idx: number } } = {}
+    local all_x: { number } = {}
+    local all_y: { number } = {}
     for i, spec in ipairs(line_specs) do
         if type(spec) == "table" then
             local slot = if type(spec.slot) == "string" then spec.slot else ""
             local name = if type(spec.name) == "string" then spec.name else slot
             local cidx = if type(spec.color_idx) == "number" then spec.color_idx else i
-            local sd = sources.series(slot)
-            if sd ~= nil and #sd.y > 0 then
-                table.insert(loaded, {
-                    name = name,
-                    color_idx = cidx,
-                    x = sd.x,
-                    y = sd.y,
-                })
+            table.insert(loaded, { slot = slot, name = name, color_idx = cidx })
+            if fit then
+                local bounds = sources.series_bounds(slot, x_log, y_log)
+                if bounds ~= nil then
+                    if bounds.x_min ~= nil and bounds.x_max ~= nil then
+                        table.insert(all_x, bounds.x_min)
+                        table.insert(all_x, bounds.x_max)
+                    end
+                    if bounds.y_min ~= nil and bounds.y_max ~= nil then
+                        table.insert(all_y, bounds.y_min)
+                        table.insert(all_y, bounds.y_max)
+                    end
+                end
             end
         end
     end
 
     local legend = #line_specs > 1
     if fit then
-        local all_x: { number } = {}
-        local all_y: { number } = {}
-        for _, l in ipairs(loaded) do
-            for _, v in ipairs(l.x) do
-                table.insert(all_x, v)
-            end
-            for _, v in ipairs(l.y) do
-                table.insert(all_y, v)
-            end
-        end
         local ok_x, lx0, lx1 = fit_limits(all_x, x_log, 0.0)
-        if ok_x then
-            x_ext_lo = lx0
-            x_ext_hi = lx1
-        else
-            x_ext_lo = 0
-            x_ext_hi = 0
-        end
+        x_ext_lo = if ok_x then lx0 else 0
+        x_ext_hi = if ok_x then lx1 else 0
         local ok_y, ly0, ly1 = fit_limits(all_y, y_log, 0.05)
-        if ok_y then
-            y_ext_lo = ly0
-            y_ext_hi = ly1
-        else
-            y_ext_lo = 0
-            y_ext_hi = 0
-        end
+        y_ext_lo = if ok_y then ly0 else 0
+        y_ext_hi = if ok_y then ly1 else 0
     end
 
     if x_log and has_x_range and xr0 <= 0 then
@@ -276,22 +242,23 @@ local function draw(ctx: UiContext): ()
         local th = theme
         local weight = 1.25 * th.text_scale
         for _, l in ipairs(loaded) do
-            plot.line(l.name, l.x, l.y, {
+            local style: PlotSpec = {
                 color = th.series_color(l.color_idx),
                 line_weight = weight,
-            })
+            }
+            plot.line(l.name, l.slot, style)
         end
 
         if plot.hovered() and #loaded > 0 then
             local mx, _ = plot.mouse_pos()
             local tip = ""
             for _, l in ipairs(loaded) do
-                if #l.x > 0 then
-                    local idx = nearest_index(l.x, mx)
+                local x, y = sources.series_nearest(l.slot, mx)
+                if x ~= nil and y ~= nil then
                     if tip == "" then
-                        tip = x_name .. " " .. fmt4(l.x[idx])
+                        tip = x_name .. " " .. fmt4(x)
                     end
-                    tip = tip .. "\n" .. l.name .. " " .. fmt4(l.y[idx])
+                    tip = tip .. "\n" .. l.name .. " " .. fmt4(y)
                 end
             end
             if tip ~= "" then

@@ -50,6 +50,8 @@ add_library(caliper_view_layer STATIC
     ${TP}/imgui/backends/imgui_impl_wgpu.cpp
     ${TP}/implot/implot.cpp
     ${TP}/implot/implot_items.cpp
+    ${TP}/implot3d/implot3d.cpp
+    ${TP}/implot3d/implot3d_items.cpp
 )
 target_include_directories(caliper_view_layer PUBLIC
     ${CALIPER_ROOT}/src/host
@@ -58,7 +60,8 @@ target_include_directories(caliper_view_layer PUBLIC
     ${CALIPER_ROOT}/sdk/include
     ${TP}/imgui
     ${TP}/imgui/backends
-    ${TP}/implot)
+    ${TP}/implot
+    ${TP}/implot3d)
 # The scene view and the points view of the live views (src/host/live/live_scene.h, live_points.h)
 # and what they draw through: the scene core over the graphics layer's WebGPU backend, which the
 # renderer owns.
@@ -157,7 +160,7 @@ target_sources(caliper_view_layer PRIVATE ${CALIPER_ROOT}/src/host/draw/scene_pi
 set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}/src/host/live/scene_legacy.cpp ${CALIPER_ROOT}/src/host/draw/scene_pieces.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS CALIPER_HAVE_SCENE_PIECES=1)
 target_link_libraries(caliper_view_layer PUBLIC caliper_blueprint_reader)
-target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN CALIPER_NO_IMPLOT3D=1 CALIPER_HAVE_UI_VM=1)
+target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN CALIPER_HAVE_UI_VM=1)
 # The scene core's arithmetic without contraction, as natively (the root CMakeLists.txt's caliper_scene),
 # so that both compute the same uniform bytes; WebAssembly has no fused multiply-add, so this only
 # states it.

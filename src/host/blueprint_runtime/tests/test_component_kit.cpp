@@ -13,6 +13,7 @@
 
 #include <imgui_internal.h>
 #include <implot.h>
+#include <implot3d.h>
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ namespace {
 struct HeadlessUi {
     ImGuiContext* ctx = nullptr;
     ImPlotContext* plot = nullptr;
-    HeadlessUi() {
+    explicit HeadlessUi(float height = 200) {
         ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(ctx);
         plot = ImPlot::CreateContext();
@@ -39,8 +40,8 @@ struct HeadlessUi {
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        io.DisplaySize = ImVec2(640, 200);
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+        io.DisplaySize = ImVec2(640, height);
         io.DeltaTime = 1.0f / 60.0f;
         frame([] {});
     }
@@ -54,7 +55,7 @@ struct HeadlessUi {
         ImPlot::SetCurrentContext(plot);
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(640, 200));
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::Begin("##kit_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
         inside();
@@ -373,6 +374,123 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
         return shown;
     };
     CHECK_FALSE(hover_short(12));
+}
+
+TEST_CASE("component kit: stock 3-D points use the normalized box without a scene backend and refit new data") {
+    HeadlessUi ui(400);
+    caliper_host::BlueprintPanelView view;
+    caliper_host::BlueprintTextures textures;
+    caliper_host::BlueprintLook look;
+    view.data.id = "points3d";
+    view.data.primitive = blueprint::Primitive::points;
+    view.show_title = false;
+    view.data.points.three_d = true;
+    auto cloud = [&](float offset, float extent) {
+        auto& p = view.data.points;
+        p.x.clear(); p.y.clear(); p.z.clear();
+        for (int i = 0; i < 8; ++i) {
+            p.x.push_back(offset + (i & 1 ? extent : 0));
+            p.y.push_back(offset + (i & 2 ? extent * 2 : 0));
+            p.z.push_back(offset + (i & 4 ? extent * 3 : 0));
+        }
+        ++view.version;
+        view.fit_frames = 2;
+    };
+    caliper_host::BlueprintPanelFrame frame;
+    auto draw = [&] {
+        frame = caliper_host::draw_blueprint_panel(view, ImRect(0, 0, 640, 400), look, textures);
+        const auto output = caliper_host::last_drawn_component_output();
+        REQUIRE(output.has_value());
+        REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+    };
+    auto vertices = [&] {
+        std::vector<ImVec2> points;
+        for (auto* list : ImGui::GetDrawData()->CmdLists)
+            for (const auto& vertex : list->VtxBuffer)
+                if (vertex.col == look.flat_point) points.push_back(vertex.pos);
+        return points;
+    };
+    cloud(0, 1);
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    const auto before = vertices();
+    REQUIRE(before.size() == 32);  // Eight square markers, each with four corners.
+    for (std::size_t i = 0; i < before.size(); i += 4) {
+        float x0 = before[i].x, x1 = x0, y0 = before[i].y, y1 = y0;
+        for (int k = 1; k < 4; ++k) {
+            x0 = std::min(x0, before[i + k].x); x1 = std::max(x1, before[i + k].x);
+            y0 = std::min(y0, before[i + k].y); y1 = std::max(y1, before[i + k].y);
+        }
+        CHECK(x1 - x0 == doctest::Approx(y1 - y0).epsilon(0.0001));
+        for (int k = 0; k < 4; ++k) {
+            CHECK((before[i + k].x == x0 || before[i + k].x == x1));
+            CHECK((before[i + k].y == y0 || before[i + k].y == y1));
+        }
+    }
+    // The prior App/Web view uses ImPlot3D's initial quaternion and 84% box fill.
+    auto rotate = [](double x, double y, double z) {
+        const double qx = -0.513269, qy = -0.212596, qz = -0.318184, w = 0.76819;
+        const double ux = qy * z - qz * y, uy = qz * x - qx * z, uz = qx * y - qy * x;
+        return ImVec2(static_cast<float>(x + 2 * (w * ux + qy * uz - qz * uy)),
+                      static_cast<float>(y + 2 * (w * uy + qz * ux - qx * uz)));
+    };
+    float mx = 0, my = 0;
+    for (int i = 0; i < 8; ++i) {
+        const auto q = rotate(i & 1 ? 0.5 : -0.5, i & 2 ? 0.5 : -0.5, i & 4 ? 0.5 : -0.5);
+        mx = std::max(mx, std::abs(q.x)); my = std::max(my, std::abs(q.y));
+    }
+    const float want = std::min(0.84f * frame.content.GetWidth() / (2 * mx),
+                                0.84f * frame.content.GetHeight() / (2 * my));
+    // The native reference also retains ImPlot3D's inset around the normalized box.
+    const ImVec2 padding = ImPlot3DStyle().PlotPadding;
+    const float scale = want * std::min(frame.content.GetWidth() - 2 * padding.x,
+                                        frame.content.GetHeight() - 2 * padding.y) /
+                                std::min(frame.content.GetWidth(), frame.content.GetHeight());
+    for (int i = 0; i < 8; ++i) {
+        const double h = 0.5 / 1.04;
+        const auto q = rotate(i & 1 ? h : -h, i & 2 ? h : -h, i & 4 ? h : -h);
+        const ImVec2 want(frame.content.GetCenter().x + q.x * scale, frame.content.GetCenter().y - q.y * scale);
+        bool found = false;
+        for (std::size_t j = 0; j < before.size(); j += 4) {
+            ImVec2 center(0, 0);
+            for (int k = 0; k < 4; ++k) { center.x += before[j + k].x / 4; center.y += before[j + k].y / 4; }
+            if (std::abs(center.x - want.x) < 0.5 && std::abs(center.y - want.y) < 0.5) found = true;
+        }
+        CHECK(found);
+    }
+    cloud(1000, 40);
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    const auto after = vertices();
+    REQUIRE(after.size() == before.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        CHECK(after[i].x == doctest::Approx(before[i].x).epsilon(0.0001));
+        CHECK(after[i].y == doctest::Approx(before[i].y).epsilon(0.0001));
+    }
+}
+
+TEST_CASE("component kit: stock series preserves sixty-four full-length lines") {
+    HeadlessUi ui;
+    caliper_host::BlueprintPanelView view;
+    caliper_host::BlueprintTextures textures;
+    caliper_host::BlueprintLook look;
+    view.data.id = "full_series";
+    view.data.primitive = blueprint::Primitive::series;
+    for (int i = 0; i < 64; ++i) {
+        caliper_host::SeriesLine line;
+        line.name = "line_" + std::to_string(i);
+        for (int j = 0; j < 8192; ++j) {
+            line.x.push_back(j);
+            line.y.push_back(i + std::sin(j * 0.01));
+        }
+        view.data.series.lines.push_back(std::move(line));
+    }
+    for (int frame = 0; frame < 3; ++frame) ui.frame([&] {
+        caliper_host::draw_blueprint_panel(view, ImRect(0, 0, 640, 200), look, textures);
+        const auto output = caliper_host::last_drawn_component_output();
+        REQUIRE(output.has_value());
+        REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        CHECK(output->memory_bytes < caliper_ui::limits::kMemoryBytesMax);
+        CHECK(output->steps_used < caliper_ui::limits::kStepsMax);
+    });
 }
 
 TEST_CASE("component kit: stock plots dispatch shift selections and clear clicks") {

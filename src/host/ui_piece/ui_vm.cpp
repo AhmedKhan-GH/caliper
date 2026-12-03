@@ -635,6 +635,68 @@ int l_sources_series(lua_State* state) {
     return 1;
 }
 
+int l_sources_series_bounds(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string slot = luaL_checkstring(state, 1);
+    const auto it = self->active_input->series.find(slot);
+    if (it == self->active_input->series.end()) {
+        self->record_missing_source("sources.series_bounds(" + slot + ")");
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_createtable(state, 0, 5);
+    const auto& series = it->second;
+    const auto count = std::min(series.x.size(), series.y.size());
+    lua_pushnumber(state, static_cast<double>(count));
+    lua_setfield(state, -2, "count");
+    auto bounds = [&](const std::vector<double>& values, bool log, const char* lo_key, const char* hi_key) {
+        double lo = std::numeric_limits<double>::infinity();
+        double hi = -lo;
+        for (std::size_t i = 0; i < count; ++i) {
+            const double v = values[i];
+            if (!std::isfinite(v) || (log && v <= 0)) continue;
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        if (hi >= lo) {
+            lua_pushnumber(state, lo); lua_setfield(state, -2, lo_key);
+            lua_pushnumber(state, hi); lua_setfield(state, -2, hi_key);
+        }
+    };
+    bounds(series.x, lua_toboolean(state, 2), "x_min", "x_max");
+    bounds(series.y, lua_toboolean(state, 3), "y_min", "y_max");
+    return 1;
+}
+
+int l_sources_series_nearest(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string slot = luaL_checkstring(state, 1);
+    const double target = luaL_checknumber(state, 2);
+    const auto it = self->active_input->series.find(slot);
+    if (it == self->active_input->series.end()) {
+        self->record_missing_source("sources.series_nearest(" + slot + ")");
+        lua_pushnil(state); lua_pushnil(state);
+        return 2;
+    }
+    const auto& series = it->second;
+    const auto count = std::min(series.x.size(), series.y.size());
+    std::size_t best = count;
+    double distance = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < count; ++i) {
+        const double d = std::abs(series.x[i] - target);
+        if (std::isfinite(d) && std::isfinite(series.y[i]) &&
+            (d < distance || (d == distance && best < count && series.x[i] > series.x[best]))) {
+            best = i;
+            distance = d;
+        }
+    }
+    if (best == count) { lua_pushnil(state); lua_pushnil(state); }
+    else { lua_pushnumber(state, series.x[best]); lua_pushnumber(state, series.y[best]); }
+    return 2;
+}
+
 int l_sources_tensor(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1765,6 +1827,8 @@ int setup_vm_protected(lua_State* state) {
     };
     static const luaL_Reg kSourcesFuncs[] = {
         {"series", &l_sources_series},
+        {"series_bounds", &l_sources_series_bounds},
+        {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},

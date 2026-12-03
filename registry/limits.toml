@@ -4629,12 +4629,12 @@ copies = [
 
 [limit.camera_click_tolerance_pt]
 summary = "Maximum pointer travel in points during a press classified as a camera click."
-source = "2.0-point click threshold in src/host/live/camera_drag.h."
+source = "2.0-point click threshold in src/host/live/camera_click.h."
 status = "active"
 class = "tuning"
 value = 2.0
 copies = [
-    { file = "src/host/live/camera_drag.h", pattern = 'kCameraClickTolerance = (?P<value>\d+\.\d+)f;' },
+    { file = "src/host/live/camera_click.h", pattern = 'kCameraClickTolerance = (?P<value>\d+\.\d+)f;' },
 ]
 
 [limit.camera_orbit_max_elevation_deg]

@@ -411,6 +411,13 @@ struct UiColumnRef {
     bool present() const { return index_1based.has_value() || !name.empty(); }
 };
 
+struct UiPlot3DOptions {
+    float width = -1.0f;
+    float height = 180.0f;
+    std::string x_label, y_label, z_label;
+    bool fit = true;
+};
+
 struct UiPlotSpec {
     std::optional<std::uint32_t> color;
     std::optional<float> line_weight;
@@ -660,6 +667,7 @@ struct UiPlotSourcePoints {
     UiRawSource source;
     UiColumnRef x;
     UiColumnRef y;
+    UiColumnRef z;
     UiColumnRef color_col;
     UiColumnRef size_col;
     std::optional<std::uint32_t> color;
@@ -952,6 +960,7 @@ public:
         const double* /*ys*/,
         std::size_t /*count*/,
         const UiPlotSpec& /*spec*/) {}
+    virtual void plot_scatter3d_source(std::string_view, const UiPlotSourcePoints&, const UiPlot3DOptions&) {}
     virtual void plot_scatter_source(
         std::string_view /*label*/,
         const UiPlotSourcePoints& /*pts*/) {}

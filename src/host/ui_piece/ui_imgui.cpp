@@ -2024,6 +2024,7 @@ struct UiPanelHost::Impl {
     std::string source;
     UiFrameLimits limits;
     UiSceneProvider* scene_provider = nullptr;
+    UiPlot3DStore plots3d;
     bool has_piece = false;
     bool refused = false;
     UiDiagnostic refusal;
@@ -2249,6 +2250,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
             backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
+        backend_out->plot3d_store = &impl_->plots3d;
         res_out = impl_->vm.frame(*active_input, *backend_out);
         for (const auto& [key, value] : res_out.guard_usage) {
             auto& peak = attempt_usage[key];
@@ -2358,6 +2360,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    out.plots3d = std::move(backend->plots3d);
     backend->finalize_areas();
     impl_->holding_last_good_frame = false;
     capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);

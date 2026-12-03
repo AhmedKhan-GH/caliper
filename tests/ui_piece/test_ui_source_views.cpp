@@ -50,13 +50,25 @@ public:
     std::vector<PointsCall> points;
     std::vector<LinesCall> lines;
     caliper_ui::UiCanvasInput next_image_input;
+    std::vector<std::size_t> line_counts;
+    std::vector<const double*> line_xs;
+    std::vector<caliper_ui::UiPlotSourcePoints> plots3d;
+    std::vector<caliper_ui::UiPlot3DOptions> plot3d_options;
+    void plot_scatter3d_source(std::string_view, const caliper_ui::UiPlotSourcePoints& pts,
+                               const caliper_ui::UiPlot3DOptions& opts) override {
+        plots3d.push_back(pts);
+        plot3d_options.push_back(opts);
+    }
 
     void text(std::string_view, bool, bool) override {}
     bool button(std::string_view, float, float) override { return false; }
     std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
     std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
-    void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+    void plot_line(std::string_view, const double* xs, const double*, std::size_t count) override {
+        line_counts.push_back(count);
+        line_xs.push_back(xs);
+    }
     void plot_finish() override {}
 
     caliper_ui::UiCanvasInput image_source(
@@ -1073,4 +1085,81 @@ TEST_CASE("source views: texture and scene guards report attempted sizes and lat
     CHECK(backend.images.empty());
     CHECK(backend.canvas_images.empty());
     CHECK(backend.points.empty());
+}
+
+TEST_CASE("source views: native series lines preserve capacity and expose finite bounds and nearest samples") {
+    const std::string source = R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local bounds = sources.series_bounds("line", true, false)
+    assert(bounds ~= nil and bounds.count == 8192)
+    assert(bounds.x_min == 1 and bounds.x_max == 8191)
+    assert(bounds.y_min == -8191 and bounds.y_max == 0)
+    local x, y = sources.series_nearest("line", 123.4)
+    assert(x == 123 and y == -123)
+    local tx, ty = sources.series_nearest("line", 123.5)
+    assert(tx == 124 and ty == -124)
+    assert(sources.series_bounds("missing") == nil)
+    local ex, ey = sources.series_nearest("empty", 0)
+    assert(ex == nil and ey == nil)
+    if plot.begin("large") then
+        local style: PlotSpec = { color = theme.accent }
+        for i = 1, 64 do plot.line(tostring(i), "line", style) end
+        plot.finish()
+    end
+end }
+)luau";
+    const auto analysis = caliper_ui::analyze_ui_piece(source);
+    CHECK(std::find(analysis.sources_read.begin(), analysis.sources_read.end(), "line") != analysis.sources_read.end());
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().line, ": ", vm.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    auto& line = input.series["line"];
+    for (int i = 0; i < 8192; ++i) { line.x.push_back(i); line.y.push_back(-i); }
+    input.series["empty"] = {};
+    RecordingSourceBackend backend;
+    const auto result = vm.frame(input, backend);
+    REQUIRE_MESSAGE(result.ok(), result.error.message);
+    REQUIRE(backend.line_counts.size() == 64);
+    for (std::size_t i = 0; i < backend.line_counts.size(); ++i) {
+        CHECK(backend.line_counts[i] == 8192);
+        CHECK(backend.line_xs[i] == line.x.data());
+    }
+    CHECK(result.peak_memory_bytes < 2u * 1024u * 1024u);
+}
+
+TEST_CASE("source views: scatter3d forwards raw columns and data refits") {
+    const std::string source = R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    plot.scatter3d("cloud", "positions", { x = "x", y = 2, z = 3, color_col = 4, size_col = 5,
+        fit = ctx.frame == 1, width = ctx.width, height = ctx.height, z_label = "depth", size = 6 })
+end }
+)luau";
+    const auto analysis = caliper_ui::analyze_ui_piece(source);
+    CHECK(analysis.sources_read == std::vector<std::string>{"positions"});
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().line, ": ", vm.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    std::vector<float> data(100000 * 5);
+    auto& raw = input.raw_sources["positions"];
+    raw.dtype = caliper_ui::UiRawDType::f32;
+    raw.shape = {100000, 5};
+    raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    raw.byte_len = data.size() * sizeof(float);
+    input.width = 640; input.height = 400;
+    RecordingSourceBackend backend;
+    for (int i = 1; i <= 2; ++i) {
+        input.frame = i;
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+    }
+    REQUIRE(backend.plots3d.size() == 2);
+    CHECK(backend.plots3d[0].source.data == raw.data);
+    CHECK(backend.plots3d[0].x.name == "x");
+    CHECK(backend.plots3d[0].z.index_1based == 3);
+    CHECK(backend.plots3d[0].size_col.index_1based == 5);
+    CHECK(backend.plot3d_options[0].fit);
+    CHECK_FALSE(backend.plot3d_options[1].fit);
+    CHECK(backend.plot3d_options[0].z_label == "depth");
 }

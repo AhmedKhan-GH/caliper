@@ -172,6 +172,16 @@ export type PlotScatterSourceOpts = {
 
 export type MarkKey = number | string
 
+export type PlotScatter3DOpts = PlotScatterSourceOpts & {
+    z: ColumnRef?,
+    width: number?,
+    height: number?,
+    x_label: string?,
+    y_label: string?,
+    z_label: string?,
+    fit: boolean?,
+}
+
 export type PlotSpec = {
     read color: number?,
     read line_weight: number?,
@@ -644,11 +654,12 @@ declare ui: {
 
 declare plot: {
     begin: (title: string, opts: PlotOpts?) -> boolean,
-    line: ((label: string, ys: { number }, style: PlotSpec?) -> ())
+    line: ((label: string, ys: string | { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
     scatter: ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
         & ((label: string, source: string, opts: PlotScatterSourceOpts?) -> ())
         & ((label: string, opts: PlotSpec) -> ()),
+    scatter3d: (label: string, source: string, opts: PlotScatter3DOpts?) -> (),
     bars: ((label: string, values: { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
         & ((label: string, source: string, style: PlotSpec?) -> ())
@@ -800,6 +811,8 @@ declare params: {
 
 declare sources: {
     series: (slot: string) -> SeriesData?,
+    series_bounds: (slot: string, x_log: boolean?, y_log: boolean?) -> { count: number, x_min: number?, x_max: number?, y_min: number?, y_max: number? }?,
+    series_nearest: (slot: string, x: number) -> (number?, number?),
     tensor: (slot: string) -> TensorData?,
     table: (slot: string) -> TableData?,
     resource: (name: string) -> ResourceData?,

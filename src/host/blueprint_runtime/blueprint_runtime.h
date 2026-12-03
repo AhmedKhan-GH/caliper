@@ -249,9 +249,10 @@ struct BlueprintPanelView {
     bool added = false;             // a panel the previewed blueprint adds: a dashed bronze frame
     BlueprintSelection* selection = nullptr;   // the runtime's selection, which a shift-drag sets
     ImTextureData* texture = nullptr;
+    caliper_ui::UiPlot3DView points_view;
     int fit_frames = 2;          // frames that fit the axes to the data
     uint64_t version = 0;        // grows with each new data
-    // Scene provider for lowered panel_points@1 3-D viewports; null falls back to component_scene_provider().
+    // Scene provider for stock components; null uses component_scene_provider().
     caliper_ui::UiSceneProvider* scene_provider = nullptr;
     // Cached zero-copy buffers for lowered panel_points@1 and panel_table@1, rebuilt when version changes.
     std::shared_ptr<const std::vector<uint8_t>> packed_points;

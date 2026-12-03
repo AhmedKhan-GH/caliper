@@ -90,9 +90,6 @@ if(TARGET caliper::ui_stack)
     if(TARGET caliper_sternbild_ui)
         target_link_libraries(caliper_ui_imgui PUBLIC caliper_sternbild_ui)
     endif()
-    if(EMSCRIPTEN)
-        target_compile_definitions(caliper_ui_imgui PRIVATE CALIPER_NO_IMPLOT3D=1)
-    endif()
     set_target_properties(caliper_ui_imgui PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
@@ -129,7 +126,6 @@ elseif(TARGET caliper_view_layer)
         caliper_view_layer
         sternbild::tokens
     )
-    target_compile_definitions(caliper_ui_imgui PRIVATE CALIPER_NO_IMPLOT3D=1)
     set_target_properties(caliper_ui_imgui PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON

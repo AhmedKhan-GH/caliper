@@ -1235,10 +1235,6 @@ void draw_panel_component(
             if (!(z1 >= z0)) { z0 = -1.0; z1 = 1.0; }
 
             if (!view.packed_points || view.packed_points_version != view.version) {
-                const double ex = std::max(1e-6, (x1 - x0) * 0.5);
-                const double ey = std::max(1e-6, (y1 - y0) * 0.5);
-                const double ez = std::max(1e-6, (z1 - z0) * 0.5);
-                const float world_radius = static_cast<float>(std::sqrt(ex * ex + ey * ey + ez * ez));
                 auto bytes = std::make_shared<std::vector<uint8_t>>(n * sizeof(PackedPanelPoint));
                 auto* dst = reinterpret_cast<PackedPanelPoint*>(bytes->data());
                 for (std::size_t i = 0; i < n; ++i) {
@@ -1250,7 +1246,7 @@ void draw_panel_component(
                     const float sc = (i < P.scale.size() && std::isfinite(P.scale[i]) && P.scale[i] > 0.0f)
                         ? P.scale[i]
                         : 1.0f;
-                    dst[i].scale = P.three_d ? std::max(1e-4f, world_radius * 0.008f * sc) : sc;
+                    dst[i].scale = sc;
                 }
                 view.packed_points = std::move(bytes);
                 view.packed_points_version = view.version;
@@ -1285,6 +1281,7 @@ void draw_panel_component(
             props["has_scale"] = !P.scale.empty();
             props["x_label"] = p.x_label;
             props["y_label"] = p.y_label;
+            props["z_label"] = p.z_label;
             props["color_name"] = P.color_name;
             props["colormap"] = cnames[static_cast<std::size_t>(ci)];
             props["cmin"] = static_cast<double>(P.cmin);
@@ -1419,6 +1416,7 @@ void draw_panel_component(
     input.props = std::move(props);
     const caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, component_ui_look(L));
     record_component_draw_output(host_id, out);
+    if (!out.plots3d.empty()) view.points_view = out.plots3d.back();
 
     if (view.selection) {
         BlueprintSelection& sel = *view.selection;
@@ -2564,30 +2562,17 @@ bool BlueprintRuntime::camera_area(const std::string& panel_id, float x, float y
     float r[4];
     if (scene_rect(panel_id, r) && inside(r)) return true;
     const auto it = entries_.find(panel_id);
-    if (it != entries_.end() && it->second.view.data.primitive == blueprint::Primitive::points &&
-        it->second.view.data.points.three_d && ui_states_ &&
-        ui_states_->scene_host.viewport_rect(panel_id, "points3d", r)) {
-        return inside(r);
-    }
-    return false;
+    return it != entries_.end() && it->second.view.data.primitive == blueprint::Primitive::points &&
+           it->second.view.data.points.three_d && inside(it->second.view.points_view.rect.data());
 }
 
 bool BlueprintRuntime::points_turn(const std::string& panel_id, double q[4]) const {
     const auto it = entries_.find(panel_id);
     if (it == entries_.end() || it->second.view.data.primitive != blueprint::Primitive::points ||
-        !it->second.view.data.points.three_d || !ui_states_)
+        !it->second.view.data.points.three_d || it->second.view.points_view.id.empty())
         return false;
-    caliper_live_views::SceneView* view = ui_states_->scene_host.viewport_scene(panel_id, "points3d");
-    if (!view) return false;
-    const caliper_scene::ViewCamera cam = view->effective_camera();
-    if (const auto* o = std::get_if<caliper_scene::Orbit>(&cam)) {
-        q[0] = o->azimuth;
-        q[1] = o->elevation;
-        q[2] = o->target[0];
-        q[3] = o->target[1];
-        return true;
-    }
-    return false;
+    std::copy(it->second.view.points_view.rotation.begin(), it->second.view.points_view.rotation.end(), q);
+    return true;
 }
 
 void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, caliper_builder::RunControl* run) {

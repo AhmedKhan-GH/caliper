@@ -144,7 +144,7 @@ bool is_visual_api_call(const ApiCall& api) {
                api.method != "disabled";
     }
     if (api.table == "plot") {
-        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "bars" ||
+        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "scatter3d" || api.method == "bars" ||
                api.method == "shaded" || api.method == "vline" || api.method == "hline" || api.method == "heatmap" ||
                api.method == "drag_line_x" || api.method == "drag_line_y" || api.method == "drag_point" ||
                api.method == "drag_rect" || api.method == "draw_line" || api.method == "draw_rect" ||
@@ -241,7 +241,7 @@ bool is_geometric_draw_call(const ApiCall& api) {
                api.method == "draw_circle_filled" || api.method == "draw_text";
     }
     if (api.table == "plot") {
-        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "bars" ||
+        return api.method == "begin" || api.method == "line" || api.method == "scatter" || api.method == "scatter3d" || api.method == "bars" ||
                api.method == "shaded" || api.method == "vline" || api.method == "hline" || api.method == "heatmap" ||
                api.method == "drag_line_x" || api.method == "drag_line_y" || api.method == "drag_point" ||
                api.method == "drag_rect" || api.method == "draw_line" || api.method == "draw_rect" ||
@@ -955,14 +955,15 @@ struct LintVisitor : Luau::AstVisitor {
                 has_scene_coord_transform = true;
             }
         } else if (api->table == "plot") {
-            if (api->method == "begin") {
+            if (api->method == "begin" || api->method == "scatter3d") {
                 has_primary_geometric_view = true;
                 has_geometric_view = true;
                 if (!has_plot_loc) {
                     has_plot_loc = true;
                     first_plot_loc = call->location;
                 }
-            } else if (api->method == "heatmap" && call->args.size >= 2) {
+            }
+            if ((api->method == "heatmap" || api->method == "line" || api->method == "scatter" || api->method == "scatter3d") && call->args.size >= 2) {
                 if (auto src = extract_const_string(call->args.data[1]); src && !src->empty()) {
                     sources_read.emplace(*src);
                     Luau::AstExpr* opts_arg = (call->args.size >= 3) ? call->args.data[2] : nullptr;
@@ -1073,7 +1074,7 @@ struct LintVisitor : Luau::AstVisitor {
                 reads_cursor = true;
             }
         } else if (api->table == "sources") {
-            if ((api->method == "series" || api->method == "tensor" ||
+            if ((api->method == "series" || api->method == "series_bounds" || api->method == "series_nearest" || api->method == "tensor" ||
                  api->method == "table" || api->method == "resource") &&
                 call->args.size >= 1) {
                 if (auto src = extract_const_string(call->args.data[0]); src && !src->empty()) {
