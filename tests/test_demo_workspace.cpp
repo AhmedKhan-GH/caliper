@@ -728,4 +728,7 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Ready");
     write_text_file(demo_dir / "env.sh", "export HF_HOME=$(touch unsafe)\nexport TORCH_HOME='/models/torch'\n");
     CHECK_FALSE(caliper_host::discover_external_demos(root.path.string(), {spec})[0].launchable);
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
+    fs::remove(demos[0].python);
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
 }

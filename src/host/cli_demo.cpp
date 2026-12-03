@@ -1451,6 +1451,26 @@ bool update_single_demo(const DemoStatus& st,
         return false;
     }
 
+    // A checkout at the same pin leaves deleted worktree files absent.
+    // Restore only those files, without overwriting edits to existing files.
+    std::string deleted;
+    if (!run_capture_stdout({git_exe, "-C", repo_dir.string(), "ls-files", "--deleted", "-z"}, git_unset_env(), &deleted)) {
+        err << "caliper: cannot inspect missing demo files\n";
+        return false;
+    }
+    std::vector<std::string> missing;
+    for (std::size_t begin = 0, end; (end = deleted.find('\0', begin)) != std::string::npos; begin = end + 1)
+        missing.push_back(deleted.substr(begin, end - begin));
+    for (std::size_t begin = 0; begin < missing.size(); begin += 128) {
+        std::vector<std::string> args = {git_exe, "--literal-pathspecs", "-C", repo_dir.string(),
+                                         "restore", "--source", demo.commit, "--worktree", "--"};
+        args.insert(args.end(), missing.begin() + begin, missing.begin() + std::min(begin + 128, missing.size()));
+        if (run_process_ex(args, "", {}, git_unset_env(), opts, out, err, nullptr) != 0) {
+            err << "caliper: cannot restore missing demo files\n";
+            return false;
+        }
+    }
+
     if (!fs::is_regular_file(demo_python, ec)) {
         emit_progress(opts, "Creating Python environment...");
         const std::string requested_py = demo.python_version.empty() ? std::string("3.12") : demo.python_version;

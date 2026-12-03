@@ -455,8 +455,14 @@ std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
         const std::string text((std::istreambuf_iterator<char>(input)), {});
         std::error_code ec;
         if (text.size() <= kMaxManifestBytes && caliper_net::Json::parse(text.data(), text.size(), &receipt, nullptr) &&
-            receipt.is_object() && receipt.find("id") && receipt.find("id")->as_string() == spec.id &&
-            fs::is_directory(demo.source_dir, ec) && fs::is_regular_file(demo.python, ec)) {
+            receipt.is_object() && receipt.find("id") && receipt.find("id")->as_string() == spec.id) {
+            if (!fs::is_directory(demo.source_dir, ec) || !fs::is_regular_file(demo.python, ec)) {
+                demo.status = "Update required";
+                demo.update_required = true;
+                demo.launch_note = "Update this demo before launch.";
+                demos.push_back(std::move(demo));
+                continue;
+            }
             const auto* downloaded = receipt.find("models_downloaded");
             demo.status = downloaded && downloaded->as_bool() ? "Ready" : "Needs model download";
             demo.launchable = !spec.runs.empty();
@@ -492,6 +498,7 @@ std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
                 }
             }
             if (demo.environment.size() != 2) {
+                demo.update_required = true;
                 demo.launchable = false;
                 demo.launch_note = "The demo environment is incomplete. Run caliper demo update " + spec.id + ".";
             }
@@ -505,7 +512,7 @@ std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
             demo.environment.emplace_back("VIRTUAL_ENV", (fs::path(demo.demo_dir) / "venv").string());
             demo.part_names = discover_part_names(demo.source_dir, demo.default_instrument);
             const auto* installed = receipt.find("installed_commit");
-            if (!installed || installed->as_string() != spec.commit ||
+            if (demo.update_required || !installed || installed->as_string() != spec.commit ||
                 !launch_files_present(demo.source_dir, spec)) {
                 demo.status = "Update required";
                 demo.launchable = false;
