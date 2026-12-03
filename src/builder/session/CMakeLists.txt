@@ -33,6 +33,7 @@ add_library(caliper_builder_session STATIC
     panel_data_viewer.cpp
     program_commands.cpp
     piece_commands.cpp
+    piece_usage.cpp
     ui_lint.cpp
     resource_commands.cpp
     program_edit.cpp

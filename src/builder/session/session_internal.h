@@ -51,7 +51,6 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 inline constexpr std::size_t kMaxQueryJson = std::size_t(8) << 20;  // data.query rows, as the table says
-inline constexpr std::size_t kMaxInstrumentFolders = 4096;
 
 inline CommandOutput fail(std::string code, std::string message, std::string where = {}) {
     return CommandOutput::fail(Error(std::move(code), std::move(message), std::move(where)));

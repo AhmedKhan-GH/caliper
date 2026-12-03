@@ -3225,7 +3225,7 @@ copies = [
 ]
 
 [entries."piece.in_use"]
-summary = "Caliper App refuses piece removal because a program in the open blueprint pins that piece."
+summary = "Caliper App refuses piece removal because the open blueprint or a saved instrument pins that version."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [

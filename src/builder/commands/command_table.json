@@ -18599,6 +18599,13 @@
                   },
                   "type": "array"
                 },
+                "instruments": {
+                  "description": "Saved instrument IDs that pin this workspace version, in alphabetical order. Present for workspace pieces.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "name": {
                   "description": "The piece's name.",
                   "type": "string"
@@ -18653,7 +18660,7 @@
         ],
         "type": "object"
       },
-      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. It changes nothing."
+      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. Workspace rows also list the saved instruments that pin that version."
     },
     {
       "agents": true,
@@ -20794,7 +20801,7 @@
         ],
         "type": "object"
       },
-      "summary": "Removes one version of a workspace piece and its folder. A version that a program of the open blueprint pins is piece.in_use, and a library piece is piece.read_only."
+      "summary": "Removes one version of a workspace piece and its folder. A version that the open blueprint or a saved instrument pins is piece.in_use, and a library piece is piece.read_only."
     },
     {
       "agents": true,

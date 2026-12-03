@@ -491,6 +491,14 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     ok(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 2}, {"from", "workspace"}}}}}});
     CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash == hash2);
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
+    ok(*s, "instrument.save", {{"id", "field_view"}});
+    ok(*s, "blueprint.new");
+    const json listed = ok(*s, "piece.list", {{"from", "workspace"}, {"match", "uv_field"}});
+    CHECK(listed["pieces"][0]["instruments"] == json::array());
+    CHECK(listed["pieces"][1]["instruments"] == json::array({"field_view"}));
+    CHECK(listed["pieces"][1]["pinned_by"].empty());
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
+    ok(*s, "instrument.open", {{"id", "field_view"}});
     ok(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}});
     CHECK(err(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 1}, {"from", "workspace"}}}}}}) ==
           "piece.missing");

@@ -15,6 +15,7 @@
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/format.h>
 #include "names_gen.h"
+#include "piece_usage.h"
 #if defined(CALIPER_HAVE_UI_VM)
 #include "ui_piece/ui_vm.h"
 #endif
@@ -622,11 +623,16 @@ CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint
     fs::path root;
     if (!from || *from == blueprint::PieceFrom::workspace) {
         if (!pieces_root(workspace, false, &root)) {
+            PieceUsage usage;
+            if (Error e = saved_piece_usage(workspace, usage)) return CommandOutput::fail(e);
             for (const std::string& name : workspace_names(root)) {
                 if (!wanted(blueprint::PieceFrom::workspace, name)) continue;
                 for (std::uint32_t v : workspace_versions(root, name)) {
                     FoundPiece f = read_workspace_piece(root, name, v);
-                    if (!f.error) list.push_back(summary(f.piece, blueprint::PieceFrom::workspace, blueprint));
+                    if (f.error) continue;
+                    json row = summary(f.piece, blueprint::PieceFrom::workspace, blueprint);
+                    row["instruments"] = usage[{name, v}];
+                    list.push_back(std::move(row));
                 }
             }
         }
@@ -729,6 +735,15 @@ CommandOutput piece_remove(const json& args, const blueprint::Blueprint& bluepri
     if (!version) return CommandOutput::fail(fail(cp::kPieceBadName, "piece.remove needs a version.", "args.version"));
     if (cp::Verdict v = cp::check_piece_name(name, *version); !v.ok())
         return CommandOutput::fail(fail(v.code, v.message, "args." + v.where));
+    PieceUsage usage;
+    if (Error e = saved_piece_usage(workspace, usage)) return CommandOutput::fail(e);
+    const auto& instruments = usage[{name, *version}];
+    if (!instruments.empty()) {
+        std::string ids;
+        for (const auto& id : instruments) ids += (ids.empty() ? "" : ", ") + id;
+        return CommandOutput::fail(fail(cp::kPieceInUse, name + " version " + std::to_string(*version) +
+                                       " is pinned by saved instruments: " + ids + ".", "args.name"));
+    }
     const json users = pinned_by(blueprint, name, *version, blueprint::PieceFrom::workspace);
     if (!users.empty())
         return CommandOutput::fail(fail(cp::kPieceInUse,

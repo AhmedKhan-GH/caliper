@@ -3258,13 +3258,13 @@ copies = [
 
 [limit.instrument_subfolders_max]
 summary = "Maximum workspace or search subfolders scanned for blueprint instruments."
-source = "4,096-folder directory scan guard shared by instrument_loader.h and session_internal.h."
+source = "4,096-folder directory scan guard shared by instrument_loader.h and instrument_files.h."
 status = "active"
 class = "input_safety"
 value = 4096
 copies = [
     { file = "src/host/instrument_loader.h", pattern = 'kMaxBlueprintSubfolders = (?P<value>\d+);' },
-    { file = "src/builder/session/session_internal.h", pattern = 'kMaxInstrumentFolders = (?P<value>\d+);' },
+    { file = "src/builder/session/instrument_files.h", pattern = 'kMaxInstrumentFolders = (?P<value>\d+);' },
 ]
 
 [limit.piece_manifest_max_bytes]
