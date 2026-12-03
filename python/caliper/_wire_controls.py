@@ -241,16 +241,14 @@ class Control(_Msg):
         eval_section = None
         if op == OP_INTERPRET:
             eval_section = f.section("input")
-            if len(f.sections) > (1 if eval_section is not None else 0):
-                _bad("unexpected binary section on control message")
             interpretation = _req(m, "interpretation",
                                   lambda v: _interpret_protocol.request(v, section=eval_section),
                                   "a version 1 interpretation request")
         else:
             if "interpretation" in m:
                 _bad("interpretation requires op interpret")
-            if f.sections:
-                _bad("binary sections on control require op interpret")
+            if f.section("input") is not None:
+                _bad("input section on control requires op interpret")
         return cls(rid, op, name if op in (OP_SET, OP_RUN) else None, value, count, intervene,
                    interpretation, eval_section)
 

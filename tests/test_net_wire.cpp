@@ -91,6 +91,30 @@ std::vector<uint8_t> raw_frame_of(uint16_t type, const std::string& meta_json) {
 
 }  // namespace
 
+TEST_CASE("net/wire: control receivers ignore unknown sections and validate input") {
+    const float value = 2.0f;
+    Section extra;
+    extra.name = "future";
+    extra.dtype = CALIPER_NET_DTYPE_F32;
+    extra.shape = {1};
+    extra.data = reinterpret_cast<const uint8_t*>(&value);
+    extra.size = sizeof(value);
+    Message decoded;
+    CHECK(decode_bytes(frame_of(CALIPER_NET_MSG_CONTROL,
+        R"({"request_id":1,"op":"pause"})", {extra}), &decoded).ok());
+    Section input = extra;
+    input.name = "input";
+    const std::string meta = R"({"request_id":1,"op":"interpret","interpretation":{
+        "version":1,"method":"run.eval","params":{"shape":[1],"section":"input"}}})";
+    REQUIRE(decode_bytes(frame_of(CALIPER_NET_MSG_CONTROL, meta, {extra, input}), &decoded).ok());
+    const auto& control = std::get<Control>(decoded);
+    REQUIRE(control.eval_section.has_value());
+    CHECK(control.eval_section->size == sizeof(value));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    input.data = reinterpret_cast<const uint8_t*>(&nan);
+    CHECK_FALSE(decode_bytes(frame_of(CALIPER_NET_MSG_CONTROL, meta, {extra, input}), &decoded).ok());
+}
+
 TEST_CASE("net/json: strict reader, canonical writer") {
     auto parses = [](const std::string& s, Json* out = nullptr) {
         Json j;

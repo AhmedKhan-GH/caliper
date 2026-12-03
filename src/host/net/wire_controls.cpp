@@ -477,8 +477,6 @@ Control decode_control(const Frame& f) {
                           "exactly one of {set: {point, op, from_step, until_step}}, {clear: point} and {clear_all: true}");
     if (c.op == CALIPER_NET_OP_INTERPRET) {
         const Section* eval_sec = f.section("input");
-        if (f.sections.size() > (eval_sec ? 1u : 0u))
-            bad("unexpected binary section on control message");
         c.interpretation = req(
             m,
             "interpretation",
@@ -494,7 +492,7 @@ Control decode_control(const Frame& f) {
         }
     } else {
         if (m.has("interpretation")) bad("interpretation requires op interpret");
-        if (!f.sections.empty()) bad("binary sections on control require op interpret");
+        if (f.section("input")) bad("input section on control requires op interpret");
     }
     if (is_named) c.name = name->as_string();
     return c;
