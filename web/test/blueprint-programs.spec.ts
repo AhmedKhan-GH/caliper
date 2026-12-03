@@ -1378,7 +1378,13 @@ test('embedded [draw] program targeting a UI panel responds immediately to local
   const pageErrors: string[] = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
 
-  const drawHash = channelPieceHash(CHANNEL_PROBE_MANIFEST, CHANNEL_PROBE_DRAW_WGSL);
+  // The installed Stable Diffusion demo retains 51 PNDM evaluations.
+  const retainedSteps = Array.from({ length: 51 }, (_, i) => i + 1);
+  const drawManifest = { ...CHANNEL_PROBE_MANIFEST,
+    resources: CHANNEL_PROBE_MANIFEST.resources.map((resource) =>
+      ({ ...resource, keep: retainedSteps.length })),
+  };
+  const drawHash = channelPieceHash(drawManifest, CHANNEL_PROBE_DRAW_WGSL);
   const uiScript = `--!strict
 local function draw(_ctx: UiContext): ()
     local raw_gain = state.get("gain")
@@ -1402,13 +1408,13 @@ return { draw = draw }
   const instId = 'ui_embedded_draw_program';
   const cursorInfo = {
     step: 20,
-    first: 10,
-    latest: 20,
-    live: true,
+    first: 1,
+    latest: 51,
+    live: false,
     playing: false,
     speed: 10,
     has_history: true,
-    steps: [10, 20],
+    steps: retainedSteps,
   };
   const blueprint: Json = {
     caliper_blueprint: 4,
@@ -1470,7 +1476,7 @@ return { draw = draw }
           op: 'set',
           id: 'probe',
           piece: { name: 'channel_probe', version: 1, hash: drawHash, from: 'inline' },
-          manifest: CHANNEL_PROBE_MANIFEST,
+          manifest: drawManifest,
           bind: {},
           params: { gain: 0.5, invert: 0 },
           panel: 'combo',
@@ -1478,10 +1484,8 @@ return { draw = draw }
           common: '',
           draw: CHANNEL_PROBE_DRAW_WGSL,
         },
-        resources: [
-          swatchResource(10, [0.0, 1.0, 0.0, 1.0], 'v10'),
-          swatchResource(20, [1.0, 0.0, 0.0, 1.0], 'v20'),
-        ],
+        resources: retainedSteps.map((step) => swatchResource(step,
+          step === 10 ? [0.0, 1.0, 0.0, 1.0] : [1.0, 0.0, 0.0, 1.0], `v${step}`)),
       },
     ],
   });
@@ -1527,7 +1531,6 @@ return { draw = draw }
   await page.waitForFunction(() => {
     const s = (window as any).caliperBlueprint?.debugState();
     const ui = s?.uiPieces?.combo?.stats;
-    // The program can reach step 10 while its candidate still awaits GPU uploads.
     return ui?.state === 'ready' && ui?.shownStep === 10 &&
       ui?.cursorState?.step === 10 && ui?.cursorState?.live === false &&
       s?.uiPieces?.combo?.programs?.[0]?.step === 10;
@@ -1537,6 +1540,29 @@ return { draw = draw }
     const [r, g, b] = await sampleUiSceneRgb(page, 'combo', 'shader_vp', 0.25, 0.5);
     return r < 15 && g > 235 && b < 15;
   }, { timeout: 10_000, message: 'cursor.set(10) scrubs embedded shader pixels to green' }).toBe(true);
+
+  const scrubFrames = await page.evaluate(async (steps) => {
+    const mounts = (window as any).caliperBlueprint.uiPieces.mounts;
+    const handle = mounts.get('combo').handle;
+    const frames = [];
+    for (const step of [...steps, ...steps.slice(0, -1).reverse()]) {
+      handle.feedUiData({ series: {}, tensors: {}, tables: {}, resources: {}, selections: {}, step,
+        cursor: { step, first: 1, latest: steps.length, live: false, playing: false, speed: 10,
+          has_history: true, steps } });
+      handle.setCursor(step, false);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const ui = typeof handle.stats.ui === 'string' ? JSON.parse(handle.stats.ui) : handle.stats.ui;
+      const programs = typeof handle.stats.programs === 'string'
+        ? JSON.parse(handle.stats.programs) : handle.stats.programs;
+      frames.push({ requested: step, state: ui.state, shown: ui.shownStep,
+        partial: ui.partialFrame, held: ui.keptLastGoodFrame, resource: programs[0].step });
+    }
+    return frames;
+  }, retainedSteps);
+  for (const frame of scrubFrames) {
+    expect(frame).toEqual({ requested: frame.requested, state: 'ready', shown: frame.requested,
+      partial: false, held: false, resource: frame.requested });
+  }
 
   const finalUi = await page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.combo.stats);
   expect(finalUi.errorCard).toBe(false);
