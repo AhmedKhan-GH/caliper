@@ -663,7 +663,7 @@ def main():
         res = run(a)
     except Skip as e:
         print(f"caliper_gpu_programs_acceptance skipped: {e}")
-        return SKIP
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
     except Fail as e:
         print(f"caliper_gpu_programs_acceptance FAILED: {e}")
         return 1
