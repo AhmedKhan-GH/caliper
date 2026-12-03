@@ -309,7 +309,7 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
         std::memcpy(&img_top[static_cast<std::size_t>(i * 392)], d.data(), 392 * sizeof(float));
         std::memcpy(&img_bot[static_cast<std::size_t>(i * 392)], d.data() + 392, 392 * sizeof(float));
     }
-    live->set_tensor("live:probe.images", make_f32_tensor({512, 28, 28}, images));
+    live->set_tensor("live:program.probe_images", make_f32_tensor({512, 28, 28}, images));
     live->set_tensor("live:probe.labels", make_f32_tensor({512}, labels));
     live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
     live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));

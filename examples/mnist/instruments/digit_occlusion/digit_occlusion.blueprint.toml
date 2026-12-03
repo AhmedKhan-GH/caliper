@@ -6,11 +6,13 @@ description = "Move a grey cover across a digit and inspect true-class probabili
 
 [[source]]
 id = "images"
-catalog = "live:probe.images"
+catalog = "live:program.probe_images"
+history = 0
 
 [[source]]
 id = "labels"
-catalog = "live:probe.labels"
+catalog = "live:program.probe_labels"
+history = 0
 
 [[source]]
 id = "eval_result"
@@ -19,6 +21,78 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
+
+[[source]]
+id = "images_0"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 0
+  stop = 64
+
+[[source]]
+id = "images_1"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 64
+  stop = 128
+
+[[source]]
+id = "images_2"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 128
+  stop = 192
+
+[[source]]
+id = "images_3"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 192
+  stop = 256
+
+[[source]]
+id = "images_4"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 256
+  stop = 320
+
+[[source]]
+id = "images_5"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 320
+  stop = 384
+
+[[source]]
+id = "images_6"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 384
+  stop = 448
+
+[[source]]
+id = "images_7"
+from = "images"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 448
+  stop = 512
 
 [[state]]
 id = "probe_method"
@@ -159,12 +233,12 @@ default = -1
 id = "probe_stage"
 primitive = "ui"
 title = "Digit Probe"
-bind = { loss = "loss", images = "images", labels = "labels", eval_result = "eval_result" }
+bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
 
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 1, hash = "sha256:7b22edcc9d3a8f73245de422549bb0b3b626a42942c4b918d9e902de5a58418e" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 1, hash = "sha256:b8e43231532538e49fb9b94c5c87dc996ec74a6a0e00ce403ea176aafc943320" }
 
 [[panel]]
 id = "probe_scores"
@@ -175,6 +249,48 @@ title = "Scores And Measures"
 id = "probe_scores_ui"
 panel = "probe_scores"
 piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:ddef7166613252ba4318d49a709e260c71ca996ffd3252471452792dc9b2d47a" }
+
+[[program]]
+id = "probe_images"
+title = "Probe Images Bridge"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [512, 784] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [1568, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 401408u) {
+        out[i] = src[i];
+    }
+}
+"""
+
+[[program]]
+id = "probe_labels"
+title = "Probe Labels Bridge"
+entry = "copy_labels"
+inputs = [{ source = "live:probe.labels", var = "src" }]
+output = { kind = "tensor", shape = [512] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [2, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<i32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 512u) {
+        out[i] = f32(src[i]);
+    }
+}
+"""
 
 [layout]
 split = "horizontal"

@@ -8,12 +8,15 @@ local MEAN, STD = 0.1307, 0.3081
 local COVERS = { 3, 5, 6, 28 }
 local COVER_NAMES = { "3 px: conv1", "5 px: conv2", "6 px: pool", "28 px: dense" }
 local BATCH = 32 -- Transport batch size. It does not change the measurement grid.
-local bank: TensorData? = nil
+local bank: { TensorData } = {}
+local PAGE_DIGITS = 64
 local labels: TensorData? = nil
 local epoch = ""
 local scores: { { number } } = {}
 local pending: buffer? = nil
 local pending_ids: { number } = {}
+-- Retry transport loss after one second, with backoff to limit slow-run traffic.
+local pending_age, retry_delay = 0.0, 1.0
 local result_version = 0
 local model_step: number? = nil
 local next_case, completed = 1, 0
@@ -30,7 +33,7 @@ end
 
 local function image_values(digit: number, x: number, y: number, cover: number, shift: boolean): { number }
     local values = table.create(784, 0.0)
-    local src = bank
+    local src = bank[math.floor(digit / PAGE_DIGITS) + 1]
     if not src then return values end
     for row = 0, 27 do
         for col = 0, 27 do
@@ -38,7 +41,7 @@ local function image_values(digit: number, x: number, y: number, cover: number, 
             if shift then sx, sy = col - x, row - y end
             local v = 0.0
             if sx >= 0 and sx < 28 and sy >= 0 and sy < 28 then
-                v = src.values[digit * 784 + sy * 28 + sx + 1]
+                v = src.values[(digit % PAGE_DIGITS) * 784 + sy * 28 + sx + 1]
             end
             if not shift and col >= x and col < x + cover and row >= y and row < y + cover then v = MEAN end
             values[row * 28 + col + 1] = v
@@ -83,8 +86,15 @@ local function receive(): ()
     pending = nil
 end
 
-local function send(digit: number, cover: number, side: number, shift: boolean, total: number, selected: number): ()
-    if pending then return end
+local function send(dt: number, digit: number, cover: number, side: number, shift: boolean, total: number, selected: number): ()
+    if pending then
+        pending_age += dt
+        if pending_age >= retry_delay then
+            cmd.run("run.eval", { shape = { #pending_ids, 1, 28, 28 }, values = pending })
+            pending_age, retry_delay = 0, math.min(retry_delay * 2, 30)
+        end
+        return
+    end
     local ids: { number } = {}
     if not scores[selected] then table.insert(ids, selected) end
     while #ids < BATCH and next_case <= total do
@@ -100,7 +110,7 @@ local function send(digit: number, cover: number, side: number, shift: boolean, 
     end
     local result = sources.tensor("eval_result")
     result_version = if result then result.generation or 0 else 0
-    pending, pending_ids = request, ids
+    pending, pending_ids, pending_age, retry_delay = request, ids, 0, 1
     cmd.run("run.eval", { shape = { #ids, 1, 28, 28 }, values = request })
 end
 
@@ -141,16 +151,22 @@ return {
         local shift = state_typed.str("probe_method", "occlusion") == "shift"
         local loss = sources.tensor("loss")
         local update = if loss then loss.generation or 0 else ctx.step or 0
-        if not bank or not labels then
-            bank, labels = sources.tensor("images"), sources.tensor("labels")
+        if not labels then labels = sources.tensor("labels") end
+        local truth = labels
+        local ready = truth ~= nil and not truth.truncated
+        for page = 0, 7 do
+            if not bank[page + 1] then
+                local data = sources.tensor("images_" .. page)
+                if data and not data.truncated then bank[page + 1] = data end
+            end
+            if not bank[page + 1] then ready = false end
         end
-        local images, truth = bank, labels
-        if not images or not truth or images.truncated or truth.truncated then
+        if not ready or not truth then
             ui.text("Probe Data")
             ui.text_muted("Start the MNIST run to load test digits.")
             return
         end
-        local count = math.min(math.floor(#images.values / 784), #truth.values)
+        local count = math.min(#bank * PAGE_DIGITS, #truth.values)
         if count < 1 then ui.text_muted("No probe digits.") return end
         local digit = state_typed.int("probe_digit", 0, 0, count - 1)
         local choice = state_typed.int("cover_index", 3, 1, #COVERS)
@@ -234,6 +250,6 @@ return {
             ui.text_muted(string.format("%d / %d positions. Pause training for a full scan.", completed, total))
             ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag the object, or select a map cell.")
         end)
-        if not ctx.viewer_only then send(digit, cover, side, shift, total, selected) end
+        if not ctx.viewer_only then send(ctx.dt, digit, cover, side, shift, total, selected) end
     end,
 }

@@ -274,7 +274,8 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.tensors["eval_fc1"] = make_synthetic_tensor({1, 128}, 1.0, 0.3);
     }
     if (name == "digit_occlusion" || name == "spatial_invariance") {
-        in.tensors["images"] = make_synthetic_tensor({512, 28, 28}, 0.4, 0.5);
+        for (int page = 0; page < 8; ++page)
+            in.tensors["images_" + std::to_string(page)] = make_synthetic_tensor({64, 784}, 0.4, 0.5);
         in.tensors["labels"] = {{512}, "f32", std::vector<double>(512, 4)};
         in.states["probe_method"] = name == "spatial_invariance" ? "shift" : "occlusion";
     }
@@ -325,6 +326,117 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
 }
 
 }  // namespace
+
+TEST_CASE("MNIST probes recover discarded evaluations with a paused model") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
+    host.set_piece("probe", "probe", read_file_text(path));
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    auto in = make_exemplar_input("spatial_invariance");
+    in.dt = 0.25f;
+    int requests = 0;
+    for (int frame = 0; frame < 1000; ++frame) {
+        ui.new_frame();
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Probe Recovery");
+        in.frame++;
+        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        service_synthetic_eval(out, in);
+        if (!out.commands.empty()) {
+            ++requests;
+            // The first reply is overwritten. The second request fails without a snapshot.
+            if (requests <= 2) {
+                in.tensors["eval_result"] = {{1, 795}, "f32", std::vector<double>(795, 0)};
+                in.tensors["eval_result"].generation = 100;
+            }
+        }
+        if (in.states.value("completed", 0) == 512 * 9) break;
+    }
+    CHECK(requests > 2);
+    CHECK(in.states["completed"] == 512 * 9);
+    CHECK(in.states["complete_digits"] == 512);
+    CHECK(in.states["scan_step"] == 100);
+}
+
+TEST_CASE("Morph bars use only the matching endpoint label") {
+    HeadlessImGui ui;
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+    std::string source = read_file_text(path);
+    const auto call = source.find("class_bars.draw(0, 0, cw, bars_h,");
+    REQUIRE(call != std::string::npos);
+    source.replace(call, std::string("class_bars.draw").size(), "observe_bars");
+    source.insert(source.find("\n") + 1, R"(
+local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
+    state.set("observed_label", opts.true_class or -1)
+    class_bars.draw(x, y, w, h, values, opts)
+end
+)");
+    for (double alpha : {0.0, 0.48, 1.0}) {
+        caliper_ui::UiPanelHost host;
+        host.set_piece("morph", "morph", source);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        auto in = make_exemplar_input("morph_boundary_stage");
+        in.states["digit_a"] = 32;
+        in.states["digit_b"] = 72;
+        in.states["morph_alpha"] = alpha;
+        ui.new_frame();
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Morph Labels");
+        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        service_synthetic_eval(out, in);
+        CHECK(in.states["observed_label"] == (alpha == 0 ? 4 : alpha == 1 ? 9 : -1));
+    }
+}
+
+TEST_CASE("Morph rail cancellation restores alpha before the press") {
+    HeadlessImGui ui;
+    ImGui::GetIO().ConfigInputTrickleEventQueue = false;
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+    std::string source = read_file_text(path);
+    const auto point = source.find("local lp = canvas.local_pointer()");
+    REQUIRE(point != std::string::npos);
+    source.insert(point, R"(
+        local tx, ty = canvas.to_screen(rail_x0 + rail_w * 0.8, rail_y + rail_h / 2)
+        state.set("rail_test_x", tx)
+        state.set("rail_test_y", ty)
+        )");
+    caliper_ui::UiPanelHost host;
+    host.set_piece("morph", "morph", source);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    auto in = make_exemplar_input("morph_boundary_stage");
+    auto frame = [&] {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Morph Cancellation");
+        in.frame++;
+        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        for (const auto& sw : out.state_writes) in.states[sw.id] = sw.value;
+    };
+    frame();
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(in.states["rail_test_x"].get<float>(), in.states["rail_test_y"].get<float>());
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.8).epsilon(0.002));
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame();
+    CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.48));
+}
 
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap") {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);

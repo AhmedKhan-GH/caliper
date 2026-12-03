@@ -86,6 +86,7 @@ local live_logits: { number } = table.create(10, 0.0)
 local has_live_probs = false
 
 local playing = false
+local rail_start_alpha = 0.48
 local play_dir = 1.0
 
 local function class_color(c: number): number
@@ -964,9 +965,10 @@ return {
         local rx, _ry, rail = canvas.drag("morph_rail", math.clamp(lp.x, rail_x0, rail_x0 + rail_w), rail_y + rail_h / 2, {
             radius = rail_h, axis = "x", min_x = rail_x0, max_x = rail_x0 + rail_w,
         })
+        if rail.started then rail_start_alpha = cur_alpha end
         if rail.active or rail.changed then
             playing = false
-            cur_alpha = (rx - rail_x0) / rail_w
+            cur_alpha = if rail.cancelled then rail_start_alpha else (rx - rail_x0) / rail_w
             state.set("morph_alpha", cur_alpha)
         end
 
@@ -1272,7 +1274,7 @@ return {
 
         canvas.begin("prob_bars", cw, bars_h)
         class_bars.draw(0, 0, cw, bars_h, if has_live_probs then live_probs else nil, {
-            index_base = 0, true_class = ta, pred_class = pred_c,
+            index_base = 0, true_class = if cur_alpha == 0 then ta elseif cur_alpha == 1 then tb else nil, pred_class = pred_c,
             retained = pending_batch > 0, title = "Live Probabilities", orientation = "vertical",
         })
         canvas.finish()

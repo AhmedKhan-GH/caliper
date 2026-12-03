@@ -134,6 +134,8 @@ Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and paus
 
 Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
 
+Compute bridges expose the 512 probe images and labels through the live catalog. Eight image slices keep each web source below the serialization limit. A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
+
 ## Draw and Morph
 
 Start `python/caliper/examples/mnist.py` in `--mode app`, then open Caliper App with `--workspace examples/mnist` and attach to the run:
