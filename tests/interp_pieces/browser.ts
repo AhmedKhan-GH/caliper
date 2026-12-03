@@ -50,6 +50,8 @@ function compare(size: number, app: Uint8Array, aIds: Uint32Array, web: Uint8Arr
 }
 
 export function registerInterpPieceTests(test: typeof import('../../web/node_modules/@playwright/test/index').test, expect: Expect) {
+  // Ten seconds is a hang guard for asynchronous browser behavior.
+  expect = expect.configure({ timeout: 10_000 });
   for (const variant of ['', 'density', 'density_narrow', 'narrow_cells', 'connected_cells', 'exposure', 'sparse_graph']) test(
     `interpretation pieces preserve native colors and picks in the browser${variant ? ` (${variant})` : ''}`, { tag: '@nightly' }, async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
@@ -186,7 +188,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
   });
 
   for (const [id, count, rows] of [['graph', 4, 1], ['examples_0', 200, 8], ['examples_1', 200, 8], ['logits', 10, 1]] as const) {
-    test(`the browser ${id} panel fits its orthographic layout and label bounds`, { tag: '@nightly' }, async ({ page }, info) => {
+    test(`the browser ${id} panel fits its orthographic layout and label bounds`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
       const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
       const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
@@ -253,7 +255,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     });
   }
 
-  test('the browser blueprint page shows pointer hover labels and preserves local picks', { tag: '@nightly' }, async ({ page }, info) => {
+  test('the browser blueprint page shows pointer hover labels and preserves local picks', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
     const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
     const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');

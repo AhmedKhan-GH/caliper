@@ -21,7 +21,7 @@ To run standalone pytest suites without `python/tests/conftest.py`, pass `--noco
 
 ## Test Lanes
 
-The merge lane runs deterministic behavior tests on macOS and Windows. It keeps wire golden tests, crash and data-loss tests, hang guards, and acceptance suites. SDK and packaged install checks, the macOS minimum version check, registry checks, and documentation links also remain in this lane.
+The merge lane runs deterministic behavior tests on macOS and Windows. It keeps wire golden tests, crash and data-loss tests, hang guards, and acceptance suites. SDK install checks, the macOS minimum version check, registry checks, and documentation links also remain in this lane. The packaged install check runs nightly.
 
 The nightly lane runs native and browser tests with measured bounds, soak runs, saved image comparisons, and pixel parity. Mixed doctest binaries have separate CTest entries, which select cases through the `nightly` test suite. Other behavior cases remain in the original entry. Mock clock tests and product resource limits remain in the merge lane because they check deterministic behavior.
 
@@ -32,7 +32,9 @@ ctest --test-dir cmake-build-release -LE '^(nightly|manual)$' --output-on-failur
 ctest --test-dir cmake-build-release -L '^nightly$' --output-on-failure --no-tests=error
 ```
 
-Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium on macOS with the `swiftshader` and `canvas2d` projects. The nightly parity job supplies native captures and requires each comparison to run. It also runs the memory soak on the machine’s GPU.
+Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium on macOS with the `swiftshader` and `canvas2d` projects.
+
+Both lanes supply native interpretation fixtures. Layout, hover, and selection checks remain in the merge lane. The nightly parity job supplies native captures and requires each comparison to run. It also runs the memory soak on the machine’s GPU.
 
 The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `check_api_reference.py` remain available for local use. CI does not run them. The host-name and theme checks have CTest entries with the `manual` label. An unfiltered local CTest run still includes all entries.
 

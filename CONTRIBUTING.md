@@ -46,7 +46,7 @@ PYTHONPATH=python CALIPER_TEST_CALIPER_EXE="$PWD/cmake-build-release/caliper" \
   -m "not gpu and not window and not notebook and not timing" --strict-markers
 ```
 
-CI separates the merge lane from the nightly lane. Use `ctest -LE '^(nightly|manual)$'` for merge checks and `ctest -L '^nightly$'` for nightly checks. Keep wire golden suites, crash and data-loss tests, hang guards, and install checks in the merge lane. Before each merge, record all eight [local real-model gate](docs/development/testing.md#local-real-model-gate) results on a Mac with Metal and `CALIPER_REQUIRE_GPU=1`. A skip fails that gate.
+CI separates the merge lane from the nightly lane. Use `ctest -LE '^(nightly|manual)$'` for merge checks and `ctest -L '^nightly$'` for nightly checks. Keep wire golden suites, crash and data-loss tests, hang guards, and SDK install checks in the merge lane. The packaged install check runs nightly. Before each merge, record all eight [local real-model gate](docs/development/testing.md#local-real-model-gate) results on a Mac with Metal and `CALIPER_REQUIRE_GPU=1`. A skip fails that gate.
 
 The shaders of the graphics layer are written once in WGSL under `src/host/gfx/shaders/`, and their MSL and SPIR-V are generated and committed. After changing one, run `python3 tools/shaders/generate.py` (it needs a Rust toolchain) and commit the generated files with it. [Graphics and Pieces](docs/development/graphics-and-pieces.md) describes the generator and its checks.
 

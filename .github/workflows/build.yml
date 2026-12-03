@@ -39,15 +39,15 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  # macOS checks run as four parallel jobs starting together (each reuses the shared sccache
-  # and LibTorch caches rather than waiting on a multi-gigabyte build artifact transfer):
+  # macOS jobs share compiler and LibTorch caches. The merge lane keeps behavior checks,
+  # and the nightly lane runs pixel comparisons and packaged install checks:
   #   - macos-cpp:          full C++ build, parallel CTest, SDK/embed/starter install checks,
   #                         macOS deployment target checks, and boundary checks.
   #   - macos-python:       targeted runtime + Python extension build, parallel pytest over
   #                         python/tests, MNIST example, interpretation checks, and the 7
   #                         acceptance suites.
-  #   - macos-agent-parity: targeted agent + parity build, parallel builder_agent_py, and the
-  #                         app-versus-browser pixel comparisons.
+  #   - macos-agent-parity: builder_agent_py and browser behavior in the merge lane,
+  #                         app-versus-browser pixel comparisons in the nightly lane.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
   macos-cpp:
@@ -666,13 +666,13 @@ jobs:
           -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
           -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
           -DCALIPER_WGSL_FROM_SOURCE=ON
-      # Build only the conformance/harness binaries for builder_agent_py and the native parity tools.
+      # Both lanes need native interpretation fixtures for their browser cases.
       - name: Build Agent or Parity Targets
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
             cmake --build cmake-build-release --parallel --target caliper_draw_parity_app caliper_scene_parity_app caliper_dashboard_parity_app caliper_ui_parity_app caliper_interp_piece_gpu
           else
-            cmake --build cmake-build-release --parallel --target caliper-agent-conformance caliper-acp-harness
+            cmake --build cmake-build-release --parallel --target caliper-agent-conformance caliper-acp-harness caliper_interp_piece_gpu
           fi
       # The caliper-agent pytest suite (src/builder/agent/tests/), including conformance and ACP
       # schema validation. A skip here means CALIPER_BUILDER_TEST_PYTHON was not wired correctly.
@@ -687,8 +687,7 @@ jobs:
             echo "::error::Builder agent Python tests: SKIPPED (CI setup error)"
             exit 1
           fi
-      - if: ${{ inputs.nightly }}
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '26'
       # The pixel comparison of programmable graphics: the app's draw runtime on Metal and the browser
@@ -706,13 +705,51 @@ jobs:
       # module is built here with the pinned Emscripten into a folder of its own; a failed module build
       # fails the step before any browser runs.
       - id: emscripten-pin
-        if: ${{ inputs.nightly }}
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
-      - if: ${{ inputs.nightly }}
-        uses: actions/cache@v6
+      - uses: actions/cache@v6
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
+      - name: Browser Fixtures and Module
+        env:
+          EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
+        run: |
+          set -o pipefail
+          set +e
+          CALIPER_TEST_RUN=1 CALIPER_DATA_DIR="$RUNNER_TEMP/interp-piece-gpu-data" \
+            cmake-build-release/caliper_interp_piece_gpu | tee "$RUNNER_TEMP/interp-piece-gpu.log"
+          iapp=$?
+          set -e
+          if [ "$iapp" -eq 0 ]; then
+            echo "Interpretation pieces parity, app side: drew the fixtures on Metal"
+          elif [ "$iapp" -eq 77 ]; then
+            echo "::error::Interpretation pieces parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
+            exit 1
+          else
+            echo "::error::Interpretation pieces parity, app side: exit $iapp, neither drawn nor skipped for lack of Metal"
+            exit 1
+          fi
+          test -s cmake-build-release/tests/interp_pieces/out/frames.bin && test -s cmake-build-release/tests/interp_pieces/out/plan.json
+          if [ ! -x "$HOME/emsdk/emsdk" ]; then
+            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          rm -rf "$RUNNER_TEMP/draw-parity-views"
+          EMSDK="$HOME/emsdk" python3 scripts/build_wasm.py --build-dir "$RUNNER_TEMP/draw-parity-wasm" \
+            --out "$RUNNER_TEMP/draw-parity-views"
+          cd web
+          npm ci
+          node build.mjs
+          npx playwright install chromium-headless-shell
+      - name: Browser Layout and Selection
+        if: ${{ !inputs.nightly }}
+        working-directory: web
+        env:
+          CALIPER_WASM_DIR: ${{ runner.temp }}/draw-parity-views
+          CALIPER_REQUIRE_PARITY_APP: '1'
+          PLAYWRIGHT_HTML_OPEN: never
+        run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
       - name: Pixel comparison of the app and the browser module
         id: pixel-parity
         if: ${{ inputs.nightly }}
@@ -751,33 +788,7 @@ jobs:
             exit 1
           fi
           test -s "$out/scene/report.txt"
-          set +e
-          CALIPER_TEST_RUN=1 CALIPER_DATA_DIR="$RUNNER_TEMP/interp-piece-gpu-data" \
-            cmake-build-release/caliper_interp_piece_gpu | tee "$RUNNER_TEMP/interp-piece-gpu.log"
-          iapp=$?
-          set -e
-          if [ "$iapp" -eq 0 ]; then
-            echo "Interpretation pieces parity, app side: drew the fixtures on Metal"
-          elif [ "$iapp" -eq 77 ]; then
-            echo "::error::Interpretation pieces parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
-            exit 1
-          else
-            echo "::error::Interpretation pieces parity, app side: exit $iapp, neither drawn nor skipped for lack of Metal"
-            exit 1
-          fi
-          test -s cmake-build-release/tests/interp_pieces/out/frames.bin && test -s cmake-build-release/tests/interp_pieces/out/plan.json
-          if [ ! -x "$HOME/emsdk/emsdk" ]; then
-            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
-          fi
-          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
-          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
-          rm -rf "$RUNNER_TEMP/draw-parity-views"
-          EMSDK="$HOME/emsdk" python3 scripts/build_wasm.py --build-dir "$RUNNER_TEMP/draw-parity-wasm" \
-            --out "$RUNNER_TEMP/draw-parity-views"
           cd web
-          npm ci
-          node build.mjs
-          npx playwright install chromium-headless-shell
           log="$RUNNER_TEMP/draw-parity-browser.log"
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_DRAW_PARITY_DIR="$out" \
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
@@ -903,7 +914,7 @@ jobs:
         run: sccache --show-stats
 
   macos-package:
-    if: ${{ !inputs.nightly }}
+    if: ${{ inputs.nightly }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
