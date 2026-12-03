@@ -586,6 +586,38 @@ TEST_CASE("mutating commands, failures, denials and history moves are journaled"
     CHECK(r.journal_error().code == "journal.closed");
 }
 
+TEST_CASE("policy refusal and canceled approval keep compact eval journal arguments") {
+    const fs::path dir = fs::path(CALIPER_BUILDER_TEST_TMP) / "registry-eval-refusal";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    cb::JournalOptions options;
+    options.include_read_only = true;
+    const auto path = (dir / "commands.jsonl").string();
+    auto opened = CommandJournal::open(path, options);
+    REQUIRE(opened.error.ok());
+    CommandRegistry r;
+    r.set_journal(opened.journal.get());
+    int calls = 0;
+    REQUIRE(r.add(descriptor("run.eval", false, false, R"({"type":"object"})"),
+        [&](const CommandContext&) { ++calls; return CommandOutput::ok({}); }).ok());
+    auto request = inv("run.eval", {{"shape", {4096}}, {"values", std::vector<double>(4096, 0.5)}});
+    r.set_approval_policy([](const auto&, const auto&) { return ApprovalDecision::deny; });
+    CHECK(r.invoke(request).error.code == "command.denied");
+    r.set_approval_policy([](const auto&, const auto&) { return ApprovalDecision::ask; });
+    const auto parked = r.invoke(request);
+    REQUIRE_FALSE(parked.approval.empty());
+    CHECK(r.deny(parked.approval).error.code == "command.denied");
+    const auto read = cb::read_journal(path);
+    REQUIRE(read.events.size() == 2);
+    for (const auto& event : read.events) {
+        CHECK(event.args["values_count"] == 4096);
+        CHECK(event.args["shape"] == json::array({4096}));
+        CHECK_FALSE(event.args.contains("values"));
+        CHECK(event.args.dump().size() < 128);
+    }
+    CHECK(calls == 0);
+}
+
 TEST_CASE("read-only commands are journaled only when the journal asks for it") {
     const fs::path dir = fs::path(CALIPER_BUILDER_TEST_TMP) / "registry-reads";
     std::error_code ec;

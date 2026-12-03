@@ -330,7 +330,25 @@ std::uint64_t CommandRegistry::journal_do(const CommandInvocation& inv, bool ok,
     e.ts = now_text();
     e.origin = inv.origin;
     e.name = inv.name;
-    e.args = inv.args;
+    // Every journal path, including policy refusals, omits tensor payloads.
+    if (inv.name == "run.eval" && inv.args.is_object()) {
+        e.args = json::object();
+        for (const char* key : {"request_id", "source", "shape", "shape_count", "values_count", "buffer_bytes"}) {
+            const auto it = inv.args.find(key);
+            if (it != inv.args.end()) e.args[key] = *it;
+        }
+        if (const auto it = inv.args.find("values"); it != inv.args.end()) {
+            if (it->is_array()) e.args["values_count"] = it->size();
+            else if (it->is_object() && it->contains("source")) e.args["source"] = (*it)["source"];
+        }
+    } else {
+        e.args = inv.args;
+    }
+    if (!inv.buffers.empty()) {
+        json sizes = json::object();
+        for (const auto& [key, bytes] : inv.buffers) sizes[key] = bytes ? bytes->size() : 0;
+        e.args["_buffer_bytes"] = std::move(sizes);
+    }
     e.ok = ok;
     e.group = inv.group;
     e.event = "do";
