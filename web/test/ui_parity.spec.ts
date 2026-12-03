@@ -624,6 +624,7 @@ test.describe('standalone browser UI pieces', () => {
 return { draw = function(ctx: UiContext): ()
     ui.text("Step " .. tostring(ctx.step or 0))
     state.set("drawn_step", ctx.step or 0)
+    if ui.button("Resume") then state.set("resume_step", ctx.step or 0) end
 end }`;
     const mock = standaloneUiMock('loading_gate', 'pair', 'Source Pair', script, {}, false);
     const panel = mock.data.loading_gate.pair;
@@ -655,6 +656,17 @@ end }`;
     expect(held.keptLastGoodFrame).toBe(true);
     expect(held.stateValues.drawn_step).toBe(1);
     expect(held.partialFrame).toBe(false);
+    const resume = held.widgets.find((w: any) => w.kind === 'button' && w.label === 'Resume');
+    expect(resume).toBeDefined();
+    const box = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+    await page.mouse.click(box.left + resume.rect[0] + resume.rect[2] / 2,
+      box.top + resume.rect[1] + resume.rect[3] / 2, { delay: 40 });
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.resume_step === 1);
     panel.data.bound_sources[1].step = 2;
     panel.version = 'v4';
     const swapped = await waitGate('ready', 2, 2);

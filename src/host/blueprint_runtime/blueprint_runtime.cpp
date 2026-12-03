@@ -956,11 +956,14 @@ caliper_ui::UiFrameInput build_ui_frame_input(
                 out->shape = rs.tensor.shape();
                 out->data = rs.tensor.data();
                 out->byte_len = rs.tensor.nbytes();
+                out->owner = std::make_shared<caliper_builder::TensorData>(rs.tensor);
                 return true;
             }
             if (rs.table_rows.is_array()) {
                 out->column_names = rs.column_names;
-                out->table_rows = &rs.table_rows;
+                auto rows = std::make_shared<nlohmann::json>(rs.table_rows);
+                out->table_rows = rows.get();
+                out->owner = std::move(rows);
                 return true;
             }
         }

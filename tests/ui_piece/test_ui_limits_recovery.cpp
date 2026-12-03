@@ -1314,6 +1314,7 @@ return { draw = function(ctx: UiContext): ()
     canvas.rect_filled(10, 10, 80, 40, if ctx.step == 2 then 0xFF2266CC else 0xFF228844)
     canvas.finish()
     state.set("visible_step", ctx.step or 0)
+    if ui.button("Resume") then cmd.run("run.pause", { op = "resume" }) end
 end }
 )luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
@@ -1349,9 +1350,24 @@ end }
     CHECK(out.loading);
     CHECK(out.kept_last_good_frame);
     CHECK(out.shown_step == 1);
-    CHECK(out.state_writes.empty());
+    REQUIRE(out.state_writes.size() == 1);
+    CHECK(out.state_writes.front().value == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    const auto button = std::find_if(out.widgets.begin(), out.widgets.end(),
+        [](const auto& widget) { return widget.label == "Resume"; });
+    REQUIRE(button != out.widgets.end());
+    ImGui::GetIO().AddMousePosEvent(button->rect[0] + button->rect[2] * 0.5f,
+                                  button->rect[1] + button->rect[3] * 0.5f);
+    draw();
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    draw();
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    out = draw();
+    REQUIRE(out.commands.size() == 1);
+    CHECK(out.commands.front().name == "run.pause");
+    CHECK(out.commands.front().args["op"] == "resume");
+    CHECK(out.shown_step == 1);
     input.bound_sources[1].step = 2;
     out = draw();
     CHECK_FALSE(out.loading);

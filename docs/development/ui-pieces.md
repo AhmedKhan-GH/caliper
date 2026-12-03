@@ -470,6 +470,8 @@ Before the first complete frame, the view shows a bar with the count of ready so
 
 During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes from its returned output.
 
+Controls remain active when the host can retain the complete source input. They read the displayed snapshot while newer data waits. External draw programs and source buffers without ownership use pixel replay until a complete replacement arrives.
+
 A published live source without a snapshot has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
 
 A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
