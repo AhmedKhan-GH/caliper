@@ -363,7 +363,7 @@ public:
         std::uint32_t rgba8,
         const TextOptions& opts = {});
 
-    // Overlay highlight ring + halo around the most recently emitted shape without affecting hit_id or quota.
+    // Overlay a highlight ring and halo without a hit ID. Each stroke consumes one vector primitive.
     void emit_highlight_last(
         std::uint32_t ring_rgba8,
         std::uint32_t halo_rgba8,

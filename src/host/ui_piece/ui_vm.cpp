@@ -2448,8 +2448,12 @@ std::vector<UiPickKey> parse_lua_pick_keys_array(lua_State* state, int idx, cons
     if (lua_type(state, abs_idx) != LUA_TTABLE)
         luaL_error(state, "%s field 'keys' must be an array of numbers or strings", err_ctx);
     const std::size_t len = static_cast<std::size_t>(std::max(0, lua_objlen(state, abs_idx)));
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->consume_guard(state, len, self->limits.max_resource_elements,
+                        self->resource_elements_max_used, "pick keys");
     if (len > kPickKeysMax)
-        luaL_error(state, "%s field 'keys' exceeds maximum of %zu entries", err_ctx, kPickKeysMax);
+        self->fail_guard(state, std::string(err_ctx) + " field 'keys' exceeds maximum of " +
+            std::to_string(kPickKeysMax) + " entries");
     std::vector<UiPickKey> out;
     out.reserve(len);
     for (std::size_t i = 0; i < len; ++i) {
@@ -4415,6 +4419,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
+    if (backend.vector_guard_exceeded() && !impl_->limits_exceeded) {
+        impl_->limits_exceeded = true;
+        impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
+    }
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
         impl_->time_exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {

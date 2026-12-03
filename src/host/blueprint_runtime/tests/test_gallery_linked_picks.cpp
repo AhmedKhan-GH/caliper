@@ -1468,4 +1468,103 @@ return {
     session.close();
 }
 
+TEST_CASE("linked_picks: guard recovery preserves picks after a scene preview") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    const std::string ws = fresh_dir("linked_picks_recovery");
+    auto opened = caliper_builder::Session::open(ws, {});
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& session = *opened.session;
+    const auto piece = make_inline_ui_piece("pick_recovery", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local fail = state_typed.bool("fail", false)
+    picks.select({key = if fail then 2 else 1, space = "probe"})
+    canvas.begin("marks", 100, 100)
+    canvas.rect_filled(10, 10, 70, 70, theme.line, {key = 1, key_space = "probe"})
+    canvas.finish()
+    if fail then picks.hover({key = 2, space = "probe"}) end
+    if scene.begin("scene", 100, 100, {interactive = false, axes = false, labels = false}) then
+        scene.finish()
+    end
+    if fail then picks.select({keys = table.create(4097, 2), space = "probe"}) end
+end }
+)luau");
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    blueprint::Panel panel;
+    panel.id = "main";
+    panel.primitive = blueprint::Primitive::ui;
+    bp.panels.push_back(panel);
+    blueprint::StateVar fail;
+    fail.id = "fail";
+    fail.type = blueprint::StateType::boolean;
+    fail.default_value = false;
+    bp.states.push_back(fail);
+    bp.pieces.push_back(piece);
+    blueprint::Program program;
+    program.id = "ui";
+    program.panel = "main";
+    program.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(program);
+    invoke_ok(session, "blueprint.new", {{"title", "Pick Recovery"}});
+    invoke_ok(session, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
+    auto& values = session.values();
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_isolated(ws);
+        rt->set_instrument_state(&values, nullptr);
+#if defined(__APPLE__)
+        attach_metal(*rt, c);
+#endif
+        rt->set_blueprint(bp);
+        ImGui::GetIO().AddMousePosEvent(-100, -100);
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    });
+    REQUIRE(c->resize(420, 420));
+    auto frame = [&] {
+        std::string why;
+        REQUIRE_MESSAGE(c->render_step(1.0f / 60.0f, nullptr,
+            [&](const ImRect& area) { rt->draw(area, c->look()); }, nullptr, &why), why);
+    };
+    frame();
+    frame();
+    const ImRect content = rt->last_draw_links().panel_content_rects.at("main");
+    c->with_context([&] { ImGui::GetIO().AddMousePosEvent(content.Min.x + 40, content.Min.y + 40); });
+    frame();
+    const auto good = rt->ui_panel_output("main");
+    REQUIRE(good.has_value());
+    REQUIRE_MESSAGE(good->error.ok(), good->error.message);
+    REQUIRE(good->hover_pick.has_value());
+    CHECK(good->hover_pick->key == caliper_ui::UiPickKey::from_int(1));
+    const auto version = rt->picks_version();
+    const auto spaces = rt->key_space_versions();
+    blueprint::Reference selection;
+    selection.kind = blueprint::Reference::Kind::selection;
+    selection.target = "main";
+    const auto selection_version = values.version(selection);
+    REQUIRE(values.set_state("fail", true, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    frame();
+    const auto failed = rt->ui_panel_output("main");
+    REQUIRE(failed.has_value());
+    CHECK(failed->kept_last_good_frame);
+    CHECK_FALSE(failed->error_card);
+    CHECK(rt->picks_version() == version);
+    CHECK(rt->key_space_versions() == spaces);
+    REQUIRE(values.last_pick("main").has_value());
+    CHECK(values.last_pick("main")->index == 1);
+    CHECK(values.version(selection) == selection_version);
+    REQUIRE(values.set_state("fail", false, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    frame();
+    const auto recovered = rt->ui_panel_output("main");
+    REQUIRE(recovered.has_value());
+    CHECK_MESSAGE(recovered->error.ok(), recovered->error.message);
+    CHECK(recovered->recovered_after_gc);
+    CHECK(rt->picks_version() == version);
+    CHECK(rt->key_space_versions() == spaces);
+    c->with_context([&] { rt.reset(); });
+    session.close();
+}
+
 }  // TEST_SUITE("gpu")

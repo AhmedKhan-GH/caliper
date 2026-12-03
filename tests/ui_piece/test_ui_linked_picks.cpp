@@ -2,6 +2,7 @@
 
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_vm.h"
+#include "caliper_codes.gen.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -99,6 +100,82 @@ caliper_ui::UiPanelDrawOutput draw_host_frame(
 }
 
 }  // namespace
+
+TEST_CASE("linked picks: key arrays consume the cumulative resource guard through pcall") {
+    caliper_ui::UiFrameLimits limits;
+    limits.max_resource_elements = 3;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"luau(
+return { draw = function(_ctx: UiContext): ()
+    picks.select({ keys = {1, 2}, space = "rows" })
+    pcall(function() picks.select({ keys = {3, 4}, space = "rows" }) end)
+end }
+)luau", limits));
+    NullBackend backend;
+    const auto out = vm.frame({}, backend);
+    CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
+    CHECK(out.guard_usage.at("resource_elements").used == 4);
+    CHECK(out.pick_writes.empty());
+}
+
+TEST_CASE("linked picks: highlight strokes consume vector guards through pcall") {
+    HeadlessImGui ui;
+    for (std::size_t limit : {2u, 4u}) {
+        caliper_ui::UiFrameLimits limits;
+        limits.max_vector_primitives = limit;
+        caliper_ui::UiPanelHost host;
+        host.set_piece("highlight_guard", "highlight_guard", R"luau(
+return { draw = function(_ctx: UiContext): ()
+    picks.select({ key = 1, space = "rows" })
+    canvas.begin("marks", 100, 100)
+    pcall(function()
+        canvas.rect_filled(10, 10, 40, 40, theme.line, {key = 1, key_space = "rows"})
+    end)
+    canvas.finish()
+end }
+)luau", limits);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        ui.new_frame();
+        const auto out = draw_host_frame(host, {}, ImVec2(0, 0), ImVec2(200, 200));
+        ui.end_frame();
+        if (limit == 2) {
+            CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
+            CHECK(out.guard_usage.at("vector_primitives").ratio > 1.0);
+        } else {
+            CHECK_MESSAGE(out.error.ok(), out.error.message);
+            CHECK(out.guard_usage.at("vector_primitives").used == 4);
+        }
+    }
+}
+
+TEST_CASE("linked picks: furniture modules preserve scoped picks and source aliases") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("furniture_picks", "furniture_picks", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    picks.select({key = 1, space = "probe"})
+    canvas.begin("furniture", 400, 300)
+    class_bars.draw(0, 0, 180, 120, {0.2, 0.8})
+    tensor_view.draw("tensor", 200, 0, 180, 120, {1, 2, 3, 4}, {width = 2, height = 2})
+    legend.draw(0, 180, 180, {{key = "row", label = "Row"}})
+    canvas.rect_filled(220, 180, 40, 40, theme.line, {key = 1, key_space = "probe"})
+    canvas.finish()
+    local selected = picks.selection("probe")
+    assert(selected ~= nil and selected.key == 1 and selected.space == "root")
+    assert(picks.version("probe") == 1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.slot_to_source["probe"] = "root";
+    ui.new_frame();
+    const auto out = draw_host_frame(host, input, ImVec2(0, 0), ImVec2(500, 400));
+    ui.end_frame();
+    REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+    REQUIRE(out.pick_writes.size() == 1);
+    CHECK(out.pick_writes.front().space == "root");
+}
 
 TEST_CASE("linked picks: strict Luau types cover key spaces, versioned picks, and mark options") {
     const std::string src = R"luau(

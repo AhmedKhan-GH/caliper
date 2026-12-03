@@ -3117,10 +3117,14 @@ void VectorSurface::emit_highlight_last(
     }
     if (!target || target->empty())
         return;
-    if ((halo_rgba8 & IM_COL32_A_MASK) != 0 && halo_width > 0.0f)
+    if ((halo_rgba8 & IM_COL32_A_MASK) != 0 && halo_width > 0.0f) {
+        if (!consume_primitive()) return;
         emit_stroke_geometry(*target, static_cast<ImU32>(halo_rgba8), halo_width, hl_opts, force_close);
-    if ((ring_rgba8 & IM_COL32_A_MASK) != 0 && ring_width > 0.0f)
+    }
+    if ((ring_rgba8 & IM_COL32_A_MASK) != 0 && ring_width > 0.0f) {
+        if (!consume_primitive()) return;
         emit_stroke_geometry(*target, static_cast<ImU32>(ring_rgba8), ring_width, hl_opts, force_close);
+    }
 }
 
 bool VectorSurface::fill(std::uint32_t rgba8, const FillOptions& opts) {

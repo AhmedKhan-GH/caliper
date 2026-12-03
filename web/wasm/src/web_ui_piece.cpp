@@ -745,7 +745,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
         if (pick_write_out) *pick_write_out = out.pick_write;
     }
 
-    {
+    if (out.error.ok()) {
         // Coalesce consecutive implicit hover writes per key space so overlapping keyed marks
         // apply only the topmost hit without oscillating version numbers.
         std::vector<const caliper_ui::UiHoverWrite*> ordered;
