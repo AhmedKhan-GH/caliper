@@ -26,6 +26,7 @@ export type TensorData = {
     dtype: string,
     values: { number },
     truncated: boolean?,
+    generation: number?,
 }
 
 export type TableData = {
@@ -275,6 +276,7 @@ export type CanvasMarkOpts = {
 }
 
 export type DragOpts = {
+    button: ("left" | "right")?,
     space: CoordSpace?,
     z: number?,
     axis: ("x" | "y")?,
@@ -921,6 +923,7 @@ export type LegendModule = {
 }
 
 export type ClassBarsOpts = {
+    read orientation: ("horizontal" | "vertical")?,
     read labels: { read [number]: string }?,
     read true_class: number?,
     read pred_class: number?,

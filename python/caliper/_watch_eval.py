@@ -113,6 +113,8 @@ def _compute_probs_and_prediction(out_f32):
 def _format_input_for_show(x_f32) -> tuple[Any, dict]:
     if x_f32.ndim == 4:
         if x_f32.shape[1] == 1:
+            if x_f32.shape[0] > 1:
+                return x_f32[:, 0], {"dims": ("sample", "height", "width"), "data_view": {"tile": "sample"}}
             return x_f32[0, 0], {}
         return x_f32[0], {"dims": ("channel", "height", "width"), "data_view": {"tile": "channel"}}
     if x_f32.ndim == 3:
@@ -120,6 +122,19 @@ def _format_input_for_show(x_f32) -> tuple[Any, dict]:
             return x_f32[0], {}
         return x_f32, {"dims": ("channel", "height", "width"), "data_view": {"tile": "channel"}}
     return x_f32, {}
+
+
+def _classification_snapshot(x_f32, probs_f32, step):
+    """One source atomically pairs each input with its class scores and model step."""
+    import torch
+
+    if probs_f32 is None or probs_f32.ndim != 2 or x_f32.ndim < 2:
+        return None
+    if x_f32.shape[0] != probs_f32.shape[0]:
+        return None
+    rows = x_f32.shape[0]
+    steps = x_f32.new_full((rows, 1), step if step is not None else -1)
+    return torch.cat((steps, x_f32.reshape(rows, -1), probs_f32.to(x_f32.device)), dim=1)
 
 
 def _format_act_for_show(act_f32) -> tuple[Any, dict]:
@@ -454,6 +469,13 @@ class WatchEvalService:
         x_f32 = x.detach().float().contiguous()
         out_f32 = out.detach().float().contiguous()
         probs_f32, prediction = _compute_probs_and_prediction(out_f32)
+        step_val = (
+            int(step_num)
+            if (isinstance(step_num, int) and not isinstance(step_num, bool)
+                and step_num >= 0
+                and (self.controls is None or self.controls.state != _controls.RUN_NONE))
+            else None
+        )
 
         show_items: list[tuple[str, Any, dict]] = []
         pub_tensors: dict[str, Any] = {}
@@ -472,6 +494,14 @@ class WatchEvalService:
             show_items.append(("eval.probs", probs_f32, {}))
             pub_tensors["eval.probs"] = probs_f32
             sources.append("eval.probs")
+
+        classification = _classification_snapshot(x_f32, probs_f32, step_val)
+        if classification is not None:
+            # Match the display budget to the snapshot to preserve each input value and score.
+            show_items.append(("eval.classification", classification,
+                               {"data_view": {"budget": {"max_extent": max(classification.shape)}}}))
+            pub_tensors["eval.classification"] = classification
+            sources.append("eval.classification")
 
         for label, _mod, act_name in self._modules:
             act = captured.get(label)
@@ -507,13 +537,6 @@ class WatchEvalService:
 
         self._show_views(show_items)
 
-        step_val = (
-            int(step_num)
-            if (isinstance(step_num, int) and not isinstance(step_num, bool)
-                and step_num >= 0
-                and (self.controls is None or self.controls.state != _controls.RUN_NONE))
-            else None
-        )
         return {
             "step": step_val,
             "input_shape": [int(d) for d in x_f32.shape],

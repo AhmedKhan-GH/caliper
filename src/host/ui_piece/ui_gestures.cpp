@@ -724,6 +724,11 @@ UiDragResult UiGestureStore::step_drag(
         (capture_kind_ == CaptureKind::Drag && capture_scope_ == scope_str && capture_id_ == id_str);
     const bool other_active = (capture_kind_ != CaptureKind::None && !is_this_active);
 
+    const bool right_button = is_this_active ? active_drag_.right_button : opts.right_button;
+    const bool button_pressed = right_button ? ptr.right_pressed : ptr.left_pressed;
+    const bool button_down = right_button ? ptr.right_down : ptr.left_down;
+    const bool button_released = right_button ? ptr.right_released : ptr.left_released;
+
     bool radius_hit = false;
     if (opts.radius.has_value() && ptr.valid && (ptr.hovered || ptr.surface_active)) {
         const double dx_px = static_cast<double>(ptr.screen_x) - static_cast<double>(handle_screen_x);
@@ -740,7 +745,7 @@ UiDragResult UiGestureStore::step_drag(
         if (res.state.hovered)
             scopes_with_hovered_drag_cur_.insert(scope_str);
 
-        if (can_interact && ptr.left_pressed && hit_now) {
+        if (can_interact && button_pressed && hit_now) {
             if (on_capture)
                 on_capture(&ptr_space_x, &ptr_space_y);
 
@@ -750,6 +755,7 @@ UiDragResult UiGestureStore::step_drag(
             capture_touched_frame_ = frame_seq_;
 
             active_drag_ = ActiveDragState{};
+            active_drag_.right_button = right_button;
             active_drag_.scope = scope_str;
             active_drag_.id = id_str;
             active_drag_.origin_x = x;
@@ -861,7 +867,7 @@ UiDragResult UiGestureStore::step_drag(
     res.state.changed = moved;
     res.state.t = nt;
 
-    if (ptr.left_released || !ptr.left_down) {
+    if (button_released || !button_down) {
         capture_kind_ = CaptureKind::None;
         capture_scope_.clear();
         capture_id_.clear();

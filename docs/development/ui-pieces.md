@@ -454,7 +454,9 @@ return {
 
 The C++ runtime owns pointer capture, drag constraints, region selection, and `Escape` cancellation in `src/host/ui_piece/ui_gestures.{h,cpp}`. Native targets and `caliper-views.wasm` compile this same gesture store. `canvas.drag`, `canvas.brush`, `canvas.lasso`, and `canvas.mark` work inside `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. Inside `plot.begin`, active host gestures suppress ImPlot pan, box-select, wheel zoom, and double-click fit automatically. Inside `scene.begin`, active host gestures suppress left-drag `SceneView` orbit and pan automatically. `canvas.input()` and `canvas.local_pointer()` remain available for raw pointer loops.
 
-`canvas.drag(id, x, y, opts?)` owns press, grab offset, out-of-bounds capture, release, and `Escape` cancellation for any handle `id`. A drag starts when a left press matches `canvas.hit() == id` or lands within `opts.radius` pixels of `(x, y)`. The runtime stores the pre-drag origin and grab offset, thus the handle never jumps on press. When the user presses `Escape` during a drag, `canvas.drag` returns `(origin_x, origin_y)` with `cancelled = true` and `changed = true`.
+`canvas.drag(id, x, y, opts?)` owns press, grab offset, out-of-bounds capture, release, and `Escape` cancellation for any handle `id`. Set `button = "right"` for an erase stroke. The default is `"left"`. Capture keeps its original button until release or cancellation.
+
+A drag starts when a press on the selected button matches `canvas.hit() == id` or lands within `opts.radius` pixels of `(x, y)`. The runtime stores the pre-drag origin and grab offset, thus the handle never jumps on press. When the user presses `Escape` during a drag, `canvas.drag` returns `(origin_x, origin_y)` with `cancelled = true` and `changed = true`.
 
 `DragOpts` constrains motion in `"pixels"`, `"plot"`, or `"world"` space and defaults to `canvas.get_space()`. Set `axis = "x"` or `"y"` to lock motion along one axis from the press origin. Set `path` to a polyline `{ { x1, y1 }, ... }` to project motion onto segments and report arc-length `t` in `[0, 1]`. Use `min_x`, `max_x`, `min_y`, and `max_y` to clamp coordinates. Use `snap_x`, `snap_y`, or `snap_values` to quantize coordinates or path progress `t`.
 
@@ -563,6 +565,8 @@ Every furniture module uses only Sternbild `theme` tokens and checks all numeric
 | `tensor_view` | `tensor_view.draw(id, x, y, w, h, tensor_or_values?, opts?) -> TensorViewState` | Empty hatched `"Empty tensor"` frame, diagonal-slashed NaN cell masks and `"NaN"` badge, constant `"Constant <v>"` caption, downsampled `"Truncated"` badge |
 | `state_typed` | `state_typed.number(id, fallback, min?, max?) -> number`, `state_typed.int(id, fallback, min?, max?) -> number`, `state_typed.bool(id, fallback) -> boolean`, `state_typed.str(id, fallback, max_len?) -> string`, `state_typed.numbers(id, fallback, max_len?) -> { number }` | Rejects absent, wrong-type, or non-finite values, clamps numeric bounds, rounds integers, truncates strings, and filters non-finite array entries |
 
+`class_bars.draw` uses horizontal rows by default. Set `orientation = "vertical"` for a compact chart with class labels below the bars. Hover a bar for its probability.
+
 ### Same-Frame Continuous Channel
 
 Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. In Caliper App, `BlueprintRuntime` executes `state.set` and `cursor.*` writes directly against `ValueStore` and `StepHistory` before GPU scene panels draw. Slider drags, toggles, and cursor scrubs thus update bound WGSL `params` and resource steps on the same frame. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps. A person can scrub freely across hundreds of frames without clutter or confirmation prompts.
@@ -590,7 +594,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `CoordSpace` | `"pixels" \| "plot" \| "world"` |
 | `MarkKey` | `number \| string` |
 | `CanvasMarkOpts` | `key: PickKey?`, `key_space: string?`, `id: string?`, `hit_padding: number?`, `space: CoordSpace?`, `z: number?`, `auto_highlight: boolean?`, `selectable: boolean?` |
-| `DragOpts` | `space: CoordSpace?`, `z: number?`, `axis: ("x" \| "y")?`, `path: { { number } }?`, `min_x: number?`, `max_x: number?`, `min_y: number?`, `max_y: number?`, `snap_x: number?`, `snap_y: number?`, `snap_values: { number }?`, `radius: number?` |
+| `DragOpts` | `button: ("left" \| "right")?`, `space: CoordSpace?`, `z: number?`, `axis: ("x" \| "y")?`, `path: { { number } }?`, `min_x: number?`, `max_x: number?`, `min_y: number?`, `max_y: number?`, `snap_x: number?`, `snap_y: number?`, `snap_values: { number }?`, `radius: number?` |
 | `DragState` | `active: boolean`, `started: boolean`, `changed: boolean`, `released: boolean`, `cancelled: boolean`, `hovered: boolean`, `dx: number`, `dy: number`, `t: number?` |
 | `GestureMark` | `key: MarkKey`, `x: number`, `y: number`, `z: number?`, `key_space: string?` |
 | `BrushOpts` | `space: CoordSpace?`, `z: number?`, `key_space: string?`, `draw: boolean?`, `clear_on_click: boolean?`, `marks: { GestureMark }?` |
@@ -606,7 +610,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 | `ScenePointsOpts` | `xs: { number }?`, `ys: { number }?`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `radii: { number }?`, `size: number?`, `source: string?`, `x: ColumnRef?`, `y: ColumnRef?`, `z: ColumnRef?`, `color_col: ColumnRef?`, `size_col: ColumnRef?`, `colormap: string?`, `vmin: number?`, `vmax: number?`, `key: PickKey?`, `keys: PickKeyList?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
 | `SceneLinesOpts` | `xs: { number }?`, `ys: { number }?`, `zs: { number }?`, `colors: { number }?`, `color: number?`, `width: number?`, `strip: boolean?`, `source: string?`, `x: ColumnRef?`, `y: ColumnRef?`, `z: ColumnRef?`, `color_col: ColumnRef?`, `colormap: string?`, `vmin: number?`, `vmax: number?`, `key: PickKey?`, `keys: PickKeyList?`, `key_space: string?`, `auto_highlight: boolean?`, `selectable: boolean?` |
 | `SeriesData` | `x: { number }`, `y: { number }` |
-| `TensorData` | `shape: { number }`, `dtype: string`, `values: { number }`, `truncated: boolean?` |
+| `TensorData` | `shape: { number }`, `dtype: string`, `values: { number }`, `truncated: boolean?`, `generation: number?` |
 | `TableData` | `columns: { string }`, `rows: { { any } }`, `total_rows: number`, `truncated: boolean?` |
 | `ResourceData` | `step: number`, `count: number`, `stride: number`, `width: number`, `height: number`, `fields: { string }`, `values: { any }`, `truncated: boolean?` |
 | `PickKey` | `number \| string` |
@@ -644,6 +648,12 @@ A UI piece evaluates interactive inputs on the watched model through `cmd.run("r
 Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, thus a `3x512x512` (`3 MiB`) input transfers cleanly. Payloads up to `16,384` elements use `data_b64` base64 chunks, and larger payloads use a Caliper Net v3.2 binary `Section` named `"input"`. `CommandJournal` stores compact metadata (`buffer_bytes` and `shape`, or `source` and `shape`) on both success and failure. A `3x512x512` `run.eval` buffer call writes a `213 B` journal line in `0.285 ms`.
 
 `RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+
+A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
+
+A classification evaluation also publishes `live:eval.classification` as one tensor. Each row contains the model step, flattened input, and class probabilities, in that order. A step of `-1` means that the step is unknown. The row pairs input and output in one snapshot, even when other panels submit evaluations. For MNIST, its shape is `[B, 795]`: one step, 784 normalized pixels, and ten probabilities.
+
+A grayscale evaluation batch exposes every sample in the tiled `live:eval.input` source. A single sample keeps its two-dimensional image shape.
 
 Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
 

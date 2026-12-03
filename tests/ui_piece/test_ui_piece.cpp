@@ -1453,6 +1453,9 @@ return {
         if t.truncated ~= true then
             error("expected tensor truncated flag")
         end
+        if t.generation ~= 42 then
+            error("unexpected tensor generation")
+        end
 
         local missing_tb = sources.table("absent")
         if missing_tb ~= nil then
@@ -1516,6 +1519,7 @@ return {
         "f32",
         {1.5, 2.5, 3.5, 4.5, 5.5, 6.5},
         true,
+        42,
     };
     input.tables["metrics"] = caliper_ui::UiTableData{
         {"step", "loss", "tag", "ok"},
@@ -5830,6 +5834,10 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             "morph.blueprint.toml",
             2u,
         },
+        {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
+         mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
+        {"spatial_invariance", mnist_dir / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
+         mnist_dir / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "spatial_invariance.blueprint.toml", 2u},
     };
 
     std::set<std::string> verified_pieces;
@@ -5896,7 +5904,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 8u);
+    CHECK(disk_pieces.size() == 10u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -6104,6 +6112,12 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
                 };
             }
         }
+        if (piece_name == "mnist_transform_probe") {
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.25));
+            in.tensors["labels"] = make_tensor({2}, {7, 4});
+        }
         return in;
     };
 
@@ -6216,7 +6230,13 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
                                             t * std::cos(static_cast<double>(j) * 0.1);
                     }
                 }
-                frame_in.tensors["eval_input"] = make_tensor({16, 1, 28, 28}, std::move(eval_in_vals));
+                std::vector<double> paired(16u * 795u);
+                for (std::size_t b = 0; b < 16u; ++b) {
+                    paired[b * 795u] = 100;
+                    std::copy_n(eval_in_vals.begin() + b * 784u, 784u, paired.begin() + b * 795u + 1u);
+                    std::copy_n(probs.begin() + b * 10u, 10u, paired.begin() + b * 795u + 785u);
+                }
+                frame_in.tensors["eval_result"] = make_tensor({16, 795}, std::move(paired));
                 frame_in.tensors["eval_probs"] = make_tensor({16, 10}, std::move(probs));
                 frame_in.tensors["eval_output"] = make_tensor({16, 10}, std::move(logits));
                 frame_in.tensors["eval_fc1"] = make_tensor({16, 128}, std::move(fc1));
@@ -7015,5 +7035,100 @@ return {
         CHECK(res.state_writes[1].value == nlohmann::json::array({"a", "b"}));
         CHECK(res.state_writes[2].value == nlohmann::json::array({true, false}));
         CHECK(res.state_writes[3].value == nlohmann::json::array({"x", 3.0, true}));
+    }
+}
+
+TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
+    const std::string source = read_text_file(path);
+    REQUIRE_FALSE(source.empty());
+    const auto checked = caliper_ui::check_and_compile_ui_piece(source);
+    REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.message);
+    for (const bool shift : {false, true}) {
+        CAPTURE(shift);
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
+        HeadlessVectorBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 640;
+        input.height = 600;
+        input.step = 12;
+        input.states = {{"probe_method", shift ? "shift" : "occlusion"}, {"probe_digit", 0},
+                        {"probe_x", shift ? 0 : 11}, {"probe_y", shift ? 0 : 11}, {"cover_index", 3}};
+        std::vector<double> images(2 * 784, 0.0);
+        // Distinct off-center impulses let the test identify integer translations without interpolation.
+        images[9 * 28 + 8] = 1;
+        images[784 + 18 * 28 + 17] = 0.75;
+        for (int page = 0; page < 8; ++page)
+            input.tensors["images_" + std::to_string(page)] =
+                {{64, 784}, "f32", std::vector<double>(64 * 784, 0.0)};
+        std::copy(images.begin(), images.end(), input.tensors["images_0"].values.begin());
+        input.tensors["labels"] = {{2}, "f32", {7, 4}};
+        auto frame = [&]() {
+            ++input.frame;
+            const auto out = vm.frame(input, backend);
+            REQUIRE_MESSAGE(out.ok(), out.error.message);
+            for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+            return out;
+        };
+        auto submit = frame();
+        REQUIRE(submit.commands.size() == 1);
+        REQUIRE(submit.commands[0].name == "run.eval");
+        const auto& bytes = *submit.commands[0].buffers.at("values");
+        const std::size_t n = bytes.size() / (784 * sizeof(float));
+        REQUIRE(n == (shift ? 18 : 32));
+        std::vector<double> normalized(n * 784);
+        for (std::size_t i = 0; i < normalized.size(); ++i) {
+            float value;
+            std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
+            normalized[i] = value;
+        }
+        if (!shift) {
+            CHECK(normalized[11 * 28 + 11] == 0.0);
+            CHECK(normalized[16 * 28 + 16] == 0.0);
+            CHECK(normalized[17 * 28 + 17] == doctest::Approx(-0.1307 / 0.3081));
+        }
+        std::vector<double> probabilities(n * 10, 0.0);
+        for (std::size_t row = 0; row < n; ++row) {
+            int brightest = 0;
+            for (int i = 1; i < 784; ++i)
+                if (normalized[row * 784 + i] > normalized[row * 784 + brightest]) brightest = i;
+            const bool second_digit = brightest / 28 >= 17;
+            const bool down_shift = brightest / 28 == 10 && brightest % 28 == 8;
+            const int top = second_digit || down_shift ? 4 : 3;
+            probabilities[row * 10 + top] = 0.8;
+            probabilities[row * 10 + 7] = 0.2;
+        }
+        std::vector<double> paired(n * 795);
+        for (std::size_t row = 0; row < n; ++row) {
+            paired[row * 795] = 12;
+            std::copy_n(normalized.begin() + row * 784, 784, paired.begin() + row * 795 + 1);
+            std::copy_n(probabilities.begin() + row * 10, 10, paired.begin() + row * 795 + 785);
+        }
+        input.tensors["eval_result"] = {{static_cast<int64_t>(n), 795}, "f32", paired, false, 0};
+        frame();
+        CHECK(input.states["completed"] == 0); // Old versions cannot satisfy a new request.
+        input.tensors["eval_result"].generation = 1;
+        input.tensors["eval_result"].values[784] += 1;
+        frame();
+        CHECK(input.states["completed"] == 0); // Another control's input cannot become this probe's result.
+        input.tensors["eval_result"].values = paired;
+        frame();
+        CHECK(input.states["completed"] == n);
+        CHECK(input.states["true_class"] == 7); // The baseline prediction is deliberately wrong.
+        CHECK(input.states["score_7"].get<double>() == doctest::Approx(0.2));
+        if (shift) {
+            CHECK(input.states["complete_digits"] == 2);
+            CHECK(input.states["top1_change"].get<double>() == doctest::Approx(0.5));
+            CHECK(input.states["consistency"].get<double>() == doctest::Approx(73.0 / 81.0));
+        }
+        input.states["probe_x"] = shift ? 1 : 0;
+        frame();
+        if (!shift) CHECK(input.states["retained"] == true);
+        input.step = 13;
+        frame();
+        CHECK(input.states["completed"] == 0);
+        CHECK(input.states["retained"] == true);
     }
 }

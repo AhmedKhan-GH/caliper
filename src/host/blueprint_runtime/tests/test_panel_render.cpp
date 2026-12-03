@@ -177,6 +177,11 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
 
         std::vector<float> probs = {0.004f, 0.006f, 0.022f, 0.910f, 0.003f, 0.018f, 0.005f, 0.009f, 0.016f, 0.007f};
         live->set_tensor("live:eval.probs", make_f32_tensor({1, 10}, probs));
+        std::vector<float> paired(795);
+        paired[0] = 40;
+        std::copy(img.begin(), img.end(), paired.begin() + 1);
+        std::copy(probs.begin(), probs.end(), paired.begin() + 785);
+        live->set_tensor("live:eval.classification", make_f32_tensor({1, 795}, paired));
     }
     return live;
 }

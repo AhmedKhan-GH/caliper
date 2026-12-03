@@ -590,6 +590,7 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
                 e.bounds.push_back("tensor " + s.slot + " cut at " + std::to_string(kUiTensorValuesMax) + " values");
             tensors[s.slot] = {{"shape", t.shape()},
                                {"dtype", dtype_name(t.dtype())},
+                               {"generation", s.generation},
                                {"values", vector_json(vals)},
                                {"truncated", truncated}};
         } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {

@@ -13,8 +13,8 @@ id = "digit_meta"
 catalog = "live:program.probe_digit_meta"
 
 [[source]]
-id = "eval_input"
-catalog = "live:eval.input"
+id = "eval_result"
+catalog = "live:eval.classification"
 
 [[source]]
 id = "eval_probs"
@@ -141,7 +141,7 @@ default = false
 id = "morph_stage"
 primitive = "ui"
 title = "Morph & Decision Boundary"
-bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_input = "eval_input", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
+bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
 
 [[panel]]
 id = "digit_selector"
@@ -280,13 +280,13 @@ fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "digit_selector_ui"
 title = "Test Digit Selector"
-piece = { from = "workspace", hash = "sha256:b8c572968dd3c26cb3ab91d5d60ef3e43243db214aacae584405dad1a59f532a", name = "morph_digit_selector", version = 1 }
+piece = { from = "workspace", hash = "sha256:0b0459f93f35d1dabee836d58d4acf553095677838f41a2a09fa2771aa053766", name = "morph_digit_selector", version = 1 }
 panel = "digit_selector"
 
 [[program]]
 id = "morph_stage_ui"
 title = "Morph & Decision Boundary"
-piece = { from = "workspace", hash = "sha256:7685936ff682b0821609468077f0b002dc473aaf5a08afd03ab21fe05be5e998", name = "morph_boundary_stage", version = 1 }
+piece = { from = "workspace", hash = "sha256:64308ec106ec5003030de42c2d26f7cf039c0ea5524ac6a6a6e6b923881c12fe", name = "morph_boundary_stage", version = 1 }
 panel = "morph_stage"
 
 [layout]

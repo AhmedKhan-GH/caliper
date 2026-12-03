@@ -29,7 +29,7 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 
 MNIST ships built into Caliper App under `examples/mnist/` as the canonical built-in demo. You open **MNIST** directly from the start screen of Caliper App without a separate download. When the `examples` Python feature is absent, Caliper App offers `caliper setup examples` to install PyTorch and TorchVision in its private environment.
 
-The demo workspace stores its parts in two folders under `examples/mnist/`. Blueprint instruments live under `examples/mnist/instruments/`, and shared UI pieces live under `examples/mnist/pieces/`. Each milestone adds its user-facing feature as a part of this single MNIST demo. The workspace ships three parts: **Grand Tour**, **Draw**, and **Morph**.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Morph, Digit Occlusion, and Spatial Invariance.
 
 ## Grand Tour
 
@@ -115,6 +115,28 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
     ```sh
     python tests/acceptance/grand_tour_instrument.py
     ```
+
+## Digit Occlusion
+
+Digit Occlusion shows how a grey square changes the network output. Drag the square across a probe digit, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`, including when the original prediction is wrong.
+
+The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
+
+Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. A new model step clears the map. The score panel marks prior results as retained while an evaluation is in flight.
+
+## Spatial Invariance
+
+Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
+
+The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
+
+Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and pause training for a complete scan at one step. These MNIST views use the published measures with a one-pixel neighborhood. They do not reproduce the papers' ImageNet benchmark results. Rotation and scale controls require a separate published schedule and are absent.
+
+Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
+
+Compute bridges expose the 512 probe images and labels through the live catalog. Eight pages contain 64 digits each. Each page contains 50,176 values and has a 224 × 224 shape. This shape fits the 512-value display extent and the 65,536-value serialization limit. Evaluation snapshots set an exact display budget to preserve their input and class values.
+
+A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
 
 ## Draw and Morph
 

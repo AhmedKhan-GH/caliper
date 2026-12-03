@@ -111,25 +111,25 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:0f9e354b2a3eec1268ad2f88936878cfd26e27fd0221f3cd28b5c95d8089da00", name = "digit_draw_pad", version = 1 }
+piece = { from = "workspace", hash = "sha256:9ba7200ee83f228307c1d92a0686d2d791deb7e649b513fdf7dd3e58c20d2198", name = "digit_draw_pad", version = 1 }
 panel = "draw_pad"
 
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:872a24d00e38456990b9035a4952a86305f446a2ceb1b17d2e727c51f26b07a5", name = "conv_layer_maps", version = 1 }
+piece = { from = "workspace", hash = "sha256:8f48909a2fc90d59f40d96d937de2385252c5d7b752ca9780355422cf82cf450", name = "conv_layer_maps", version = 1 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:955f8e16a247e7268115fb0880ac98814aa2c267f819bf3d529c54b02c1b74f0", name = "pool_and_channel_detail", version = 1 }
+piece = { from = "workspace", hash = "sha256:3ef3aa02844ffee1c55ab0a0905547861f2bdb6f56f87b7da116b29c6657a9eb", name = "pool_and_channel_detail", version = 1 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:d987bde1eb2b11309251836e396630506725d0a63760e374438813f1be35464b", name = "dense_layer_response", version = 1 }
+piece = { from = "workspace", hash = "sha256:f4f0ea7420bc8ef65175b84ac8484853527397b21dacddb9c0216da2c04790bf", name = "dense_layer_response", version = 1 }
 panel = "dense_layers"
 
 [layout]

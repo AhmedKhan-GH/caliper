@@ -576,6 +576,47 @@ function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array,
 // ============================================================================
 
 test.describe('standalone browser UI pieces', () => {
+  for (const name of ['digit_occlusion', 'spatial_invariance']) {
+    test(`${name} displays all 512 probe digits without write commands`, async ({ page }, info) => {
+      test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+      test.setTimeout(120_000);
+      const source = fs.readFileSync(path.join(REPO, 'examples/mnist/pieces/mnist_transform_probe/1/ui.luau'), 'utf8');
+      const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
+      let mock: MockApp;
+      if (fixtureDir) {
+        mock = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
+      } else {
+        mock = standaloneUiMock(name, 'probe_stage', name, source, {
+          probe_method: name === 'spatial_invariance' ? 'shift' : 'occlusion', probe_digit: 511,
+        }, false);
+        const tensors: Json = {
+          labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
+        };
+        for (let p = 0; p < 8; p++) {
+          tensors[`images_${p}`] = {
+            shape: [64, 784], dtype: 'f32', truncated: false,
+            values: Array.from({ length: 64 * 784 }, (_, i) => (i % 28) / 27),
+          };
+        }
+        mock.data[name].probe_stage.data.tensors = tensors;
+      }
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await mockApp(page, mock, WASM);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openBlueprint(page, name);
+      const stats = await waitUiStats(page, 'probe_stage', { minFrames: 3, expectErrorCard: false }, errors);
+      expect(stats.stateValues.probe_count).toBe(512);
+      expect(stats.stateValues.probe_digit).toBe(511);
+      expect(stats.widgets.some((w) => w.label === 'Probe Digit')).toBe(true);
+      expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
+      expect(stats.commandsQueued).toBe(0);
+      expect(mock.requests.every((r) => r.name.startsWith('GET ') ||
+        ['instrument.list', 'blueprint.get', 'panel.data'].includes(r.name))).toBe(true);
+      expect(errors).toEqual([]);
+    });
+  }
+
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
     test.skip(info.project.name !== 'canvas2d', 'Canvas 2D fallback test runs only on canvas2d');
     const errors: string[] = [];

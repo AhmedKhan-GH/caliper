@@ -673,6 +673,11 @@ return {
             state.set("bar_hit", bar_hit)
         end
 
+        local vertical_hit = class_bars.draw(10, 180, 220, 100, table.create(10, 0.1), {
+            orientation = "vertical", index_base = 0,
+        })
+        if vertical_hit ~= nil then state.set("vertical_hit", vertical_hit) end
+
         local tv = tensor_view.draw("grid", 250, 44, 240, 220, {
             1.0, 2.0,
             0 / 0, 4.0,
@@ -728,8 +733,15 @@ return {
     }
     CHECK(bar_hit == 2);
 
-    // Frame 4: hover bottom-left cell (row=1, col=0) of tensor_view (which is NaN).
-    const auto r2 = draw_at(320.0f, 200.0f, 4);
+    const auto vertical = draw_at(212.0f, 220.0f, 4);
+    REQUIRE_MESSAGE(vertical.error.ok(), vertical.error.message);
+    bool tenth_class = false;
+    for (const auto& sw : vertical.state_writes)
+        if (sw.id == "vertical_hit" && sw.value == 9) tenth_class = true;
+    CHECK(tenth_class);
+
+    // Frame 5: hover bottom-left cell (row=1, col=0) of tensor_view (which is NaN).
+    const auto r2 = draw_at(320.0f, 200.0f, 5);
     REQUIRE_MESSAGE(r2.error.ok(), r2.error.message);
     int tv_row = -1;
     int tv_col = -1;

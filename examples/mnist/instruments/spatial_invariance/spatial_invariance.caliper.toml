@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.spatial-invariance"
+name = "Spatial Invariance"
+version = "0.1.0"
+summary = "Measure prediction changes and classification consistency under one-pixel shifts."
+kind = "blueprint"
+blueprint = "spatial_invariance.blueprint.toml"

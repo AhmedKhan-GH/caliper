@@ -13,19 +13,6 @@ local PRESETS: { PresetPair } = {
     { label = "2 -> 7", a = 2 * 8, b = 7 * 8 },
 }
 
-local CLASS_COLORS: { number } = {
-    theme.rgba(92, 168, 240, 255),  -- 0
-    theme.rgba(82, 206, 148, 255),  -- 1
-    theme.rgba(235, 108, 102, 255), -- 2
-    theme.rgba(176, 132, 242, 255), -- 3
-    theme.rgba(74, 206, 224, 255),  -- 4
-    theme.rgba(238, 186, 78, 255),  -- 5
-    theme.rgba(236, 120, 178, 255), -- 6
-    theme.rgba(164, 214, 92, 255),  -- 7
-    theme.rgba(128, 152, 248, 255), -- 8
-    theme.rgba(242, 142, 82, 255),  -- 9
-}
-
 local cached_bank: { number }? = nil
 local cached_class_a = -1
 local cached_class_b = -1
@@ -33,30 +20,6 @@ local tiles_a: { TensorData } = {}
 local tiles_b: { TensorData } = {}
 local last_hit_a: string? = nil
 local last_hit_b: string? = nil
-
-local function get_int_state(id: string, fallback: number): number
-    local v = state.get(id)
-    if type(v) == "number" then
-        return math.floor(v + 0.5)
-    end
-    return fallback
-end
-
-local function get_num_state(id: string, fallback: number): number
-    local v = state.get(id)
-    if type(v) == "number" then
-        return v
-    end
-    return fallback
-end
-
-local function get_str_state(id: string, fallback: string): string
-    local v = state.get(id)
-    if type(v) == "string" then
-        return v
-    end
-    return fallback
-end
 
 local function extract_class_tiles(bank_vals: { number }, digit_cls: number): { TensorData }
     local out: { TensorData } = {}
@@ -94,18 +57,19 @@ local function draw_digit_grid(
     selected_ex: number,
     tiles: { TensorData },
     meta_vals: { number }?,
-    avail_w: number
+    avail_w: number,
+    max_cell: number
 ): (number?, number?)
     local gap = 5.0
     local pad = 3.0
     local cw = math.max(avail_w, 180.0)
-    local cell = math.clamp(math.floor((cw - pad * 2.0 - gap * 3.0) / 4.0), 40, 68)
+    local cell = math.clamp(math.floor((cw - pad * 2.0 - gap * 3.0) / 4.0), 28, max_cell)
     local label_h = 14.0
     local row_h = cell + label_h
     local ch = pad * 2.0 + row_h * 2.0 + gap
     local total_w = cell * 4.0 + gap * 3.0
     local start_x = math.floor((cw - total_w) * 0.5)
-    local cls_color = CLASS_COLORS[digit_cls + 1] or theme.accent
+    local cls_color = theme.series_color(digit_cls + 1)
 
     local inp = canvas.begin(canvas_id, cw, ch)
     canvas.rect_filled(0, 0, cw, ch, theme.deep)
@@ -182,7 +146,11 @@ end
 
 return {
     draw = function(ctx: UiContext): ()
-        local avail_w, _avail_h = ui.avail_size()
+        local avail_w, avail_h = ui.avail_size()
+        local flip_a = state_typed.number("flip_alpha", -1.0)
+        local flip_n = state_typed.int("flip_count", 0)
+        local summary_extra = if flip_n > 0 and flip_a >= 0 then 2 * (theme.row_height + theme.space_1) else 0
+        local max_cell = math.clamp((avail_h - 400 - summary_extra) / 4, 28, 68)
 
         -- Cache the fixed 80-digit probe atlas once to avoid re-decoding 62,720 floats every frame.
         if not cached_bank then
@@ -195,13 +163,13 @@ return {
         local meta = sources.tensor("meta")
         local meta_vals: { number }? = if meta and #meta.values >= 320 then meta.values else nil
 
-        local slot_a = math.clamp(get_int_state("digit_a", 32), 0, 79)
-        local slot_b = math.clamp(get_int_state("digit_b", 72), 0, 79)
+        local slot_a = state_typed.int("digit_a", 32, 0, 79)
+        local slot_b = state_typed.int("digit_b", 72, 0, 79)
         local cls_a = math.floor(slot_a / 8)
         local ex_a = slot_a % 8
         local cls_b = math.floor(slot_b / 8)
         local ex_b = slot_b % 8
-        local mode_str = get_str_state("morph_mode", "linear")
+        local mode_str = state_typed.str("morph_mode", "linear")
 
         if cached_bank then
             if cached_class_a ~= cls_a then
@@ -232,12 +200,12 @@ return {
         if ui.button("Swap A <-> B", act_w, 22) then
             state.set("digit_a", slot_b)
             state.set("digit_b", slot_a)
-            local cur_a = get_num_state("morph_alpha", 0.5)
+            local cur_a = state_typed.number("morph_alpha", 0.5)
             state.set("morph_alpha", 1.0 - cur_a)
         end
         ui.same_line()
         if ui.button("Re-scan", act_w, 22) then
-            local seq = get_int_state("rescan_seq", 0)
+            local seq = state_typed.int("rescan_seq", 0)
             state.set("rescan_seq", seq + 1)
         end
 
@@ -268,13 +236,13 @@ return {
         ui.same_line()
         ui.text_mono(string.format("digit %d  #%d  pred %d (%.1f%%)", ta, ia, pa, ca * 100.0))
 
-        local next_ca, ca_changed = ui.segmented("##cls_a", cls_a + 1, CLASS_LABELS)
+        local next_ca, ca_changed = ui.combo("##cls_a", cls_a + 1, CLASS_LABELS)
         if ca_changed then
             state.set("digit_a", (next_ca - 1) * 8 + ex_a)
         end
 
         if #tiles_a == 8 then
-            local picked_a, _hov_a = draw_digit_grid("grid_a", "a_", cls_a, ex_a, tiles_a, meta_vals, avail_w)
+            local picked_a, _hov_a = draw_digit_grid("grid_a", "a_", cls_a, ex_a, tiles_a, meta_vals, avail_w, max_cell)
             if picked_a ~= nil then
                 state.set("digit_a", cls_a * 8 + picked_a)
             end
@@ -297,13 +265,13 @@ return {
         ui.same_line()
         ui.text_mono(string.format("digit %d  #%d  pred %d (%.1f%%)", tb, ib, pb, cb * 100.0))
 
-        local next_cb, cb_changed = ui.segmented("##cls_b", cls_b + 1, CLASS_LABELS)
+        local next_cb, cb_changed = ui.combo("##cls_b", cls_b + 1, CLASS_LABELS)
         if cb_changed then
             state.set("digit_b", (next_cb - 1) * 8 + ex_b)
         end
 
         if #tiles_b == 8 then
-            local picked_b, _hov_b = draw_digit_grid("grid_b", "b_", cls_b, ex_b, tiles_b, meta_vals, avail_w)
+            local picked_b, _hov_b = draw_digit_grid("grid_b", "b_", cls_b, ex_b, tiles_b, meta_vals, avail_w, max_cell)
             if picked_b ~= nil then
                 state.set("digit_b", cls_b * 8 + picked_b)
             end
@@ -314,14 +282,12 @@ return {
         ui.separator()
 
         -- Section 4: Boundary Summary & Live Run Telemetry
-        local flip_a = get_num_state("flip_alpha", -1.0)
-        local flip_f = get_int_state("flip_from", -1)
-        local flip_t = get_int_state("flip_to", -1)
-        local flip_p = get_num_state("flip_prob", 0.0)
-        local flip_s = get_num_state("flip_slope", 0.0)
-        local flip_n = get_int_state("flip_count", 0)
+        local flip_f = state_typed.int("flip_from", -1)
+        local flip_t = state_typed.int("flip_to", -1)
+        local flip_p = state_typed.number("flip_prob", 0.0)
+        local flip_s = state_typed.number("flip_slope", 0.0)
 
-        ui.text("Boundary")
+        ui.text(string.format("Boundary %.3f", state_typed.number("morph_alpha", 0.48)))
         if flip_n > 0 and flip_a >= 0.0 then
             ui.same_line()
             ui.text_mono(string.format("alpha* %.4f  (%d -> %d)", flip_a, flip_f, flip_t))

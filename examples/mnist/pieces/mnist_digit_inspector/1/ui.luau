@@ -1,24 +1,9 @@
 --!strict
 
-local CLASS_RGB: { { number } } = {
-	{ 78, 154, 241 },  -- 0 Steel Blue
-	{ 239, 98, 98 },   -- 1 Coral Red
-	{ 64, 196, 170 },  -- 2 Mint Teal
-	{ 176, 122, 238 }, -- 3 Violet
-	{ 146, 204, 82 },  -- 4 Lime Olive
-	{ 235, 118, 178 }, -- 5 Rose Pink
-	{ 72, 196, 232 },  -- 6 Sky Cyan
-	{ 244, 152, 86 },  -- 7 Warm Peach
-	{ 124, 138, 240 }, -- 8 Periwinkle
-	{ 224, 206, 92 },  -- 9 Sand Gold
-}
-
 local MAX_DIGITS = 512
 
 local function class_color(c: number, alpha: number): number
-	local idx = math.clamp(math.floor(c) + 1, 1, 10)
-	local rgb = CLASS_RGB[idx]
-	return theme.rgba(rgb[1], rgb[2], rgb[3], alpha)
+	return theme.with_alpha(theme.series_color(c + 1), alpha)
 end
 
 -- Preallocated module-local caches (zero GC churn on steady frames)
@@ -115,10 +100,8 @@ end
 
 return {
 	draw = function(ctx: UiContext): ()
-		local raw_sel = state.get("selected_digit")
-		local sel_idx = if type(raw_sel) == "number" then math.clamp(math.floor(raw_sel + 0.5), 0, 511) else 0
-		local raw_space = state.get("projection_space")
-		local use_logits = raw_space == "logits"
+		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
+		local use_logits = state_typed.str("projection_space", "") == "logits"
 
 		local cur_info = cursor.get()
 
@@ -290,15 +273,15 @@ return {
 		ui.row(function()
 			if has_stitched_img then
 				ui.image("selected_digit_img", cached_img_tensor, {
-					width = 96,
-					height = 96,
+					width = 72,
+					height = 72,
 					colormap = "greys",
 					min = 0.0,
 					max = 1.0,
 					border = true,
 				})
 			else
-				ui.dummy(96, 96)
+				ui.dummy(72, 72)
 			end
 
 			ui.column(function()
@@ -326,10 +309,15 @@ return {
 		-- Section 2: 10-Class Output Bars
 		local bar_title = if use_logits then string.format("Digit #%d Logits###bars", sel_idx) else string.format("Digit #%d Probabilities###bars", sel_idx)
 		local bar_opts: PlotOpts = if use_logits
-			then { height = 132, x_label = "Class", y_label = "Logit", x_min = -0.6, x_max = 9.6, legend = false }
-			else { height = 132, x_label = "Class", y_label = "Prob", x_min = -0.6, x_max = 9.6, y_min = 0.0, y_max = 1.05, legend = false }
+			then { height = 84, x_label = "Class", y_label = "Logit", x_min = -0.6, x_max = 9.6, legend = false }
+			else { height = 84, x_label = "Class", y_label = "Prob", x_min = -0.6, x_max = 9.6, y_min = 0.0, y_max = 1.05, legend = false }
 
-		if plot.begin(bar_title, bar_opts) then
+		if not use_logits then
+			local bw, _ = ui.avail_size()
+			canvas.begin("class_probabilities", bw, 84)
+			class_bars.draw(0, 0, bw, 84, sel_probs, { index_base = 0, true_class = true_lbl, pred_class = pred_lbl, orientation = "vertical" })
+			canvas.finish()
+		elseif plot.begin(bar_title, bar_opts) then
 			if use_logits then
 				plot.hline("zero", { 0.0 }, { color = theme.rule, line_weight = 1.0 })
 			end
@@ -349,7 +337,7 @@ return {
 		-- Section 3: Confusion Matrix at Active Cursor Step
 		local cm_title = string.format("Confusion  step %d  [T:%d P:%d]###confusion", cur_info.step, true_lbl, pred_lbl)
 		if plot.begin(cm_title, {
-			height = 195,
+			height = math.clamp(ctx.height * 0.26, 132, 195),
 			x_label = "Predicted (0..9)",
 			y_label = "True (0 top..9)",
 			x_min = 0.0,
@@ -368,17 +356,21 @@ return {
 				y_max = 10.0,
 			})
 
-			for d = 0, 9 do
-				local dx, dy = plot.plot_to_pixels(d + 0.5, 9.5 - d)
-				local diag_val = cached_cm_norm[d * 10 + d + 1]
-				local lbl_col = if diag_val > 0.45 then theme.ground else theme.text
-				plot.draw_text(dx - 3.5, dy - 6.0, string.format("%d", d), lbl_col, true)
-			end
+            local _, top_y = plot.plot_to_pixels(0, 10)
+            local _, next_y = plot.plot_to_pixels(0, 9)
+            local _, label_h = canvas.text_size("0", { size = theme.small_size })
+            if math.abs(next_y - top_y) >= label_h then
+                for d = 0, 9 do
+                    local dx, dy = plot.plot_to_pixels(d + 0.5, 9.5 - d)
+                    local color = if cached_cm_norm[d * 10 + d + 1] > 0.45 then theme.ground else theme.text
+                    canvas.text(dx, dy, tostring(d), color, { size = theme.small_size, align_x = 0.5, align_y = 0.5 })
+                end
+            end
 
 			if has_digit then
 				local rx1, ry1 = plot.plot_to_pixels(pred_lbl, 10 - true_lbl)
 				local rx2, ry2 = plot.plot_to_pixels(pred_lbl + 1, 9 - true_lbl)
-				plot.draw_rect(rx1, ry1, rx2 - rx1, ry2 - ry1, theme.accent, 2.0)
+				canvas.rect(rx1, ry1, rx2 - rx1, ry2 - ry1, theme.accent, 2.0)
 			end
 
 			local clicked, cx, cy = plot.clicked(0)
@@ -423,7 +415,7 @@ return {
 		end
 
 		local _aw, rem_h = ui.avail_size()
-		local plot_h = math.max(120, rem_h - 6)
+		local plot_h = math.max(64, rem_h - 6)
 
 		if curve_tab == 1 then
 			local acc_s = sources.series("accuracy")

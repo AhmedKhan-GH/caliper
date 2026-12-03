@@ -2109,6 +2109,9 @@ UiGesturePointer ImGuiUiBackend::gesture_pointer() const {
     ptr.left_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     ptr.left_pressed = last_canvas_input_.pressed.left;
     ptr.left_released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    ptr.right_down = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    ptr.right_pressed = last_canvas_input_.pressed.right;
+    ptr.right_released = ImGui::IsMouseReleased(ImGuiMouseButton_Right);
     ptr.escape_pressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     return ptr;
 }
