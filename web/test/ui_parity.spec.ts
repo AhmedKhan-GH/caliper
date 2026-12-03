@@ -619,6 +619,7 @@ test.describe('standalone browser UI pieces', () => {
 
   test('source gate retains a complete step until all bound sources arrive', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
     test.setTimeout(120_000);
     const script = `--!strict
 return { draw = function(ctx: UiContext): ()

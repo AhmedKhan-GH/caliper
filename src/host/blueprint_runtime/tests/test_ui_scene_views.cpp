@@ -468,7 +468,10 @@ return {
     Image f1 = render_runtime_frame(c, *rt, 400, 400);
     auto out1 = rt->ui_panel_output("main");
     REQUIRE(out1.has_value());
-    for (int i = 0; i < 8 && out1->loading; ++i) {
+    // The project test policy permits a ten-second hang guard for a missing upload acknowledgment.
+    const auto upload_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (out1->loading) {
+        REQUIRE(std::chrono::steady_clock::now() < upload_deadline);
         f1 = render_runtime_frame(c, *rt, 400, 400);
         out1 = rt->ui_panel_output("main");
         REQUIRE(out1.has_value());
@@ -771,7 +774,12 @@ return {
         render_runtime_frame(c, *rt, 400, 400);
         CHECK(read_state_num(values, "committed") == (rt->ui_panel_output("main")->loading ? 0 : 1));
         CHECK(history.cursor().speed == (rt->ui_panel_output("main")->loading ? original_speed : 2));
-        for (int i = 0; i < 4; ++i) render_runtime_frame(c, *rt, 400, 400);
+        // The project test policy permits a ten-second hang guard for a missing upload acknowledgment.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (rt->ui_panel_output("main")->loading) {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            render_runtime_frame(c, *rt, 400, 400);
+        }
         CHECK_FALSE(rt->ui_panel_output("main")->loading);
         CHECK(rt->ui_panel_output("main")->shown_step == 2);
         CHECK(read_state_num(values, "committed") == 1);

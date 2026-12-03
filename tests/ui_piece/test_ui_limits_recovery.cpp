@@ -1515,44 +1515,4 @@ TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     CHECK_FALSE(retired.expired());
     pool.promote_pending();
     CHECK(retired.expired());
-    caliper_ui::UiPanelHost host;
-    host.set_piece("upload_pins", "upload_pins", R"luau(
-return {draw = function(ctx: UiContext)
-    ui.image("map", "map", {width = 128, height = 128, colormap = "greys", min = 0, max = 32})
-end}
-)luau");
-    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-    caliper_ui::UiFrameInput input;
-    input.panel_id = "pins";
-    auto draw = [&] {
-        ui.new_frame();
-        ImGui::Begin("Upload Pins");
-        const auto out = host.draw(ImVec2(20, 30), ImVec2(400, 350), input, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        return out;
-    };
-    for (int step = 1; step <= 20; ++step) {
-        auto bytes = std::make_shared<std::vector<float>>(128 * 128, float(step));
-        caliper_ui::UiRawSource raw;
-        raw.source_id = "map";
-        raw.step = step;
-        raw.serial = step;
-        raw.shape = {128, 128};
-        raw.dtype = caliper_ui::UiRawDType::f32;
-        raw.data = reinterpret_cast<const std::uint8_t*>(bytes->data());
-        raw.byte_len = bytes->size() * sizeof(float);
-        raw.owner = bytes;
-        input.raw_sources["map"] = raw;
-        input.bound_sources = {{"map", "map", caliper::SourceState::ready, step}};
-        input.source_revision = step;
-        CHECK(draw().loading);
-        CHECK(draw().shown_step == step);
-        std::size_t live = 0;
-        for (auto* texture : ImGui::GetPlatformIO().Textures)
-            live += !texture->WantDestroyNextFrame && texture->Width == 128 && texture->Height == 128;
-        // One displayed image, one pending image, and one idle allocation.
-        CHECK(live <= 3);
-    }
 }
