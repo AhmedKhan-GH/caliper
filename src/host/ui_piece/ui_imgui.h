@@ -39,6 +39,9 @@ struct UiLookColors {
 
 UiLookColors sternbild_ui_look();
 
+void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
+                           const caliper::SourceGate& gate, const UiLookColors& look);
+
 void draw_ui_error_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -110,6 +113,11 @@ struct UiAreaLinkRegion {
 };
 
 struct UiPanelDrawOutput {
+    caliper::SourceGate source_gate;
+    bool loading = false;
+    bool empty_state = false;
+    bool partial_frame = false;
+    std::optional<std::int64_t> shown_step;
     UiDiagnostic error;
     bool error_card = false;
     bool foreign_approved = false;
@@ -152,6 +160,10 @@ class UiSceneProvider {
 public:
     virtual std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) { return {}; }
     virtual ~UiSceneProvider() = default;
+    virtual std::vector<caliper::BoundSource> panel_sources(std::string_view) const { return {}; }
+    virtual std::vector<caliper::BoundSource> frame_sources() const { return {}; }
+    virtual void begin_panel_frame() {}
+    virtual std::function<bool()> end_panel_frame() { return {}; }
 
     struct BeginResult {
         bool ok = false;

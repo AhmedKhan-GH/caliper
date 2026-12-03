@@ -116,6 +116,31 @@ public:
         return out;
     }
 
+    std::vector<caliper::BoundSource> sources() const override {
+        std::vector<caliper::BoundSource> out;
+        auto add = [&](const std::string& program, const std::string& resource, const std::string& slot) {
+            ResourceVersion value;
+            std::uint64_t epoch = 0;
+            const bool ready = host_.resources_ && host_.resources_(program, resource, host_.cursor_.step, &value, &epoch);
+            out.push_back({"program:" + program + "/" + resource, slot,
+                ready ? caliper::SourceState::ready : caliper::SourceState::unavailable,
+                ready ? std::optional<std::int64_t>(value.step) : std::nullopt});
+        };
+        for (const auto& record : host_.records_) {
+            if (record.panel != id_ || !record.draw.refused.ok()) continue;
+            for (const auto& resource : record.draw.piece.resources)
+                if (resource.publish) add(record.program, resource.id, resource.id);
+            for (const auto& input : record.draw.piece.inputs) {
+                if (input.kind != cs::InputKind::buffer) continue;
+                const auto binding = record.draw.instance.bind.find(input.name);
+                std::string program, resource;
+                if (binding != record.draw.instance.bind.end() && program_binding(binding->second, &program, &resource))
+                    add(program, resource, input.name);
+            }
+        }
+        return out;
+    }
+
     void frame(DrawRuntime& rt, FrameInputs* in) override {
         const Record* r = nullptr;
         for (const Record& rec : host_.records_)

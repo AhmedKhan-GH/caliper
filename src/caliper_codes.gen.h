@@ -113,6 +113,7 @@ inline constexpr char kBlueprintDuplicatePlacement[] = "blueprint.duplicate_plac
 inline constexpr char kBlueprintHistoryNotAllowed[] = "blueprint.history_not_allowed";
 inline constexpr char kBlueprintInternal[] = "blueprint.internal";
 inline constexpr char kBlueprintInvalidId[] = "blueprint.invalid_id";
+inline constexpr char kBlueprintLintPartialFrame[] = "blueprint.lint_partial_frame";
 inline constexpr char kBlueprintLintBrokenLink[] = "blueprint.lint_broken_link";
 inline constexpr char kBlueprintLintEmptyRender[] = "blueprint.lint_empty_render";
 inline constexpr char kBlueprintLintNoContinuousLink[] = "blueprint.lint_no_continuous_link";

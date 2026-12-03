@@ -848,6 +848,7 @@ caliper_ui::UiFrameInput build_ui_frame_input(
         for (const caliper_builder::KeptResource& kr : history->kept_resources()) {
             const std::optional<caliper_builder::ResourceVersion> rv = history->resource_at(kr.key, rstep);
             if (!rv || !rv->bytes) continue;
+            input.source_revision ^= rv->serial + 0x9e3779b97f4a7c15ull + (input.source_revision << 6) + (input.source_revision >> 2);
             caliper_ui::UiResourceData rd = decode_ui_resource(kr, *rv);
             if (kr.key.size() > own_prefix.size() && kr.key.compare(0, own_prefix.size(), own_prefix) == 0) {
                 input.resources[kr.key.substr(own_prefix.size())] = rd;
@@ -881,6 +882,29 @@ caliper_ui::UiFrameInput build_ui_frame_input(
         }
         input.params[name] = v;
     }
+    input.bound_sources = ui_data.bound_sources;
+    // Fixed panel sources also supply readiness through their prepared slots.
+    if (input.bound_sources.empty()) {
+        if (const auto* panel = shown.find_panel(panel_id)) {
+            for (const auto& [slot, binding] : panel->bind) {
+                if (binding.bindings.empty()) continue;
+                const auto it = ui_data.raw_sources.find(slot);
+                input.bound_sources.push_back({binding.bindings.front(), slot,
+                    it == ui_data.raw_sources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
+                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step});
+            }
+        }
+    }
+    for (const auto& [slot, binding] : prog.bind) {
+        if (binding.rfind("program:", 0) != 0) continue;
+        const auto it = input.resources.find(slot);
+        input.bound_sources.push_back({binding, slot,
+            it == input.resources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
+            it == input.resources.end() ? std::nullopt : std::optional<std::int64_t>(it->second.step)});
+    }
+    if (const auto gate = caliper::source_gate(input.bound_sources); gate.step) input.step = gate.step;
+    for (const auto& [slot, raw] : ui_data.raw_sources)
+        input.source_revision ^= raw.serial + 0x9e3779b97f4a7c15ull + (input.source_revision << 6) + (input.source_revision >> 2);
     input.series = ui_data.series;
     input.tensors = ui_data.tensors;
     input.tables = ui_data.tables;
@@ -1522,6 +1546,10 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
 
+    if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
+        caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
+        return f;
+    }
     const bool has_progress = view.progress && view.progress->active;
     if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
         draw_progress_overlay(*view.progress, f.content, L);
@@ -2734,11 +2762,26 @@ void BlueprintRuntime::bind_scene(Entry& e) {
     o.draw_feed = ui_states_->active_program_host().host.feed(panel);
     e.view.scene = [this, panel, scene, o](const ImRect& content) {
         CaliperCore* core = core_ ? core_() : nullptr;
-        if (!core || scene.empty()) return false;
+        if (!core || scene.empty()) {
+            caliper::SourceGate gate;
+            gate.total = 1;
+            gate.missing = scene.empty() ? panel : scene;
+            gate.unavailable = true;
+            caliper_ui::draw_ui_loading_state(content.Min, content.Max, gate, caliper_ui::sternbild_ui_look());
+            return true;
+        }
         ProgramHost& ph = ui_states_->active_program_host();
         give_program_cursor(ph, history_);
         sync_program_pick(ph, panel, values_);
         const std::string id = "##blueprint.scene." + panel;
+        if (o.draw_feed) {
+            const auto gate = caliper::source_gate(o.draw_feed->sources());
+            const auto* scene_view = caliper_live_views::scene_view(core, scene.c_str());
+            if (!gate.complete() && (gate.unavailable || !scene_view || !scene_view->has_target())) {
+                caliper_ui::draw_ui_loading_state(content.Min, content.Max, gate, caliper_ui::sternbild_ui_look());
+                return true;
+            }
+        }
         caliper_live_views::SceneRectOptions so = o;
         auto sink = [this, &panel, &scene](const char* type, const std::string& detail) {
             caliper_builder::Event ev;
@@ -2781,6 +2824,13 @@ void BlueprintRuntime::bind_entity_scene(Entry& e) {
             }
             view->set_key_masks(masks);
             view->set_pick_bindings(std::move(bindings), "", sternbild::col::focus, sternbild::col::bronze);
+        }
+        if (o.draw_feed) {
+            const auto gate = caliper::source_gate(o.draw_feed->sources());
+            if (!gate.complete() && (gate.unavailable || !view->has_target())) {
+                caliper_ui::draw_ui_loading_state(content.Min, content.Max, gate, caliper_ui::sternbild_ui_look());
+                return true;
+            }
         }
         caliper_live_views::SceneRectOptions so = o;
         const std::string id = "##blueprint.entities." + panel;
@@ -2978,6 +3028,14 @@ bool out_of_range(const caliper_builder::Error& e) { return e && e.code == calip
 }  // namespace
 
 void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const blueprint::Blueprint* blueprint) {
+    e.view.source_gate = caliper::source_gate(resolved.sources);
+    e.view.held_sources = false;
+    if (e.panel.primitive != blueprint::Primitive::ui && !e.view.source_gate.complete() && e.last_good) {
+        e.view.held_sources = !e.view.source_gate.unavailable;
+        e.generation = resolved.generation;
+        e.stale = false;
+        return;
+    }
     textures_.release(e.view.texture);
     e.view.texture = nullptr;
     e.view.packed_points.reset();
@@ -3007,7 +3065,7 @@ void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const bluepr
                 }
         }
     }
-    if (!data.error) e.last_good = data;
+    if (!data.error && e.view.source_gate.complete()) e.last_good = data;
     // The panel as it draws now: its option references applied.
     const caliper_builder::ChainContext chain = chain_context();
     const blueprint::Panel shown = caliper_builder::panel_with_values(e.panel, &chain);

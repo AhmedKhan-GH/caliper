@@ -37,6 +37,7 @@ add_library(caliper_ui_vm STATIC
     ui_vm_graphics.cpp
 )
 target_include_directories(caliper_ui_vm PUBLIC
+    ${_CALIPER_UI_PIECE_ROOT}/src/builder/include
     ${_CALIPER_UI_PIECE_ROOT}/src
     ${_CALIPER_UI_PIECE_ROOT}/src/host
 )

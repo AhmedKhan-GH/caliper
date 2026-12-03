@@ -59,6 +59,11 @@ public:
     UiSceneHost(const UiSceneHost&) = delete;
     UiSceneHost& operator=(const UiSceneHost&) = delete;
 
+    std::vector<caliper::BoundSource> panel_sources(std::string_view panel) const override;
+    std::vector<caliper::BoundSource> frame_sources() const override;
+    void begin_panel_frame() override;
+    std::function<bool()> end_panel_frame() override;
+
     void set_backend(caliper_gfx::Backend* gfx, const caliper_gfx::ProgramDesc* programs);
     void set_backend_opener(BackendOpener opener);
     void set_pixel_scale(float scale);

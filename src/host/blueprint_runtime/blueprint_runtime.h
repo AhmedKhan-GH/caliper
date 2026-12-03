@@ -241,6 +241,8 @@ struct PanelProgress {
 };
 
 struct BlueprintPanelView {
+    caliper::SourceGate source_gate;
+    bool held_sources = false;
     PreparedPanel data;
     std::optional<PanelProgress> progress;
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position

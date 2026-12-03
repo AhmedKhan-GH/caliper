@@ -1,6 +1,8 @@
 #pragma once
 #include "pick_mask.h"
 
+#include <caliper_builder/source_gate.h>
+
 #include "ui_piece/ui_gestures.h"
 #include "ui_piece/ui_limits.h"
 
@@ -320,6 +322,8 @@ struct UiFrameLimits {
 };
 
 struct UiFrameInput {
+    std::vector<caliper::BoundSource> bound_sources;
+    std::uint64_t source_revision = 0;
     std::string panel_id;
     float width = 0.0f;
     float height = 0.0f;
@@ -341,6 +345,7 @@ struct UiFrameInput {
     std::map<std::string, UiRawSource> raw_sources;
     std::map<std::string, std::string> slot_to_source;
     UiSourceResolver source_resolver;
+    std::function<void(std::string_view)> source_read;
     nlohmann::json selections = nlohmann::json::object();
     nlohmann::json hovered = nullptr;
     std::map<std::string, UiKeySpaceSnapshot> key_spaces;

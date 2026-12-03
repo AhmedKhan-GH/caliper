@@ -578,6 +578,8 @@ struct UiSceneHost::Impl {
 
     caliper_gfx::Backend* gfx = nullptr;
     const caliper_gfx::ProgramDesc* programs = nullptr;
+    std::vector<caliper::BoundSource> frame_sources;
+    bool panel_gpu_work = false;
     BackendOpener opener;
     float pixel_scale = 1.0f;
     DrawFeedResolver draw_feed_resolver;
@@ -2102,6 +2104,25 @@ std::optional<caliper_ui::UiRegionGesture> UiSceneHost::viewport_region_gesture(
     return it->second->last_region_gesture;
 }
 
+std::vector<caliper::BoundSource> UiSceneHost::panel_sources(std::string_view panel) const {
+    auto* feed = impl_->draw_feed_resolver ? impl_->draw_feed_resolver(std::string(panel)) : nullptr;
+    return feed ? feed->sources() : std::vector<caliper::BoundSource>{};
+}
+
+std::vector<caliper::BoundSource> UiSceneHost::frame_sources() const { return impl_->frame_sources; }
+
+void UiSceneHost::begin_panel_frame() {
+    impl_->panel_gpu_work = false;
+    impl_->frame_sources.clear();
+}
+
+std::function<bool()> UiSceneHost::end_panel_frame() {
+    if (!impl_->panel_gpu_work || !impl_->gfx) return {};
+    auto* gfx = impl_->gfx;
+    const auto serial = gfx->submit(caliper_gfx::Frame{});
+    return [gfx, serial] { return serial != 0 && gfx->completed(serial); };
+}
+
 caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     std::string_view panel_id,
     std::string_view viewport_id,
@@ -2110,6 +2131,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     const caliper_ui::UiSceneOpts& opts,
     const caliper_ui::UiCanvasInput& canvas_input,
     const caliper_ui::UiLookColors& look) {
+    impl_->panel_gpu_work = true;
     BeginResult res;
     res.ok = false;
     res.input.canvas = canvas_input;
@@ -2171,6 +2193,10 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
             base_feed = impl_->draw_feed_resolver(key.panel_id);
     }
 
+    if (base_feed) {
+        const auto sources = base_feed->sources();
+        impl_->frame_sources.insert(impl_->frame_sources.end(), sources.begin(), sources.end());
+    }
     caliper_draw::DrawFeed* effective_feed = base_feed;
     bool has_pan_zoom_program = false;
     bool has_orbit_program = false;
@@ -3406,6 +3432,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     std::string_view panel_id,
     std::string_view widget_id,
     const caliper_ui::UiSourceImageRequest& req) {
+    impl_->panel_gpu_work = true;
     ResolvedTexture empty;
     if (!impl_->ensure_backend())
         return empty;

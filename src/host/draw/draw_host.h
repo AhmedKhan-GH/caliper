@@ -1,4 +1,5 @@
 #pragma once
+#include <caliper_builder/source_gate.h>
 // caliper_draw: the host of the draw halves of a blueprint's programs in the app's
 // scene views (design/programmable-graphics.md, Program Instances, Render
 // Graph, Draw State and Safety of Draws).
@@ -69,6 +70,7 @@ public:
     // draw counts of its last encode.
     virtual void status(const DrawRuntime& runtime) = 0;
     // The checks that the view's runtimes run before they make anything.
+    virtual std::vector<caliper::BoundSource> sources() const { return {}; }
     virtual DrawChecks checks() const { return DrawChecks::pieces(); }
 };
 

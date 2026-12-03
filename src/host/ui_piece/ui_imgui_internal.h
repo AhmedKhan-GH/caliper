@@ -39,6 +39,7 @@ public:
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
+    bool uploads_ready() const;
     unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
