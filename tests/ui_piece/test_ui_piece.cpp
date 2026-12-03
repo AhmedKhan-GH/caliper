@@ -6337,7 +6337,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         "morph_digit_selector",
     };
     for (const char* name : kGoodPieces) {
-        CAPTURE(name);
+        CAPTURE(std::string(name));
         const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau");
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
@@ -6365,6 +6365,8 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         CHECK(codes == std::set<std::string>{
                            caliper_codes::kPieceUiLintStockChartStack,
                            caliper_codes::kPieceUiLintButtonPanel,
+                           caliper_codes::kPieceUiLintRawColor,
+                           caliper_codes::kPieceUiLintRawSpacing,
                        });
         CHECK_FALSE(res.analysis.has_continuous_gesture);
         CHECK(res.analysis.slider_written_states == std::vector<std::string>{"lr"});
@@ -6378,7 +6380,8 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
         CHECK_FALSE(res.bytecode.empty());
         const std::set<std::string> codes = lint_codes(res.lint);
-        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable});
+        CHECK(codes == std::set<std::string>{caliper_codes::kPieceUiLintDiscreteFilterTable,
+                                              caliper_codes::kPieceUiLintRawSpacing});
         CHECK_FALSE(res.analysis.has_continuous_gesture);
     }
 }
@@ -7131,4 +7134,129 @@ TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and meas
         CHECK(input.states["completed"] == 0);
         CHECK(input.states["retained"] == true);
     }
+}
+
+TEST_CASE("ui_lint: interface tokens distinguish style from data and geometry") {
+    auto count = [](std::string_view code, std::string_view source) {
+        const auto result = caliper_ui::analyze_ui_piece(source);
+        return std::count_if(result.lint.begin(), result.lint.end(),
+                             [&](const auto& finding) { return finding.code == code; });
+    };
+    const char* raw_color = caliper_codes::kPieceUiLintRawColor;
+    for (const char* source : {
+             "return {draw=function() canvas.rect_filled(0,0,50,40,0x000000) end}",
+             "local c=0x102030ff return {draw=function() canvas.text(0,0,'x',c) end}",
+             "return {draw=function() plot.line('x',{1,2},{color=0xff0000}) end}",
+             "return {draw=function() ui.area('a',0,0,1,1,{bg=0x123456},function() end) end}",
+             "return {draw=function() canvas.fill(theme.rgba(12,34,56,255)) end}"}) {
+        CAPTURE(source);
+        CHECK(count(raw_color, source) > 0);
+    }
+    CHECK(count(raw_color, R"(
+        local data = {0x123456, 0xabcdef}
+        return {draw=function()
+            canvas.rect_filled(0,0,50,40,theme.with_alpha(theme.accent,128))
+            canvas.fill(theme.series_color(2))
+            canvas.fill(theme.colormap("viridis",0.5))
+            canvas.fill(theme.rgba(data[1],data[2],data[1]))
+        end}
+    )") == 0);
+    const char* raw_spacing = caliper_codes::kPieceUiLintRawSpacing;
+    for (const char* source : {
+             "return {draw=function() ui.indent(12,function() ui.text('x') end) end}",
+             "local gap=8 return {draw=function() ui.same_line(0,gap) end}",
+             "return {draw=function() ui.dummy(0,12) end}",
+             "return {draw=function() ui.area('a',0,0,1,1,{padding=12},function() end) end}"}) {
+        CAPTURE(source);
+        CHECK(count(raw_spacing, source) == 1);
+    }
+    CHECK(count(raw_spacing, R"(
+        return {draw=function()
+            ui.same_line(0,0)
+            ui.same_line(0,theme.gap)
+            ui.dummy(96,96)
+            ui.dummy(0,theme.space_2)
+            ui.area("a",0,0,1,1,{padding=theme.pad},function() ui.text("x") end)
+        end}
+    )") == 0);
+}
+
+TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freehand strokes") {
+    auto manual = [](std::string_view source) {
+        const auto result = caliper_ui::analyze_ui_piece(source);
+        return std::count_if(result.lint.begin(), result.lint.end(), [](const auto& finding) {
+            return finding.code == caliper_codes::kPieceUiLintManualDrag;
+        });
+    };
+    CHECK(manual(R"(
+        local dragging = false
+        return {draw=function()
+            local p=canvas.input()
+            if p.pressed and p.hit == "handle" then dragging=true end
+            if dragging and p.down then state.set("x",p.x) end
+            if p.released then dragging=false end
+        end}
+    )") == 1);
+    CHECK(manual(R"(
+        return {draw=function()
+            local p=canvas.local_pointer()
+            if p.pressed and canvas.hit() == "probe" then state.set("active_drag",true) end
+            if state.get("active_drag") and p.down then state.set("probe_x",p.x) end
+            if p.released then state.set("active_drag",false) end
+        end}
+    )") == 1);
+    CHECK(manual(R"(
+        local active_drag=false
+        return {draw=function()
+            local p=canvas.local_pointer()
+            local dx=p.x-50
+            local dy=p.y-50
+            if p.pressed and dx*dx+dy*dy<100 then active_drag=true end
+            if active_drag and p.down then state.set("x",p.x) end
+            if p.released then active_drag=false end
+        end}
+    )") == 1);
+    CHECK(manual(R"(
+        local dragging=false
+        local pixels={}
+        return {draw=function()
+            local p=canvas.local_pointer()
+            if p.down and (dragging or p.hovered) then
+                dragging=true
+                pixels[math.floor(p.y)*28+math.floor(p.x)+1]=1
+            elseif p.released then dragging=false end
+            canvas.image(0,0,100,100,pixels,28,28)
+        end}
+    )") == 0);
+    CHECK(manual(R"(
+        return {draw=function()
+            local x,y,dragging=canvas.drag("handle",0,0)
+            if dragging.changed then state.set("x",x) end
+            canvas.brush("region")
+            canvas.lasso("points")
+        end}
+    )") == 0);
+}
+
+TEST_CASE("ui_lint: stock pieces have no interface token or manual drag findings") {
+    auto root = std::filesystem::current_path();
+    while (!std::filesystem::is_directory(root / "src/builder/programs/library/pieces") && root != root.parent_path())
+        root = root.parent_path();
+    std::size_t count = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root / "src/builder/programs/library/pieces")) {
+        if (entry.path().filename() != "ui.luau") continue;
+        CAPTURE(entry.path().string());
+        std::ifstream input(entry.path());
+        std::stringstream text;
+        text << input.rdbuf();
+        const auto result = caliper_ui::analyze_ui_piece(text.str());
+        for (const auto& finding : result.lint) {
+            CAPTURE(finding.message);
+            CHECK(finding.code != caliper_codes::kPieceUiLintRawColor);
+            CHECK(finding.code != caliper_codes::kPieceUiLintRawSpacing);
+            CHECK(finding.code != caliper_codes::kPieceUiLintManualDrag);
+        }
+        ++count;
+    }
+    CHECK(count >= 11);
 }

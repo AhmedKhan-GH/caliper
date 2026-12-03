@@ -3036,6 +3036,11 @@ std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(c
     return it->second;
 }
 
+std::size_t BlueprintRuntime::collect_ui_panel_garbage(const std::string& panel_id) {
+    const auto it = ui_states_->hosts.find(panel_id);
+    return it == ui_states_->hosts.end() || !it->second ? 0 : it->second->collect_garbage();
+}
+
 std::vector<caliper_ui::UiStateWrite> BlueprintRuntime::take_ui_state_writes() {
     std::vector<caliper_ui::UiStateWrite> out;
     out.swap(ui_states_->pending_writes);

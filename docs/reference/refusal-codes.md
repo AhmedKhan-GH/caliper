@@ -644,6 +644,10 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 256 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
 | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |
 | `piece.unknown_import` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece imports an unknown library module or calls an item absent from that module. |
+| `piece.ui_lint_raw_color` | `src/host/ui_piece/ui_lint.cpp` | A UI piece uses a constant color instead of a theme token. |
+| `piece.ui_lint_raw_spacing` | `src/host/ui_piece/ui_lint.cpp` | A UI piece uses a pixel constant instead of a spacing token. |
+| `piece.ui_lint_manual_drag` | `src/host/ui_piece/ui_lint.cpp` | A UI piece keeps handle or region capture state instead of a host gesture. |
+| `piece.ui_lint_heap_growth` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Post-GC heap increases at each steady-state sample beyond the live-heap allowance. |
 
 ### Blueprint Edit Previews
 

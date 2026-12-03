@@ -1652,9 +1652,237 @@ struct BakedDataVisitor : Luau::AstVisitor {
     }
 };
 
+
+// Keep token checks at API arguments. Numeric data, geometry, and freehand
+// strokes are legal and must not look like style or handle state to the lint.
+struct InterfaceLintVisitor : Luau::AstVisitor {
+    std::string_view source;
+    std::vector<std::size_t> lines{0};
+    std::unordered_map<const Luau::AstLocal*, Luau::AstExpr*> locals;
+    std::vector<UiLintFinding> findings;
+    std::set<std::pair<unsigned, unsigned>> color_locations;
+
+    explicit InterfaceLintVisitor(std::string_view text) : source(text) {
+        for (std::size_t i = 0; i < text.size(); ++i)
+            if (text[i] == '\n') lines.push_back(i + 1);
+    }
+
+    Luau::AstExpr* resolve(Luau::AstExpr* expr, int depth = 0) const {
+        expr = unwrap_group(expr);
+        if (depth >= 16 || !expr) return expr;
+        if (auto* local = expr->as<Luau::AstExprLocal>()) {
+            auto it = locals.find(local->local);
+            if (it != locals.end()) return resolve(it->second, depth + 1);
+        }
+        return expr;
+    }
+
+    void add(const char* code, Luau::Location loc, const char* message) {
+        UiLintFinding f;
+        f.code = code;
+        f.line = static_cast<int>(loc.begin.line) + 1;
+        f.column = static_cast<int>(loc.begin.column) + 1;
+        f.source = "docs/agents/instrument-design.md#ui-lint-rules";
+        f.message = std::string(message) + " (source: " + f.source + ").";
+        findings.push_back(std::move(f));
+    }
+
+    bool visit(Luau::AstStatLocal* node) override {
+        for (std::size_t i = 0; i < std::min(node->vars.size, node->values.size); ++i)
+            locals[node->vars.data[i]] = node->values.data[i];
+        return true;
+    }
+
+    bool raw_color(Luau::AstExpr* expr, int depth = 0) const {
+        if (depth >= 16) return false;
+        expr = resolve(expr);
+        if (!expr) return false;
+        if (auto* num = expr->as<Luau::AstExprConstantNumber>()) {
+            const auto loc = num->location;
+            if (loc.begin.line != loc.end.line || loc.begin.line >= lines.size()) return false;
+            auto token = source.substr(lines[loc.begin.line] + loc.begin.column,
+                                       loc.end.column - loc.begin.column);
+            return (token.size() == 8 || token.size() == 10) &&
+                   (token.substr(0, 2) == "0x" || token.substr(0, 2) == "0X");
+        }
+        if (auto* call = expr->as<Luau::AstExprCall>()) {
+            const auto api = match_api_call(call);
+            if (!api || api->table != "theme") return false;
+            if (api->method == "rgba" && call->args.size >= 3) {
+                for (std::size_t i = 0; i < 3; ++i)
+                    if (!extract_const_number(resolve(call->args.data[i]))) return false;
+                return true;
+            }
+            return api->method == "with_alpha" && call->args.size > 0 &&
+                   raw_color(call->args.data[0], depth + 1);
+        }
+        if (auto* index = expr->as<Luau::AstExprIndexExpr>()) {
+            auto* base = resolve(index->expr);
+            if (auto* table = base ? base->as<Luau::AstExprTable>() : nullptr) {
+                for (const auto& item : table->items)
+                    if (raw_color(item.value, depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    void color(Luau::AstExpr* expr) {
+        if (!expr || !raw_color(expr)) return;
+        const auto loc = expr->location;
+        if (color_locations.emplace(loc.begin.line, loc.begin.column).second)
+            add(caliper_codes::kPieceUiLintRawColor, loc,
+                "Use a theme color token, series_color, or colormap instead of a constant color");
+    }
+
+    void spacing(Luau::AstExpr* expr) {
+        const auto value = extract_const_number(resolve(expr));
+        // Zero removes spacing, negative values select layout defaults, and one
+        // pixel dummy dimensions preserve a cursor row rather than add padding.
+        if (value && *value > 1.0)
+            add(caliper_codes::kPieceUiLintRawSpacing, expr->location,
+                "Use theme.pad, theme.gap, theme.space_1, theme.space_2, theme.space_3, or theme.row_height for spacing");
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        const auto api = match_api_call(call);
+        if (!api) return true;
+        if (api->table == "theme" && api->method == "rgba") color(call);
+        if (api->table == "ui") {
+            if (api->method == "indent" || api->method == "unindent" || api->method == "same_line")
+                for (auto* arg : call->args) spacing(arg);
+            if (api->method == "dummy" && call->args.size == 2) {
+                // A two-dimensional dummy reserves content, such as an image.
+                const auto w = extract_const_number(resolve(call->args.data[0]));
+                const auto h = extract_const_number(resolve(call->args.data[1]));
+                if (w && *w <= 1.0) spacing(call->args.data[1]);
+                if (h && *h <= 1.0) spacing(call->args.data[0]);
+            }
+        }
+        if (!is_visual_api_call(*api) && !(api->table == "ui" && api->method == "area")) return true;
+        std::string_view method = api->method;
+        if (method.substr(0, 5) == "draw_") method.remove_prefix(5);
+        int index = -1;
+        if (api->table == "canvas" || api->table == "plot" || api->table == "scene") {
+            if (method == "fill" || method == "stroke") index = 0;
+            if (method == "polygon" || method == "polyline") index = 1;
+            if (method == "circle" || method == "circle_filled" || method == "text") index = 3;
+            if (method == "line" || method == "rect" || method == "rect_filled" ||
+                method == "ellipse" || method == "ellipse_filled") index = 4;
+            if (method == "rounded_rect" || method == "rounded_rect_filled") index = 5;
+            if (method == "bezier_quad") index = 6;
+            if (method == "bezier_cubic") index = 8;
+        }
+        if (index >= 0 && static_cast<std::size_t>(index) < call->args.size) color(call->args.data[index]);
+        for (auto* arg : call->args) {
+            auto* resolved = resolve(arg);
+            auto* table = resolved ? resolved->as<Luau::AstExprTable>() : nullptr;
+            if (!table) continue;
+            for (const auto& item : table->items) {
+                const auto key = extract_const_string(item.key);
+                if (!key) continue;
+                if (*key == "color" || *key == "bg" || *key == "tint" || *key == "text_color" ||
+                    *key == "fill" || *key == "stroke") color(item.value);
+                if (api->table == "ui" && api->method == "area" && *key == "padding") spacing(item.value);
+            }
+        }
+        return true;
+    }
+};
+
+struct ManualDragVisitor : Luau::AstVisitor {
+    InterfaceLintVisitor& tokens;
+    int pointer_condition = 0;
+    int hit_condition = 0;
+    std::set<std::string> reported;
+    explicit ManualDragVisitor(InterfaceLintVisitor& t) : tokens(t) {}
+
+    bool pointer_expr(Luau::AstExpr* expr, int depth = 0) const {
+        if (depth >= 16) return false;
+        expr = tokens.resolve(expr);
+        if (!expr) return false;
+        if (auto* call = expr->as<Luau::AstExprCall>()) {
+            auto api = match_api_call(call);
+            if (api && ((api->table == "canvas" && (api->method == "input" || api->method == "local_pointer" ||
+                                                   api->method == "begin" || api->method == "hit")) ||
+                        (api->table == "scene" && api->method == "input"))) return true;
+            for (auto* arg : call->args)
+                if (pointer_expr(arg, depth + 1)) return true;
+            return false;
+        }
+        if (auto* field = expr->as<Luau::AstExprIndexName>()) return pointer_expr(field->expr, depth + 1);
+        if (auto* unary = expr->as<Luau::AstExprUnary>()) return pointer_expr(unary->expr, depth + 1);
+        if (auto* binary = expr->as<Luau::AstExprBinary>())
+            return pointer_expr(binary->left, depth + 1) || pointer_expr(binary->right, depth + 1);
+        return false;
+    }
+
+    bool hit_expr(Luau::AstExpr* expr, int depth = 0) const {
+        if (depth >= 16) return false;
+        expr = tokens.resolve(expr);
+        if (!expr) return false;
+        if (auto* call = expr->as<Luau::AstExprCall>()) {
+            auto api = match_api_call(call);
+            return api && api->table == "canvas" && api->method == "hit";
+        }
+        if (auto* field = expr->as<Luau::AstExprIndexName>())
+            return std::string_view(field->index.value) == "hit" && pointer_expr(field->expr);
+        if (auto* unary = expr->as<Luau::AstExprUnary>()) return hit_expr(unary->expr, depth + 1);
+        if (auto* binary = expr->as<Luau::AstExprBinary>()) {
+            const auto op = binary->op;
+            if ((op == Luau::AstExprBinary::CompareLt || op == Luau::AstExprBinary::CompareLe ||
+                 op == Luau::AstExprBinary::CompareGt || op == Luau::AstExprBinary::CompareGe) &&
+                (pointer_expr(binary->left) || pointer_expr(binary->right))) return true;
+            return hit_expr(binary->left, depth + 1) || hit_expr(binary->right, depth + 1);
+        }
+        return false;
+    }
+
+    void flag(std::string_view name, Luau::AstExpr* value, Luau::Location loc) {
+        if (!pointer_condition || !hit_condition || (name.find("drag") == std::string_view::npos &&
+                                   name.find("capture") == std::string_view::npos)) return;
+        if (!value) return;
+        value = unwrap_group(value);
+        if (!value || (!value->is<Luau::AstExprConstantBool>() && !value->is<Luau::AstExprConstantNil>())) return;
+        if (reported.emplace(name).second)
+            tokens.add(caliper_codes::kPieceUiLintManualDrag, loc,
+                       "Use canvas.drag, canvas.brush, or canvas.lasso for handle or region capture state");
+    }
+
+    bool visit(Luau::AstStatIf* node) override {
+        const bool pointer = pointer_expr(node->condition);
+        const bool hit = hit_expr(node->condition);
+        node->condition->visit(this);
+        pointer_condition += pointer;
+        hit_condition += hit;
+        node->thenbody->visit(this);
+        if (node->elsebody) node->elsebody->visit(this);
+        pointer_condition -= pointer;
+        hit_condition -= hit;
+        return false;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override {
+        for (std::size_t i = 0; i < std::min(node->vars.size, node->values.size); ++i) {
+            auto* expr = unwrap_group(node->vars.data[i]);
+            if (auto* local = expr->as<Luau::AstExprLocal>())
+                flag(local->local->name.value, node->values.data[i], expr->location);
+            else if (auto* field = expr->as<Luau::AstExprIndexName>())
+                flag(field->index.value, node->values.data[i], expr->location);
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstExprCall* call) override {
+        auto api = match_api_call(call);
+        if (api && api->table == "state" && api->method == "set" && call->args.size >= 2)
+            if (auto key = extract_const_string(call->args.data[0])) flag(*key, call->args.data[1], call->location);
+        return true;
+    }
+};
+
 }  // namespace
 
-UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
+UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root, std::string_view source) {
     UiPieceAnalysis out;
     if (!root) return out;
 
@@ -1826,6 +2054,12 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         out.lint.push_back(std::move(f));
     }
 
+    InterfaceLintVisitor interface_lint(source);
+    root->visit(&interface_lint);
+    ManualDragVisitor manual_drag(interface_lint);
+    root->visit(&manual_drag);
+    for (auto& finding : interface_lint.findings) out.lint.push_back(std::move(finding));
+
     // Rule 6: piece.ui_lint_baked_data
     BakedDataVisitor baked_visitor;
     root->visit(&baked_visitor);
@@ -1844,7 +2078,7 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source) {
         Luau::ParseOptions parse_opts;
         Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator, parse_opts);
         if (!parsed.root || !parsed.errors.empty()) return {};
-        return analyze_ui_piece_ast(parsed.root);
+        return analyze_ui_piece_ast(parsed.root, source);
     } catch (...) {
         return {};
     }

@@ -441,6 +441,8 @@ public:
     const PreparedPanel* prepared(const std::string& panel_id) const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // Post-GC live allocations for offscreen replay telemetry.
+    std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
     struct UiPanelPickWrite {
         std::string panel_id;

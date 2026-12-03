@@ -3458,7 +3458,7 @@ UiCheckResult check_and_compile_ui_piece(
         }
 
         if (const Luau::SourceModule* sm = frontend.getSourceModule(kUiModuleName); sm && sm->root) {
-            out.analysis = analyze_ui_piece_ast(sm->root);
+            out.analysis = analyze_ui_piece_ast(sm->root, source);
             out.lint = out.analysis.lint;
         }
     } catch (const Luau::InternalCompilerError& e) {

@@ -1024,6 +1024,8 @@ return {
         CHECK(r["peak_heap_bytes"].get<std::uint64_t>() > 0);
         CHECK(r["heap_growth_bytes"].get<std::int64_t>() > 16384);
         CHECK(r["panels"][0]["heap_growth_bytes"].get<std::int64_t>() > 16384);
+        CHECK(r["ok"] == false);
+        CHECK(r["lint"].dump().find("piece.ui_lint_heap_growth") != std::string::npos);
     }
 
     // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame instead of runtime_error.
@@ -1155,6 +1157,132 @@ return {
 
     s.set_host(nullptr);
     s.close();
+}
+
+TEST_CASE("blueprint.check: size matrix and bad-data probes preserve live sources") {
+    if (!canvas()) return;
+    namespace bp = caliper_builder::blueprint;
+    const auto ws = fresh_dir("check-probes");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& session = *opened.session;
+    auto source = std::make_shared<SyntheticLiveSource>();
+    source->set_tensor("live:probe", make_f32_tensor({4}, {1, 2, 3, 4}));
+    session.data_sources().set(caliper_builder::CatalogKind::live, source);
+    session.set_host(std::make_shared<FakeHost>(canvas(), &session));
+
+    auto blueprint_text = [](std::string code) {
+        bp::Blueprint blueprint;
+        blueprint.version = bp::kFormatVersion;
+        blueprint.instrument.title = "Source Probes";
+        bp::Piece piece;
+        piece.name = "source_probe";
+        piece.version = 1;
+        piece.ui = bp::Ui{16.0};
+        piece.files["ui.luau"] = std::move(code);
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+        blueprint.pieces.push_back(piece);
+        bp::Source source;
+        source.id = "s";
+        source.catalog = "live:probe";
+        blueprint.sources.push_back(source);
+        bp::StateVar value;
+        value.id = "v";
+        value.type = bp::StateType::number;
+        value.default_value = 0.0;
+        blueprint.states.push_back(value);
+        bp::Panel panel;
+        panel.id = "main";
+        panel.primitive = bp::Primitive::ui;
+        panel.bind["values"] = bp::SlotValue{{"s"}};
+        blueprint.panels.push_back(panel);
+        bp::Program program;
+        program.id = "main_ui";
+        program.panel = "main";
+        program.piece = bp::PieceRef{piece.name, 1, piece.hash, bp::PieceFrom::inline_piece};
+        blueprint.programs.push_back(program);
+        return bp::to_toml(blueprint);
+    };
+    const auto text = blueprint_text(R"luau(
+--!strict
+local data: TensorData? = nil
+return {draw=function(ctx: UiContext)
+    if data == nil then data = sources.tensor("values") end
+    local tensor = data
+    local label = "Ready"
+    if tensor == nil or #tensor.values == 0 then label = "Empty"
+    elseif tensor.truncated then label = "Truncated"
+    elseif tensor.values[1] ~= tensor.values[1] then label = "NaN"
+    elseif tensor.values[1] == tensor.values[#tensor.values] then label = "Constant" end
+    canvas.begin("probe", ctx.width, ctx.height)
+    local x, _, drag = canvas.drag("handle", 40, 70)
+    if drag.changed then state.set("v", x) end
+    canvas.circle_filled(x, 70, 8, theme.accent, {id="handle"})
+    canvas.text(12, 16, label, theme.text)
+    canvas.finish()
+end}
+)luau");
+    const auto result = ok(session, "blueprint.check", {{"text", text}, {"check_sizes", true}, {"check_bad_data", true}});
+    INFO("lint=", result["lint"].dump(), " runtime=", result["runtime_errors"].dump());
+    CHECK(result["ok"] == true);
+    REQUIRE(result["checks"].size() == 10);
+    std::set<std::string> fixtures;
+    std::set<std::pair<int, int>> sizes;
+    for (const auto& check : result["checks"]) {
+        fixtures.insert(check["fixture"].get<std::string>());
+        sizes.emplace(check["width"].get<int>(), check["height"].get<int>());
+        CHECK(check["runtime_errors"].empty());
+        CHECK(check["clipped_text"].empty());
+        CHECK(check["overlapping_text"].empty());
+        CHECK(check["lint"].empty());
+        REQUIRE(check["panels"].size() == 1);
+        CHECK_FALSE(check["panels"][0]["png_base64"].get<std::string>().empty());
+        if (check["fixture"] == "nan") CHECK_FALSE(check["nan_values"].empty());
+        if (check["fixture"] == "empty") CHECK_FALSE(check["empty_sources"].empty());
+    }
+    CHECK(fixtures == std::set<std::string>{"live", "empty", "nan", "constant", "oversized"});
+    CHECK(sizes == std::set<std::pair<int, int>>{{960, 600}, {1440, 900}});
+    const auto original = source->read("live:probe", {});
+    CHECK(original.tensor.numel() == 4);
+    CHECK(original.tensor.element(0) == 1);
+    CHECK(original.tensor.element(3) == 4);
+    CHECK(result["guard_usage"]["tensor_values"]["used"].get<std::uint64_t>() > 4);
+
+    // A fault that occurs only at the small size must fail the whole check.
+    const auto clipped = blueprint_text(R"luau(
+return {draw=function(ctx: UiContext)
+    canvas.begin("probe", ctx.width, ctx.height)
+    local x, _, drag = canvas.drag("handle", 40, 70)
+    if drag.changed then state.set("v", x) end
+    canvas.circle_filled(x,70,8,theme.accent,{id="handle"})
+    canvas.text(if ctx.width < 1000 then ctx.width - 4 else 12,16,"Source",theme.text)
+    canvas.finish()
+end}
+)luau");
+    const auto failed = ok(session, "blueprint.check", {{"text", clipped}, {"sizes", {{960, 600}, {1440, 900}}}});
+    CHECK(failed["ok"] == false);
+    CHECK_FALSE(failed["clipped_text"].empty());
+    REQUIRE(failed["checks"].size() == 2);
+    CHECK_FALSE(failed["checks"][0]["clipped_text"].empty());
+    CHECK(failed["checks"][1]["clipped_text"].empty());
+
+    const auto empty_fault = blueprint_text(R"luau(
+return {draw=function(ctx: UiContext)
+    local tensor = sources.tensor("values")
+    if tensor == nil or #tensor.values == 0 then error("empty source fault") end
+    canvas.begin("probe",ctx.width,ctx.height)
+    local x, _, drag = canvas.drag("handle",40,70)
+    if drag.changed then state.set("v",x) end
+    canvas.circle_filled(x,70,8,theme.accent,{id="handle"})
+    canvas.finish()
+end}
+)luau");
+    // Check only empty input here through the probe result, with all fixtures enabled.
+    const auto bad = ok(session, "blueprint.check", {{"text", empty_fault}, {"check_bad_data", true}});
+    CHECK(bad["ok"] == false);
+    CHECK(bad["runtime_errors"].dump().find("empty source fault") != std::string::npos);
+    session.set_host(nullptr);
+    session.close();
 }
 
 }  // TEST_SUITE("gpu")

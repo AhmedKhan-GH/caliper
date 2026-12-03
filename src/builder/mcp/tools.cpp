@@ -99,6 +99,11 @@ json tool_output_schema(const CommandDescriptor& d) {
     if (has_replay_pngs(d)) {
         strip_png_base64_from_object_schema(schema["properties"]["replay"]["items"]);
     }
+    if (schema["properties"].contains("checks")) {
+        auto& check = schema["properties"]["checks"]["items"]["properties"];
+        strip_png_base64_from_object_schema(check["panels"]["items"]);
+        strip_png_base64_from_object_schema(check["replay"]["items"]);
+    }
     return schema;
 }
 
@@ -301,6 +306,28 @@ json tool_result_from_command(const CommandDescriptor& d, const json& result) {
                 }
                 content.push_back({{"type", "image"}, {"data", png->get<std::string>()}, {"mimeType", "image/png"}});
                 step.erase("png_base64");
+            }
+        }
+    }
+    if (d.result.value("properties", json::object()).contains("checks") && structured.contains("checks") &&
+        structured["checks"].is_array()) {
+        for (std::size_t i = 0; i < structured["checks"].size(); ++i) {
+            auto& check = structured["checks"][i];
+            if (!check.is_object()) continue;
+            for (const char* key : {"panels", "replay"}) {
+                if (!check.contains(key) || !check[key].is_array()) continue;
+                for (std::size_t j = 0; j < check[key].size(); ++j) {
+                    auto& item = check[key][j];
+                    if (!item.is_object()) continue;
+                    auto png = item.find("png_base64");
+                    if (png == item.end() || !is_valid_png_base64(*png)) {
+                        return tool_error_result({caliper_codes::kMcpInvalidResult,
+                            "The app's check result has no valid PNG.",
+                            "result.checks[" + std::to_string(i) + "]." + key + "[" + std::to_string(j) + "].png_base64"});
+                    }
+                    content.push_back({{"type", "image"}, {"data", *png}, {"mimeType", "image/png"}});
+                    item.erase("png_base64");
+                }
             }
         }
     }

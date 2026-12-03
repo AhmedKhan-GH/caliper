@@ -32,7 +32,7 @@ return {
 		local hit_count = if type(raw_count) == "number" then math.floor(raw_count) else 0
 
 		local avail_w, avail_h = ui.avail_size()
-		local gap = 10.0
+		local gap = theme.gap
 		local col_w = math.max(140.0, math.floor((avail_w - gap * 2.0) / 3.0))
 		local surf_h = math.max(180.0, math.floor(avail_h - 26.0))
 

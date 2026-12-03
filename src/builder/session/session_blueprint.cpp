@@ -405,6 +405,20 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     }
 
     BlueprintCheckOptions check_opts;
+    check_opts.check_bad_data = bool_arg(ctx.invocation.args, "check_bad_data", false);
+    if (const auto sizes = ctx.invocation.args.find("sizes"); sizes != ctx.invocation.args.end()) {
+        if (!sizes->is_array() || sizes->empty() || sizes->size() > 4)
+            return fail(caliper_codes::kCommandInvalidArgs, "sizes must contain one to four window sizes.", "args.sizes");
+        for (const auto& size : *sizes) {
+            if (!size.is_array() || size.size() != 2 || !size[0].is_number_integer() || !size[1].is_number_integer() ||
+                size[0] < 320 || size[0] > 4096 || size[1] < 240 || size[1] > 4096)
+                return fail(caliper_codes::kCommandInvalidArgs,
+                            "Each size must be [width, height] within [320, 240] and [4096, 4096].", "args.sizes");
+            check_opts.sizes.emplace_back(size[0].get<int>(), size[1].get<int>());
+        }
+    } else if (bool_arg(ctx.invocation.args, "check_sizes", false)) {
+        check_opts.sizes = {{960, 600}, {1440, 900}};
+    }
     if (ctx.invocation.args.contains("gestures") && ctx.invocation.args["gestures"].is_array()) {
         const json& arr = ctx.invocation.args["gestures"];
         if (arr.size() > kBlueprintCheckGesturesMax) {
@@ -637,6 +651,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         {"guard_usage", std::move(guard_usage)},
         {"panels", std::move(panels)},
         {"replay", std::move(replay)},
+        {"checks", hr.value("checks", json::array())},
         {"runtime_errors", std::move(runtime_errors)},
         {"missing_sources", std::move(missing_sources)},
         {"empty_sources", std::move(empty_sources)},

@@ -2119,6 +2119,14 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "check_bad_data": {
+            "description": "Probe empty, NaN, constant, and oversized sources at each selected size. Report expected source faults in checks and fail on runtime or layout faults.",
+            "type": "boolean"
+          },
+          "check_sizes": {
+            "description": "Check 960x600 and 1440x900 in addition to the requested viewport. Explicit sizes replace this pair.",
+            "type": "boolean"
+          },
           "gestures": {
             "description": "Optional scripted pointer and key steps replayed offscreen across all panels without mutating live session state.",
             "items": {
@@ -2240,6 +2248,22 @@
             "description": "When ok is true and the open blueprint is staged, reveal it on the live display; true when absent.",
             "type": "boolean"
           },
+          "sizes": {
+            "description": "Window sizes as [width, height]. Width is at least 320 and height is at least 240.",
+            "items": {
+              "items": {
+                "maximum": 4096,
+                "minimum": 240,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
           "text": {
             "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent.",
             "maxLength": 262144,
@@ -2267,6 +2291,211 @@
       "result": {
         "additionalProperties": false,
         "properties": {
+          "checks": {
+            "description": "Rendered results for each requested size and data fixture. Expected empty or NaN inputs remain visible in each report.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clipped_text": {
+                  "description": "Clipped text findings aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "empty_sources": {
+                  "description": "Empty or unprimed sources aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "fixture": {
+                  "enum": [
+                    "live",
+                    "empty",
+                    "nan",
+                    "constant",
+                    "oversized"
+                  ],
+                  "type": "string"
+                },
+                "heap_growth_bytes": {
+                  "description": "Net post-GC Luau VM heap delta across settle frames across all UI panels, in bytes.",
+                  "type": "integer"
+                },
+                "height": {
+                  "type": "integer"
+                },
+                "lint": {
+                  "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "code": {
+                        "description": "A stable diagnostic or lint code.",
+                        "type": "string"
+                      },
+                      "column": {
+                        "description": "Column number, from 1; 0 when not located.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "line": {
+                        "description": "Line number, from 1; 0 when not located.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "message": {
+                        "description": "One plain sentence describing the finding.",
+                        "type": "string"
+                      },
+                      "where": {
+                        "description": "Where in the blueprint or panel the finding occurred.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "message",
+                      "where",
+                      "line",
+                      "column"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "missing_sources": {
+                  "description": "Missing or unresolved sources aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "nan_values": {
+                  "description": "Non-finite value sources aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "overlapping_text": {
+                  "description": "Overlapping text findings aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "panels": {
+                  "description": "Per-panel render images and runtime/layout telemetry.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "height": {
+                        "description": "Rendered panel height in pixels.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "id": {
+                        "description": "The panel's id.",
+                        "type": "string"
+                      },
+                      "png_base64": {
+                        "description": "The rendered panel PNG image encoded in base64.",
+                        "type": "string"
+                      },
+                      "width": {
+                        "description": "Rendered panel width in pixels.",
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "width",
+                      "height",
+                      "png_base64"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "peak_heap_bytes": {
+                  "description": "Total peak Luau VM heap bytes across all UI panels during the check.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "replay": {
+                  "description": "Per-step offscreen gesture replay frames and same-frame link telemetry; empty when gestures is omitted.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "anim_settled": {
+                        "description": "True when every UI panel reports that all active host animations have reached their targets after this step.",
+                        "type": "boolean"
+                      },
+                      "changed_panels": {
+                        "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "linked_changed": {
+                        "description": "True when linked sibling panels updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
+                        "type": "boolean"
+                      },
+                      "mutated_links": {
+                        "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step.",
+                        "type": "boolean"
+                      },
+                      "op": {
+                        "description": "Gesture operation executed on this step.",
+                        "type": "string"
+                      },
+                      "png_base64": {
+                        "description": "Full-frame rendered PNG image after this step, encoded in base64.",
+                        "type": "string"
+                      },
+                      "step": {
+                        "description": "Zero-based index of the replayed gesture step.",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "step",
+                      "op",
+                      "png_base64",
+                      "changed_panels",
+                      "mutated_links",
+                      "linked_changed",
+                      "anim_settled"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "runtime_errors": {
+                  "description": "Runtime errors aggregated across all panels.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "total_frame_ms": {
+                  "description": "Sum of settle-frame render times across all panels, in milliseconds.",
+                  "type": "number"
+                },
+                "width": {
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
           "clipped_text": {
             "description": "Clipped text findings aggregated across all panels.",
             "items": {
@@ -4074,7 +4303,7 @@
         ],
         "type": "object"
       },
-      "summary": "Renders every panel of a blueprint offscreen at its exact layout rectangle over three settle frames and verifies runtime errors, missing or empty sources, non-finite values, clipped or overlapping text, blank renders, frame time, UI design lint, and optional scripted gesture replay with same-frame link checks before first display (docs/agents/instrument-design.md). When ok is true, reveal is true, and the open blueprint is staged, it promotes the verified instrument onto the live display."
+      "summary": "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every returned image and resolve all findings before reveal."
     },
     {
       "agents": true,
@@ -17968,7 +18197,7 @@
         ],
         "type": "object"
       },
-      "summary": "Checks a piece on its own without saving it: its name, its manifest, its imports, each pass of the derive and draw halves, and Luau UI syntax and design lint (docs/agents/instrument-design.md). Run piece.check on every piece while staging a blueprint, then run blueprint.check offscreen before first display. Returns the messages with file, line and column, the piece's hash, and the generated header of each half. It changes nothing."
+      "summary": "Checks a piece without a save: manifest, imports, derive and draw passes, and Luau syntax and design lint. Static UI lint includes raw colors, raw spacing, and manual handle or region drag state. Freehand painting stays legal. Follow docs/agents/instrument-design.md and docs/reference/ui-call-card.md. Check every piece before blueprint.check with gestures, sizes, and bad-data probes. Returns messages with file, line, column, hash, and generated headers. It changes nothing."
     },
     {
       "agents": true,

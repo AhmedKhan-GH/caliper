@@ -4708,3 +4708,39 @@ status = "active"
 copies = [
     { file = "src/builder/loaders/tensor_ops.cpp", pattern = '\bcaliper_codes::kTransformUnknownOp\b' },
 ]
+
+[entries."piece.ui_lint_raw_color"]
+summary = "A UI piece uses a constant color instead of a theme token."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintRawColor\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintRawColor\b' },
+]
+
+[entries."piece.ui_lint_raw_spacing"]
+summary = "A UI piece uses a pixel constant instead of a spacing token."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintRawSpacing\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintRawSpacing\b' },
+]
+
+[entries."piece.ui_lint_manual_drag"]
+summary = "A UI piece keeps handle or region capture state instead of a host gesture."
+source = "src/host/ui_piece/ui_lint.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_lint.cpp", pattern = '\bcaliper_codes::kPieceUiLintManualDrag\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintManualDrag\b' },
+]
+
+[entries."piece.ui_lint_heap_growth"]
+summary = "Post-GC heap increases at each steady-state sample beyond the live-heap allowance."
+source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_offscreen.cpp", pattern = '\bcaliper_codes::kPieceUiLintHeapGrowth\b' },
+    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiLintHeapGrowth\b' },
+]

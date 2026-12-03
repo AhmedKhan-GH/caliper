@@ -162,11 +162,11 @@ return {
 			order = 10,
 			bg = theme.with_alpha(theme.plate, 235),
 			border = true,
-			padding = 8,
+			padding = theme.space_2,
 		}, function()
 			ui.row(function()
 				ui.text("3D Cluster Inset")
-				ui.same_line(0.0, 12.0)
+				ui.same_line(0.0, theme.space_3)
 				if ui.small_button(if inset_mode == 1 then "Angle: Rear" else "Angle: Front") then
 					inset_mode = if inset_mode == 1 then 0 else 1
 					state.set("inset_mode", inset_mode)
@@ -241,7 +241,7 @@ return {
 			order = 10,
 			bg = theme.with_alpha(theme.plate, 235),
 			border = true,
-			padding = 8,
+			padding = theme.space_2,
 		}, function()
 			local pw, ph = ui.avail_size()
 			if

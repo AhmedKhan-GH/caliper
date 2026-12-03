@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 
 namespace caliper_host {
@@ -969,7 +970,128 @@ private:
 
 }  // namespace
 
+
+namespace {
+
+// Use resolved slots, so probes exercise the same source adapters as live data.
+// Storage is new: a probe must never alter a tensor held by the live session.
+caliper_builder::PanelData probe_data(caliper_builder::PanelData data, std::string_view fixture) {
+    auto probe_slot = [&](caliper_builder::SlotData& slot) {
+        using Slot = caliper_builder::SlotData;
+        slot.truncated = fixture == "oversized";
+        ++slot.generation;
+        if (slot.kind == Slot::Kind::tensor) {
+            auto shape = slot.tensor.shape();
+            if (shape.empty()) shape = {1};
+            const auto row_width = std::accumulate(shape.begin() + 1, shape.end(), std::int64_t(1),
+                                                  std::multiplies<std::int64_t>());
+            if (fixture == "empty") shape[0] = 0;
+            if (fixture == "oversized") {
+                // Model an oversized source after truncation at the script-copy
+                // limit. Keep complete rows and expose the truncation flag.
+                if (row_width <= 0 || row_width > static_cast<std::int64_t>(caliper_ui::limits::kTensorValuesMax))
+                    shape = {static_cast<std::int64_t>(caliper_ui::limits::kTensorValuesMax)};
+                else shape[0] = static_cast<std::int64_t>(caliper_ui::limits::kTensorValuesMax) / row_width;
+            }
+            auto allocated = caliper_builder::TensorData::allocate(caliper_builder::DType::f32, shape);
+            if (allocated.error) { data.error = allocated.error; return; }
+            auto* values = reinterpret_cast<float*>(allocated.tensor.mutable_data());
+            const float value = fixture == "nan" ? std::numeric_limits<float>::quiet_NaN() : 1.0f;
+            if (values) std::fill_n(values, allocated.tensor.numel(), value);
+            slot.tensor = std::move(allocated.tensor);
+        } else {
+            if (fixture == "empty") slot.values = nlohmann::json::array();
+            else {
+                // Tabular readers use the truncation bit for an oversized source.
+                for (auto& row : slot.values) {
+                    if (row.is_array()) {
+                        for (auto& value : row)
+                            if (value.is_number()) value = fixture == "nan" ? nlohmann::json(std::numeric_limits<double>::quiet_NaN()) : nlohmann::json(1);
+                    } else if (row.is_number()) row = fixture == "nan" ? nlohmann::json(std::numeric_limits<double>::quiet_NaN()) : nlohmann::json(1);
+                }
+            }
+        }
+    };
+    data.error = {};
+    for (auto& slot : data.slots) probe_slot(slot);
+    for (auto& entity : data.entities) {
+        entity.error = {};
+        for (auto& slot : entity.slots) probe_slot(slot);
+    }
+    ++data.generation;
+    return data;
+}
+
+void merge_guards(std::map<std::string, caliper_ui::UiGuardEntry>& dst,
+                  const std::map<std::string, caliper_ui::UiGuardEntry>& src) {
+    for (const auto& [key, usage] : src) {
+        auto& peak = dst[key];
+        if (usage.used > peak.used || usage.ratio > peak.ratio || peak.limit == 0) peak = usage;
+    }
+}
+
+}  // namespace
+
 BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
+    const blueprint::Blueprint& s, const std::vector<caliper_builder::PanelData>& panel_data,
+    int width, int height, const caliper_builder::BlueprintCheckOptions& options) {
+    auto run = [&](int w, int h, std::string_view fixture) {
+        auto local = options;
+        local.sizes.clear();
+        local.check_bad_data = false;
+        if (local.replay_values) local.replay_values = options.replay_values->clone();
+        if (local.replay_history) local.replay_history = options.replay_history->clone();
+        std::vector<caliper_builder::PanelData> data = panel_data;
+        if (fixture != "live") {
+            for (auto& pd : data) pd = probe_data(std::move(pd), fixture);
+            // Probes test defined fallback states. Replay uses real data only.
+            local.gestures.clear();
+        }
+        auto result = check_blueprint_once(s, data, w, h, local);
+        result.fixture = fixture;
+        result.width = std::clamp(w, 320, 4096);
+        result.height = std::clamp(h, 240, 4096);
+        return result;
+    };
+    const auto primary = run(width, height, "live");
+    auto out = primary;
+    if (!out.ok()) return out;
+    std::vector<std::pair<int, int>> sizes = options.sizes;
+    if (sizes.empty() && options.check_bad_data) sizes.emplace_back(width, height);
+    for (const auto& [w, h] : sizes) {
+        std::vector<std::string_view> fixtures{"live"};
+        if (options.check_bad_data) fixtures.insert(fixtures.end(), {"empty", "nan", "constant", "oversized"});
+        for (auto fixture : fixtures) {
+            if (fixture == "live" && w == primary.width && h == primary.height) {
+                out.checks.push_back(primary);
+                continue;
+            }
+            auto check = run(w, h, fixture);
+            if (!check.ok()) { out.error = check.error; return out; }
+            const auto prefix = std::string(fixture) + " " + std::to_string(w) + "x" + std::to_string(h) + ": ";
+            for (auto finding : check.lint) {
+                finding.message = prefix + finding.message;
+                out.lint.push_back(std::move(finding));
+            }
+            for (const auto& error : check.runtime_errors) out.runtime_errors.push_back(prefix + error);
+            for (const auto& text : check.clipped_text) out.clipped_text.push_back(prefix + text);
+            for (const auto& text : check.overlapping_text) out.overlapping_text.push_back(prefix + text);
+            if (fixture == "live") {
+                for (const auto& source : check.missing_sources) out.missing_sources.push_back(prefix + source);
+                for (const auto& source : check.empty_sources) out.empty_sources.push_back(prefix + source);
+                for (const auto& source : check.nan_values) out.nan_values.push_back(prefix + source);
+            }
+            out.peak_heap_bytes = std::max(out.peak_heap_bytes, check.peak_heap_bytes);
+            out.heap_growth_bytes = std::max(out.heap_growth_bytes, check.heap_growth_bytes);
+            out.total_frame_ms = std::max(out.total_frame_ms, check.total_frame_ms);
+            merge_guards(out.guard_usage, check.guard_usage);
+            out.checks.push_back(std::move(check));
+        }
+    }
+    return out;
+}
+
+BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
     const blueprint::Blueprint& s,
     const std::vector<caliper_builder::PanelData>& panel_data,
     int width,
@@ -1189,6 +1311,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             int render_frame_idx = 0;
             std::size_t heap_after_warmup = 0;
             bool captured_warmup_heap = false;
+            std::vector<std::size_t> heap_samples;
             auto merge_guard_usage = [](std::map<std::string, caliper_ui::UiGuardEntry>& dst,
                                         const std::map<std::string, caliper_ui::UiGuardEntry>& src) {
                 for (const auto& [k, v] : src) {
@@ -1200,7 +1323,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             };
             std::optional<caliper_ui::UiPanelDrawOutput> comp_out;
             const bool drawn = canvas_->render(
-                4,
+                caliper_ui::limits::kLintHeapSampleFrames * caliper_ui::limits::kLintHeapSamples,
                 [&](const ImRect& area) {
                     clear_last_drawn_component_output();
                     const auto t0 = caliper_ui::UiClock::now();
@@ -1210,8 +1333,10 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                     last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                     if (ui_session && ui_session->has_program()) {
                         merge_guard_usage(pr.guard_usage, ui_session->last_output().guard_usage);
-                        if (render_frame_idx == 0) {
-                            heap_after_warmup = ui_session->collect_garbage();
+                        if ((render_frame_idx + 1) % caliper_ui::limits::kLintHeapSampleFrames == 0) {
+                            const auto heap = ui_session->collect_garbage();
+                            heap_samples.push_back(heap);
+                            if (!captured_warmup_heap) heap_after_warmup = heap;
                             captured_warmup_heap = true;
                         }
                     }
@@ -1220,16 +1345,27 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                         merge_guard_usage(pr.guard_usage, comp_out->guard_usage);
                         pr.peak_heap_bytes = std::max<std::uint64_t>(pr.peak_heap_bytes, comp_out->peak_memory_bytes);
                         if (auto* host = last_drawn_component_host()) {
-                            const auto heap = host->collect_garbage();
-                            if (render_frame_idx == 0) heap_after_warmup = heap;
-                            pr.heap_growth_bytes = static_cast<std::int64_t>(heap) -
-                                                   static_cast<std::int64_t>(heap_after_warmup);
+                            if ((render_frame_idx + 1) % caliper_ui::limits::kLintHeapSampleFrames == 0) {
+                                const auto heap = host->collect_garbage();
+                                heap_samples.push_back(heap);
+                                if (!captured_warmup_heap) heap_after_warmup = heap;
+                                captured_warmup_heap = true;
+                                pr.heap_growth_bytes = static_cast<std::int64_t>(heap) -
+                                                       static_cast<std::int64_t>(heap_after_warmup);
+                            }
                         }
                     }
                     ++render_frame_idx;
                 },
                 &rgba, &why);
 
+            if (heap_samples.size() == caliper_ui::limits::kLintHeapSamples &&
+                std::adjacent_find(heap_samples.begin(), heap_samples.end(), std::greater_equal<std::size_t>()) == heap_samples.end() &&
+                heap_samples.back() - heap_samples.front() > caliper_ui::limits::kLintHeapDriftBytes) {
+                pr.lint.push_back({caliper_codes::kPieceUiLintHeapGrowth,
+                    "Post-GC heap increased at every checkpoint beyond the 1 KiB live-heap allowance.",
+                    "panel." + panel.id, 0, 0});
+            }
             caliper_ui::UiPanelDrawOutput ui_out;
             bool ui_has_program = false;
             if (ui_session) {
@@ -1606,6 +1742,11 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         }
 
         const std::map<std::string, PanelLinkDeps> panel_deps = collect_panel_link_deps(bp_replay, workspace_);
+        std::map<std::string, std::vector<std::size_t>> replay_heaps;
+        for (const auto& panel : bp_replay.panels)
+            if (panel.primitive == blueprint::Primitive::ui)
+                replay_heaps[panel.id].push_back(rt->collect_ui_panel_garbage(panel.id));
+        int replay_frame_count = 0;
 
         bool has_ptr = false;
         float ptr_x = 0.0f;
@@ -1699,8 +1840,53 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 if (!canvas_->render_step(dt, input, draw_replay, &curr_rgba, &why)) {
                     return false;
                 }
+                ++replay_frame_count;
                 for (const blueprint::Panel& p : bp_replay.panels) {
                     const auto uo = rt->ui_panel_output(p.id);
+                    if (uo) {
+                        merge_guards(out.guard_usage, uo->guard_usage);
+                        if (replay_frame_count % caliper_ui::limits::kLintHeapSampleFrames == 0) {
+                            auto& samples = replay_heaps[p.id];
+                            samples.push_back(rt->collect_ui_panel_garbage(p.id));
+                            if (samples.size() >= caliper_ui::limits::kLintHeapSamples) {
+                                const auto begin = samples.end() - caliper_ui::limits::kLintHeapSamples;
+                                if (std::adjacent_find(begin, samples.end(), std::greater_equal<std::size_t>()) == samples.end() &&
+                                    samples.back() - *begin > caliper_ui::limits::kLintHeapDriftBytes) {
+                                    const bool found = std::any_of(out.lint.begin(), out.lint.end(), [&](const auto& lint) {
+                                        return lint.code == caliper_codes::kPieceUiLintHeapGrowth && lint.where == "panel." + p.id;
+                                    });
+                                    if (!found) out.lint.push_back({caliper_codes::kPieceUiLintHeapGrowth,
+                                        "Post-GC heap increased across replay checkpoints beyond the 1 KiB allowance.",
+                                        "panel." + p.id, 0, 0});
+                                }
+                            }
+                        }
+                        for (auto& panel_res : out.panels) {
+                            if (panel_res.id != p.id) continue;
+                            merge_guards(panel_res.guard_usage, uo->guard_usage);
+                            const auto old_peak = panel_res.peak_heap_bytes;
+                            panel_res.peak_heap_bytes = std::max<std::uint64_t>(old_peak, uo->peak_memory_bytes);
+                            out.peak_heap_bytes += panel_res.peak_heap_bytes - old_peak;
+                            panel_res.frame_ms = std::max(panel_res.frame_ms, uo->frame_ms);
+                        }
+                        auto replay_finding = [&](const char* code, const std::string& message) {
+                            const auto where = "panel." + p.id;
+                            const bool exists = std::any_of(out.lint.begin(), out.lint.end(), [&](const auto& item) {
+                                return item.code == code && item.where == where && item.message == message;
+                            });
+                            if (!exists) out.lint.push_back({code, message, where, 0, 0});
+                        };
+                        for (const auto& text : uo->clipped_text) {
+                            push_unique_str(out.clipped_text, p.id + ": " + text);
+                            replay_finding(caliper_codes::kPieceUiLintTextClipped, text);
+                        }
+                        for (const auto& text : uo->overlapping_text) {
+                            push_unique_str(out.overlapping_text, p.id + ": " + text);
+                            replay_finding(caliper_codes::kPieceUiLintTextOverlap, text);
+                        }
+                        if (uo->frame_ms > caliper_ui::limits::kQualityFrameMs)
+                            replay_finding(caliper_codes::kPieceUiLintSlowFrame, "Replay frame exceeded the 16 ms quality budget.");
+                    }
                     if (uo && !uo->error.ok()) {
                         const std::string err_str = uo->error.code + ": " + uo->error.message;
                         push_unique_str(out.runtime_errors, p.id + ": " + err_str);
@@ -1982,6 +2168,16 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
             out.replay.push_back(std::move(step_res));
         }
 
+        for (const auto& [panel_id, samples] : replay_heaps) {
+            if (samples.empty()) continue;
+            const auto growth = static_cast<std::int64_t>(rt->collect_ui_panel_garbage(panel_id)) -
+                                static_cast<std::int64_t>(samples.front());
+            for (auto& panel_res : out.panels) {
+                if (panel_res.id != panel_id || growth <= panel_res.heap_growth_bytes) continue;
+                out.heap_growth_bytes += growth - panel_res.heap_growth_bytes;
+                panel_res.heap_growth_bytes = growth;
+            }
+        }
         teardown_rt();
     }
 
@@ -2000,6 +2196,17 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
         }
         return obj;
     };
+    nlohmann::json checks = nlohmann::json::array();
+    for (const auto& check : result.checks) {
+        auto payload = blueprint_check_output(check).result;
+        payload.erase("checks");
+        payload.erase("guard_usage");
+        for (auto& panel : payload["panels"]) {
+            panel = {{"id", panel["id"]}, {"width", panel["width"]}, {"height", panel["height"]},
+                     {"png_base64", panel["png_base64"]}};
+        }
+        checks.push_back(std::move(payload));
+    }
     nlohmann::json panels = nlohmann::json::array();
     for (const PanelCheckResult& p : result.panels) {
         panels.push_back({
@@ -2043,6 +2250,10 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
         });
     }
     return caliper_builder::CommandOutput::ok({
+        {"fixture", result.fixture},
+        {"width", result.width},
+        {"height", result.height},
+        {"checks", std::move(checks)},
         {"total_frame_ms", result.total_frame_ms},
         {"peak_heap_bytes", result.peak_heap_bytes},
         {"heap_growth_bytes", result.heap_growth_bytes},

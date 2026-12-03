@@ -264,9 +264,13 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_lint_stock_chart_stack` | `kPieceUiLintStockChartStack` | UI static check | more than 2 simultaneous stock ImPlot charts without custom geometry |
 | `piece.ui_lint_button_panel` | `kPieceUiLintButtonPanel` | UI static check | discrete run-control button deck, fader bank without a view, or looped button grid without geometry |
 | `piece.ui_lint_discrete_filter_table` | `kPieceUiLintDiscreteFilterTable` | UI static check | table paired with discrete selection without a geometric view or continuous control |
+| `piece.ui_lint_raw_color` | `kPieceUiLintRawColor` | UI static check | A UI piece uses a constant color instead of a theme token. |
+| `piece.ui_lint_raw_spacing` | `kPieceUiLintRawSpacing` | UI static check | A UI piece uses a pixel constant instead of a spacing token. |
+| `piece.ui_lint_manual_drag` | `kPieceUiLintManualDrag` | UI static check | A UI piece keeps handle or region capture state instead of a host gesture. |
 | `piece.ui_lint_baked_data` | `kPieceUiLintBakedData` | UI static check | table literal embeds more than 128 numeric constants instead of reading live tensors or calling run.eval |
 | `piece.ui_lint_text_clipped` | `kPieceUiLintTextClipped` | UI offscreen layout check | rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance |
 | `piece.ui_lint_text_overlap` | `kPieceUiLintTextOverlap` | UI offscreen layout check | two distinct rendered text items in a UI panel collide with overlapping bounding boxes |
+| `piece.ui_lint_heap_growth` | `kPieceUiLintHeapGrowth` | UI offscreen quality check | sustained post-GC heap growth across settle frames |
 | `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget below the 100 ms runaway guard |
 | `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
 | `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |

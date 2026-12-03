@@ -296,6 +296,6 @@ void register_ui_module(lua_State* L);
 void register_plot_canvas_theme_modules(lua_State* L);
 
 // Implemented in ui_lint.cpp: static AST UI lint and interaction analysis.
-UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root);
+UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root, std::string_view source);
 
 }  // namespace caliper_ui

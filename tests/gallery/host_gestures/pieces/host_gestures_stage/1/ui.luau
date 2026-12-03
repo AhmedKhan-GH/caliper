@@ -69,7 +69,7 @@ return {
 		local prev_scene_keys = if type(raw_sk) == "string" then raw_sk else "none"
 
 		local avail_w, avail_h = ui.avail_size()
-		local gap = 10.0
+		local gap = theme.gap
 		local col_w = math.max(160.0, math.floor((avail_w - gap * 2.0) / 3.0))
 		local surf_h = math.max(200.0, math.floor(avail_h - 26.0))
 

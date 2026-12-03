@@ -556,5 +556,9 @@ inline constexpr char kTransformMissingKey[] = "transform.missing_key";
 inline constexpr char kTransformNoInput[] = "transform.no_input";
 inline constexpr char kTransformUnknownKey[] = "transform.unknown_key";
 inline constexpr char kTransformUnknownOp[] = "transform.unknown_op";
+inline constexpr char kPieceUiLintRawColor[] = "piece.ui_lint_raw_color";
+inline constexpr char kPieceUiLintRawSpacing[] = "piece.ui_lint_raw_spacing";
+inline constexpr char kPieceUiLintManualDrag[] = "piece.ui_lint_manual_drag";
+inline constexpr char kPieceUiLintHeapGrowth[] = "piece.ui_lint_heap_growth";
 
 }  // namespace caliper_codes

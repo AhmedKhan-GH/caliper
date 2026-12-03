@@ -1,5 +1,4 @@
 --!strict
-local dragging = false
 
 return {
 	draw = function(_ctx: UiContext): ()
@@ -21,34 +20,15 @@ return {
 		local curve_bot = math.max(curve_top + 40.0, ch - 88.0)
 		local track_y = math.min(ch - 36.0, curve_bot + 36.0)
 
-		local lp = canvas.local_pointer()
-		if lp.pressed then
-			local hx_now = track_x0 + pos * track_w
-			local on_handle = inp.hit == "probe_handle"
-				or (math.abs(lp.x - hx_now) <= 22.0 and math.abs(lp.y - track_y) <= 26.0)
-			local on_track = lp.x >= track_x0 - 12.0
-				and lp.x <= track_x1 + 12.0
-				and lp.y >= curve_top
-				and lp.y <= track_y + 26.0
-			if on_handle or on_track then
-				dragging = true
-				local next_pos = math.clamp((lp.x - track_x0) / track_w, 0.0, 1.0)
-				if math.abs(next_pos - pos) > 1e-4 then
-					pos = next_pos
-					state.set("probe_pos", pos)
-				end
-			end
-		end
-
-		if dragging and lp.down then
-			local next_pos = math.clamp((lp.x - track_x0) / track_w, 0.0, 1.0)
-			if math.abs(next_pos - pos) > 1e-4 then
-				pos = next_pos
-				state.set("probe_pos", pos)
-			end
-		elseif not lp.down then
-			dragging = false
-		end
+		canvas.rect_filled(track_x0 - 12, curve_top, track_w + 24, track_y + 26 - curve_top,
+            theme.with_alpha(theme.deep, 0), { id = "probe_handle" })
+        local probe_x, _, drag = canvas.drag("probe_handle", track_x0 + pos * track_w, track_y, {
+            axis = "x", min_x = track_x0, max_x = track_x1,
+        })
+        if drag.changed then
+            pos = math.clamp((probe_x - track_x0) / track_w, 0, 1)
+            state.set("probe_pos", pos)
+        end
 
 		-- Header caption
 		canvas.text(
@@ -94,8 +74,8 @@ return {
 		end
 
 		-- Draggable handle
-		local handle_r = if dragging then 13.0 else 11.0
-		canvas.circle_filled(hx, track_y, handle_r, theme.accent, { id = "probe_handle", hit_padding = 10.0 })
+		local handle_r = if drag.active then 13.0 else 11.0
+		canvas.circle_filled(hx, track_y, handle_r, theme.accent)
 		canvas.circle(hx, track_y, handle_r, theme.text, 2.0)
 
 		canvas.finish()

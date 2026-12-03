@@ -284,6 +284,22 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     CHECK(sc["replay"].empty());
     CHECK(json::parse(r["content"][2]["text"].get<std::string>()) == sc);
 
+    // Size and fixture images follow the same image-block contract.
+    json with_checks = raw;
+    with_checks["checks"] = json::array({{
+        {"fixture", "empty"}, {"width", 960}, {"height", 600},
+        {"panels", json::array({{{"id", "stage"}, {"width", 960}, {"height", 600}, {"png_base64", b64}}})},
+        {"replay", json::array()},
+    }});
+    const auto checked = tool_result_from_command(*d, with_checks);
+    REQUIRE_MESSAGE(checked["isError"] == false, checked.dump());
+    REQUIRE(checked["content"].size() == 4);
+    CHECK(checked["content"][2]["type"] == "image");
+    CHECK_FALSE(checked["structuredContent"]["checks"][0]["panels"][0].contains("png_base64"));
+    CHECK_FALSE(schema["properties"]["checks"]["items"]["properties"]["panels"]["items"]["properties"].contains("png_base64"));
+    with_checks["checks"][0]["panels"][0]["png_base64"] = "invalid";
+    CHECK(tool_result_from_command(*d, with_checks)["isError"] == true);
+
     // Replay steps emit additional image blocks and strip png_base64 from structuredContent.
     json with_replay = raw;
     with_replay["replay"] = json::array({{

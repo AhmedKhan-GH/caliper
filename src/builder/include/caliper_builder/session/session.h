@@ -130,6 +130,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace caliper_builder {
@@ -164,6 +165,8 @@ struct BlueprintGestureStep {
 // Optional gesture replay inputs and non-mutating session clones for SessionHost::check_blueprint.
 struct BlueprintCheckOptions {
     std::vector<BlueprintGestureStep> gestures;
+    std::vector<std::pair<int, int>> sizes;
+    bool check_bad_data = false;
     // Unbaked blueprint (preserving { state = ... } and { selection = ... } references).
     const blueprint::Blueprint* raw_blueprint = nullptr;
     // Isolated non-mutating clones of the session's current values and step history.

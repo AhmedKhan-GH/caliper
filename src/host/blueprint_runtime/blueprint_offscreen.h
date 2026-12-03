@@ -155,6 +155,10 @@ struct GestureReplayStepResult {
 
 // Offscreen check result across every panel and control of a blueprint.
 struct BlueprintCheckResult {
+    std::string fixture = "live";
+    int width = 0;
+    int height = 0;
+    std::vector<BlueprintCheckResult> checks;
     std::string error;  // non-empty when the offscreen renderer itself failed to start or draw
     double total_frame_ms = 0.0;
     std::uint64_t peak_heap_bytes = 0;
@@ -211,6 +215,9 @@ public:
     void set_workspace(std::string workspace) { workspace_ = std::move(workspace); }
 
 private:
+    BlueprintCheckResult check_blueprint_once(const caliper_builder::blueprint::Blueprint& blueprint,
+        const std::vector<caliper_builder::PanelData>& panel_data, int width, int height,
+        const caliper_builder::BlueprintCheckOptions& options);
     caliper_builder::ValueStore* values_ = nullptr;
     caliper_builder::StepHistory* history_ = nullptr;
     std::string workspace_;
