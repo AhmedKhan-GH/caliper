@@ -90,7 +90,8 @@ std::string pin_without_hash_message(const blueprint::PieceRef& pin);
 // program a parameter of the piece (program.params_mismatch), and a panel
 // when the piece draws (blueprint.missing_key).
 Error check_instance(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
-                     const blueprint::Program& program, const blueprint::Piece& piece, const blueprint::SourceResolver& resolver);
+                     const blueprint::Program& program, const blueprint::Piece& piece, const blueprint::SourceResolver& resolver,
+                     const blueprint::Piece* candidate = nullptr);
 
 // The cameras of the scene panels (design/programmable-graphics.md, Camera):
 // the programs of one panel whose pieces draw must select one camera. For
@@ -119,7 +120,8 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
 // program.camera_conflict. `args` gets the hash too, so that the journal
 // replays the same pin. A program of the one-pass form passes unchanged.
 Error complete_instance(const PieceLibrary& library, const std::string& workspace, blueprint::Blueprint& after,
-                        const std::string& id, const blueprint::SourceResolver& resolver, nlohmann::json* args);
+                        const std::string& id, const blueprint::SourceResolver& resolver, nlohmann::json* args,
+                        const blueprint::Piece* candidate = nullptr);
 
 // The checks of piece.check on one piece in its JSON form: the codec, the
 // name and the manifest, the files, the imports and the hash, and each pass
@@ -140,6 +142,10 @@ struct PieceSave {
 };
 PieceSave save_inline_piece(const std::string& workspace, const blueprint::Blueprint& blueprint, const nlohmann::json& args,
                             bool dry);
+
+// Write the version after validation. With base_version, move matching workspace pins in after.
+CommandOutput update_workspace_piece(const nlohmann::json& args, const std::string& workspace, const PieceLibrary& library,
+                                     blueprint::Blueprint& after, const blueprint::SourceResolver& resolver);
 
 // Answers one piece command by the invocation's name. `blueprint` is a copy of the
 // open blueprint, or empty without one; `workspace` is the workspace folder.

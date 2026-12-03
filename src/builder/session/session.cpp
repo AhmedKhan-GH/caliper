@@ -287,7 +287,20 @@ blueprint::Blueprint Session::Impl::open_copy() const {
     return doc ? doc->blueprint : blueprint::Blueprint{};
 }
 
-CommandOutput Session::Impl::piece_cmd(const CommandContext& ctx) { return piece_command(ctx, open_copy(), workspace); }
+CommandOutput Session::Impl::piece_cmd(const CommandContext& ctx) {
+    const auto& args = ctx.invocation.args;
+    if (ctx.invocation.name != "piece.update" || !args.contains("base_version"))
+        return piece_command(ctx, open_copy(), workspace);
+
+    std::lock_guard<std::mutex> lock(doc_mutex);
+    auto after = doc ? doc->blueprint : blueprint::Blueprint{};
+    auto out = update_workspace_piece(args, workspace, PieceLibrary::builtin(), after, resolver());
+    if (!out.error && doc && after != doc->blueprint) {
+        const auto bytes = 2 * (blueprint::to_toml(doc->blueprint).size() + blueprint::to_toml(after).size()) + 512;
+        out.undo = change_blueprint(std::move(after), false, bytes);
+    }
+    return out;
+}
 
 // piece.save writes the inline piece to the workspace and installs the
 // blueprint without it, its programs pinned to the copy, as one undo step.

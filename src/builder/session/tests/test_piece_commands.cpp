@@ -272,6 +272,13 @@ TEST_CASE("pieces: piece.update writes a sample whose bytes match its shape") {
     p["sample"] = {{{"input", "w"}, {"shape", {2, 2}}, {"data", "AACAPwAAAEAAAEBAAACAQA=="}}};  // 1, 2, 3, 4
     ok(*s, "piece.update", {{"piece", p}});
     CHECK(fs::file_size(ws + "/pieces/rows/1/sample/w.bin") == 16);
+    ok(*s, "piece.copy", {{"from", "workspace"}, {"name", "rows"}, {"as", "fork_rows"}});
+    json next = p;
+    next["sample"][0].erase("data");
+    ok(*s, "piece.update", {{"base_version", 1}, {"piece", next}});
+    const auto sample = read_text(ws + "/pieces/rows/1/sample/w.bin");
+    CHECK(read_text(ws + "/pieces/fork_rows/1/sample/w.bin") == sample);
+    CHECK(read_text(ws + "/pieces/rows/2/sample/w.bin") == sample);
     p["sample"][0]["shape"] = {2, 3};
     CHECK(err(*s, "piece.update", {{"piece", p}}) == "piece.bad_manifest");
     p["sample"][0]["data"] = "not base64!";
@@ -408,6 +415,10 @@ TEST_CASE("pieces: the library is read-only; piece.copy forks it into the worksp
     CHECK(with_library("piece.copy", {{"name", "glow"}, {"as", "my_glow"}}, open, ws).error.code == "piece.exists");
     CHECK(with_library("piece.copy", {{"name", "dim"}}, open, ws).error.code == "piece.not_found");
     CHECK(with_library("piece.remove", {{"name", "glow"}, {"version", 1}}, open, ws).error.code == "piece.read_only");
+    ok(*s, "piece.update", {{"piece", uv_field("glow")}});
+    CHECK(with_library("piece.remove", {{"from", "library"}, {"name", "glow"}, {"version", 1}}, open, ws).error.code ==
+          "piece.read_only");
+    ok(*s, "piece.remove", {{"from", "workspace"}, {"name", "glow"}, {"version", 1}});
     r = with_library("piece.list", json::object(), open, ws);
     REQUIRE(r.error.ok());
     CHECK(r.result["pieces"].size() == 3);

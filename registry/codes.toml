@@ -3258,7 +3258,7 @@ copies = [
 ]
 
 [entries."piece.read_only"]
-summary = "Caliper App refuses deletion of a read-only built-in library piece."
+summary = "Only workspace versions permit removal with `piece.remove`."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
