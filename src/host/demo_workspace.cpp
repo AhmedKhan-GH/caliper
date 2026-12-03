@@ -2,6 +2,8 @@
 
 #include <toml++/toml.hpp>
 #include "net/json.h"
+#include "builder/demo_files.h"
+#include "../builder/workspace_files.h"
 
 #include <algorithm>
 #include <cctype>
@@ -282,33 +284,10 @@ bool copy_regular_file(const fs::path& src,
     }
 
     const fs::path dst = dst_root / rel_dst;
-    const fs::file_status dst_st = fs::symlink_status(dst, ec);
-    if (dst_st.type() != fs::file_type::not_found) {
-        if (ec) {
-            if (err) *err = "cannot inspect " + dst.string() + ": " + ec.message();
-            return false;
-        }
-        if (fs::is_symlink(dst_st)) {
-            if (err) *err = "refusing to overwrite symbolic link: " + dst.string();
-            return false;
-        }
-        if (!fs::is_regular_file(dst_st)) {
-            if (err) *err = "refusing to overwrite non-regular file: " + dst.string();
-            return false;
-        }
-        // Make existing regular destination writable and remove it so read-only
-        // (0444) bundle copies never fail on second materialization.
-        std::error_code perm_ec;
-        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, perm_ec);
-        std::error_code rm_ec;
-        fs::remove(dst, rm_ec);
-        if (rm_ec) {
-            if (err) *err = "cannot replace " + dst.string() + ": " + rm_ec.message();
-            return false;
-        }
-    }
+    // All destinations here belong to this materialization's private staging folder.
+    // A run script can also appear in the list of sibling Python files.
+    if (fs::is_regular_file(dst, ec)) return true;
     ec.clear();
-
     fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
     if (ec) {
         if (err) *err = "cannot copy " + src.filename().string() + ": " + ec.message();
@@ -694,7 +673,15 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     }
 
     if (!ensure_dir_no_symlinks(demos_root_path, fs::path(demo.id) / "workspace", err)) return false;
-    const fs::path target = (demos_root_path / demo.id / "workspace").lexically_normal();
+    const fs::path workspace = (demos_root_path / demo.id / "workspace").lexically_normal();
+
+    std::error_code ec;
+    caliper_workspace::StagingDirectory stage(workspace, ec);
+    if (ec) {
+        if (err) *err = "cannot create demo staging folder: " + ec.message();
+        return false;
+    }
+    const fs::path& target = stage.path;
 
     if (demo.demo_dir.empty()) {
         if (!verify_source_file_no_symlinks(src_dir, fs::path("demo.toml"), kMaxManifestBytes, err)) return false;
@@ -740,7 +727,8 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     if (!copy_tree_regular(src_dir / "instruments", target, fs::path("instruments"), &copied, err)) return false;
     if (!copy_tree_regular(src_dir / "pieces", target, fs::path("pieces"), &copied, err)) return false;
 
-    if (workspace_out) *workspace_out = target.string();
+    if (!publish_demo_files(target, workspace, err)) return false;
+    if (workspace_out) *workspace_out = workspace.string();
     return true;
 }
 

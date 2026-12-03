@@ -252,6 +252,7 @@ add_library(caliper_host_lib STATIC
     src/host/crash_guard.cpp
     src/host/instrument_loader.cpp
     src/host/demo_workspace.cpp
+    src/host/builder/demo_files.cpp
     src/host/job_system.cpp
     src/host/metrics_store.cpp
     src/host/feed_store.cpp

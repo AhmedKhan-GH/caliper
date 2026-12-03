@@ -5,6 +5,8 @@
 #include "app_paths.h"
 #include "demo_workspace.h"
 #include "instrument_loader.h"
+#include "net/json.h"
+#include "sha256.h"
 #include "pages/landing_screen.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -106,6 +108,17 @@ void require_regular_non_symlink(const fs::path& path) {
     REQUIRE_FALSE(ec);
     CHECK_FALSE(fs::is_symlink(st));
     CHECK(fs::is_regular_file(st));
+}
+
+void check_bundled_digest(const fs::path& workspace, const std::string& rel) {
+    const auto text = read_text_file(workspace / ".caliper-bundled-files.json");
+    caliper_net::Json files;
+    std::string error;
+    REQUIRE(caliper_net::Json::parse(text.data(), text.size(), &files, &error));
+    const auto bytes = read_text_file(workspace / rel);
+    REQUIRE(files.find(rel));
+    CHECK(files.find(rel)->as_string() == caliper_host::sha256_hex(bytes.data(), bytes.size()));
+    CHECK_FALSE(files.has("user_notes.txt"));
 }
 
 struct HeadlessLandingUi {
@@ -313,6 +326,8 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err));
     CHECK(workspace_str_2 == workspace_str);
     CHECK(read_text_file(ws / "demo.toml") == original_manifest);
+    check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
+    check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
 }
 
@@ -685,6 +700,7 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
 
     std::string workspace, error;
     REQUIRE_MESSAGE(materialize_demo_workspace(demos[0], (root.path / "workspaces").string(), &workspace, &error), error);
+    check_bundled_digest(workspace, "instruments/model/model.caliper.toml");
     CHECK(fs::exists(fs::path(workspace) / "scripts/capture.py"));
     HeadlessLandingUi ui;
     LandingScreen landing;
