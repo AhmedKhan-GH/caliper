@@ -223,10 +223,9 @@ return {
     }
 
     SUBCASE("post-GC retry restores memory-limited content") {
-        // Base VM (~150 KiB) + one 32,768-slot array (512 KiB) fits inside 1 MiB.
-        // On frame 2, dead_junk is dropped without an explicit GC; immediately allocating
-        // a single 32,768-slot array (512 KiB) exceeds 1 MiB on attempt 1 before incremental
-        // GC can sweep dead_junk. UiPanelHost runs full Luau GC, then the next frame succeeds.
+        // Allow 768 KiB above the loaded VM heap, which includes the host modules.
+        // One 32,768-slot array (512 KiB) fits, but two arrays exceed the cap before GC.
+        // UiPanelHost collects dead_junk after frame 2, then retries on frame 3.
         const std::string src = R"luau(
 --!strict
 local dead_junk: { number }? = nil
@@ -245,10 +244,14 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_memory_bytes = 1024 * 1024;
         lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
+        host.set_piece("prog_gc_recover", "sha256:gc_recover", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+        const std::size_t loaded_heap = host.current_memory_bytes();
+        MESSAGE("GC recovery loaded heap: " << loaded_heap << " bytes");
+        lim.max_memory_bytes = loaded_heap + 768 * 1024;
         host.set_piece("prog_gc_recover", "sha256:gc_recover", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
 
@@ -263,8 +266,9 @@ return {
         ImGui::End();
         ui.end_frame();
         REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+        CHECK_FALSE(out1.retried_after_gc);
 
-        // Frame 2: trips memory guard on attempt 1, collects dead_junk, retries, succeeds immediately!
+        // Frame 2: trips the memory guard, collects dead_junk, and holds the last good frame.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
@@ -275,9 +279,11 @@ return {
         ImGui::End();
         ui.end_frame();
 
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
         CHECK_FALSE(out2.retried_after_gc);
+        // Frame 3: retries after collection and restores the content.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(480, 360));
@@ -510,10 +516,15 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_memory_bytes = 1024 * 1024;
         lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
+        host.set_piece("prog_scroll_gc", "sha256:scroll_gc", src, lim);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+        const std::size_t loaded_heap = host.current_memory_bytes();
+        MESSAGE("Scrolled GC recovery loaded heap: " << loaded_heap << " bytes");
+        // One 512 KiB array fits above the module baseline, but two arrays exceed the cap.
+        lim.max_memory_bytes = loaded_heap + 768 * 1024;
         host.set_piece("prog_scroll_gc", "sha256:scroll_gc", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
 
@@ -527,9 +538,9 @@ return {
         ImGui::End();
         ui.end_frame();
         REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+        CHECK_FALSE(out1.retried_after_gc);
 
-        // Frame 2: trips memory guard inside ui.scroll on attempt 1, unwinds sub-child window
-        // state, collects garbage, re-enters ui.scroll cleanly on attempt 2, and renders its content.
+        // Frame 2: trips the memory guard inside ui.scroll, restores child window state, and collects garbage.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
@@ -540,9 +551,11 @@ return {
         ImGui::End();
         ui.end_frame();
 
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
         CHECK_FALSE(out2.retried_after_gc);
+        // Frame 3: retries ui.scroll after collection and restores the content.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(480, 360));

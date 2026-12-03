@@ -620,10 +620,14 @@ return {
 
     caliper_ui::UiVm vm;
     caliper_ui::UiFrameLimits lim;
-    lim.max_memory_bytes = 2 * 1024 * 1024;
     lim.max_steps = 500000;
     lim.max_frame_ms = 5000.0;
 
+    REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    const std::size_t loaded_heap = vm.current_memory_bytes();
+    MESSAGE("Memory cap loaded heap: " << loaded_heap << " bytes");
+    // Keep the allocation budget independent of the resident host modules.
+    lim.max_memory_bytes = loaded_heap + 2 * 1024 * 1024;
     REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
     RecordingBackend backend;

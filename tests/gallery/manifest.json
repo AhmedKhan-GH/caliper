@@ -104,6 +104,34 @@
       "gestures": "tests/gallery/host_gestures/gestures.json",
       "step": 9,
       "reference": "host_gestures/scene_lasso.png"
+    },
+    {
+      "id": "furniture/empty",
+      "kind": "furniture",
+      "workspace": "tests/gallery/furniture",
+      "blueprint": "tests/gallery/furniture/empty.blueprint.toml",
+      "reference": "furniture/reference_empty.png"
+    },
+    {
+      "id": "furniture/nan_data",
+      "kind": "furniture",
+      "workspace": "tests/gallery/furniture",
+      "blueprint": "tests/gallery/furniture/nan_data.blueprint.toml",
+      "reference": "furniture/reference_nan.png"
+    },
+    {
+      "id": "furniture/constant_data",
+      "kind": "furniture",
+      "workspace": "tests/gallery/furniture",
+      "blueprint": "tests/gallery/furniture/constant_data.blueprint.toml",
+      "reference": "furniture/reference_constant.png"
+    },
+    {
+      "id": "furniture/oversized_data",
+      "kind": "furniture",
+      "workspace": "tests/gallery/furniture",
+      "blueprint": "tests/gallery/furniture/oversized_data.blueprint.toml",
+      "reference": "furniture/reference_oversized.png"
     }
   ]
 }

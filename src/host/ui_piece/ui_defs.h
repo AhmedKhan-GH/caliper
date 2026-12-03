@@ -516,6 +516,8 @@ declare ui: {
     same_line: (offset: number?, spacing: number?) -> (),
     column: (fn: () -> ()) -> (),
     group: (fn: () -> ()) -> (),
+    field_row: ((label: string, fn: () -> ()) -> ())
+        & ((label: string, value_text: string?, fn: () -> ()) -> ()),
     separator: () -> (),
     spacing: () -> (),
     dummy: (w: number, h: number) -> (),
@@ -745,6 +747,166 @@ declare anim: {
 declare cmd: {
     run: (name: string, args: { [string]: any }?) -> (),
 }
+
+export type AxisOpts = {
+    read max_ticks: number?,
+    read label: string?,
+    read tick_len: number?,
+    read color: number?,
+    read text_color: number?,
+    read show_line: boolean?,
+    read empty: boolean?,
+    read truncated: boolean?,
+    read side: string?,
+    read max_label_width: number?,
+}
+
+export type AxisDefaults = {
+    read max_ticks: number,
+    read min_ticks: number,
+    read max_ticks_cap: number,
+}
+
+export type AxisModule = {
+    read DEFAULTS: AxisDefaults,
+    read ticks: (lo: number, hi: number, max_ticks: number?) -> { number },
+    read format_tick: (v: number) -> string,
+    read draw_x: (x: number, y: number, w: number, lo: number, hi: number, opts: AxisOpts?) -> (),
+    read draw_y: (x: number, y: number, h: number, lo: number, hi: number, opts: AxisOpts?) -> (),
+}
+
+export type ColorbarOpts = {
+    read orientation: string?,
+    read steps: number?,
+    read max_ticks: number?,
+    read label: string?,
+    read empty: boolean?,
+    read has_nan: boolean?,
+    read truncated: boolean?,
+    read show_labels: boolean?,
+}
+
+export type ColorbarDefaults = {
+    read steps: number,
+    read max_ticks: number,
+    read default_colormap: string,
+}
+
+export type ColorbarModule = {
+    read DEFAULTS: ColorbarDefaults,
+    read draw: (x: number, y: number, w: number, h: number, cmap: string, lo: number, hi: number, opts: ColorbarOpts?) -> (),
+}
+
+export type LegendItem = {
+    read key: string?,
+    read label: string,
+    read color: number?,
+    read value: string?,
+    read active: boolean?,
+    read muted: boolean?,
+}
+
+export type LegendOpts = {
+    read orientation: string?,
+    read max_items: number?,
+    read max_height: number?,
+    read active_key: string?,
+    read empty_text: string?,
+    read swatch_size: number?,
+    read on_click_only: boolean?,
+}
+
+export type LegendDefaults = {
+    read max_items: number,
+    read swatch_size: number,
+    read empty_text: string,
+}
+
+export type LegendModule = {
+    read DEFAULTS: LegendDefaults,
+    read draw: (x: number, y: number, w: number, items: { read [number]: LegendItem }?, opts: LegendOpts?) -> string?,
+}
+
+export type ClassBarsOpts = {
+    read labels: { read [number]: string }?,
+    read true_class: number?,
+    read pred_class: number?,
+    read index_base: number?,
+    read retained: boolean?,
+    read max_bars: number?,
+    read is_logits: boolean?,
+    read title: string?,
+    read empty_text: string?,
+    read truncated: boolean?,
+    read show_values: boolean?,
+}
+
+export type ClassBarsDefaults = {
+    read max_bars: number,
+    read empty_text: string,
+}
+
+export type ClassBarsModule = {
+    read DEFAULTS: ClassBarsDefaults,
+    read draw: (x: number, y: number, w: number, h: number, probs_or_logits: (TensorData | { read [number]: number })?, opts: ClassBarsOpts?) -> number?,
+}
+
+export type TensorViewOpts = {
+    read width: number?,
+    read height: number?,
+    read colormap: string?,
+    read min: number?,
+    read max: number?,
+    read colorbar: boolean?,
+    read show_caption: boolean?,
+    read title: string?,
+    read border: boolean?,
+    read truncated: boolean?,
+    read max_cells: number?,
+}
+
+export type TensorViewState = {
+    read hovered: boolean,
+    read clicked: boolean,
+    read row: number?,
+    read col: number?,
+    read value: number?,
+    read is_nan_cell: boolean,
+    read min: number?,
+    read max: number?,
+    read width: number,
+    read height: number,
+    read nan_count: number,
+    read empty: boolean,
+    read constant: boolean,
+    read truncated: boolean,
+}
+
+export type TensorViewDefaults = {
+    read colormap: string,
+    read max_side: number,
+    read max_cells: number,
+}
+
+export type TensorViewModule = {
+    read DEFAULTS: TensorViewDefaults,
+    read draw: (id: string, x: number, y: number, w: number, h: number, tensor_or_values: (TensorData | { read [number]: number })?, opts: TensorViewOpts?) -> TensorViewState,
+}
+
+export type StateTypedModule = {
+    read number: (id: string, fallback: number, min: number?, max: number?) -> number,
+    read int: (id: string, fallback: number, min: number?, max: number?) -> number,
+    read bool: (id: string, fallback: boolean) -> boolean,
+    read str: (id: string, fallback: string, max_len: number?) -> string,
+    read numbers: (id: string, fallback: { read [number]: number }, max_len: number?) -> { number },
+}
+
+declare axis: AxisModule
+declare colorbar: ColorbarModule
+declare legend: LegendModule
+declare class_bars: ClassBarsModule
+declare tensor_view: TensorViewModule
+declare state_typed: StateTypedModule
 )luau";
 
 }  // namespace caliper_ui

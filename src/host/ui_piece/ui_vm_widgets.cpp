@@ -380,6 +380,38 @@ int l_ui_group(lua_State* state) {
     return 0;
 }
 
+int l_ui_field_row(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    self->before_ui_or_plot_call(state);
+    self->consume_widget(state);
+    std::size_t llen = 0;
+    const char* label = luaL_checklstring(state, 1, &llen);
+
+    std::optional<std::string_view> value_opt;
+    int fn_idx = 3;
+    if (lua_isfunction(state, 2) && lua_isnoneornil(state, 3)) {
+        fn_idx = 2;
+    } else {
+        if (!lua_isnoneornil(state, 2)) {
+            std::size_t vlen = 0;
+            const char* vs = luaL_checklstring(state, 2, &vlen);
+            value_opt = std::string_view(vs, vlen);
+        }
+        luaL_checktype(state, 3, LUA_TFUNCTION);
+    }
+
+    if (g_layout_depth >= kMaxLayoutDepth)
+        luaL_error(state, "UI layout nesting depth exceeds maximum (%d)", kMaxLayoutDepth);
+
+    self->active_backend->field_row_begin(std::string_view(label, llen), value_opt);
+    auto guard = make_layout_guard(self, [self]() { self->active_backend->field_row_end(); });
+    lua_pushvalue(state, fn_idx);
+    lua_call(state, 0, 0);
+    self->before_ui_or_plot_call(state);
+    return 0;
+}
+
 int l_ui_separator(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1192,6 +1224,7 @@ void register_ui_module(lua_State* L) {
         {"same_line", &l_ui_same_line},
         {"column", &l_ui_column},
         {"group", &l_ui_group},
+        {"field_row", &l_ui_field_row},
         {"separator", &l_ui_separator},
         {"spacing", &l_ui_spacing},
         {"dummy", &l_ui_dummy},

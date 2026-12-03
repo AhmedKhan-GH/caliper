@@ -278,7 +278,11 @@ return {
 )luau";
 
     caliper_ui::UiVm vm;
-    REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().message);
+    caliper_ui::UiFrameLimits limits;
+    // Match the source-view gallery cap, including the resident host modules.
+    limits.max_memory_bytes = 2u * 1024u * 1024u;
+    REQUIRE_MESSAGE(vm.load(src, limits), vm.diagnostic().message);
+    const std::size_t loaded_heap_peak = vm.peak_memory_bytes();
 
     caliper_ui::UiFrameInput input;
     input.width = 640.0f;
@@ -312,8 +316,10 @@ return {
     const caliper_ui::UiFrameResult res = vm.frame(input, backend);
     REQUIRE_MESSAGE(res.ok(), res.error.message);
 
-    // Zero bytes of the 4 MiB image or 16 MiB point cloud crossed into Luau.
-    CHECK(res.peak_memory_bytes < 512u * 1024u);
+    // The 4 MiB image and 16 MiB point cloud stay outside the Luau heap.
+    // Keep the original source-view allowance above the module load baseline.
+    CHECK(res.peak_memory_bytes < loaded_heap_peak + 512u * 1024u);
+    CHECK(res.peak_memory_bytes <= limits.max_memory_bytes);
     CHECK(res.missing_sources.empty());
 
     REQUIRE(backend.images.size() == 1);

@@ -1,6 +1,7 @@
 #include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
 #include "ui_piece/ui_defs.h"
+#include "ui_piece/ui_host_modules.h"
 
 #include "caliper_codes.gen.h"
 #include "gfx/colormap_coeffs.h"
@@ -1499,6 +1500,8 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "picks", kPicksFuncs);
     register_table_funcs(state, "cursor", kCursorFuncs);
     register_table_funcs(state, "cmd", kCmdFuncs);
+
+    install_host_modules(state);
 
     luaL_sandbox(state);
     lua_gc(state, LUA_GCSETGOAL, 125);

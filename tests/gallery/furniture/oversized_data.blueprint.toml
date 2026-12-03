@@ -1,0 +1,87 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Furniture Oversized Fixture"
+description = "Gallery fixture verifying oversized and truncated data states across aligned field rows, token-styled ImPlot, and all six host-loaded furniture modules."
+
+[[source]]
+id = "probe_tensor"
+catalog = "live:eval.tensor"
+history = 0
+
+[[source]]
+id = "probe_scores"
+catalog = "live:eval.scores"
+history = 0
+
+[[state]]
+id = "fixture_mode"
+title = "Fixture Mode"
+type = "text"
+default = "oversized"
+
+[[state]]
+id = "gain"
+title = "Gain"
+type = "number"
+default = 2.75
+min = 0.0
+max = 4.0
+
+[[state]]
+id = "buckets"
+title = "Buckets"
+type = "integer"
+default = 48
+min = 4
+max = 64
+
+[[state]]
+id = "win_lo"
+title = "Window Low"
+type = "number"
+default = 0.10
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "win_hi"
+title = "Window High"
+type = "number"
+default = 0.90
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "retained"
+title = "Retained"
+type = "boolean"
+default = false
+
+[[panel]]
+id = "controls_plot"
+primitive = "ui"
+title = "Field Rows and Plot"
+
+[[panel]]
+id = "furniture_stage"
+primitive = "ui"
+title = "Furniture Modules (Oversized)"
+bind = { tensor = "probe_tensor", scores = "probe_scores" }
+
+[[program]]
+id = "controls_plot_ui"
+title = "Field Rows and Plot UI"
+piece = { from = "workspace", hash = "sha256:8d32cfcd49f4dc5a4ca27059d8eaf96d3cc4edd1875b8eb6f2fb8de41438e45e", name = "furniture_controls", version = 1 }
+panel = "controls_plot"
+
+[[program]]
+id = "furniture_stage_ui"
+title = "Furniture Stage UI"
+piece = { from = "workspace", hash = "sha256:6d2e6e3a7a5c61ec55a71af900da1a554c2f7239192a99469b06141355e254d1", name = "furniture_stage", version = 1 }
+panel = "furniture_stage"
+
+[layout]
+split = "horizontal"
+shares = [38.0, 62.0]
+children = [{ panel = "controls_plot", min = [30, 20] }, { panel = "furniture_stage", min = [45, 20] }]

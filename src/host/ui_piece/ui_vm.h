@@ -629,6 +629,8 @@ public:
     virtual void column_end() {}
     virtual void group_begin() {}
     virtual void group_end() {}
+    virtual void field_row_begin(std::string_view /*label*/, std::optional<std::string_view> /*value_text*/) {}
+    virtual void field_row_end() {}
     virtual void separator() {}
     virtual void spacing() {}
     virtual void dummy(float /*w*/, float /*h*/) {}
