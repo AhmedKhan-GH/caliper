@@ -159,8 +159,6 @@ export type PlotOpts = {
     log_y_max: number?,
 }
 
-export type ColumnRef = string | number
-
 export type PlotScatterSourceOpts = {
     x: ColumnRef?,
     y: ColumnRef?,
@@ -657,7 +655,7 @@ declare plot: {
     line: ((label: string, ys: string | { number }, style: PlotSpec?) -> ())
         & ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ()),
     scatter: ((label: string, xs: { number }, ys: { number }, style: PlotSpec?) -> ())
-        & ((label: string, source: string, opts: PlotScatterSourceOpts?) -> ())
+        & ((label: string, source: string, opts: (PlotScatterSourceOpts | PlotSpec)?) -> ())
         & ((label: string, opts: PlotSpec) -> ()),
     scatter3d: (label: string, source: string, opts: PlotScatter3DOpts?) -> (),
     bars: ((label: string, values: { number }, style: PlotSpec?) -> ())

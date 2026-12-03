@@ -303,6 +303,8 @@ Source plots keep large arrays in native memory. `plot.line(label, slot, style)`
 
 The options include `width`, `height`, `x_label`, `y_label`, `z_label`, and `fit`. The `x`, `y`, `z`, `color_col`, and `size_col` fields select source columns by name or one-based index. The `color` field supplies a uniform packed RGBA value. The `size` field supplies the marker diameter in pixels before the square-marker factor of `1 / sqrt(2)`. A size column multiplies this value for each point.
 
+Source scatter calls with `PlotSpec` retain linked picks. Stock panels use native square markers through `color_col`, `size_col`, and `size`. Both paths use the shared point guard. Source lines also register their explicit keys for brush and lasso selection.
+
 ### GPU Scene Views
 
 The `scene` module embeds GPU viewports inside a `ui` panel in Caliper App and Caliper Web. A script opens a viewport with `scene.begin(id, w, h, opts?)`, draws content when it returns `true`, and closes it with `scene.finish()`. Width or height values at or below `0` fill the available panel space, with a minimum of `1` logical pixel. One viewport renders Luau GPU batches, `[draw]` programs on that `ui` panel, or an external scene panel. In Caliper App, `state.set` and `cursor.*` update embedded `[draw]` shaders on the same frame, while Caliper Web applies `cursor.*` on the next frame.

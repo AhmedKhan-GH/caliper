@@ -749,7 +749,10 @@ int l_plot_line(lua_State* state) {
         if (standalone) self->consume_widget(state);
         if (!standalone || self->active_backend->plot_begin(std::string_view(label, len), {})) {
             self->active_backend->plot_line_ex(std::string_view(label, len), series.x.data(), series.y.data(), count, style);
-            if (standalone) self->active_backend->plot_finish();
+            if (standalone)
+                self->active_backend->plot_finish();
+            else
+                register_plot_series_marks(self, series.x, series.y, count, style);
         }
         return 0;
     }
@@ -827,7 +830,16 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
         if (self->plot_open || self->scene_open) luaL_error(state, "plot.scatter3d cannot nest inside a plot or scene");
         luaL_checktype(state, 2, LUA_TSTRING);
     }
-    if (lua_type(state, 2) == LUA_TSTRING) {
+    // Keep PlotSpec calls on the linked-pick path. Stock panels supply native marker options.
+    bool native_markers = three_d;
+    if (!native_markers && lua_istable(state, 3)) {
+        for (const char* field : {"color_col", "size_col", "size"}) {
+            lua_getfield(state, 3, field);
+            native_markers = native_markers || !lua_isnil(state, -1);
+            lua_pop(state, 1);
+        }
+    }
+    if (native_markers && lua_type(state, 2) == LUA_TSTRING) {
         std::size_t slen = 0;
         const char* slot = lua_tolstring(state, 2, &slen);
         UiPlotSourcePoints req;
@@ -915,9 +927,6 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
         }
         return 0;
     }
-
-    luaL_checktype(state, 2, LUA_TTABLE);
-    luaL_checktype(state, 3, LUA_TTABLE);
 
     UiPlotSpec style;
     std::vector<double> xs;

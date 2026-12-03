@@ -1168,7 +1168,7 @@ TEST_CASE("source views: native plots and tables share cumulative guards across 
     caliper_ui::UiFrameInput input;
     input.series["line"] = {{0, 1, 2}, {0, 1, 2}};
     const std::vector<float> data(9, 0.5f);
-    const nlohmann::json rows = {{1}, {2}, {3}};
+    const nlohmann::json rows = {{1, 2}, {2, 3}, {3, 4}};
     auto& raw = input.raw_sources["source"];
     raw.shape = {3, 3};
     raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
@@ -1181,6 +1181,7 @@ TEST_CASE("source views: native plots and tables share cumulative guards across 
     std::string key = "plot_points";
     SUBCASE("source line") { call = "plot.line('line', 'line')"; }
     SUBCASE("source scatter") { call = "plot.scatter('points', 'source')"; }
+    SUBCASE("native source scatter") { call = "plot.scatter('points', 'source', {size = 5})"; }
     SUBCASE("source scatter3d") { call = "plot.scatter3d('points', 'source')"; }
     SUBCASE("source table") {
         call = "if ui.begin_table('table', 1) then ui.table_source_rows('source') ui.end_table() end";
