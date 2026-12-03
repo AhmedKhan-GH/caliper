@@ -684,4 +684,666 @@ return {
     run_zero_script_case(/*scene_auto_highlight=*/false);
 }
 
+TEST_CASE("linked_picks: hover-leave, Mark A->empty/Mark B, named-space clear, and overlapping marks in BlueprintRuntime") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("linked_picks_review_regressions");
+    caliper_builder::SessionOptions opts;
+    opts.registry.check_results = true;
+    auto opened = caliper_builder::Session::open(ws, opts);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    const std::string panel_a_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local aw, ah = ui.avail_size()
+        local cw = math.max(120, aw)
+        local ch = math.max(120, ah)
+        canvas.begin("marks_a", cw, ch)
+        canvas.rect_filled(0, 0, cw, ch, theme.ground)
+        canvas.rect_filled(20, 40, 80, 80, theme.plate, { key = "a", key_space = "probe", auto_highlight = true, selectable = true })
+        canvas.rect_filled(220, 40, 80, 80, theme.plate, { key = "b", key_space = "probe", auto_highlight = true, selectable = true })
+        -- Two overlapping marks in a separate space for stationary coalescing verification.
+        canvas.rect_filled(20, 200, 80, 80, theme.plate, { key = "under", key_space = "overlap", auto_highlight = true, selectable = false })
+        canvas.rect_filled(20, 200, 80, 80, theme.deep, { key = "top", key_space = "overlap", auto_highlight = true, selectable = false })
+        canvas.finish()
+
+        local h_sp = picks.hovered("probe")
+        local h_any = picks.hovered()
+        local s_sp = picks.selection("probe")
+        local s_pa = picks.selection("panel_a")
+        local s_any = picks.selection()
+        state.set("a_hov_sp", (h_sp and typeof(h_sp.key) == "string") and h_sp.key or "nil")
+        state.set("a_hov_any", (h_any and typeof(h_any.key) == "string") and h_any.key or "nil")
+        state.set("a_sel_sp", (s_sp and typeof(s_sp.key) == "string") and s_sp.key or "nil")
+        state.set("a_sel_pa", (s_pa and typeof(s_pa.key) == "string") and s_pa.key or "nil")
+        state.set("a_sel_any", (s_any and typeof(s_any.key) == "string") and s_any.key or "nil")
+    end,
+}
+)luau";
+
+    const std::string panel_b_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if state.get("do_clear") == true then
+            picks.select({ clear = true, space = "probe" })
+            state.set("do_clear", false)
+        end
+        local h_sp = picks.hovered("probe")
+        local h_any = picks.hovered()
+        local s_sp = picks.selection("probe")
+        local s_pa = picks.selection("panel_a")
+        local s_any = picks.selection()
+        state.set("b_hov_sp", (h_sp and typeof(h_sp.key) == "string") and h_sp.key or "nil")
+        state.set("b_hov_any", (h_any and typeof(h_any.key) == "string") and h_any.key or "nil")
+        state.set("b_sel_sp", (s_sp and typeof(s_sp.key) == "string") and s_sp.key or "nil")
+        state.set("b_sel_pa", (s_pa and typeof(s_pa.key) == "string") and s_pa.key or "nil")
+        state.set("b_sel_any", (s_any and typeof(s_any.key) == "string") and s_any.key or "nil")
+        ui.text_mono(string.format("h=%s s=%s", (h_sp and tostring(h_sp.key) or "nil"), (s_sp and tostring(s_sp.key) or "nil")))
+    end,
+}
+)luau";
+
+    blueprint::Piece pa = make_inline_ui_piece("panel_a_piece", panel_a_luau);
+    blueprint::Piece pb = make_inline_ui_piece("panel_b_piece", panel_b_luau);
+
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "Review Regression Runtime";
+
+    auto add_str_state = [&](const char* id) {
+        blueprint::StateVar sv;
+        sv.id = id;
+        sv.type = blueprint::StateType::text;
+        sv.default_value = std::string("init");
+        bp.states.push_back(sv);
+    };
+    for (const char* sid : {"a_hov_sp", "a_hov_any", "a_sel_sp", "a_sel_pa", "a_sel_any",
+                            "b_hov_sp", "b_hov_any", "b_sel_sp", "b_sel_pa", "b_sel_any"}) {
+        add_str_state(sid);
+    }
+    {
+        blueprint::StateVar sv;
+        sv.id = "do_clear";
+        sv.type = blueprint::StateType::boolean;
+        sv.default_value = false;
+        bp.states.push_back(sv);
+    }
+
+    blueprint::Panel p1;
+    p1.id = "panel_a";
+    p1.primitive = blueprint::Primitive::ui;
+    p1.title = "Panel A";
+    bp.panels.push_back(p1);
+
+    blueprint::Panel p2;
+    p2.id = "panel_b";
+    p2.primitive = blueprint::Primitive::ui;
+    p2.title = "Panel B";
+    bp.panels.push_back(p2);
+
+    bp.pieces.push_back(pa);
+    bp.pieces.push_back(pb);
+
+    blueprint::Program prog1;
+    prog1.id = "prog_a";
+    prog1.panel = "panel_a";
+    prog1.piece = blueprint::PieceRef{pa.name, pa.version, pa.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog1);
+
+    blueprint::Program prog2;
+    prog2.id = "prog_b";
+    prog2.panel = "panel_b";
+    prog2.piece = blueprint::PieceRef{pb.name, pb.version, pb.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog2);
+
+    blueprint::LayoutNode root;
+    root.kind = blueprint::LayoutNode::Kind::split;
+    root.split = blueprint::SplitDirection::horizontal;
+    root.shares = {60.0, 40.0};
+    root.children = {blueprint::LayoutNode::of_panel("panel_a"), blueprint::LayoutNode::of_panel("panel_b")};
+    bp.layout = std::move(root);
+
+    REQUIRE(invoke_ok(s, "blueprint.new", {{"title", "Review Regression Runtime"}}).contains("text"));
+    REQUIRE(invoke_ok(s, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}}).contains("diff"));
+    const auto open_bp = s.open_blueprint();
+    REQUIRE(open_bp.has_value());
+
+    constexpr int W = 800;
+    constexpr int H = 480;
+    REQUIRE(c->resize(W, H));
+    SessionPanelSource panel_src(s);
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_isolated(ws);
+        rt->set_instrument_state(&s.values(), &s.history());
+        rt->set_source(&panel_src);
+#if defined(__APPLE__)
+        if (c->native_device()) attach_metal(*rt, c);
+#endif
+        rt->set_blueprint(open_bp->blueprint);
+    });
+
+    auto read_st = [&](const char* id) -> std::string {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        const json v = s.values().value(ref);
+        return v.is_string() ? v.get<std::string>() : std::string();
+    };
+    auto rect_diff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, const ImRect& r) -> double {
+        const int x0 = std::clamp(static_cast<int>(std::floor(r.Min.x)), 0, W);
+        const int y0 = std::clamp(static_cast<int>(std::floor(r.Min.y)), 0, H);
+        const int x1 = std::clamp(static_cast<int>(std::ceil(r.Max.x)), 0, W);
+        const int y1 = std::clamp(static_cast<int>(std::ceil(r.Max.y)), 0, H);
+        std::size_t tot = 0, diff = 0;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                ++tot;
+                const std::size_t idx = (static_cast<std::size_t>(y) * W + x) * 4u;
+                if (std::abs(int(a[idx]) - int(b[idx])) > 4 ||
+                    std::abs(int(a[idx + 1]) - int(b[idx + 1])) > 4 ||
+                    std::abs(int(a[idx + 2]) - int(b[idx + 2])) > 4) {
+                    ++diff;
+                }
+            }
+        }
+        return tot ? static_cast<double>(diff) / static_cast<double>(tot) : 0.0;
+    };
+
+    std::string why;
+    auto draw_rt = [&](const ImRect& area) { rt->draw(area, c->look()); };
+    std::vector<uint8_t> idle_rgba, cur_rgba;
+
+    // Warmup idle frames.
+    for (int f = 0; f < 3; ++f) {
+        REQUIRE_MESSAGE(
+            c->render_step(1.0f / 60.0f, [](ImGuiIO& io) {
+                io.AddFocusEvent(true);
+                io.AddMouseButtonEvent(0, false);
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            }, draw_rt, &idle_rgba, &why),
+            why);
+    }
+
+    const auto rect_it = rt->last_draw_links().panel_content_rects.find("panel_a");
+    REQUIRE(rect_it != rt->last_draw_links().panel_content_rects.end());
+    const ImRect pa_rect = rect_it->second;
+    const ImRect mark_a_rect(ImVec2(pa_rect.Min.x + 12.0f, pa_rect.Min.y + 32.0f),
+                             ImVec2(pa_rect.Min.x + 108.0f, pa_rect.Min.y + 128.0f));
+    const ImRect mark_b_rect(ImVec2(pa_rect.Min.x + 212.0f, pa_rect.Min.y + 32.0f),
+                             ImVec2(pa_rect.Min.x + 308.0f, pa_rect.Min.y + 128.0f));
+
+    const float ax = pa_rect.Min.x + 60.0f, ay = pa_rect.Min.y + 80.0f;
+    const float empty_x = pa_rect.Min.x + 160.0f, empty_y = pa_rect.Min.y + 80.0f;
+    const float bx = pa_rect.Min.x + 260.0f, by = pa_rect.Min.y + 80.0f;
+    const float ox = pa_rect.Min.x + 60.0f, oy = pa_rect.Min.y + 240.0f;
+
+    // 1. Hover Mark A -> Mark A highlights and both panels see "a".
+    REQUIRE(c->render_step(1.0f / 60.0f, [ax, ay](ImGuiIO& io) { io.AddMousePosEvent(ax, ay); }, draw_rt, &cur_rgba, &why));
+    CHECK(read_st("a_hov_sp") == "a");
+    CHECK(read_st("b_hov_sp") == "a");
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_a_rect) > 0.01);
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_b_rect) == 0.0);
+
+    // 2. BLOCKER 2: Move Mark A -> empty space INSIDE panel_a -> Mark A clears & picks.hovered() == nil on THAT EXACT FRAME!
+    REQUIRE(c->render_step(1.0f / 60.0f, [empty_x, empty_y](ImGuiIO& io) { io.AddMousePosEvent(empty_x, empty_y); }, draw_rt, &cur_rgba, &why));
+    CHECK(read_st("a_hov_sp") == "nil");
+    CHECK(read_st("a_hov_any") == "nil");
+    CHECK(read_st("b_hov_sp") == "nil");
+    CHECK(read_st("b_hov_any") == "nil");
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_a_rect) == 0.0);
+
+    // 3. Hover Mark A again, then move directly Mark A -> Mark B -> ONLY Mark B highlights on THAT EXACT FRAME!
+    REQUIRE(c->render_step(1.0f / 60.0f, [ax, ay](ImGuiIO& io) { io.AddMousePosEvent(ax, ay); }, draw_rt, &cur_rgba, &why));
+    CHECK(read_st("a_hov_sp") == "a");
+    REQUIRE(c->render_step(1.0f / 60.0f, [bx, by](ImGuiIO& io) { io.AddMousePosEvent(bx, by); }, draw_rt, &cur_rgba, &why));
+    CHECK(read_st("a_hov_sp") == "b");
+    CHECK(read_st("b_hov_sp") == "b");
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_a_rect) == 0.0);
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_b_rect) > 0.01);
+
+    // 4. BLOCKER 1: Hover-leave outside panel_a -> BOTH panel_a and panel_b see nil on THAT EXACT FRAME!
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); }, draw_rt, &cur_rgba, &why));
+    CHECK(read_st("a_hov_sp") == "nil");
+    CHECK(read_st("a_hov_any") == "nil");
+    CHECK(read_st("b_hov_sp") == "nil");
+    CHECK(read_st("b_hov_any") == "nil");
+    CHECK(rect_diff(idle_rgba, cur_rgba, mark_b_rect) == 0.0);
+
+    // 5. BLOCKER 1: Click Mark A in panel_a, then panel_b clears named space "probe" ->
+    //    ValueStore pick for panel_a clears and BOTH panels read selection("probe") == nil on that exact frame!
+    REQUIRE(c->render_step(1.0f / 60.0f, [ax, ay](ImGuiIO& io) { io.AddMousePosEvent(ax, ay); }, draw_rt, nullptr, &why));
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMouseButtonEvent(0, true); }, draw_rt, nullptr, &why));
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); }, draw_rt, nullptr, &why));
+    CHECK(read_st("a_sel_sp") == "a");
+    CHECK(read_st("b_sel_sp") == "a");
+    CHECK(s.values().last_pick("panel_a").has_value());
+
+    // Move pointer outside panel_a and trigger panel_b to clear named space "probe".
+    REQUIRE(s.values().set_state("do_clear", true, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); }, draw_rt, nullptr, &why));
+    CHECK_FALSE(s.values().last_pick("panel_a").has_value());
+    CHECK(read_st("b_sel_sp") == "nil");
+    CHECK(read_st("b_sel_pa") == "nil");
+    CHECK(read_st("b_sel_any") == "nil");
+    // Next frame confirms panel_a also reads nil with zero stale ValueStore resurrection.
+    REQUIRE(c->render_step(1.0f / 60.0f, nullptr, draw_rt, nullptr, &why));
+    CHECK(read_st("a_sel_sp") == "nil");
+    CHECK(read_st("a_sel_pa") == "nil");
+    CHECK(read_st("a_sel_any") == "nil");
+
+    // 6. MAJOR 3: Two overlapping marks under stationary pointer across 3 frames -> version increments once!
+    const std::uint64_t ver_before_overlap = rt->picks_version();
+    REQUIRE(c->render_step(1.0f / 60.0f, [ox, oy](ImGuiIO& io) { io.AddMousePosEvent(ox, oy); }, draw_rt, nullptr, &why));
+    const std::uint64_t ver_ov_1 = rt->picks_version();
+    const std::uint64_t sp_ov_1 = rt->key_space_versions().at("overlap");
+    CHECK(ver_ov_1 == ver_before_overlap + 1);
+    CHECK(sp_ov_1 == 1);
+    for (int f = 2; f <= 3; ++f) {
+        REQUIRE(c->render_step(1.0f / 60.0f, nullptr, draw_rt, nullptr, &why));
+        CHECK(rt->picks_version() == ver_ov_1);
+        CHECK(rt->key_space_versions().at("overlap") == 1);
+    }
+
+    c->with_context([&] { rt.reset(); });
+    s.close();
+}
+
+TEST_CASE("linked_picks: non-strip scene.lines hover and highlight alignment (segment keys, vertex keys, and source rows)") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("linked_picks_nonstrip_lines");
+    caliper_builder::SessionOptions opts;
+    opts.registry.check_results = true;
+    auto opened = caliper_builder::Session::open(ws, opts);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    // 4 rows forming 2 separated horizontal segments in [-1, 1] x [-1, 1]:
+    // Segment 0 (rows 0, 1): y = +0.5, x from -0.7 to +0.7
+    // Segment 1 (rows 2, 3): y = -0.5, x from -0.7 to +0.7
+    const std::vector<float> seg_pts = {
+        -0.7f,  0.5f,
+         0.7f,  0.5f,
+        -0.7f, -0.5f,
+         0.7f, -0.5f,
+    };
+    auto live = std::make_shared<SyntheticLiveSource>();
+    live->set_tensor("live:seg_lines", make_f32_tensor({4, 2}, seg_pts));
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+
+    const std::string luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local mode = state.get("mode")
+        local ext_key = state.get("ext_key")
+        if typeof(ext_key) == "number" and ext_key >= 0 then
+            picks.hover({ key = ext_key, space = "lines_src" })
+        elseif ext_key == -2 then
+            picks.hover({ clear = true, space = "lines_src" })
+        end
+        local aw, ah = ui.avail_size()
+        if scene.begin("vp", math.max(120, aw), math.max(120, ah), {
+            camera = "pan_zoom",
+            lock_view = true,
+            axes = false,
+            labels = false,
+        }) then
+            if mode == "seg_keys" then
+                scene.lines("segs", {
+                    xs = { -0.7, 0.7, -0.7, 0.7 },
+                    ys = { 0.5, 0.5, -0.5, -0.5 },
+                    strip = false,
+                    width = 4.0,
+                    key_space = "seg_space",
+                    keys = { "seg0", "seg1" },
+                })
+            elseif mode == "vtx_keys" then
+                scene.lines("segs", {
+                    xs = { -0.7, 0.7, -0.7, 0.7 },
+                    ys = { 0.5, 0.5, -0.5, -0.5 },
+                    strip = false,
+                    width = 4.0,
+                    key_space = "vtx_space",
+                    keys = { "v0", "v1", "v2", "v3" },
+                })
+            else
+                scene.lines("segs", {
+                    source = "lines_src",
+                    x = 1,
+                    y = 2,
+                    strip = false,
+                    width = 4.0,
+                })
+            end
+            local r = scene.rect()
+            local bx, by = scene.world_to_pixels(0.0, -0.5)
+            state.set("seg1_x", r.x + bx)
+            state.set("seg1_y", r.y + by)
+            scene.finish()
+        end
+    end,
+}
+)luau";
+
+    blueprint::Piece piece = make_inline_ui_piece("nonstrip_piece", luau);
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "Non-Strip Scene Lines";
+
+    blueprint::Source src_def;
+    src_def.id = "lines_src";
+    src_def.catalog = "live:seg_lines";
+    bp.sources.push_back(src_def);
+
+    {
+        blueprint::StateVar sv;
+        sv.id = "mode";
+        sv.type = blueprint::StateType::text;
+        sv.default_value = std::string("seg_keys");
+        bp.states.push_back(sv);
+    }
+    {
+        blueprint::StateVar sv;
+        sv.id = "ext_key";
+        sv.type = blueprint::StateType::number;
+        sv.default_value = -1.0;
+        bp.states.push_back(sv);
+    }
+    for (const char* sid : {"seg1_x", "seg1_y"}) {
+        blueprint::StateVar sv;
+        sv.id = sid;
+        sv.type = blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+    }
+
+    blueprint::Panel p1;
+    p1.id = "scene_panel";
+    p1.primitive = blueprint::Primitive::ui;
+    p1.title = "Lines";
+    p1.bind["lines_src"].bindings = {"lines_src"};
+    bp.panels.push_back(p1);
+
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "lines_ui";
+    prog.panel = "scene_panel";
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+    bp.layout = blueprint::LayoutNode::of_panel("scene_panel");
+
+    REQUIRE(invoke_ok(s, "blueprint.new", {{"title", "Non-Strip Scene Lines"}}).contains("text"));
+    REQUIRE(invoke_ok(s, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}}).contains("diff"));
+    const auto open_bp = s.open_blueprint();
+    REQUIRE(open_bp.has_value());
+
+    constexpr int W = 480;
+    constexpr int H = 480;
+    REQUIRE(c->resize(W, H));
+    SessionPanelSource panel_src(s);
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] {
+        rt = std::make_unique<BlueprintRuntime>(c->textures());
+        rt->set_isolated(ws);
+        rt->set_instrument_state(&s.values(), &s.history());
+        rt->set_source(&panel_src);
+#if defined(__APPLE__)
+        if (c->native_device()) attach_metal(*rt, c);
+#endif
+        rt->set_blueprint(open_bp->blueprint);
+    });
+
+    auto band_diff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
+                         float fy0, float fy1, const ImRect& cr) -> double {
+        const int x0 = std::clamp(static_cast<int>(cr.Min.x), 0, W);
+        const int x1 = std::clamp(static_cast<int>(cr.Max.x), 0, W);
+        const int y0 = std::clamp(static_cast<int>(cr.Min.y + fy0 * cr.GetHeight()), 0, H);
+        const int y1 = std::clamp(static_cast<int>(cr.Min.y + fy1 * cr.GetHeight()), 0, H);
+        std::size_t tot = 0, diff = 0;
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                ++tot;
+                const std::size_t idx = (static_cast<std::size_t>(y) * W + x) * 4u;
+                if (std::abs(int(a[idx]) - int(b[idx])) > 4 ||
+                    std::abs(int(a[idx + 1]) - int(b[idx + 1])) > 4 ||
+                    std::abs(int(a[idx + 2]) - int(b[idx + 2])) > 4) {
+                    ++diff;
+                }
+            }
+        }
+        return tot ? static_cast<double>(diff) / static_cast<double>(tot) : 0.0;
+    };
+
+    std::string why;
+    auto draw_rt = [&](const ImRect& area) { rt->draw(area, c->look()); };
+    std::vector<uint8_t> idle_rgba, hov_rgba;
+
+    for (int f = 0; f < 3; ++f) {
+        REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) {
+            io.AddFocusEvent(true);
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        }, draw_rt, &idle_rgba, &why));
+    }
+    const auto cr_it = rt->last_draw_links().panel_content_rects.find("scene_panel");
+    REQUIRE(cr_it != rt->last_draw_links().panel_content_rects.end());
+    const ImRect cr = cr_it->second;
+    {
+        const auto uo = rt->ui_panel_output("scene_panel");
+        REQUIRE(uo.has_value());
+        REQUIRE_MESSAGE(uo->error.ok(), uo->error.code << ": " << uo->error.message);
+    }
+    auto read_num_st = [&](const char* id) -> float {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        const json v = s.values().value(ref);
+        return v.is_number() ? static_cast<float>(v.get<double>()) : 0.0f;
+    };
+    const float mid_x = read_num_st("seg1_x");
+    const float bot_y = read_num_st("seg1_y");
+
+    // 1. Per-segment keys (N/2): hover bottom segment -> key = "seg1", bottom half highlights, top half unchanged!
+    REQUIRE(c->render_step(1.0f / 60.0f, [mid_x, bot_y](ImGuiIO& io) { io.AddMousePosEvent(mid_x, bot_y); },
+                           draw_rt, &hov_rgba, &why));
+    {
+        const auto uo = rt->ui_panel_output("scene_panel");
+        REQUIRE(uo.has_value());
+        REQUIRE_MESSAGE(uo->error.ok(), uo->error.code << ": " << uo->error.message);
+        REQUIRE(!uo->hover_writes.empty());
+        REQUIRE(uo->hover_writes.back().pick.has_value());
+        CHECK(uo->hover_writes.back().pick->key == caliper_ui::UiPickKey::from_string("seg1"));
+        CHECK(uo->hover_writes.back().pick->index == std::optional<std::int64_t>(1));
+    }
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.55f, 0.95f, cr) > 0.002);
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.05f, 0.45f, cr) == 0.0);
+
+    // 2. Per-vertex keys (N): hover bottom segment -> key = "v2", index = 2, bottom half highlights, top half unchanged!
+    REQUIRE(s.values().set_state("mode", std::string("vtx_keys"), "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); },
+                           draw_rt, &idle_rgba, &why));
+    REQUIRE(c->render_step(1.0f / 60.0f, [mid_x, bot_y](ImGuiIO& io) { io.AddMousePosEvent(mid_x, bot_y); },
+                           draw_rt, &hov_rgba, &why));
+    {
+        const auto uo = rt->ui_panel_output("scene_panel");
+        REQUIRE(uo.has_value());
+        REQUIRE(!uo->hover_writes.empty());
+        REQUIRE(uo->hover_writes.back().pick.has_value());
+        CHECK(uo->hover_writes.back().pick->key == caliper_ui::UiPickKey::from_string("v2"));
+        CHECK(uo->hover_writes.back().pick->index == std::optional<std::int64_t>(2));
+    }
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.55f, 0.95f, cr) > 0.002);
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.05f, 0.45f, cr) == 0.0);
+
+    // 3. Source-bound strip=false: row 1 highlights top segment (0,1) NOT bottom segment (2,3);
+    //    row 3 highlights bottom segment (2,3) cleanly without out-of-range fallback circles!
+    REQUIRE(s.values().set_state("mode", std::string("source"), "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(s.values().set_state("ext_key", -2.0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(c->render_step(1.0f / 60.0f, [](ImGuiIO& io) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); },
+                           draw_rt, &idle_rgba, &why));
+
+    REQUIRE(s.values().set_state("ext_key", 1.0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(c->render_step(1.0f / 60.0f, nullptr, draw_rt, &hov_rgba, &why));
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.05f, 0.45f, cr) > 0.002);
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.55f, 0.95f, cr) == 0.0);
+
+    REQUIRE(s.values().set_state("ext_key", 3.0, "test", caliper_builder::CommandOrigin::ui, nullptr).ok());
+    REQUIRE(c->render_step(1.0f / 60.0f, nullptr, draw_rt, &hov_rgba, &why));
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.55f, 0.95f, cr) > 0.002);
+    CHECK(band_diff(idle_rgba, hov_rgba, 0.05f, 0.45f, cr) == 0.0);
+
+    c->with_context([&] { rt.reset(); });
+    s.close();
+}
+
+TEST_CASE("linked_picks: blueprint.check avoids false lint_broken_link on hover-only + selection-only siblings and no-op clears") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+
+    const std::string ws = fresh_dir("linked_picks_scoped_deps");
+    caliper_builder::SessionOptions opts;
+    opts.registry.check_results = true;
+    auto opened = caliper_builder::Session::open(ws, opts);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    auto host = std::make_shared<LinkedReplaySessionHost>(c, &s, ws);
+    s.set_host(host);
+
+    const std::string writer_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        -- No-op clears on an unpopulated space must not mark it mutated.
+        picks.hover({ clear = true, space = "never_used" })
+        picks.select({ clear = true, space = "never_used" })
+        local aw, ah = ui.avail_size()
+        local inp = canvas.begin("writer", math.max(120, aw), math.max(120, ah))
+        canvas.rect_filled(0, 0, math.max(120, aw), math.max(120, ah), theme.ground)
+        canvas.rect_filled(30, 30, 120, 120, theme.plate, {
+            key = 1,
+            key_space = "space_a",
+            auto_highlight = true,
+            selectable = true,
+        })
+        if inp.down then
+            canvas.circle_filled(inp.x, inp.y, 2.0, theme.focus)
+        end
+        canvas.finish()
+    end,
+}
+)luau";
+
+    const std::string sel_only_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local sel = picks.selection("space_a")
+        local sel_any = picks.selection()
+        local aw, ah = ui.avail_size()
+        canvas.begin("sel_view", math.max(100, aw), math.max(100, ah))
+        local bg = (sel ~= nil or sel_any ~= nil) and theme.accent or theme.ground
+        canvas.rect_filled(0, 0, math.max(100, aw), math.max(100, ah), bg)
+        canvas.finish()
+    end,
+}
+)luau";
+
+    const std::string other_space_luau = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local h = picks.hovered("space_b")
+        local sel = picks.selection("space_b")
+        local aw, ah = ui.avail_size()
+        canvas.begin("other_view", math.max(100, aw), math.max(100, ah))
+        local bg = (h ~= nil or sel ~= nil) and theme.accent or theme.ground
+        canvas.rect_filled(0, 0, math.max(100, aw), math.max(100, ah), bg)
+        canvas.finish()
+    end,
+}
+)luau";
+
+    blueprint::Piece p_writer = make_inline_ui_piece("writer_p", writer_luau);
+    blueprint::Piece p_sel = make_inline_ui_piece("sel_only_p", sel_only_luau);
+    blueprint::Piece p_other = make_inline_ui_piece("other_space_p", other_space_luau);
+
+    blueprint::Blueprint bp;
+    bp.version = blueprint::kFormatVersion;
+    bp.instrument.title = "Scoped Hover vs Selection Dependencies";
+
+    for (const auto& [id, title] : std::vector<std::pair<const char*, const char*>>{
+             {"writer_panel", "Writer"},
+             {"sel_only_panel", "Selection Only"},
+             {"other_space_panel", "Space B Only"},
+         }) {
+        blueprint::Panel p;
+        p.id = id;
+        p.primitive = blueprint::Primitive::ui;
+        p.title = title;
+        bp.panels.push_back(p);
+    }
+    bp.pieces.push_back(p_writer);
+    bp.pieces.push_back(p_sel);
+    bp.pieces.push_back(p_other);
+
+    auto add_prog = [&](const char* pid, const char* panel, const blueprint::Piece& pc) {
+        blueprint::Program pr;
+        pr.id = pid;
+        pr.panel = panel;
+        pr.piece = blueprint::PieceRef{pc.name, pc.version, pc.hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(pr);
+    };
+    add_prog("writer_ui", "writer_panel", p_writer);
+    add_prog("sel_ui", "sel_only_panel", p_sel);
+    add_prog("other_ui", "other_space_panel", p_other);
+
+    blueprint::LayoutNode root;
+    root.kind = blueprint::LayoutNode::Kind::split;
+    root.split = blueprint::SplitDirection::horizontal;
+    root.shares = {34.0, 33.0, 33.0};
+    root.children = {
+        blueprint::LayoutNode::of_panel("writer_panel"),
+        blueprint::LayoutNode::of_panel("sel_only_panel"),
+        blueprint::LayoutNode::of_panel("other_space_panel"),
+    };
+    bp.layout = std::move(root);
+
+    REQUIRE(invoke_ok(s, "blueprint.new", {{"title", "Scoped Hover vs Selection Dependencies"}}).contains("text"));
+    REQUIRE(invoke_ok(s, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}}).contains("diff"));
+
+    // Step 0: wait (no-op clears on "never_used" must NOT mutate links).
+    // Step 1: move onto mark in writer_panel -> hover-only in space_a -> ZERO false broken link on sel_only_panel or other_space_panel!
+    // Step 2: click mark in writer_panel -> selection in space_a -> sel_only_panel updates, other_space_panel NOT flagged!
+    const json gestures = json::array({
+        {{"op", "wait"}, {"frames", 1}},
+        {{"op", "move"}, {"panel", "writer_panel"}, {"fx", 0.35}, {"fy", 0.35}},
+        {{"op", "click"}, {"panel", "writer_panel"}, {"fx", 0.35}, {"fy", 0.35}},
+    });
+
+    const json res = invoke_ok(s, "blueprint.check", {{"width", 900}, {"height", 420}, {"gestures", gestures}});
+    INFO("scoped_deps_lint=" << res["lint"].dump());
+    CHECK(res["ok"] == true);
+    CHECK(res["lint"].empty());
+    REQUIRE(res["replay"].size() == 3);
+    CHECK(res["replay"][0]["mutated_links"] == false);
+    CHECK(res["replay"][1]["mutated_links"] == true);
+    CHECK(res["replay"][1]["linked_changed"] == true);
+    CHECK(res["replay"][2]["mutated_links"] == true);
+    CHECK(res["replay"][2]["linked_changed"] == true);
+    CHECK(contains_str(res["replay"][2]["changed_panels"], "sel_only_panel"));
+    CHECK_FALSE(contains_str(res["replay"][2]["changed_panels"], "other_space_panel"));
+
+    s.set_host(nullptr);
+    s.close();
+}
+
 }  // TEST_SUITE("gpu")

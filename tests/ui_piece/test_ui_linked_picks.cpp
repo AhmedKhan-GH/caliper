@@ -624,4 +624,552 @@ return {
     CHECK(an2.reads_picks == false);
     CHECK(has_str(an2.sources_read, "probe"));
     CHECK(!has_str(an2.key_spaces_used, "probe"));
+    CHECK(an2.highlight_key_spaces.empty());
+}
+
+TEST_CASE("linked picks: hover-leave and named-space clears never fall back to legacy hovered or selections") {
+    // 1. Existing empty key space (hover-leave frame) must not fall back to legacy input.hovered.
+    {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local h_sp = picks.hovered("probe")
+        local h_any = picks.hovered()
+        local v_sp = picks.version("probe")
+        state.set("h_sp_nil", h_sp == nil and 1 or 0)
+        state.set("h_any_nil", h_any == nil and 1 or 0)
+        state.set("v_sp", v_sp)
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "panel_a";
+        in.width = 240.0f;
+        in.height = 180.0f;
+        in.frame = 2;
+        in.hovered = nlohmann::json::object({{"space", "probe"}, {"key", 7}, {"panel", "panel_a"}, {"version", 1}});
+        caliper_ui::UiKeySpaceSnapshot snap;
+        snap.version = 2;  // cleared on hover-leave
+        in.key_spaces["probe"] = snap;
+        in.picks_global_version = 2;
+
+        NullBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+        REQUIRE_MESSAGE(res.error.ok(), res.error.code << ": " << res.error.message);
+
+        std::map<std::string, double> vals;
+        for (const auto& sw : res.state_writes)
+            if (sw.value.is_number()) vals[sw.id] = sw.value.get<double>();
+        CHECK(vals["h_sp_nil"] == 1.0);
+        CHECK(vals["h_any_nil"] == 1.0);
+        CHECK(vals["v_sp"] == 2.0);
+    }
+
+    // 2. Named-space hover clear and selection clear erase legacy fallbacks on the exact frame.
+    {
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        picks.hover({ clear = true, space = "probe" })
+        local h_sp = picks.hovered("probe")
+        local h_any = picks.hovered()
+
+        picks.select({ clear = true, space = "probe" })
+        local s_sp = picks.selection("probe")
+        local s_panel = picks.selection("panel_a")
+        local s_any = picks.selection()
+
+        -- In-frame write followed by named clear in the same space must also return nil.
+        picks.select({ key = 9, space = "named_b" })
+        picks.select({ clear = true, space = "named_b" })
+        local sb_sp = picks.selection("named_b")
+        local sb_any = picks.selection()
+
+        state.set("h_sp_nil", h_sp == nil and 1 or 0)
+        state.set("h_any_nil", h_any == nil and 1 or 0)
+        state.set("s_sp_nil", s_sp == nil and 1 or 0)
+        state.set("s_panel_nil", s_panel == nil and 1 or 0)
+        state.set("s_any_nil", s_any == nil and 1 or 0)
+        state.set("sb_sp_nil", sb_sp == nil and 1 or 0)
+        state.set("sb_any_nil", sb_any == nil and 1 or 0)
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "panel_b";
+        in.width = 240.0f;
+        in.height = 180.0f;
+        in.frame = 3;
+        in.hovered = nlohmann::json::object({{"space", "probe"}, {"key", 7}, {"panel", "panel_a"}});
+        in.selections = nlohmann::json::object({
+            {"panel_a", {{"space", "probe"}, {"key", 7}, {"index", 7}}},
+        });
+        caliper_ui::UiKeySpaceSnapshot snap;
+        caliper_ui::UiPickData pk;
+        pk.key = caliper_ui::UiPickKey::from_int(7);
+        pk.space = "probe";
+        pk.panel = "panel_a";
+        pk.version = 1;
+        snap.hovered = pk;
+        snap.selection = pk;
+        snap.version = 1;
+        in.key_spaces["probe"] = snap;
+        in.picks_global_version = 1;
+
+        NullBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(in, backend);
+        REQUIRE_MESSAGE(res.error.ok(), res.error.code << ": " << res.error.message);
+
+        std::map<std::string, double> vals;
+        for (const auto& sw : res.state_writes)
+            if (sw.value.is_number()) vals[sw.id] = sw.value.get<double>();
+        CHECK(vals["h_sp_nil"] == 1.0);
+        CHECK(vals["h_any_nil"] == 1.0);
+        CHECK(vals["s_sp_nil"] == 1.0);
+        CHECK(vals["s_panel_nil"] == 1.0);
+        CHECK(vals["s_any_nil"] == 1.0);
+        CHECK(vals["sb_sp_nil"] == 1.0);
+        CHECK(vals["sb_any_nil"] == 1.0);
+    }
+}
+
+TEST_CASE("linked picks: Mark A -> empty and Mark A -> Mark B clear stale same-panel highlights on exact frame") {
+    HeadlessImGui gui;
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("two_marks", 220, 120)
+        canvas.rect_filled(10, 10, 50, 50, theme.plate, { key = "a", key_space = "probe", auto_highlight = true })
+        canvas.rect_filled(110, 10, 50, 50, theme.plate, { key = "b", key_space = "probe", auto_highlight = true })
+        canvas.finish()
+        local h = picks.hovered("probe")
+        state.set("hov", (h and typeof(h.key) == "string") and h.key or "nil")
+        state.set("ver", picks.version("probe"))
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("same_panel_hl", "h_same_panel_hl", src);
+
+    ImGuiIO& io = ImGui::GetIO();
+    caliper_ui::UiFrameInput base;
+    base.panel_id = "panel_a";
+    base.width = 240.0f;
+    base.height = 160.0f;
+
+    // Frame 0: idle baseline (no hover highlight).
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    gui.new_frame();
+    int vtx_idle = 0;
+    base.frame = 0;
+    const auto out0 = draw_host_frame(host, base, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_idle);
+    gui.end_frame();
+    REQUIRE(out0.error.ok());
+
+    // Frame 1: hover Mark A (x=35, y=35).
+    io.AddMousePosEvent(35.0f, 35.0f);
+    gui.new_frame();
+    int vtx_a = 0;
+    caliper_ui::UiFrameInput in1 = base;
+    in1.frame = 1;
+    const auto out1 = draw_host_frame(host, in1, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_a);
+    gui.end_frame();
+    REQUIRE(out1.error.ok());
+    CHECK(vtx_a > vtx_idle);
+    REQUIRE(out1.hover_writes.size() == 1);
+    REQUIRE(out1.hover_writes[0].pick.has_value());
+    CHECK(out1.hover_writes[0].pick->key == caliper_ui::UiPickKey::from_string("a"));
+
+    // Build Frame 2 read snapshot the same way BlueprintRuntime / WebUiPieceController do:
+    // omit panel_a's prior implicit hover from key_spaces["probe"].hovered, keep in prior_implicit_hovers.
+    caliper_ui::UiFrameInput in2 = base;
+    in2.frame = 2;
+    caliper_ui::UiKeySpaceSnapshot committed;
+    committed.version = 1;
+    in2.key_spaces["probe"] = committed;
+    in2.prior_implicit_hovers["probe"] = *out1.hover_writes[0].pick;
+    in2.picks_global_version = 1;
+
+    // Frame 2: move to EMPTY SPACE inside panel_a (x=85, y=35) -> Mark A cleared & picks.hovered() == nil!
+    io.AddMousePosEvent(85.0f, 35.0f);
+    gui.new_frame();
+    int vtx_empty = 0;
+    const auto out2 = draw_host_frame(host, in2, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_empty);
+    gui.end_frame();
+    REQUIRE(out2.error.ok());
+    CHECK(out2.hover_writes.empty());
+    CHECK(vtx_empty == vtx_idle);
+    {
+        std::map<std::string, nlohmann::json> vals;
+        for (const auto& sw : out2.state_writes) vals[sw.id] = sw.value;
+        CHECK(vals["hov"] == "nil");
+    }
+
+    // Frame 3: direct transition Mark A -> Mark B (x=135, y=35) with Mark A in prior_implicit_hovers ->
+    // ONLY Mark B highlights (vertex count equals single-mark vtx_a, not double-mark!).
+    io.AddMousePosEvent(135.0f, 35.0f);
+    gui.new_frame();
+    int vtx_b_from_a = 0;
+    caliper_ui::UiFrameInput in3 = in2;
+    in3.frame = 3;
+    const auto out3 = draw_host_frame(host, in3, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_b_from_a);
+    gui.end_frame();
+    REQUIRE(out3.error.ok());
+    CHECK(vtx_b_from_a == vtx_a);
+    {
+        std::map<std::string, nlohmann::json> vals;
+        for (const auto& sw : out3.state_writes) vals[sw.id] = sw.value;
+        CHECK(vals["hov"] == "b");
+        CHECK(vals["ver"] == 2.0);
+    }
+
+    // Frame 4: stationary pointer on Mark B keeps version constant at 2.
+    caliper_ui::UiFrameInput in4 = base;
+    in4.frame = 4;
+    caliper_ui::UiKeySpaceSnapshot committed_b;
+    committed_b.version = 2;
+    in4.key_spaces["probe"] = committed_b;
+    REQUIRE(!out3.hover_writes.empty());
+    REQUIRE(out3.hover_writes.back().pick.has_value());
+    in4.prior_implicit_hovers["probe"] = *out3.hover_writes.back().pick;
+    in4.picks_global_version = 2;
+
+    gui.new_frame();
+    const auto out4 = draw_host_frame(host, in4, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
+    gui.end_frame();
+    REQUIRE(out4.error.ok());
+    {
+        std::map<std::string, nlohmann::json> vals;
+        for (const auto& sw : out4.state_writes) vals[sw.id] = sw.value;
+        CHECK(vals["hov"] == "b");
+        CHECK(vals["ver"] == 2.0);
+    }
+}
+
+TEST_CASE("linked picks: two overlapping keyed marks under stationary pointer coalesce and keep version constant across 3 frames") {
+    HeadlessImGui gui;
+
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("overlap", 160, 120)
+        canvas.rect_filled(10, 10, 60, 60, theme.plate, { key = "under", key_space = "probe" })
+        canvas.rect_filled(10, 10, 60, 60, theme.accent, { key = "top", key_space = "probe" })
+        canvas.finish()
+        local h = picks.hovered("probe")
+        state.set("hov_key", (h and typeof(h.key) == "string") and h.key or "nil")
+        state.set("sp_ver", picks.version("probe"))
+        state.set("gl_ver", picks.version())
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("overlap_marks", "h_overlap", src);
+
+    ImGuiIO& io = ImGui::GetIO();
+    // Warmup 1 idle frame.
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    caliper_ui::UiFrameInput in_warm;
+    in_warm.panel_id = "p_overlap";
+    in_warm.width = 200.0f;
+    in_warm.height = 160.0f;
+    in_warm.frame = 0;
+    gui.new_frame();
+    draw_host_frame(host, in_warm, ImVec2(0.0f, 0.0f), ImVec2(200.0f, 160.0f));
+    gui.end_frame();
+
+    // Simulate committed host key-space store across 3 stationary frames on (40, 40).
+    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> committed_spaces;
+    std::uint64_t committed_global_ver = 0;
+    std::uint64_t committed_next_seq = 0;
+
+    auto commit_hovers = [&](const std::vector<caliper_ui::UiHoverWrite>& hws) {
+        std::vector<const caliper_ui::UiHoverWrite*> ordered;
+        for (const auto& hw : hws) {
+            if (!hw.explicit_write && !hw.clear) {
+                const std::string sp = hw.space.empty() ? std::string("default") : hw.space;
+                bool replaced = false;
+                for (std::size_t j = ordered.size(); j > 0; --j) {
+                    if (ordered[j - 1]->explicit_write || ordered[j - 1]->clear) break;
+                    const std::string psp = ordered[j - 1]->space.empty() ? std::string("default") : ordered[j - 1]->space;
+                    if (psp == sp) {
+                        ordered[j - 1] = &hw;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) ordered.push_back(&hw);
+            } else {
+                ordered.push_back(&hw);
+            }
+        }
+        for (const auto* hwp : ordered) {
+            if (hwp->clear || !hwp->pick.has_value()) continue;
+            const std::string sp = hwp->space.empty() ? std::string("default") : hwp->space;
+            auto& snap = committed_spaces[sp];
+            if (!snap.hovered.has_value() || snap.hovered->key != hwp->pick->key) {
+                ++snap.version;
+                ++committed_global_ver;
+                snap.hover_seq = ++committed_next_seq;
+            }
+            caliper_ui::UiPickData pk = *hwp->pick;
+            pk.version = snap.version;
+            snap.hovered = std::move(pk);
+        }
+    };
+
+    io.AddMousePosEvent(40.0f, 40.0f);
+    for (int frame = 1; frame <= 3; ++frame) {
+        caliper_ui::UiFrameInput in = in_warm;
+        in.frame = static_cast<std::uint64_t>(frame);
+        in.key_spaces = committed_spaces;
+        for (auto& [sp, snap] : in.key_spaces) {
+            if (snap.hovered.has_value()) {
+                in.prior_implicit_hovers[sp] = *snap.hovered;
+                snap.hovered.reset();
+            }
+        }
+        in.picks_global_version = committed_global_ver;
+        in.picks_next_seq = committed_next_seq;
+
+        gui.new_frame();
+        const auto out = draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(200.0f, 160.0f));
+        gui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        // Coalesced inside UiVm to 1 topmost write ("top").
+        REQUIRE(out.hover_writes.size() == 1);
+        REQUIRE(out.hover_writes[0].pick.has_value());
+        CHECK(out.hover_writes[0].pick->key == caliper_ui::UiPickKey::from_string("top"));
+
+        std::map<std::string, nlohmann::json> vals;
+        for (const auto& sw : out.state_writes) vals[sw.id] = sw.value;
+        CHECK(vals["hov_key"] == "top");
+        CHECK(vals["sp_ver"] == 1.0);
+        CHECK(vals["gl_ver"] == 1.0);
+
+        commit_hovers(out.hover_writes);
+        CHECK(committed_spaces["probe"].version == 1u);
+        CHECK(committed_global_ver == 1u);
+    }
+}
+
+TEST_CASE("linked picks: source-bound ui.image resolves canonical key space when raw source_id is empty") {
+    HeadlessImGui gui;
+
+    const std::vector<float> img = {0.1f, 0.2f, 0.3f, 0.4f};
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.image("img0", "alias_slot", { width = 80, height = 80 })
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("img_alias", "h_img_alias", src);
+
+    caliper_ui::UiFrameInput in;
+    in.panel_id = "img_panel";
+    in.width = 160.0f;
+    in.height = 160.0f;
+    in.slot_to_source["alias_slot"] = "canonical_root_img";
+    in.source_resolver = [&](std::string_view slot, caliper_ui::UiRawSource* out) -> bool {
+        if (!out || slot != "alias_slot") return false;
+        *out = caliper_ui::UiRawSource{};
+        // Intentionally leave out->source_id empty to exercise slot_to_source fallback.
+        out->serial = 1;
+        out->dtype = caliper_ui::UiRawDType::f32;
+        out->shape = {2, 2};
+        out->data = reinterpret_cast<const std::uint8_t*>(img.data());
+        out->byte_len = img.size() * sizeof(float);
+        return true;
+    };
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    gui.new_frame();
+    in.frame = 0;
+    draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(160.0f, 160.0f));
+    gui.end_frame();
+
+    io.AddMousePosEvent(20.0f, 20.0f);
+    gui.new_frame();
+    in.frame = 1;
+    const auto out = draw_host_frame(host, in, ImVec2(0.0f, 0.0f), ImVec2(160.0f, 160.0f));
+    gui.end_frame();
+    REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+    REQUIRE(!out.hover_writes.empty());
+    CHECK(out.hover_writes.back().space == "canonical_root_img");
+}
+
+TEST_CASE("linked picks: invalid mark key values raise Lua errors across plot, canvas, and scene") {
+    struct InvalidCase {
+        const char* name;
+        std::string body;
+    };
+    const std::vector<InvalidCase> cases = {
+        {"plot empty string key", R"luau(
+            if plot.begin("p", { width = 120, height = 80 }) then
+                plot.scatter("s", { 0, 1 }, { 0, 1 }, { key = "" })
+                plot.finish()
+            end
+        )luau"},
+        {"plot NaN key", R"luau(
+            if plot.begin("p", { width = 120, height = 80 }) then
+                plot.bars("b", { 0, 1 }, { 1, 2 }, { key = 0 / 0 })
+                plot.finish()
+            end
+        )luau"},
+        {"plot +Inf key", R"luau(
+            if plot.begin("p", { width = 120, height = 80 }) then
+                plot.scatter("s", { 0, 1 }, { 0, 1 }, { key = math.huge })
+                plot.finish()
+            end
+        )luau"},
+        {"canvas empty string key", R"luau(
+            canvas.begin("c", 100, 100)
+            canvas.rect_filled(0, 0, 20, 20, theme.accent, { key = "" })
+            canvas.finish()
+        )luau"},
+        {"canvas NaN key", R"luau(
+            canvas.begin("c", 100, 100)
+            canvas.mark(0, 0, 20, 20, { key = 0 / 0 })
+            canvas.finish()
+        )luau"},
+        {"canvas -Inf key", R"luau(
+            canvas.begin("c", 100, 100)
+            canvas.circle(20, 20, 8, theme.accent, 1.0, { key = -math.huge })
+            canvas.finish()
+        )luau"},
+        {"scene empty string key", R"luau(
+            if scene.begin("s", 100, 100) then
+                scene.points("pts", { xs = { 0 }, ys = { 0 }, key = "" })
+                scene.finish()
+            end
+        )luau"},
+        {"scene NaN key", R"luau(
+            if scene.begin("s", 100, 100) then
+                scene.lines("lns", { xs = { 0, 1 }, ys = { 0, 1 }, key = 0 / 0 })
+                scene.finish()
+            end
+        )luau"},
+        {"scene non-strip bad keys length", R"luau(
+            if scene.begin("s", 100, 100) then
+                scene.lines("lns", { xs = { 0, 1, 2, 3 }, ys = { 0, 1, 0, 1 }, strip = false, keys = { "a", "b", "c" } })
+                scene.finish()
+            end
+        )luau"},
+    };
+
+    class SceneOpenNullBackend final : public caliper_ui::UiBackend {
+    public:
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+        bool scene_begin(std::string_view, float, float, const caliper_ui::UiSceneOpts&) override { return true; }
+    };
+
+    for (const auto& tc : cases) {
+        CAPTURE(tc.name);
+        const std::string src = "--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n" + tc.body + "\n    end,\n}\n";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "err_panel";
+        in.width = 200.0f;
+        in.height = 160.0f;
+        in.frame = 1;
+        SceneOpenNullBackend backend;
+        const auto res = vm.frame(in, backend);
+        CHECK_FALSE(res.error.ok());
+    }
+
+    // Valid scene.lines strip=false with N/2 segment keys and N vertex keys both succeed.
+    for (const char* valid_body : {
+             "if scene.begin(\"s\", 100, 100) then scene.lines(\"lns\", { xs = { 0, 1, 2, 3 }, ys = { 0, 1, 0, 1 }, strip = false, keys = { \"seg0\", \"seg1\" } }); scene.finish() end",
+             "if scene.begin(\"s\", 100, 100) then scene.lines(\"lns\", { xs = { 0, 1, 2, 3 }, ys = { 0, 1, 0, 1 }, strip = false, keys = { \"v0\", \"v1\", \"v2\", \"v3\" } }); scene.finish() end",
+         }) {
+        const std::string src = std::string("--!strict\nreturn {\n    draw = function(_ctx: UiContext): ()\n        ") +
+                                valid_body + "\n    end,\n}\n";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        caliper_ui::UiFrameInput in;
+        in.panel_id = "ok_panel";
+        in.width = 200.0f;
+        in.height = 160.0f;
+        in.frame = 1;
+        SceneOpenNullBackend backend;
+        const auto res = vm.frame(in, backend);
+        CHECK_MESSAGE(res.error.ok(), res.error.code << ": " << res.error.message);
+    }
+}
+
+TEST_CASE("linked picks: AST analysis scopes hover vs selection reads and explicit space names") {
+    auto has_str = [](const std::vector<std::string>& v, std::string_view s) {
+        return std::find(v.begin(), v.end(), s) != v.end();
+    };
+
+    const std::string src_sel_named = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local s = picks.selection("space_b")
+        ui.text(s and "sel" or "none")
+    end,
+}
+)luau";
+    const auto an_sel = caliper_ui::analyze_ui_piece(src_sel_named);
+    CHECK(an_sel.reads_picks == true);
+    CHECK(an_sel.reads_any_hover == false);
+    CHECK(an_sel.reads_any_selection == false);
+    CHECK(an_sel.hover_spaces_read.empty());
+    CHECK(has_str(an_sel.selection_spaces_read, "space_b"));
+
+    const std::string src_hov_named = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local h = picks.hovered("space_a")
+        ui.text(h and "hov" or "none")
+    end,
+}
+)luau";
+    const auto an_hov = caliper_ui::analyze_ui_piece(src_hov_named);
+    CHECK(an_hov.reads_picks == true);
+    CHECK(an_hov.reads_any_hover == false);
+    CHECK(an_hov.reads_any_selection == false);
+    CHECK(has_str(an_hov.hover_spaces_read, "space_a"));
+    CHECK(an_hov.selection_spaces_read.empty());
+
+    const std::string src_sel_any = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local s = picks.selection()
+        ui.text(s and "sel" or "none")
+    end,
+}
+)luau";
+    const auto an_any = caliper_ui::analyze_ui_piece(src_sel_any);
+    CHECK(an_any.reads_picks == true);
+    CHECK(an_any.reads_any_hover == false);
+    CHECK(an_any.reads_any_selection == true);
 }
