@@ -38,6 +38,7 @@ public:
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
     unsigned int source_texture_bank() const { return source_texture_bank_; }
+    void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
 
 private:
@@ -52,6 +53,8 @@ private:
         std::uint64_t source_digest = 0;
     };
     unsigned int source_texture_bank_ = 0;
+    std::vector<std::shared_ptr<const void>> used_source_textures_;
+    std::vector<std::shared_ptr<const void>> pinned_source_textures_;
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
 };

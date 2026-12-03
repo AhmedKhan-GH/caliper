@@ -542,6 +542,7 @@ struct UiSceneHost::Impl {
     };
 
     struct SourceTextureEntry {
+        std::shared_ptr<const void> cache_lease = std::make_shared<int>(0);
         std::uint64_t data_digest = 0;
         std::uint64_t render_digest = 0;
         int width = 0;
@@ -558,6 +559,7 @@ struct UiSceneHost::Impl {
     };
 
     struct DyingSourceTexture {
+        std::shared_ptr<const void> cache_lease;
         int retired_frame = 0;
         caliper_gfx::BindGroup group0;
         caliper_gfx::Texture rgba_tex;
@@ -597,17 +599,19 @@ struct UiSceneHost::Impl {
         int cur_frame,
         caliper_gfx::BindGroup& group0,
         caliper_gfx::Texture& rgba_tex,
-        caliper_gfx::Buffer& values_buf) {
+        caliper_gfx::Buffer& values_buf,
+        std::shared_ptr<const void> cache_lease = {}) {
         if (!group0 && !rgba_tex && !values_buf)
             return;
-        dying_source_textures.push_back(DyingSourceTexture{cur_frame, group0, rgba_tex, values_buf});
+        dying_source_textures.push_back(DyingSourceTexture{
+            std::move(cache_lease), cur_frame, group0, rgba_tex, values_buf});
         group0 = {};
         rgba_tex = {};
         values_buf = {};
     }
 
     void retire_source_texture_entry(int cur_frame, SourceTextureEntry& e) {
-        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf);
+        retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, e.values_buf, std::move(e.cache_lease));
         e.values_buf_bytes = 0;
         e.data_digest = 0;
         e.render_digest = 0;
@@ -623,7 +627,7 @@ struct UiSceneHost::Impl {
         std::size_t write = 0;
         for (std::size_t i = 0; i < dying_source_textures.size(); ++i) {
             DyingSourceTexture& d = dying_source_textures[i];
-            if (d.retired_frame == cur_frame) {
+            if (d.retired_frame == cur_frame || d.cache_lease.use_count() > 1) {
                 if (write != i)
                     dying_source_textures[write] = d;
                 ++write;
@@ -674,7 +678,8 @@ struct UiSceneHost::Impl {
         for (auto it = source_textures.begin(); it != source_textures.end();) {
             const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
                                   it->first.widget_id == keep_key.widget_id);
-            if (!is_keep && it->second.last_used_frame != cur_frame) {
+            if (!is_keep && it->second.cache_lease.use_count() == 1 &&
+                it->second.last_used_frame != cur_frame) {
                 const int last = it->second.last_used_frame;
                 if (cur_frame < last || (cur_frame - last) > kSourceTextureIdleEvictFrames) {
                     retire_source_texture_entry(cur_frame, it->second);
@@ -689,7 +694,8 @@ struct UiSceneHost::Impl {
             for (auto it = source_textures.begin(); it != source_textures.end(); ++it) {
                 const bool is_keep = (it->first.panel_id == keep_key.panel_id &&
                                       it->first.widget_id == keep_key.widget_id);
-                if (is_keep || it->second.last_used_frame == cur_frame)
+                if (is_keep || it->second.cache_lease.use_count() > 1 ||
+                    it->second.last_used_frame == cur_frame)
                     continue;
                 if (victim == source_textures.end() ||
                     it->second.last_used_seq < victim->second.last_used_seq) {
@@ -2588,7 +2594,8 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     const bool tex_size_changed = (!e.rgba_tex || e.width != width || e.height != height);
     if (tex_size_changed) {
         caliper_gfx::Buffer keep_buf;
-        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf);
+        impl_->retire_source_texture_resources(cur_frame, e.group0, e.rgba_tex, keep_buf, std::move(e.cache_lease));
+        e.cache_lease = std::make_shared<int>(0);
         e.rgba_tex = impl_->gfx->create_texture({
             static_cast<std::uint32_t>(width),
             static_cast<std::uint32_t>(height),
@@ -2777,7 +2784,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
     const std::uint64_t tid = impl_->gfx->imgui_texture_id(e.rgba_tex);
     if (tid == 0)
         return empty;
-    return ResolvedTexture{static_cast<ImTextureID>(tid), width, height};
+    return ResolvedTexture{static_cast<ImTextureID>(tid), width, height, e.cache_lease};
 }
 
 std::pair<float, float> UiSceneHost::world_to_pixels(double x, double y, double z) const {

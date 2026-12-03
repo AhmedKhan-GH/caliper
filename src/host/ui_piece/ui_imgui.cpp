@@ -213,6 +213,8 @@ UiImageTexturePool::~UiImageTexturePool() {
 }
 
 void UiImageTexturePool::clear() {
+    used_source_textures_.clear();
+    pinned_source_textures_.clear();
     const bool has_ctx = ImGui::GetCurrentContext() != nullptr;
     for (Entry& e : live_) {
         if (e.tex) {
@@ -233,11 +235,13 @@ void UiImageTexturePool::clear() {
 }
 
 void UiImageTexturePool::unpin_all() {
+    pinned_source_textures_.clear();
     for (Entry& e : live_)
         e.pinned_by_cache = false;
 }
 
 void UiImageTexturePool::begin_frame() {
+    used_source_textures_.clear();
     for (Entry& e : live_)
         e.used_this_frame = false;
 }
@@ -297,7 +301,16 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     return t;
 }
 
+void UiImageTexturePool::retain_source_texture(std::shared_ptr<const void> lease) {
+    if (lease)
+        used_source_textures_.push_back(std::move(lease));
+}
+
 void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
+    if (!keep_existing_pins)
+        pinned_source_textures_ = pin_used ? std::move(used_source_textures_)
+                                          : std::vector<std::shared_ptr<const void>>{};
+    used_source_textures_.clear();
     if (pin_used)
         source_texture_bank_ ^= 1u;
     const int max_idle = (keep_existing_pins || pin_used) ? 1 : 0;
@@ -841,6 +854,8 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
         const UiSceneProvider::ResolvedTexture gpu =
             scene_provider_->resolve_source_texture(panel_id_, gpu_key, req);
         if (gpu.ok()) {
+            if (image_pool_)
+                image_pool_->retain_source_texture(gpu.cache_lease);
             *out_ref = ImTextureRef(gpu.tex_id);
             *out_w = gpu.width;
             *out_h = gpu.height;
@@ -1967,6 +1982,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
 
         finish_child_scope();
+        impl_->last_good_frame.clear();
         impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/false);
         impl_->holding_last_good_frame = false;
         out.error = std::move(res.error);

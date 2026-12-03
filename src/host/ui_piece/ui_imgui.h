@@ -141,6 +141,7 @@ public:
         ImTextureID tex_id = 0;
         int width = 0;
         int height = 0;
+        std::shared_ptr<const void> cache_lease;
         bool ok() const { return tex_id != 0 && width > 0 && height > 0; }
     };
 

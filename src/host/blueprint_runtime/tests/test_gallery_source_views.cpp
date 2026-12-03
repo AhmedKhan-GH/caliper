@@ -5,6 +5,7 @@
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_data.h"
 #include "export_service.h"
+#include "live/ui_scene_host.h"
 
 #if defined(__APPLE__)
 #include "gfx/metal_backend.h"
@@ -1119,6 +1120,78 @@ return {
     CHECK(count_distinct_colors(rgba) >= 40);
 
     c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("gallery source views: saved-frame texture lease survives cache eviction pressure") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    REQUIRE(c->resize(128, 128));
+    ScopedAutoreleasePool pool;
+    auto gfx = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
+    REQUIRE(gfx != nullptr);
+    caliper_live_views::UiSceneHost host;
+    host.set_backend(gfx.get(), caliper_gfx::shaders::kMetalPrograms);
+    const std::vector<std::uint8_t> pixels = {
+        255, 0, 0, 255, 255, 0, 0, 255,
+        255, 0, 0, 255, 255, 0, 0, 255};
+    caliper_ui::UiSourceImageRequest req;
+    req.source.source_id = "red";
+    req.source.serial = 1;
+    req.source.dtype = caliper_ui::UiRawDType::u8;
+    req.source.shape = {2, 2, 4};
+    req.source.data = pixels.data();
+    req.source.byte_len = pixels.size();
+    std::vector<std::uint8_t> blue(4u * 4u * 4u, 0);
+    for (std::size_t i = 0; i < blue.size(); i += 4) blue[i + 2] = blue[i + 3] = 255;
+    bool resize_saved = false;
+    SUBCASE("Capacity Eviction") {}
+    SUBCASE("Texture Replacement") { resize_saved = true; }
+    caliper_ui::UiSceneProvider::ResolvedTexture saved;
+    std::weak_ptr<const void> lease;
+    std::string why;
+    std::vector<std::uint8_t> rgba;
+    for (int frame = 0; frame < 4; ++frame) {
+        REQUIRE_MESSAGE(c->render_step(1.0f / 60.0f, nullptr, [&](const ImRect& area) {
+            if (frame == 0) {
+                saved = host.resolve_source_texture("panel", "saved", req);
+                REQUIRE(saved.ok());
+                lease = saved.cache_lease;
+                if (resize_saved) {
+                    auto larger = req;
+                    larger.source.shape = {4, 4, 4};
+                    larger.source.data = blue.data();
+                    larger.source.byte_len = blue.size();
+                    larger.source.serial = 2;
+                    const auto replacement = host.resolve_source_texture("panel", "saved", larger);
+                    REQUIRE(replacement.ok());
+                    CHECK(replacement.tex_id != saved.tex_id);
+                }
+            } else {
+                if (frame == 2) saved.cache_lease.reset();
+                for (int i = 0; i < 40; ++i) {
+                    const auto temp = host.resolve_source_texture(
+                        "pressure", std::to_string(frame * 40 + i), req);
+                    REQUIRE(temp.ok());
+                }
+                if (frame == 1) {
+                    if (!resize_saved) {
+                        const auto cached = host.resolve_source_texture("panel", "saved", req);
+                        CHECK(cached.tex_id == saved.tex_id);
+                    }
+                    CHECK_FALSE(lease.expired());
+                } else if (frame == 3) {
+                    CHECK(lease.expired());
+                }
+            }
+            if (frame < 2)
+                ImGui::GetWindowDrawList()->AddImage(saved.tex_id, area.Min,
+                    ImVec2(area.Min.x + 64, area.Min.y + 64));
+        }, frame == 1 ? &rgba : nullptr, &why), why);
+    }
+    std::size_t red_pixels = 0;
+    for (std::size_t i = 0; i + 3 < rgba.size(); i += 4)
+        if (rgba[i] > 240 && rgba[i + 1] < 10 && rgba[i + 2] < 10) ++red_pixels;
+    CHECK(red_pixels >= 3000);
 }
 
 }  // TEST_SUITE("gpu")
