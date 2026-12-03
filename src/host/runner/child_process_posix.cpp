@@ -124,7 +124,9 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&actions);
     posix_spawnattr_init(&attr);
-    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    const int input_rc = spec.input_fd < 0
+        ? posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        : posix_spawn_file_actions_adddup2(&actions, spec.input_fd, STDIN_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, spec.output.empty() ? "/dev/null" : spec.output.c_str(),
                                      O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
     posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
@@ -156,7 +158,7 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     envp.push_back(nullptr);
 
     pid_t pid = -1;
-    const int rc = chdir_ok ? ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data())
+    const int rc = input_rc ? input_rc : chdir_ok ? ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data())
                             : ENOTSUP;
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);

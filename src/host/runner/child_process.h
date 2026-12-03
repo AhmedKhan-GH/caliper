@@ -32,6 +32,9 @@ struct ChildSpec {
     std::vector<std::pair<std::string, std::string>> env;   // the child's whole environment
     std::string cwd;                                        // the working folder; "" keeps the app's
     std::string output;                                     // the file of stdout and stderr, appended
+#ifndef _WIN32
+    int input_fd = -1;   // optional descriptor to duplicate onto stdin during spawn
+#endif
 };
 
 class ChildProcess {
