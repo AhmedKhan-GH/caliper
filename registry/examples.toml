@@ -39,16 +39,16 @@ commit = "33a47c61ecb6cf52420c28e42a1e8ecd60d0df94"
 caliper_min = "c21ed085"
 requirements = [
     "Apple Silicon Mac with Metal (mps)",
-    "Python 3.12",
+    "Python 3.12 and ffmpeg",
     "Caliper App and Caliper Py at commit c21ed085 or newer (caliper[torch])",
-    "About 4.5 GB of free disk space, including the 2.7 GB fp16 stable-diffusion-v1-5/stable-diffusion-v1-5 snapshot (CreativeML OpenRAIL-M)",
+    "About 4.5 GB of free disk space for the environment, outputs, and the 2.7 GB fp16 stable-diffusion-v1-5/stable-diffusion-v1-5 snapshot (CreativeML OpenRAIL-M)",
     "Example code under Apache-2.0 license",
 ]
 run_steps = [
     { summary = "Install the Stable Diffusion demo through Demo Manager and accept the model license.", command = "caliper demo install stable-diffusion --accept-license" },
-    { summary = "Load env.sh and stream a 50-step capture live into Caliper App.", command = "source \"$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh\"\ncaliper-diffusion --live --with-daam --output \"$HOME/caliper-sd-capture\"" },
-    { summary = "Open any of the three views (unet, word_attribution, or finetune) in Caliper App.", command = "python -m caliper_diffusion.app \\\n  --caliper-bin /Applications/Caliper.app/Contents/MacOS/caliper \\\n  --workspace \"$HOME/caliper-sd-ws\" \\\n  --data-dir \"$HOME/caliper-sd-data\" \\\n  --url \"http://127.0.0.1:<port>/?token=<token>\" \\\n  --view unet --check --out \"$HOME/unet.png\"" },
-    { summary = "Run the unattended end-to-end demo across all three views.", command = "caliper-diffusion-demo --output-dir \"$HOME/caliper-sd-demo\"" },
+    { summary = "Load env.sh and stream a 50-step capture live into Caliper App.", command = "source \"$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh\"\ncaliper-diffusion --live --with-daam --wait-viewer 30 --hold-seconds 60 \\\n  --output \"$HOME/caliper-sd-capture\"" },
+    { summary = "Open the live U-Net or Word Attribution view in Caliper App (or pass --view finetune against workspace fine-tune runs).", command = "python -m caliper_diffusion.app \\\n  --caliper-bin /Applications/Caliper.app/Contents/MacOS/caliper \\\n  --workspace \"$HOME/caliper-sd-ws\" \\\n  --data-dir \"$HOME/caliper-sd-data\" \\\n  --url \"http://127.0.0.1:<port>/?token=<token>\" \\\n  --view unet --check --out \"$HOME/unet.png\"" },
+    { summary = "Run the unattended three-view demo with the 24 NOAA photos from finetune/noaa-photos.json (or pass --synthetic for an offline check).", command = "caliper-diffusion-demo \\\n  --noaa-dir \"$HOME/noaa-photos\" \\\n  --output-dir \"$HOME/caliper-sd-demo\"" },
 ]
 media = { poster = "docs/assets/examples/stable-diffusion.jpg", video = "" }
 playback = ""
