@@ -196,13 +196,16 @@ Returns the command layer descriptor table. Each entry gives a summary, examples
 
 ### `POST /v0/commands/{name}`
 
-Runs the command `{name}`, such as `blueprint.new` or `panel.patch`. The body holds command arguments as a JSON object of at most 1 MiB, with `Content-Type: application/json` and `Content-Length`. Three headers shape invocation:
+Runs the command `{name}`, such as `blueprint.new` or `panel.patch`. The body holds command arguments as a JSON object of at most 1 MiB, with `Content-Type: application/json` and `Content-Length`. The server accepts these headers.
 
 | Header | Meaning |
 |---|---|
 | `X-Caliper-Origin` | Ignored. Origin comes from the token ([Command Origin](#command-origin)). With the viewer token it must be `viewer` if present. |
 | `X-Caliper-Group` | Optional. Commands that share a group undo as one step. |
+| `X-Caliper-Turn` | Optional opaque ID for an outside agent connection and turn. The server scopes it to the token. |
 | `X-Caliper-Preview` | Optional. Id of a stacked preview from `preview.begin`. Open blueprint edits apply to the preview, and `blueprint.get` reads it. |
+
+An explicit group takes precedence. Caliper MCP changes the turn header for each connection and each known turn. Without a turn signal, consecutive edits can share one step across prompts. A command from the person, including Undo or Redo, or an explicit group ends the run. The side chat uses its own token and ACP turn boundaries. Each command keeps its approval rule.
 
 The response carries the command layer result envelope with HTTP 200 whether the command succeeded or failed. The server assigns each invocation an id, `api-<n>`.
 

@@ -85,6 +85,10 @@ For question-only briefs, `staged: true` drafts, and UI lint rules, read `calipe
 
 `history.undo` and `history.redo` belong to the user and are absent from the tool list. An agent reverts a change with a reviewed edit. The list comes from the active app table, or from the table built into `caliper-mcp` when no app answers, thus `tools/list` always responds.
 
+Caliper groups consecutive edits from one connection into an undo step. Codex CLI supplies the turn ID in `_meta["x-codex-turn-metadata"].turn_id`. A different ID starts a new step.
+
+Without a turn ID, two uninterrupted turns can share one step. A command from you, including Undo or Redo, ends the group. An explicit group from the agent or the end of the connection also ends it. There is no time limit. Each edit that needs approval gets its own card.
+
 `caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
 
 Every failure returns as a tool error (`isError: true`) with one text block holding `{"error": {"code", "message", "where"}}`. Codes fall into two groups:
