@@ -119,6 +119,7 @@ public:
     // it: the batch's entity, primitive and item, an image's pixel, and the position from the
     // depth at the window's texel through the inverse of the frame's camera.
     bool owns(std::uint32_t pick_id) const;
+    std::optional<std::pair<std::string, caliper_scene::Primitive>> batch_of(const std::string& program) const;
     bool hit(const caliper_scene::FrameHit& fh, const caliper_scene::PickWindow& w, caliper_scene::Hit* out) const;
     ShapeCounts counts() const;
     const std::vector<SceneInputError>& errors() const { return errors_; }

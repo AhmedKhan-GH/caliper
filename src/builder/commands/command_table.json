@@ -15032,6 +15032,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -17539,6 +17544,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -18728,6 +18738,11 @@
                         "minItems": 1,
                         "type": "array"
                       },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
+                      },
                       "resource": {
                         "description": "A buffer resource with a struct.",
                         "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -19790,6 +19805,11 @@
                         "maxItems": 8,
                         "minItems": 1,
                         "type": "array"
+                      },
+                      "position": {
+                        "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w.",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+                        "type": "string"
                       },
                       "resource": {
                         "description": "A buffer resource with a struct.",

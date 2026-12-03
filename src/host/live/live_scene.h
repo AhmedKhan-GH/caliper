@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace caliper_draw { class DrawFeed; class DrawRuntime; struct PickedItem; class ScenePieces; struct PieceBatch; }
+namespace caliper_draw { class DrawFeed; class DrawRuntime; struct PickedItem; class ScenePieces; struct PieceBatch; class KeyMasks; }
 
 namespace caliper_live_views {
 
@@ -308,6 +308,19 @@ public:
     // The camera of the last frame the view submitted, in the same words (the UI driver's drags).
     std::string drawn_camera_text() const;
     caliper_gfx::Backend& backend() { return gfx_; }
+    struct PickBinding {
+        std::string space;
+        std::vector<std::uint32_t> keys;
+        bool highlight = true;
+        bool selectable = true;
+    };
+    void set_key_masks(caliper_draw::KeyMasks* masks) { key_masks_ = masks; }
+    void set_pick_bindings(std::map<std::pair<std::string, int>, PickBinding> bindings,
+                           std::string program_space, std::uint32_t hover, std::uint32_t selection);
+    void set_gpu_pick_input(bool hovered, bool clicked, std::uint32_t kind,
+                            std::array<float, 4> bounds, std::vector<std::array<float, 2>> polygon,
+                            std::string space, std::uint64_t sequence);
+    bool refresh_key_colors();
 
 private:
     // One layer of one part: its batch and CPU arrays by role.
@@ -341,6 +354,17 @@ private:
     void changed() { dirty_ = true; }
 
     caliper_gfx::Backend& gfx_;
+    caliper_draw::KeyMasks* key_masks_ = nullptr;
+    std::map<std::pair<std::string, int>, PickBinding> pick_bindings_;
+    std::string program_pick_space_;
+    std::uint32_t pick_hover_color_ = 0, pick_selection_color_ = 0;
+    bool gpu_pick_dirty_ = false, gpu_hovered_ = false, gpu_clicked_ = false;
+    float gpu_pointer_x_ = -1, gpu_pointer_y_ = -1;
+    std::uint32_t gpu_region_kind_ = 0;
+    std::array<float, 4> gpu_region_bounds_{};
+    std::vector<std::array<float, 2>> gpu_region_polygon_;
+    std::string gpu_region_space_;
+    std::uint64_t gpu_region_seq_ = 0, mask_color_version_ = 0;
     caliper_scene::SceneTree tree_;
     caliper_scene::ViewCamera camera_ = caliper_scene::Orbit{};
     std::string through_;              // the camera entity looked through, or ""

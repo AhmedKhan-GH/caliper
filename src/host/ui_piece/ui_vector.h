@@ -370,6 +370,8 @@ public:
         float ring_width = 2.0f,
         float halo_width = 6.0f);
 
+    ImDrawList* draw_list() const { return dl_; }
+
     // Per-frame telemetry and error reporting
     void set_limits(const VectorLimits& limits) { limits_ = limits; }
     const VectorLimits& limits() const { return limits_; }

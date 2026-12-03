@@ -1250,3 +1250,51 @@ return {
     CHECK(an_any.reads_any_hover == false);
     CHECK(an_any.reads_any_selection == true);
 }
+
+TEST_CASE("mask snapshots expose count version packed bytes and numeric membership") {
+    caliper_ui::UiVm vm;
+    const auto loaded = vm.load(R"(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local count, version = picks.count("source_slot")
+    local mask, mask_version = picks.mask("source_slot")
+    assert(count == 3 and version == 41 and mask_version == version)
+    assert(mask ~= nil and buffer.len(mask) == 9)
+    assert(buffer.readu8(mask, 0) == 129)
+    assert(buffer.readu8(mask, 8) == 1)
+    assert(picks.is_selected(0, "source_slot"))
+    assert(picks.is_selected(64, "source_slot"))
+    assert(not picks.is_selected(65, "source_slot"))
+    assert(not picks.is_selected(-1, "source_slot"))
+end }
+)");
+    REQUIRE_MESSAGE(loaded, vm.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.slot_to_source["source_slot"] = "cloud";
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    mask->count = 3;
+    mask->version = 41;
+    mask->capacity = 65;
+    mask->bits = {129, 0, 1};
+    input.key_spaces["cloud"].mask = mask;
+    NullBackend backend;
+    const auto result = vm.frame(input, backend);
+    CHECK_MESSAGE(result.ok(), result.error.message);
+}
+
+TEST_CASE("CPU selection replaces a different GPU mask even when its prior key is unchanged") {
+    caliper_ui::UiKeySpaceSnapshot snapshot;
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    mask->version = 1;
+    mask->capacity = 32;
+    mask->count = 1;
+    mask->bits = {1u << 7};
+    snapshot.mask = mask;
+    caliper_ui::UiPickData pick;
+    pick.key = caliper_ui::UiPickKey::from_int(3);
+    pick.keys = {*pick.key};
+    CHECK(snapshot.mask_selection_differs(pick));
+    pick.key = caliper_ui::UiPickKey::from_int(7);
+    pick.keys = {*pick.key};
+    CHECK_FALSE(snapshot.mask_selection_differs(pick));
+}

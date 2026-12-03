@@ -262,7 +262,7 @@ TEST_CASE("pieces: piece.update writes the next version, and saved versions neve
     CHECK(r["pieces"][0]["draws"] == true);
     std::set<std::string> modules;
     for (const json& m : r["modules"]) modules.insert(m.get<std::string>());
-    CHECK(modules == std::set<std::string>{"camera@1", "colormap@1", "easing@1", "pick@1"});
+    CHECK(modules == std::set<std::string>{"camera@1", "colormap@1", "easing@1", "pick@1", "pick@2"});
 }
 
 TEST_CASE("pieces: piece.update writes a sample whose bytes match its shape") {

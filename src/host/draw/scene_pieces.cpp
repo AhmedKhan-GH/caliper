@@ -1093,6 +1093,12 @@ void ScenePieces::sync(const caliper_scene::SceneTree& tree, const SyncState& st
 
 void ScenePieces::set_camera(const caliper_scene::CameraMatrices& cm) { cm_ = cm; }
 
+std::optional<std::pair<std::string, Primitive>> ScenePieces::batch_of(const std::string& program) const {
+    for (const auto& pr : programs_)
+        if (pr->id == program) return std::make_pair(pr->path, pr->primitive);
+    return std::nullopt;
+}
+
 bool ScenePieces::owns(std::uint32_t pick_id) const {
     for (const auto& pr : programs_)
         if (pr->pick_id == pick_id) return true;

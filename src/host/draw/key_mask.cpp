@@ -76,27 +76,29 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> KeyMasks::snapshot(const std::
 
 std::uint64_t KeyMasks::change(Space& space, bool selection) {
     space.version = ++version_;
+    space.changed_frame = frame_;
     (selection ? space.selection_version : space.hover_version) = space.version;
     return space.version;
 }
 
 void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy,
-                      std::uint64_t hover_seq, std::uint64_t selection_seq) {
+                      std::uint64_t hover_seq, std::uint64_t selection_seq,
+                      bool mirror_hover, bool mirror_selection) {
     auto* space = ensure(name, copy.capacity);
     if (!space) return;
     if (space->cpu_hover_seq != hover_seq) {
-        if (gfx_.write_buffer(space->buffer, 0, &copy.hovered, 4)) {
+        if (!mirror_hover || gfx_.write_buffer(space->buffer, 0, &copy.hovered, 4)) {
             space->cpu_hover_seq = hover_seq;
-            change(*space);
+            if (mirror_hover) change(*space);
         }
     }
     if (space->cpu_selection_seq != selection_seq) {
         std::vector<std::uint32_t> words((space->capacity + 31u) / 32u, 0);
         std::copy_n(copy.bits.begin(), std::min(copy.bits.size(), words.size()), words.begin());
-        if (gfx_.write_buffer(space->buffer, 4, &copy.count, 4) &&
-            (words.empty() || gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4))) {
+        if (!mirror_selection || (gfx_.write_buffer(space->buffer, 4, &copy.count, 4) &&
+            (words.empty() || gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4)))) {
             space->cpu_selection_seq = selection_seq;
-            change(*space, true);
+            if (mirror_selection) change(*space, true);
         }
     }
     const auto version = std::uint32_t(space->version);
@@ -134,6 +136,7 @@ bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids
 }
 
 void KeyMasks::poll(std::uint64_t frame) {
+    frame_ = frame;
     for (auto& [name, space] : spaces_) {
         if (!space.pending) continue;
         std::vector<std::uint8_t> bytes;
@@ -142,13 +145,13 @@ void KeyMasks::poll(std::uint64_t frame) {
         if (space.pending_version >= space.snapshot->version &&
             bytes.size() >= 16 + ((space.pending_capacity + 31u) / 32u) * 4u) {
             decode(space, bytes.data(), space.pending_capacity, space.pending_version);
-            space.convergence_frames = std::uint32_t(frame - space.requested_frame);
+            space.convergence_frames = std::uint32_t(frame - space.pending_changed_frame);
         }
     }
 }
 
 void KeyMasks::readback(std::uint64_t frame) {
-    poll(frame);
+    this->poll(frame);
     for (auto& [name, space] : spaces_) {
         if (!space.buffer || space.snapshot->version == space.version || space.pending) continue;
         if (blocking_) {
@@ -157,6 +160,7 @@ void KeyMasks::readback(std::uint64_t frame) {
             if (serial && !gfx_.wait(serial)) continue;
             if (const auto* bytes = static_cast<const std::uint8_t*>(gfx_.mapped(space.buffer))) {
                 decode(space, bytes, space.capacity, space.version);
+                if (space.region_serial) gfx_.submit_gpu_ms(space.region_serial, &space.region_gpu_ms);
                 space.convergence_frames = 0;
                 space.readback_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
             }
@@ -172,6 +176,7 @@ void KeyMasks::readback(std::uint64_t frame) {
         if (!gfx_.submit(std::move(copy))) continue;
         space.pending = gfx_.read_texture(space.staging, 0, 0, 64, rows);
         space.pending_version = space.version;
+        space.pending_changed_frame = space.changed_frame;
         space.pending_capacity = space.capacity;
         space.requested_frame = frame;
     }

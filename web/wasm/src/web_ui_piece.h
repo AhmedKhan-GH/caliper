@@ -88,6 +88,8 @@ private:
     std::map<std::string, double> params_;
     std::map<std::string, caliper_ui::UiSeriesData> series_;
     std::map<std::string, caliper_ui::UiTensorData> tensors_;
+    std::map<std::string, caliper_ui::UiRawSource> raw_sources_;
+    std::uint64_t source_serial_ = 0;
     std::map<std::string, caliper_ui::UiTableData> tables_;
     std::map<std::string, caliper_ui::UiResourceData> resources_;
     std::optional<std::int64_t> step_;

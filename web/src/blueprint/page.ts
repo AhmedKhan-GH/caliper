@@ -489,6 +489,7 @@ export class BlueprintPage {
             this.applyIncomingCursor(rawUi?.cursor_info);
             const uiPayload: UiPiecePayload = {
               ...e.prepared.uiPiece,
+              raw_sources: rawUi?.raw_sources ?? {},
               tensors: rawUi?.tensors && typeof rawUi.tensors === 'object' ? rawUi.tensors : {},
               tables: rawUi?.tables && typeof rawUi.tables === 'object' ? rawUi.tables : {},
               ...(rawUi?.cursor_info ? { cursor_info: rawUi.cursor_info } : {}),

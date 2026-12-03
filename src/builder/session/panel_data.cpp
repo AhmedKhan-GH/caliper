@@ -574,6 +574,7 @@ constexpr std::size_t kUiTableRowsMax = 1024;
 void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const PanelDataLimits& lim) {
     json series = json::object();
     json tensors = json::object();
+    json raw_sources = json::object();
     json tables = json::object();
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
@@ -581,6 +582,14 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
         if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
             const TensorData& t = s.tensor;
             const std::uint64_t total = t.numel();
+            // The browser keeps raw tensor bytes outside the Luau heap. Its WireArray
+            // decoder accepts at most 32 MiB of base64 for one source.
+            if (t.nbytes() <= (32u << 20) / 4u * 3u && little_endian()) {
+                raw_sources[s.slot] = {{"source", s.source.empty() ? s.slot : s.source},
+                    {"dtype", dtype_name(t.dtype())}, {"shape", t.shape()},
+                    {"base64", base64(t.data(), std::size_t(t.nbytes()))}};
+            }
+
             const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(total, kUiTensorValuesMax));
             const bool truncated = total > kUiTensorValuesMax;
             std::vector<double> vals;
@@ -675,7 +684,7 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
         }
         series[s.slot] = {{"x", vector_json(l.x)}, {"y", vector_json(l.y)}};
     }
-    e.data = {{"series", std::move(series)}, {"tensors", std::move(tensors)}, {"tables", std::move(tables)}};
+    e.data = {{"series", std::move(series)}, {"tensors", std::move(tensors)}, {"raw_sources", std::move(raw_sources)}, {"tables", std::move(tables)}};
 }
 
 }  // namespace

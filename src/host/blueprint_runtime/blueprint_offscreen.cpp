@@ -2,6 +2,7 @@
 // blueprint_offscreen.cpp: a blueprint or one panel drawn into an offscreen canvas
 // (blueprint_offscreen.h).
 #include "blueprint_runtime/blueprint_offscreen.h"
+#include "pick_mask.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_entities.h"
 #include "blueprint_runtime/blueprint_live_host.h"
@@ -2264,6 +2265,24 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     rect_pixels_changed(step_start_rgba, curr_rgba, target_w, target_h, it->second)) {
                     step_res.changed_panels.push_back(p.id);
                 }
+            }
+
+            const auto mask_pending = [&] {
+                for (const auto& [space, status] : rt->pick_mask_status())
+                    if (status.version != status.snapshot_version) return true;
+                return false;
+            };
+            for (std::uint32_t frame = 0; frame < caliper_pick::kPickVersionConvergenceFramesMax && mask_pending(); ++frame) {
+                if (!run_frame(step_dt, nullptr)) {
+                    teardown_rt();
+                    out.error = "GPU selection snapshot could not complete: " + why;
+                    return out;
+                }
+            }
+            if (mask_pending()) {
+                out.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintBrokenLink,
+                    "GPU selection snapshot exceeded the frame convergence limit.",
+                    "replay[" + std::to_string(si) + "]", 0, 0});
             }
 
             bool linked_ok = true;

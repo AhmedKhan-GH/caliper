@@ -150,6 +150,7 @@ struct UiPanelDrawOutput {
 // so caliper_ui_imgui stays free of SceneView and caliper_gfx link dependencies.
 class UiSceneProvider {
 public:
+    virtual std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view) { return {}; }
     virtual ~UiSceneProvider() = default;
 
     struct BeginResult {
@@ -192,6 +193,8 @@ public:
     virtual std::pair<float, float> world_to_pixels(double x, double y, double z) const = 0;
     virtual std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const = 0;
 
+    virtual void track_key_highlight(std::string_view, const UiPickKey&,
+                                     std::function<void(bool, bool)>) {}
     virtual void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* /*spaces*/) {}
 
     virtual void pre_render_writes(

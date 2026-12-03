@@ -5308,6 +5308,7 @@ UiSceneOpts parse_scene_opts(lua_State* state, int idx) {
     read_opt_bool("labels", opts.labels);
     read_opt_bool("scale_bar", opts.scale_bar);
     read_opt_string("program", opts.program);
+    read_opt_string("key_space", opts.key_space);
     read_opt_string("panel", opts.panel);
     read_opt_string("live_scene", opts.live_scene);
     std::optional<bool> delegate_opt;
@@ -5332,7 +5333,8 @@ int l_scene_begin(lua_State* state) {
         luaL_error(state, "scene.begin id exceeds maximum length");
     const float w = static_cast<float>(check_finite_number(state, 2, "scene width"));
     const float h = static_cast<float>(check_finite_number(state, 3, "scene height"));
-    const UiSceneOpts opts = parse_scene_opts(state, 4);
+    UiSceneOpts opts = parse_scene_opts(state, 4);
+    if (!opts.key_space.empty()) opts.key_space = self->resolve_key_space(opts.key_space, opts.key_space);
 
     self->consume_widget(state);
     self->consume_scene_view(state);

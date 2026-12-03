@@ -61,6 +61,7 @@ interface UiHandle {
   feedUiData(data: {
     series: Record<string, unknown>;
     tensors: Record<string, unknown>;
+    raw_sources?: Record<string, unknown>;
     tables: Record<string, unknown>;
     resources: Record<string, unknown>;
     selections: Record<string, unknown>;
@@ -443,6 +444,7 @@ export class UiPieceViews {
     const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
       series: payload.series ?? {},
       tensors: payload.tensors ?? {},
+      raw_sources: payload.raw_sources ?? {},
       tables: payload.tables ?? {},
       resources: piece.resources ?? {},
       selections: mergedSelections,

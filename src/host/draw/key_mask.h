@@ -25,7 +25,9 @@ public:
         std::uint32_t pending_capacity = 0;
         std::uint64_t requested_frame = 0;
         std::uint32_t convergence_frames = 0;
-        double readback_us = 0;
+        double readback_us = 0, region_gpu_ms = -1;
+        caliper_gfx::Serial region_serial = 0;
+        std::uint64_t changed_frame = 0, pending_changed_frame = 0;
         std::uint64_t hover_owner = 0;
     };
 
@@ -34,7 +36,8 @@ public:
     Space* ensure(const std::string& name, std::uint32_t capacity);
     const std::map<std::string, Space>& spaces() const { return spaces_; }
     std::shared_ptr<const caliper_pick::MaskSnapshot> snapshot(const std::string& name);
-    void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq);
+    void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq,
+                bool mirror_hover = true, bool mirror_selection = true);
     std::uint64_t change(Space& space, bool selection = false);
     bool operation(Space& space, std::uint32_t operation, caliper_gfx::Texture ids = {},
                    std::uint32_t pick_id = 0, int x = -1, int y = -1);
@@ -50,7 +53,7 @@ private:
     caliper_gfx::Pipeline pipeline_;
     caliper_gfx::Texture empty_ids_;
     std::map<std::string, Space> spaces_;
-    std::uint64_t version_ = 0;
+    std::uint64_t version_ = 0, frame_ = 0;
     bool blocking_ = false;
 };
 
