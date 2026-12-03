@@ -103,7 +103,8 @@ Caliper separates built-in demos from optional external demos, and thus the base
 
 Open **Settings > Demos** to install an external demo and accept its model license.
 Then return to Home and open the demo under **Projects**.
-The row shows **Ready**, **Not installed**, **Needs model download**, or **Installing**.
+The row shows **Ready**, **Not installed**, **Needs model download**, **Installing**, or **Update required**.
+If an installation differs from the registry pin or lacks launch files, click **Update** before launch.
 Caliper opens the demo workspace, installs its pieces, and opens its default instrument.
 Approve the run review card to start its Python program.
 

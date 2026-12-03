@@ -2095,7 +2095,8 @@ bool AgentSettings::install_demo(const std::string& id) {
 bool AgentSettings::update_demo(const std::string& id) {
     if (!has_demos() || setup_or_demo_busy()) return false;
     const DemoStatus* target = find_demo_status(id);
-    if (!target || target->spec.kind == "built in" || target->status != DemoInstallStatus::UpdateAvailable) {
+    if (!target || target->spec.kind == "built in" ||
+        (target->status != DemoInstallStatus::UpdateAvailable && target->status != DemoInstallStatus::Installed)) {
         return false;
     }
     if (!setup_state_.has_python) {

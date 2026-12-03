@@ -373,6 +373,55 @@ bool copy_tree_regular(const fs::path& src_root,
     return true;
 }
 
+// The registry names every script and instrument required for launch.
+bool launch_files_present(const fs::path& repo, const DemoSpec& spec) {
+    for (const auto& run : spec.runs) {
+        if (!is_safe_relative_path(run.script) ||
+            !verify_source_file_no_symlinks(repo, run.script, UINT64_MAX, nullptr)) return false;
+        for (const auto& instrument : run.instruments) {
+            if (!is_safe_segment(instrument)) return false;
+            const fs::path folder = fs::path("instruments") / instrument;
+            std::error_code ec;
+            bool found = false;
+            for (fs::directory_iterator it(repo / folder, ec), end; !ec && it != end; it.increment(ec)) {
+                if (!ends_with(it->path().filename().string(), kInstrumentManifestSuffix)) continue;
+                const auto manifest = folder / it->path().filename();
+                toml::table table;
+                if (!verify_source_file_no_symlinks(repo, manifest, kMaxManifestBytes, nullptr) ||
+                    !parse_toml_file(repo / manifest, &table)) return false;
+                const auto blueprint = table["instrument"]["blueprint"].value<std::string>();
+                if (!blueprint || !is_safe_relative_path(*blueprint) ||
+                    !verify_source_file_no_symlinks(repo, folder / *blueprint, UINT64_MAX, nullptr)) return false;
+                toml::table view;
+                if (!parse_toml_file(repo / folder / *blueprint, &view)) return false;
+                if (const auto* programs = view["program"].as_array()) {
+                    for (const auto& program : *programs) {
+                        const auto* item = program.as_table();
+                        if (!item) return false;
+                        const auto piece = (*item)["piece"];
+                        if (piece["from"].value_or<std::string>("") != "workspace") continue;
+                        const auto name = piece["name"].value_or<std::string>("");
+                        const auto version = piece["version"].value_or<int64_t>(0);
+                        if (!is_safe_segment(name) || version <= 0) return false;
+                        const auto path = fs::path("pieces") / name / std::to_string(version);
+                        toml::table definition;
+                        if (!verify_source_file_no_symlinks(repo, path / "piece.toml", kMaxManifestBytes, nullptr) ||
+                            !parse_toml_file(repo / path / "piece.toml", &definition)) return false;
+                        for (const char* phase : {"derive", "draw", "ui"}) {
+                            if (!definition.contains(phase)) continue;
+                            const auto file = std::string(phase) + (std::string(phase) == "ui" ? ".luau" : ".wgsl");
+                            if (!verify_source_file_no_symlinks(repo, path / file, UINT64_MAX, nullptr)) return false;
+                        }
+                    }
+                }
+                found = true;
+            }
+            if (ec || !found) return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
@@ -455,6 +504,14 @@ std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
             }
             demo.environment.emplace_back("VIRTUAL_ENV", (fs::path(demo.demo_dir) / "venv").string());
             demo.part_names = discover_part_names(demo.source_dir, demo.default_instrument);
+            const auto* installed = receipt.find("installed_commit");
+            if (!installed || installed->as_string() != spec.commit ||
+                !launch_files_present(demo.source_dir, spec)) {
+                demo.status = "Update required";
+                demo.launchable = false;
+                demo.update_required = true;
+                demo.launch_note = "Update this demo before launch.";
+            }
         }
         demos.push_back(std::move(demo));
     }

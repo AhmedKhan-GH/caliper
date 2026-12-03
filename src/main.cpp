@@ -709,6 +709,10 @@ public:
                 if (!builtin_demos_.empty() || !external_demos_.empty()) {
                     ctx.demos = build_landing_demos();
                     ctx.launch_demo = [this](const std::string& id) { request_launch_demo(id); };
+                    ctx.update_demo = [this](const std::string& id) {
+                        agent_settings_.set_open(true);
+                        agent_settings_.update_demo(id);
+                    };
                     ctx.install_feature = [this](const std::string& feat) { request_install_feature(feat); };
                 }
 #endif

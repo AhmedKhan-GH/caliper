@@ -30,6 +30,7 @@ struct BuiltInDemo {
     std::string status;
     std::string launch_note;
     bool launchable = true;
+    bool update_required = false;
 };
 
 // True when `id` is a non-empty path-safe identifier of at most 64 ASCII

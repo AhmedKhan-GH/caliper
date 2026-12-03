@@ -642,6 +642,7 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     spec.id = "external-demo";
     spec.kind = "external";
     spec.title = "External Demo";
+    spec.commit = "current-pin";
     spec.default_instrument = "model";
     caliper_host::DemoRunSpec run;
     run.id = "capture";
@@ -653,7 +654,7 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     CHECK(demos[0].status == "Not installed");
     CHECK_FALSE(demos[0].launchable);
     const auto demo_dir = root.path / spec.id;
-    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","models_downloaded":false,"accepted_licenses":[]})");
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","installed_commit":"current-pin","models_downloaded":false,"accepted_licenses":[]})");
 #ifdef _WIN32
     write_text_file(demo_dir / "venv/Scripts/python.exe", "");
 #else
@@ -695,7 +696,35 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     REQUIRE(landing.item_rect("demo:" + spec.id, rect));
     ui.double_click_center(rect, draw);
     CHECK(launches == std::vector<std::string>{spec.id});
-    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","models_downloaded":true,"accepted_licenses":[]})");
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","installed_commit":"current-pin","models_downloaded":true,"accepted_licenses":[]})");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Ready");
+    // A receipt from the old pin cannot launch, and Projects exposes the update action.
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","installed_commit":"old-pin","models_downloaded":true})");
+    context.demos[0].demo = caliper_host::discover_external_demos(root.path.string(), {spec})[0];
+    CHECK(context.demos[0].demo.status == "Update required");
+    CHECK_FALSE(context.demos[0].demo.launchable);
+    std::vector<std::string> updates;
+    context.update_demo = [&](const auto& id) { updates.push_back(id); };
+    ui.frame(draw);
+    REQUIRE(landing.item_rect("demo:" + spec.id, rect));
+    ui.double_click_center(rect, draw);
+    CHECK(launches.size() == 1);
+    REQUIRE(landing.item_rect("inspector:primary", rect));
+    ui.click_center(rect, draw);
+    CHECK(updates == std::vector<std::string>{spec.id});
+    write_text_file(demo_dir / "demo.json", R"({"id":"external-demo","installed_commit":"current-pin","models_downloaded":true})");
+    fs::remove(demo_dir / "repo/instruments/model/model.blueprint.toml");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
+    write_text_file(demo_dir / "repo/instruments/model/model.blueprint.toml", "caliper_blueprint = 4\n");
+    fs::remove(demo_dir / "repo/scripts/capture.py");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
+    write_text_file(demo_dir / "repo/scripts/capture.py", "print('capture')\n");
+    write_text_file(demo_dir / "repo/instruments/model/model.blueprint.toml",
+        "caliper_blueprint = 4\n[[program]]\nid = 'model'\npiece = {from = 'workspace', name = 'stage', version = 1}\n");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
+    write_text_file(demo_dir / "repo/pieces/stage/1/piece.toml", "name = 'stage'\nversion = 1\n[ui]\nframe_ms = 16\n");
+    CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Update required");
+    write_text_file(demo_dir / "repo/pieces/stage/1/ui.luau", "return {}\n");
     CHECK(caliper_host::discover_external_demos(root.path.string(), {spec})[0].status == "Ready");
     write_text_file(demo_dir / "env.sh", "export HF_HOME=$(touch unsafe)\nexport TORCH_HOME='/models/torch'\n");
     CHECK_FALSE(caliper_host::discover_external_demos(root.path.string(), {spec})[0].launchable);

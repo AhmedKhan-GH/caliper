@@ -648,6 +648,11 @@ void LandingScreen::draw(const Context& ctx) {
         pending_install_feature_.clear();
         if (ctx.install_feature) ctx.install_feature(feat);
     }
+    if (!pending_demo_update_.empty()) {
+        const std::string id = std::move(pending_demo_update_);
+        pending_demo_update_.clear();
+        if (ctx.update_demo) ctx.update_demo(id);
+    }
     if (!pending_demo_launch_.empty()) {
         const std::string demo_id = std::move(pending_demo_launch_);
         pending_demo_launch_.clear();
@@ -2019,6 +2024,12 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
         } else {
             draw_footer_note("Run: caliper setup " + primary_missing, col::secondary);
         }
+    } else if (d.update_required) {
+        ImGui::BeginDisabled(!ctx.update_demo);
+        if (sternbild::primary_button("Update", ImVec2(0.0f, kPlate))) pending_demo_update_ = d.id;
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+        ImGui::EndDisabled();
     } else {
         const bool ready = d.launchable && static_cast<bool>(ctx.launch_demo);
         ImGui::BeginDisabled(!ready);
