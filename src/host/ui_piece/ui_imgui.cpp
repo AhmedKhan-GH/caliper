@@ -1994,9 +1994,15 @@ void capture_cached_draw_list(
         if (out.vertices.size() + dl->VtxBuffer.Size > kCachedDrawListMaxVertices)
             return false;
         for (const ImDrawCmd& cmd : dl->CmdBuffer) {
-            if (cmd.UserCallback != nullptr)
-                return false;
-            if (cmd.ElemCount == 0)
+            if (cmd.UserCallback != nullptr) {
+                const auto& pio = ImGui::GetPlatformIO();
+                const bool renderer_state = cmd.UserCallback == ImDrawCallback_ResetRenderState ||
+                    cmd.UserCallback == pio.DrawCallback_SetSamplerNearest ||
+                    cmd.UserCallback == pio.DrawCallback_SetSamplerLinear;
+                if (!renderer_state || cmd.UserCallbackData != nullptr || cmd.UserCallbackDataSize != 0)
+                    return false;
+            }
+            if (cmd.ElemCount == 0 && cmd.UserCallback == nullptr)
                 continue;
             ImDrawCmd rel = cmd;
             rel.VtxOffset += vtx_base;
@@ -2582,7 +2588,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         } else {
             out.partial_frame = true;
             out.source_gate.unavailable = true;
-            out.source_gate.missing = "View Frame Exceeds The Cache Limit";
+            out.source_gate.missing = "View Frame Cache Unavailable";
             unwind_attempt(*backend);
             hold_frame();
             return out;

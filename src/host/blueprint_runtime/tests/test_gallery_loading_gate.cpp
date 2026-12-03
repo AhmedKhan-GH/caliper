@@ -1,0 +1,142 @@
+#include "blueprint_runtime/blueprint_runtime.h"
+#include "blueprint_test_canvas.h"
+#include "blueprint_test_data.h"
+#include "export_service.h"
+#include <caliper_builder/programs/pieces.h>
+#include <doctest/doctest.h>
+#include <stb_image.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#if defined(__APPLE__)
+#include "gfx/metal_backend.h"
+#include "gfx/shaders/generated/programs_metal.h"
+
+namespace {
+using namespace caliper_host;
+using namespace blueprint_test;
+namespace bp = caliper_builder::blueprint;
+namespace fs = std::filesystem;
+
+struct LoadingSource final : BlueprintPanelSource {
+    caliper_builder::PanelData value;
+    std::uint64_t rev = 1;
+    caliper_builder::PanelData resolve(const bp::Blueprint&, std::string_view) override { return value; }
+    std::uint64_t revision() const override { return rev; }
+};
+
+caliper_builder::SlotData color_source(const char* slot, std::int64_t step, bool next) {
+    const std::vector<std::uint8_t> rgba = next
+        ? std::vector<std::uint8_t>{220, 100, 40, 255, 220, 100, 40, 255, 220, 100, 40, 255, 220, 100, 40, 255}
+        : std::vector<std::uint8_t>{40, 150, 190, 255, 40, 150, 190, 255, 40, 150, 190, 255, 40, 150, 190, 255};
+    auto out = tensor(slot, slot, caliper_builder::DType::u8, {2, 2, 4}, rgba);
+    out.step = step;
+    return out;
+}
+
+void check_reference(const fs::path& path, const Image& actual, bool update) {
+    if (update) {
+        std::string why;
+        REQUIRE_MESSAGE(export_write_png_atomic(path.string(), actual.px.data(), 960, 600, &why), why);
+    }
+    int w = 0, h = 0, channels = 0;
+    auto* pixels = stbi_load(path.string().c_str(), &w, &h, &channels, 4);
+    REQUIRE(pixels != nullptr);
+    REQUIRE(w == 960);
+    REQUIRE(h == 600);
+    std::size_t different = 0;
+    for (std::size_t i = 0; i < actual.px.size(); i += 4) {
+        bool mismatch = false;
+        for (std::size_t c = 0; c < 3; ++c)
+            mismatch |= std::abs(int(actual.px[i + c]) - int(pixels[i + c])) > 4;
+        different += mismatch;
+    }
+    stbi_image_free(pixels);
+    CHECK(double(different) / (960 * 600) <= 0.005);
+}
+}  // namespace
+
+TEST_CASE("gallery loading gate: complete frames through source arrival and live swap" * doctest::test_suite("gpu")) {
+    auto* c = canvas();
+    REQUIRE(c != nullptr);
+    REQUIRE(c->resize(960, 600));
+    const fs::path dir = fs::path(CALIPER_GALLERY_DIR) / "loading_gate";
+    std::ifstream file(dir / "loading_gate.blueprint.toml");
+    std::ostringstream text;
+    text << file.rdbuf();
+    auto blueprint = parse(text.str());
+    const auto hash = caliper_builder::programs::piece_hash(blueprint.pieces.front());
+    const bool update = std::getenv("CALIPER_TEST_UPDATE_GALLERY") != nullptr;
+    if (update) {
+        blueprint.programs.front().piece->hash = hash;
+        std::ofstream updated(dir / "loading_gate.blueprint.toml");
+        updated << bp::to_toml(blueprint);
+    }
+    REQUIRE(blueprint.programs.front().piece->hash == hash);
+    LoadingSource source;
+    source.value = data({color_source("left", 1, false)}, bp::Primitive::ui, "main");
+    source.value.sources = {{"left", "left", caliper::SourceState::ready, 1},
+                            {"right", "right", caliper::SourceState::pending, {}}};
+    std::unique_ptr<BlueprintRuntime> runtime;
+    c->with_context([&] {
+        runtime = std::make_unique<BlueprintRuntime>(c->textures());
+        runtime->set_source(&source);
+        runtime->set_blueprint(blueprint);
+        runtime->set_scene_layer([c](std::unique_ptr<caliper_gfx::Backend>* owned,
+            caliper_gfx::Backend** gfx, const caliper_gfx::ProgramDesc** programs, std::string*) {
+            *owned = caliper_gfx::make_metal_backend(c->native_device(), c->native_queue());
+            *gfx = owned->get();
+            *programs = caliper_gfx::shaders::kMetalPrograms;
+            return *gfx != nullptr;
+        });
+    });
+    auto frame = [&] {
+        Image image{960, 600, {}};
+        std::string why;
+        REQUIRE_MESSAGE(c->render_step(1.0f / 60, nullptr,
+            [&](const ImRect& area) { runtime->draw(area, c->look()); }, &image.px, &why), why);
+        const auto output = runtime->ui_panel_output("main");
+        REQUIRE(output.has_value());
+        REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+        CHECK_FALSE(output->partial_frame);
+        const auto old_pixels = image.count(near(0xffbe9628u)).n;
+        const auto new_pixels = image.count(near(0xff2864dcu)).n;
+        CHECK_FALSE((old_pixels > 100 && new_pixels > 100));
+        return image;
+    };
+    auto loading = frame();
+    CHECK(runtime->ui_panel_output("main")->source_gate.ready == 1);
+    CHECK(loading.count(near(0xffbe9628u)).n == 0);
+    check_reference(dir / "loading.png", loading, update);
+    source.value.slots.push_back(color_source("right", 1, false));
+    source.value.sources[1] = {"right", "right", caliper::SourceState::ready, 1};
+    ++source.rev;
+    Image before;
+    for (int i = 0; i < 4; ++i) before = frame();
+    CHECK(before.count(near(0xffbe9628u)).n > 300000);
+    source.value.slots[0] = color_source("left", 2, true);
+    source.value.sources[0].step = 2;
+    ++source.rev;
+    const auto held = frame();
+    CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
+    CHECK(held.px == before.px);
+    check_reference(dir / "live_held.png", held, update);
+    source.value.slots[1] = color_source("right", 2, true);
+    source.value.sources[1].step = 2;
+    ++source.rev;
+    Image swapped;
+    for (int i = 0; i < 4; ++i) swapped = frame();
+    CHECK(swapped.count(near(0xff2864dcu)).n > 300000);
+    CHECK(runtime->ui_panel_output("main")->shown_step == 2);
+    check_reference(dir / "live_swap.png", swapped, update);
+    source.value.slots.pop_back();
+    source.value.sources[1].state = caliper::SourceState::unavailable;
+    ++source.rev;
+    const auto empty = frame();
+    CHECK(runtime->ui_panel_output("main")->empty_state);
+    CHECK(empty.count(near(0xff2864dcu)).n == 0);
+    check_reference(dir / "empty.png", empty, update);
+    c->with_context([&] { runtime.reset(); });
+}
+#endif

@@ -462,6 +462,20 @@ return {
 }
 ```
 
+### Host Loading Gate
+
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Sources with step stamps must agree on one step. Static sources have no step stamp and can serve every step.
+
+Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
+
+During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes from its returned output.
+
+A published live source without a snapshot has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
+
+A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
+
+`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers a partial source set, a held live step, a complete replacement, and an unavailable source at 960 by 600 pixels.
+
 ### Host Gestures
 
 The C++ runtime owns pointer capture, drag constraints, region selection, and `Escape` cancellation in `src/host/ui_piece/ui_gestures.{h,cpp}`. Native targets and `caliper-views.wasm` compile this same gesture store. `canvas.drag`, `canvas.brush`, `canvas.lasso`, and `canvas.mark` work inside `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. Inside `plot.begin`, active host gestures suppress ImPlot pan, box-select, wheel zoom, and double-click fit automatically. Inside `scene.begin`, active host gestures suppress left-drag `SceneView` orbit and pan automatically. `canvas.input()` and `canvas.local_pointer()` remain available for raw pointer loops.
