@@ -742,7 +742,7 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
                 td.dtype = caliper_builder::dtype_name(s.tensor.dtype());
                 td.generation = s.generation;
                 const std::size_t take = static_cast<std::size_t>(total);
-                td.truncated = false;
+                td.truncated = s.truncated;
                 td.values.reserve(take);
                 for (std::size_t i = 0; i < take; ++i) {
                     td.values.push_back(s.tensor.element(static_cast<std::uint64_t>(i)));

@@ -1313,6 +1313,20 @@ end}
     const auto bad = ok(session, "blueprint.check", {{"text", empty_fault}, {"check_bad_data", true}});
     CHECK(bad["ok"] == false);
     CHECK(bad["runtime_errors"].dump().find("empty source fault") != std::string::npos);
+    const auto truncated_fault = blueprint_text(R"luau(
+return {draw=function(ctx: UiContext)
+    local tensor = sources.tensor("values")
+    if tensor ~= nil and tensor.truncated then error("truncated source fault") end
+    canvas.begin("probe",ctx.width,ctx.height)
+    canvas.circle_filled(40,70,8,theme.accent)
+    canvas.finish()
+end}
+)luau");
+    const auto truncated = ok(session, "blueprint.check", {{"text", truncated_fault}, {"check_bad_data", true}});
+    CHECK(truncated["ok"] == false);
+    CHECK(truncated["runtime_errors"].dump().find("truncated source fault") != std::string::npos);
+    for (const auto& check : truncated["checks"])
+        CHECK(check["runtime_errors"].empty() == (check["fixture"] != "oversized"));
     session.set_host(nullptr);
     session.close();
 }
