@@ -3883,7 +3883,9 @@ std::size_t UiVm::collect_garbage() {
     lua_gc(impl_->T, LUA_GCCOLLECT, 0);
     impl_->memory.exceeded = prev_exceeded;
     impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
-    return impl_->memory.current_bytes;
+    // Luau counts live allocations separately from reserved pages in budgeted_alloc.
+    return static_cast<std::size_t>(lua_gc(impl_->T, LUA_GCCOUNT, 0)) * 1024u +
+           static_cast<std::size_t>(lua_gc(impl_->T, LUA_GCCOUNTB, 0));
 }
 
 bool UiVm::collect_garbage_and_recover() {

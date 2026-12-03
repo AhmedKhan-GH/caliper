@@ -404,15 +404,15 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
                     avg_ms);
         std::fflush(stdout);
 
-        // Luau 0.748 allocates small/medium GC objects in segregated-fit pages up to
-        // kLargePageSize = 32 KiB - 24 B (VM/src/lmem.cpp). A flat, zero-leak heap
-        // stays bounded within at most one 32 KiB GC slab across 2,000 frames.
-        constexpr std::size_t kOneLuauGcSlabBytes = 32u * 1024u;
-        CHECK_MESSAGE(heap_range <= kOneLuauGcSlabBytes,
-                      name << " post-GC heap span " << heap_range << " B exceeded one 32 KiB Luau GC slab");
-        CHECK_MESSAGE(steady_growth <= static_cast<std::int64_t>(kOneLuauGcSlabBytes),
+        // Fixed fixtures retain constant live data. Two exemplars vary by at most
+        // 560 B across these checkpoints on arm64. A 1 KiB allowance covers that
+        // measured variation without counting free slots in Luau allocator pages.
+        constexpr std::size_t kLiveHeapDriftBytes = 1024u;
+        CHECK_MESSAGE(heap_range <= kLiveHeapDriftBytes,
+                      name << " post-GC heap span " << heap_range << " B exceeded the 1 KiB live-heap allowance");
+        CHECK_MESSAGE(steady_growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
                       name << " steady post-GC heap (500->2000) grew by " << steady_growth << " bytes");
-        CHECK_MESSAGE(growth <= static_cast<std::int64_t>(kOneLuauGcSlabBytes),
+        CHECK_MESSAGE(growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
                       name << " post-GC heap grew by " << growth << " bytes over " << kSoakFrames << " frames");
         CHECK(peak_heap < caliper_ui::limits::kMemoryBytesMax);
     }
