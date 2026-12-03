@@ -1363,7 +1363,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 std::adjacent_find(heap_samples.begin(), heap_samples.end(), std::greater_equal<std::size_t>()) == heap_samples.end() &&
                 heap_samples.back() - heap_samples.front() > caliper_ui::limits::kLintHeapDriftBytes) {
                 pr.lint.push_back({caliper_codes::kPieceUiLintHeapGrowth,
-                    "Post-GC heap increased at every checkpoint beyond the 1 KiB live-heap allowance.",
+                    "Post-GC heap increased at every checkpoint beyond the 2 KiB live-heap allowance.",
                     "panel." + panel.id, 0, 0});
             }
             caliper_ui::UiPanelDrawOutput ui_out;
@@ -1841,9 +1841,12 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                     return false;
                 }
                 ++replay_frame_count;
+                double replay_frame_ms = 0.0;
                 for (const blueprint::Panel& p : bp_replay.panels) {
                     const auto uo = rt->ui_panel_output(p.id);
                     if (uo) {
+                        replay_frame_ms += uo->frame_ms;
+                        double frame_cap = caliper_ui::limits::kQualityFrameMs;
                         merge_guards(out.guard_usage, uo->guard_usage);
                         if (replay_frame_count % caliper_ui::limits::kLintHeapSampleFrames == 0) {
                             auto& samples = replay_heaps[p.id];
@@ -1856,7 +1859,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                                         return lint.code == caliper_codes::kPieceUiLintHeapGrowth && lint.where == "panel." + p.id;
                                     });
                                     if (!found) out.lint.push_back({caliper_codes::kPieceUiLintHeapGrowth,
-                                        "Post-GC heap increased across replay checkpoints beyond the 1 KiB allowance.",
+                                        "Post-GC heap increased across replay checkpoints beyond the 2 KiB allowance.",
                                         "panel." + p.id, 0, 0});
                                 }
                             }
@@ -1868,6 +1871,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             panel_res.peak_heap_bytes = std::max<std::uint64_t>(old_peak, uo->peak_memory_bytes);
                             out.peak_heap_bytes += panel_res.peak_heap_bytes - old_peak;
                             panel_res.frame_ms = std::max(panel_res.frame_ms, uo->frame_ms);
+                            frame_cap = std::min(frame_cap, panel_res.frame_ms_cap);
                         }
                         auto replay_finding = [&](const char* code, const std::string& message) {
                             const auto where = "panel." + p.id;
@@ -1884,8 +1888,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             push_unique_str(out.overlapping_text, p.id + ": " + text);
                             replay_finding(caliper_codes::kPieceUiLintTextOverlap, text);
                         }
-                        if (uo->frame_ms > caliper_ui::limits::kQualityFrameMs)
-                            replay_finding(caliper_codes::kPieceUiLintSlowFrame, "Replay frame exceeded the 16 ms quality budget.");
+                        if (uo->frame_ms > frame_cap)
+                            replay_finding(caliper_codes::kPieceUiLintSlowFrame, "Replay frame exceeded the panel quality budget.");
                     }
                     if (uo && !uo->error.ok()) {
                         const std::string err_str = uo->error.code + ": " + uo->error.message;
@@ -1897,6 +1901,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                     }
                 }
+                out.total_frame_ms = std::max(out.total_frame_ms, replay_frame_ms);
                 const auto after_ver = rv->version_snapshot();
                 const caliper_builder::CursorState after_cur = rh->cursor();
                 const auto after_ks = rt->key_space_channel_versions();

@@ -2311,6 +2311,7 @@
                   "type": "array"
                 },
                 "fixture": {
+                  "description": "Source fixture for this check.",
                   "enum": [
                     "live",
                     "empty",
@@ -2325,6 +2326,7 @@
                   "type": "integer"
                 },
                 "height": {
+                  "description": "Window height in pixels.",
                   "type": "integer"
                 },
                 "lint": {
@@ -2489,9 +2491,11 @@
                   "type": "number"
                 },
                 "width": {
+                  "description": "Window width in pixels.",
                   "type": "integer"
                 }
               },
+              "required": [],
               "type": "object"
             },
             "type": "array"

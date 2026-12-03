@@ -7302,10 +7302,10 @@ copies = [
 
 [limit.piece_ui_lint_heap_drift_bytes]
 summary = "Post-GC heap drift allowance in bytes."
-source = "Measured exemplar variation of 560 bytes with a 1 KiB allowance in tests/ui_piece/test_ui_soak.cpp."
+source = "Measured exemplar stack variation of 1360 bytes with a 2 KiB allowance in tests/ui_piece/test_ui_soak.cpp."
 status = "active"
 class = "tuning"
-value = 1024
+value = 2048
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintHeapDriftBytes = (?P<value>\d+);' },
 ]

@@ -55,7 +55,7 @@ inline constexpr double kLintTextOverlapRatioMin = 0.25;
 // not a proof that every possible long-term allocation pattern is bounded.
 inline constexpr int kLintHeapSampleFrames = 20;
 inline constexpr int kLintHeapSamples = 4;
-inline constexpr std::size_t kLintHeapDriftBytes = 1024;
+inline constexpr std::size_t kLintHeapDriftBytes = 2048;
 
 }  // namespace limits
 }  // namespace caliper_ui

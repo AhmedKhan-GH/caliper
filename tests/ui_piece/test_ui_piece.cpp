@@ -6325,7 +6325,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
 
     const fs::path repo_root = find_repo_root();
 
-    // All 8 pieces from Grand Tour, Draw, and Morph must compile and pass with zero lint warnings.
+    // All ten pieces from the five exemplars must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -6335,6 +6335,8 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         "dense_layer_response",
         "morph_boundary_stage",
         "morph_digit_selector",
+        "mnist_transform_probe",
+        "mnist_probe_scores",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
@@ -7238,25 +7240,27 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
     )") == 0);
 }
 
-TEST_CASE("ui_lint: stock pieces have no interface token or manual drag findings") {
+TEST_CASE("ui_lint: stock and gallery pieces have no interface token or manual drag findings") {
     auto root = std::filesystem::current_path();
     while (!std::filesystem::is_directory(root / "src/builder/programs/library/pieces") && root != root.parent_path())
         root = root.parent_path();
     std::size_t count = 0;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(root / "src/builder/programs/library/pieces")) {
-        if (entry.path().filename() != "ui.luau") continue;
-        CAPTURE(entry.path().string());
-        std::ifstream input(entry.path());
-        std::stringstream text;
-        text << input.rdbuf();
-        const auto result = caliper_ui::analyze_ui_piece(text.str());
-        for (const auto& finding : result.lint) {
-            CAPTURE(finding.message);
-            CHECK(finding.code != caliper_codes::kPieceUiLintRawColor);
-            CHECK(finding.code != caliper_codes::kPieceUiLintRawSpacing);
-            CHECK(finding.code != caliper_codes::kPieceUiLintManualDrag);
+    for (const char* directory : {"src/builder/programs/library/pieces", "tests/gallery"}) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root / directory)) {
+            if (entry.path().filename() != "ui.luau") continue;
+            CAPTURE(entry.path().string());
+            std::ifstream input(entry.path());
+            std::stringstream text;
+            text << input.rdbuf();
+            const auto result = caliper_ui::analyze_ui_piece(text.str());
+            for (const auto& finding : result.lint) {
+                CAPTURE(finding.message);
+                CHECK(finding.code != caliper_codes::kPieceUiLintRawColor);
+                CHECK(finding.code != caliper_codes::kPieceUiLintRawSpacing);
+                CHECK(finding.code != caliper_codes::kPieceUiLintManualDrag);
+            }
+            ++count;
         }
-        ++count;
     }
-    CHECK(count >= 11);
+    CHECK(count == 25);
 }

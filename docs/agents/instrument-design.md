@@ -1,6 +1,6 @@
 # Instrument Design
 
-A Caliper instrument answers one question about a live model through direct visual control. Start with the question and its tensors. Choose geometry that makes the answer visible, then place the control on that geometry. Use the host layer for gestures, motion, layout, and linked views.
+A Caliper instrument answers one question about a live model through direct visual control. Start with the question and its tensors. Choose geometry that makes the answer visible, then place the control on that geometry. Use the interface layer for gestures, motion, layout, and linked views.
 
 The [Custom Interface Call Card](../reference/ui-call-card.md) lists every public call and its signature. The generator reads the same declarations that the Luau type checker uses. [UI Pieces](../development/ui-pieces.md) defines option records, source bindings, and runtime behavior.
 
@@ -34,7 +34,7 @@ Use read-only `run.eval` for custom model inputs. Large inputs can use a buffer 
 
 Choose `canvas` for custom geometry, `plot` for coordinates with axes, and `scene` for spatial data. The full vector surface works inside each scope. Set its coordinate space explicitly when a mark uses plot units, world units, or pixels.
 
-Use `ui.area` to place fractional regions and inset views. Use `anim.value` or `anim.vec2` to move between states, and use `anim.settled` to detect completion. The host owns motion across frames. Use `axis`, `colorbar`, `legend`, `class_bars`, and `tensor_view` for standard visual parts.
+Use `ui.area` to place fractional regions and inset views. Use `anim.value` or `anim.vec2` to move between states, and use `anim.settled` to detect completion. Caliper owns motion across frames. Use `axis`, `colorbar`, `legend`, `class_bars`, and `tensor_view` for standard visual parts.
 
 Keep companion panels tied to the primary question. The current blueprint lint permits at most four panels. This design limit is a project policy, not a universal perceptual law. Use a separate instrument for a separate question.
 
@@ -63,6 +63,8 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 | Grand Tour | When do the ten classes separate? | Handles on a class projection |
 | Draw | Which features respond to a stroke? | Input image as a freehand control |
 | Morph | Where between two digits does the class flip? | Path scrub with an exact event mark |
+| Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
+| Spatial Invariance | Which translations preserve the prediction? | Image translation handle with a consistency map |
 
 The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Grand Tour uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
 
@@ -109,7 +111,7 @@ For example, use this check request after you replace the panel ID and gesture c
 
 `check_sizes` adds 960×600 and 1440×900. An explicit `sizes` array selects other dimensions. The `checks` array reports each size and fixture. Bad-data probes replace resolved slots with empty, NaN, constant, and oversized data. Expected empty and NaN inputs stay in those reports. Runtime errors, clipped text, overlapping text, and blank content still fail the check.
 
-Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 1 KiB allowance. This bounded check does not replace the longer exemplar soak test.
+Replay returns an image and `linked_changed` for each step. A broken link emits `blueprint.lint_broken_link`. The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 2 KiB allowance. This bounded check does not replace the longer exemplar soak test.
 
 Each panel must meet its declared quality budget, up to 16 ms. Timing tests use a deterministic clock. Reference images live in `tests/gallery/`. Native and browser suites verify their respective render paths.
 

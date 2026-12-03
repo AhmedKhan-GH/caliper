@@ -1028,6 +1028,35 @@ return {
         CHECK(r["lint"].dump().find("piece.ui_lint_heap_growth") != std::string::npos);
     }
 
+    // A leak that begins after input must also fail the replay check.
+    {
+        const auto bp = make_ui_bp("replay_leak", R"luau(
+local leak = {}
+local started = false
+return {draw=function(ctx: UiContext)
+    local p = canvas.begin("c",ctx.width,ctx.height)
+    if p.pressed then started = true end
+    if started then table.insert(leak,table.create(256,1)) end
+    if p.dragging then state.set("v",p.x) end
+    canvas.rect_filled(8,8,80,40,theme.accent)
+    canvas.text(12,60,tostring(#leak),theme.text)
+    canvas.finish()
+end}
+)luau");
+        const auto initial = ok(s, "blueprint.check", {{"text", bp}});
+        CHECK(initial["lint"].empty());
+        const json gestures = json::array({
+            {{"op", "click"}, {"panel", "main"}, {"fx", 0.5}, {"fy", 0.5}},
+            {{"op", "wait"}, {"frames", 32}},
+            {{"op", "wait"}, {"frames", 32}},
+            {{"op", "wait"}, {"frames", 32}},
+        });
+        const auto replay = ok(s, "blueprint.check", {{"text", bp}, {"gestures", gestures}});
+        CHECK(replay["ok"] == false);
+        CHECK(replay["lint"].dump().find("piece.ui_lint_heap_growth") != std::string::npos);
+        CHECK(replay["heap_growth_bytes"].get<std::int64_t>() > 2048);
+    }
+
     // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame instead of runtime_error.
     {
         ScopedUiClock clock(10);
