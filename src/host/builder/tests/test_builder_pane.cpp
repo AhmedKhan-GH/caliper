@@ -1250,6 +1250,68 @@ TEST_CASE("builder pane: pieces in Sources, and a piece dropped on a scene panel
     CHECK(p.open_blueprint()->blueprint == before);
 }
 
+TEST_CASE("builder pane: piece actions preserve the saved source and move the open pins together") {
+    Rig r = rig("pane-piece-actions");
+    BuilderPane& pane = *r.pane;
+    write_pieces(r.ws);
+    auto command = [&](const char* name, json args) {
+        cb::CommandInvocation inv;
+        inv.name = name;
+        inv.args = std::move(args);
+        inv.origin = cb::CommandOrigin::builder;
+        const auto result = r.s->invoke(std::move(inv));
+        REQUIRE_MESSAGE(result.ok, result.error.message);
+    };
+    command("panel.create", {{"id", "world"}, {"primitive", "scene"}, {"bind", {{"scene", "live:model"}}}});
+    pane.update();
+    const std::string key = "piece:workspace/glow@1";
+    REQUIRE(pane.find_source(key));
+    const auto pin = pane.find_source(key)->piece;
+    json piece;
+    REQUIRE(pane.show_piece_source(pin, piece));
+    CHECK(pane.sent().back().name == "piece.show");
+    const std::string original = piece["files"]["draw"];
+    REQUIRE(pane.fork_piece(pin, "other_glow"));
+    REQUIRE(pane.find_source("piece:workspace/other_glow@1"));
+    CHECK(pane.sent().back().name == "piece.copy");
+    REQUIRE(pane.remove_piece(pane.find_source("piece:workspace/other_glow@1")->piece));
+    CHECK_FALSE(pane.find_source("piece:workspace/other_glow@1"));
+    CHECK(pane.sent().back().name == "piece.remove");
+
+    for (const auto* id : {"first", "second"})
+        command("program.create", {{"id", id}, {"piece", pin}, {"panel", "world"}});
+    command("instrument.save", {{"id", "original"}});
+    command("instrument.save", {{"id", "copy"}});
+    command("instrument.open", {{"id", "copy"}});
+    pane.update();
+    const auto before = pane.open_blueprint()->blueprint;
+    const auto steps = r.steps();
+    json incompatible = piece;
+    incompatible["inputs"] = {{{"name", "weights"}, {"kind", "tensor"}, {"rank_min", 2}, {"rank_max", 2}}};
+    CHECK_FALSE(pane.new_piece_version(pin, incompatible));
+    CHECK(pane.error().code == "piece.bad_binding");
+    CHECK(pane.open_blueprint()->blueprint == before);
+    piece["files"]["draw"] = original + "\n// Updated source\n";
+    REQUIRE_MESSAGE(pane.new_piece_version(pin, piece), pane.error().message);
+    CHECK(pane.sent().back().name == "piece.update");
+    for (const auto& program : pane.open_blueprint()->blueprint.programs) CHECK(program.piece->version == 2);
+    CHECK(r.steps() == steps + 1);
+    REQUIRE(pane.undo());
+    CHECK(pane.open_blueprint()->blueprint == before);
+    REQUIRE(pane.redo());
+    REQUIRE(pane.save());
+    CHECK_FALSE(pane.remove_piece(pin));
+    CHECK(pane.error().code == "piece.in_use");
+    CHECK(pane.error().message.find("original") != std::string::npos);
+    json unchanged;
+    REQUIRE(pane.show_piece_source(pin, unchanged));
+    CHECK(unchanged["files"]["draw"] == original);
+    REQUIRE(pane.find_source("piece:workspace/glow@2"));
+    json updated;
+    REQUIRE(pane.show_piece_source(pane.find_source("piece:workspace/glow@2")->piece, updated));
+    CHECK(updated["files"]["draw"] == piece["files"]["draw"]);
+}
+
 TEST_CASE("builder pane: non-closable panels and Lock Layout refuse close and layout edits") {
     Rig r = rig("pane-lock-closable");
     build_dashboard(r);

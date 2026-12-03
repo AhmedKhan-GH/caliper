@@ -54,6 +54,21 @@ A drop on a panel binds the source to one of that panel's slots instead. ⏎ Add
 
 Files that an import refused are listed under Refused, with the file's name and the loader's code, such as `pickle_refused` or `no_reader`. The reason is in the row's tooltip. The list stays until the next drop.
 
+### Piece Actions
+
+Open the menu at the right end of a piece row. **Show Source** displays the manifest and source files in read-only tabs.
+**Fork** copies the selected version under a new name in the workspace. The fork starts at version 1.
+
+For a workspace piece, select **New Version** and open the tab for the file you want to change.
+Select **Copy Source**, edit the text in your editor, and copy the complete file back to the clipboard.
+Select **Use Clipboard** to preview the replacement. Select **Create Version** to save it alongside the previous version.
+Each program in the open blueprint that used the selected version now uses the new one.
+One Undo restores all its previous pins. Save the instrument to keep its new pins on disk.
+
+**Remove** deletes one workspace version. If a saved instrument pins that version, the refusal names the instrument.
+The `instruments` field in `piece.list` lists the saved instrument IDs for each workspace version.
+The `pinned_by` field lists programs in the open blueprint.
+
 ## Primitives
 
 The eight blueprint primitives are Series, Heatmap, Points, Histogram, Table, Image, Text, and Scene. A click adds a panel of that primitive, bound to the selected source. A series takes a table's first column as x and its other numeric columns as lines. A primitive that the selection does not fit is faint, with the reason in its tooltip, and a click on it changes nothing. For a tensor with too many dimensions, such as a four-dimensional tensor for a heatmap, the reason says to slice or reduce it under Transforms in Properties. Every primitive needs a fitting selection, except Text, which starts with the text "Text", and Scene, which binds a live scene or hosts GPU pieces from the Pieces group ([Pieces](../agents/pieces.md#builder-pane)). A drag of a primitive onto the canvas places the new panel where you drop it.

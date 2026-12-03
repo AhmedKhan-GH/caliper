@@ -316,6 +316,10 @@ public:
     const std::string& selected() const { return selected_; }
     const std::string& selected_column() const { return selected_column_; }
     void select(const std::string& key, const std::string& column = {});
+    bool show_piece_source(const nlohmann::json& pin, nlohmann::json& piece);
+    bool fork_piece(nlohmann::json pin, const std::string& name);
+    bool new_piece_version(const nlohmann::json& pin, nlohmann::json piece);
+    bool remove_piece(const nlohmann::json& pin);
     // The rows the last file drop made.
     const std::vector<std::string>& fresh() const { return fresh_; }
     // The loader that made a row of the last drop ("" for none).
@@ -521,6 +525,13 @@ private:
     friend struct Draw;
     void draw_body(const ImRect& area, BlueprintRuntime& runtime, const BlueprintLook& look);
     void draw_sources(const BlueprintRect& rect);
+    void draw_piece_actions();
+    bool run_piece_command(const char* name, nlohmann::json args, nlohmann::json* result = nullptr);
+    enum class PieceAction { source, fork, version, remove };
+    PieceAction piece_action_ = PieceAction::source;
+    nlohmann::json piece_menu_pin_, piece_dialog_source_;
+    std::string piece_dialog_manifest_;
+    char piece_fork_name_[caliper_builder::blueprint::piece_limits::kNameMax + 1]{};
     void draw_primitives(const BlueprintRect& rect);
     void draw_properties(const BlueprintRect& rect, BlueprintRuntime& runtime);
     void draw_panel_properties(Rows& rows, const caliper_builder::blueprint::Panel& panel, BlueprintRuntime& runtime);
