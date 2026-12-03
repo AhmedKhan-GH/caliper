@@ -845,6 +845,7 @@ void ImGuiUiBackend::plot_finish() {
     if (!plot_style_active_)
         return;
     if (active_surface_kind_ == ActiveSurfaceKind::Plot && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();
@@ -2523,6 +2524,7 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     if (!scene_open_)
         return last_scene_input_;
     if (active_surface_kind_ == ActiveSurfaceKind::Scene && vector_surface_.active()) {
+        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();

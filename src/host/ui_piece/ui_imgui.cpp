@@ -190,7 +190,11 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
            a.max_resource_elements == b.max_resource_elements &&
            a.max_scene_views == b.max_scene_views &&
            a.max_scene_points == b.max_scene_points &&
-           a.max_anim_channels == b.max_anim_channels;
+           a.max_anim_channels == b.max_anim_channels &&
+           a.max_area_depth == b.max_area_depth &&
+           a.max_source_texture_side == b.max_source_texture_side &&
+           a.max_source_texture_texels == b.max_source_texture_texels &&
+           a.max_source_scene_points == b.max_source_scene_points;
 }
 
 VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
@@ -294,6 +298,8 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
 }
 
 void UiImageTexturePool::end_frame(bool keep_existing_pins, bool pin_used) {
+    if (pin_used)
+        source_texture_bank_ ^= 1u;
     const int max_idle = (keep_existing_pins || pin_used) ? 1 : 0;
     for (std::size_t i = 0; i < live_.size();) {
         Entry& e = live_[i];
@@ -827,8 +833,13 @@ bool ImGuiUiBackend::resolve_source_texture_ref(
     if (!out_ref || !out_w || !out_h)
         return false;
     if (scene_provider_) {
+        // A tentative frame uses the other GPU cache bank until its draw succeeds.
+        // Thus a source update cannot alter textures in the last good frame.
+        const std::string gpu_key = image_pool_
+            ? std::string(widget_key) + ":bank:" + std::to_string(image_pool_->source_texture_bank())
+            : std::string(widget_key);
         const UiSceneProvider::ResolvedTexture gpu =
-            scene_provider_->resolve_source_texture(panel_id_, widget_key, req);
+            scene_provider_->resolve_source_texture(panel_id_, gpu_key, req);
         if (gpu.ok()) {
             *out_ref = ImTextureRef(gpu.tex_id);
             *out_w = gpu.width;
@@ -1516,46 +1527,88 @@ struct CachedDrawList {
 
 constexpr int kCachedDrawListMaxVertices = 524288;
 
+bool child_draw_order(const ImGuiWindow* a, const ImGuiWindow* b) {
+    const auto order = [](const ImGuiWindow* win) {
+        return std::make_tuple(bool(win->Flags & ImGuiWindowFlags_Popup),
+                               bool(win->Flags & ImGuiWindowFlags_Tooltip), win->BeginOrderWithinParent);
+    };
+    return order(a) < order(b);
+}
+
+ImDrawList* panel_overlay_draw_list(ImGuiWindow* window) {
+    ImGuiWindow* last = nullptr;
+    for (ImGuiWindow* child : window->DC.ChildWindows)
+        if (child->Active && !child->Hidden && (!last || child_draw_order(last, child)))
+            last = child;
+    return last ? panel_overlay_draw_list(last) : window->DrawList;
+}
+
 void capture_cached_draw_list(
-    const ImDrawList* dl,
+    ImGuiWindow* window,
     const DrawListMark& base_mark,
     ImVec2 content_min,
     CachedDrawList& out) {
     out.clear();
-    if (!dl || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
+    if (!window || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
         return;
-    if (dl->VtxBuffer.Size <= 0 || dl->IdxBuffer.Size <= 0 ||
-        dl->VtxBuffer.Size > kCachedDrawListMaxVertices) {
+    auto append = [&](auto&& visit, ImGuiWindow* win) -> bool {
+        const ImDrawList* dl = win->DrawList;
+        const unsigned int vtx_base = static_cast<unsigned int>(out.vertices.size());
+        const unsigned int idx_base = static_cast<unsigned int>(out.indices.size());
+        if (out.vertices.size() + dl->VtxBuffer.Size > kCachedDrawListMaxVertices)
+            return false;
+        for (const ImDrawCmd& cmd : dl->CmdBuffer) {
+            if (cmd.UserCallback != nullptr)
+                return false;
+            if (cmd.ElemCount == 0)
+                continue;
+            ImDrawCmd rel = cmd;
+            rel.VtxOffset += vtx_base;
+            rel.IdxOffset += idx_base;
+            rel.ClipRect.x -= content_min.x;
+            rel.ClipRect.y -= content_min.y;
+            rel.ClipRect.z -= content_min.x;
+            rel.ClipRect.w -= content_min.y;
+            out.cmds.push_back(rel);
+        }
+        for (ImDrawVert v : dl->VtxBuffer) {
+            v.pos.x -= content_min.x;
+            v.pos.y -= content_min.y;
+            out.vertices.push_back(v);
+        }
+        for (ImDrawIdx idx : dl->IdxBuffer)
+            out.indices.push_back(idx);
+        out.vtx_current_idx = dl->_VtxCurrentIdx;
+        out.last_vtx_offset = vtx_base + dl->_CmdHeader.VtxOffset;
+
+        // Match Dear ImGui child order, including ui.area overlap order.
+        std::vector<ImGuiWindow*> children;
+        for (ImGuiWindow* child : win->DC.ChildWindows)
+            if (child->Active && !child->Hidden)
+                children.push_back(child);
+        std::stable_sort(children.begin(), children.end(), child_draw_order);
+        for (ImGuiWindow* child : children)
+            if (!visit(visit, child))
+                return false;
+        return true;
+    };
+    if (!append(append, window) || out.cmds.empty()) {
+        out.clear();
         return;
     }
-    for (int i = 0; i < dl->CmdBuffer.Size; ++i) {
-        const ImDrawCmd& cmd = dl->CmdBuffer[i];
-        if (cmd.UserCallback != nullptr) {
+    if ((window->DrawList->Flags & ImDrawListFlags_AllowVtxOffset) == 0) {
+        if (sizeof(ImDrawIdx) == 2 && out.vertices.size() > 65535) {
             out.clear();
             return;
         }
-        if (cmd.ElemCount == 0)
-            continue;
-        ImDrawCmd rel = cmd;
-        rel.ClipRect.x -= content_min.x;
-        rel.ClipRect.y -= content_min.y;
-        rel.ClipRect.z -= content_min.x;
-        rel.ClipRect.w -= content_min.y;
-        out.cmds.push_back(rel);
+        for (ImDrawCmd& cmd : out.cmds) {
+            for (unsigned int i = cmd.IdxOffset; i < cmd.IdxOffset + cmd.ElemCount; ++i)
+                out.indices[i] = static_cast<ImDrawIdx>(out.indices[i] + cmd.VtxOffset);
+            cmd.VtxOffset = 0;
+        }
+        out.last_vtx_offset = 0;
+        out.vtx_current_idx = static_cast<unsigned int>(out.vertices.size());
     }
-    if (out.cmds.empty())
-        return;
-
-    out.vertices.resize(static_cast<std::size_t>(dl->VtxBuffer.Size));
-    for (int i = 0; i < dl->VtxBuffer.Size; ++i) {
-        ImDrawVert v = dl->VtxBuffer[i];
-        v.pos.x -= content_min.x;
-        v.pos.y -= content_min.y;
-        out.vertices[static_cast<std::size_t>(i)] = v;
-    }
-    out.indices.assign(dl->IdxBuffer.Data, dl->IdxBuffer.Data + dl->IdxBuffer.Size);
-    out.vtx_current_idx = dl->_VtxCurrentIdx;
-    out.last_vtx_offset = dl->_CmdHeader.VtxOffset;
     out.valid = true;
 }
 
@@ -1803,6 +1856,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->image_pool.begin_frame();
     const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
 
+    std::map<std::string, UiGuardEntry> attempt_usage;
     auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
         backend_out = std::make_unique<ImGuiUiBackend>(
             look,
@@ -1814,6 +1868,12 @@ UiPanelDrawOutput UiPanelHost::draw(
             &impl_->image_pool,
             vlim);
         res_out = impl_->vm.frame(*active_input, *backend_out);
+        for (const auto& [key, value] : res_out.guard_usage) {
+            auto& peak = attempt_usage[key];
+            if (value.used >= peak.used)
+                peak = value;
+        }
+        res_out.guard_usage = attempt_usage;
     };
 
     std::size_t vec_prims = 0;
@@ -1917,16 +1977,17 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     backend->finalize_areas();
     impl_->holding_last_good_frame = false;
-    capture_cached_draw_list(child_dl, child_dl_mark, content_min, impl_->last_good_frame);
+    capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->last_good_frame);
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
     backend.reset();
 
     if (out.slow_frame && child_dl) {
         const ImVec2 mark_clip_min = child_win ? child_win->OuterRectClipped.Min : content_min;
         const ImVec2 mark_clip_max = child_win ? child_win->OuterRectClipped.Max : content_max;
-        child_dl->PushClipRect(mark_clip_min, mark_clip_max, false);
-        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look, child_dl);
-        child_dl->PopClipRect();
+        ImDrawList* overlay = panel_overlay_draw_list(child_win);
+        overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+        draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look, overlay);
+        overlay->PopClipRect();
     }
 
     finish_child_scope();

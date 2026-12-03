@@ -207,6 +207,10 @@ struct UiFrameLimits {
     std::size_t max_scene_views = limits::kSceneViewsMax;
     std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
+    std::size_t max_area_depth = limits::kAreaDepthMax;
+    std::size_t max_source_texture_side = limits::kSourceTextureSideMax;
+    std::size_t max_source_texture_texels = limits::kSourceTextureTexelsMax;
+    std::size_t max_source_scene_points = limits::kSourceScenePointsMax;
 };
 
 struct UiFrameInput {
@@ -1293,7 +1297,9 @@ bool parse_ui_source_image_dims(
     int* out_h,
     int* out_channels,
     bool* out_chw,
-    std::string* out_err = nullptr);
+    std::string* out_err = nullptr,
+    std::uint64_t* out_side = nullptr,
+    std::uint64_t* out_texels = nullptr);
 
 // Converts a structured UiPickData record to JSON fields for UiPickWrite / hover payloads.
 nlohmann::json ui_pick_data_to_json(const UiPickData& pick);

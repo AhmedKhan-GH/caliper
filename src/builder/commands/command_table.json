@@ -2285,6 +2285,60 @@
             "additionalProperties": false,
             "description": "Highest observed usage of each UI runaway guard across all panels.",
             "properties": {
+              "anim_channels": {
+                "additionalProperties": false,
+                "description": "Peak retained animation channels against the LRU capacity.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "area_depth": {
+                "additionalProperties": false,
+                "description": "Highest nested area depth against the area guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
               "canvas_primitives": {
                 "additionalProperties": false,
                 "description": "Highest per-frame canvas primitive count against the canvas primitive guard.",
@@ -2369,6 +2423,60 @@
               "commands": {
                 "additionalProperties": false,
                 "description": "Highest per-frame outbound cmd.run count against the command count guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "gesture_lasso_vertices": {
+                "additionalProperties": false,
+                "description": "Largest lasso polygon against the vertex guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "gesture_path_points": {
+                "additionalProperties": false,
+                "description": "Largest drag path or snap array against the path guard.",
                 "properties": {
                   "limit": {
                     "description": "Configured runaway guard ceiling.",
@@ -2501,6 +2609,33 @@
                 ],
                 "type": "object"
               },
+              "recorded_path_points": {
+                "additionalProperties": false,
+                "description": "Highest recorded path count in a plot or scene against the path guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
               "resource_elements": {
                 "additionalProperties": false,
                 "description": "Highest resource element count exposed through sources.resource against the resource element guard.",
@@ -2585,6 +2720,87 @@
               "source_bytes": {
                 "additionalProperties": false,
                 "description": "Loaded ui.luau UTF-8 source bytes against the source size guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "source_scene_points": {
+                "additionalProperties": false,
+                "description": "Largest source scene batch against the vertex guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "source_texture_side": {
+                "additionalProperties": false,
+                "description": "Largest source texture dimension against the texture side guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
+              "source_texture_texels": {
+                "additionalProperties": false,
+                "description": "Largest source texture count against the texel guard.",
                 "properties": {
                   "limit": {
                     "description": "Configured runaway guard ceiling.",
@@ -2924,6 +3140,60 @@
                   "additionalProperties": false,
                   "description": "Highest observed usage of each UI runaway guard for this panel.",
                   "properties": {
+                    "anim_channels": {
+                      "additionalProperties": false,
+                      "description": "Peak retained animation channels against the LRU capacity.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "area_depth": {
+                      "additionalProperties": false,
+                      "description": "Highest nested area depth against the area guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
                     "canvas_primitives": {
                       "additionalProperties": false,
                       "description": "Highest per-frame canvas primitive count against the canvas primitive guard.",
@@ -3008,6 +3278,60 @@
                     "commands": {
                       "additionalProperties": false,
                       "description": "Highest per-frame outbound cmd.run count against the command count guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "gesture_lasso_vertices": {
+                      "additionalProperties": false,
+                      "description": "Largest lasso polygon against the vertex guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "gesture_path_points": {
+                      "additionalProperties": false,
+                      "description": "Largest drag path or snap array against the path guard.",
                       "properties": {
                         "limit": {
                           "description": "Configured runaway guard ceiling.",
@@ -3140,6 +3464,33 @@
                       ],
                       "type": "object"
                     },
+                    "recorded_path_points": {
+                      "additionalProperties": false,
+                      "description": "Highest recorded path count in a plot or scene against the path guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
                     "resource_elements": {
                       "additionalProperties": false,
                       "description": "Highest resource element count exposed through sources.resource against the resource element guard.",
@@ -3224,6 +3575,87 @@
                     "source_bytes": {
                       "additionalProperties": false,
                       "description": "Loaded ui.luau UTF-8 source bytes against the source size guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "source_scene_points": {
+                      "additionalProperties": false,
+                      "description": "Largest source scene batch against the vertex guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "source_texture_side": {
+                      "additionalProperties": false,
+                      "description": "Largest source texture dimension against the texture side guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "source_texture_texels": {
+                      "additionalProperties": false,
+                      "description": "Largest source texture count against the texel guard.",
                       "properties": {
                         "limit": {
                           "description": "Configured runaway guard ceiling.",

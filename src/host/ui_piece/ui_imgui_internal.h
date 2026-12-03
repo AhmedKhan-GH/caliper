@@ -37,6 +37,7 @@ public:
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
+    unsigned int source_texture_bank() const { return source_texture_bank_; }
     void clear();
 
 private:
@@ -50,6 +51,7 @@ private:
         std::string source_key;
         std::uint64_t source_digest = 0;
     };
+    unsigned int source_texture_bank_ = 0;
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
 };

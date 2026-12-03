@@ -1122,9 +1122,7 @@ int l_plot_heatmap(lua_State* state) {
         int img_h = 0;
         int channels = 1;
         bool chw = false;
-        std::string dim_err;
-        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/true, &img_w, &img_h, &channels, &chw, &dim_err))
-            luaL_error(state, "plot.heatmap source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+        self->source_image_dims(state, raw, true, &img_w, &img_h, &channels, &chw, "plot.heatmap");
 
         if (raw.source_id.empty())
             raw.source_id = std::string(slot);
@@ -2476,13 +2474,8 @@ void append_recorded_path_cmd(
     const char* fn_name) {
     if (!self->plot_open && !self->scene_open)
         return;
-    if (self->recorded_path.size() >= limits::kCanvasPathPointsMax) {
-        luaL_error(
-            state,
-            "%s exceeded vector path point limit (max %zu)",
-            fn_name,
-            limits::kCanvasPathPointsMax);
-    }
+    self->check_guard(state, self->recorded_path.size() + 1, self->limits.max_vector_path_points,
+                      self->recorded_path_points_max_used, "recorded path points");
     cmd.space = self->active_coord_space;
     if (cmd.kind != UiVm::Impl::RecordedPathCmd::Kind::ClosePath) {
         if (!self->path_has_geometry) {
@@ -3751,9 +3744,7 @@ int l_canvas_image(lua_State* state) {
         int img_h = 0;
         int channels = 1;
         bool chw = false;
-        std::string dim_err;
-        if (!parse_ui_source_image_dims(raw, /*scalar_only=*/false, &img_w, &img_h, &channels, &chw, &dim_err))
-            luaL_error(state, "canvas.image source '%s': %s", std::string(slot).c_str(), dim_err.c_str());
+        self->source_image_dims(state, raw, false, &img_w, &img_h, &channels, &chw, "canvas.image");
 
         if (raw.source_id.empty())
             raw.source_id = std::string(slot);
@@ -3928,6 +3919,7 @@ int l_canvas_mark(lua_State* state) {
 }
 
 UiDragOptions parse_drag_opts(lua_State* state, int idx) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
     UiDragOptions opts;
     if (lua_isnoneornil(state, idx))
         return opts;
@@ -4007,7 +3999,9 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int pidx = lua_absindex(state, -1);
         const int pn = lua_objlen(state, pidx);
-        if (pn < 2 || static_cast<std::size_t>(pn) > limits::kCanvasPathPointsMax) {
+        self->check_guard(state, static_cast<std::uint64_t>(std::max(0, pn)), self->limits.max_vector_path_points,
+                          self->gesture_path_points_max_used, "gesture path points");
+        if (pn < 2) {
             lua_pop(state, 1);
             luaL_error(
                 state,
@@ -4048,7 +4042,9 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int sidx = lua_absindex(state, -1);
         const int sn = lua_objlen(state, sidx);
-        if (sn < 0 || static_cast<std::size_t>(sn) > limits::kCanvasPathPointsMax) {
+        self->check_guard(state, static_cast<std::uint64_t>(std::max(0, sn)), self->limits.max_vector_path_points,
+                          self->gesture_path_points_max_used, "gesture snap values");
+        if (sn < 0) {
             lua_pop(state, 1);
             luaL_error(state, "canvas DragOpts.snap_values exceeds maximum length");
         }
@@ -4419,6 +4415,8 @@ int l_canvas_lasso(lua_State* state) {
         ptr,
         self->scene_open);
 
+    self->check_guard(state, std::max(res.state.points.size(), res.lasso_vertices_attempted), limits::kGestureLassoVerticesMax,
+                      self->gesture_lasso_vertices_max_used, "gesture lasso vertices");
     if (res.suppress_navigation)
         self->active_backend->suppress_surface_navigation();
     if (res.scene_gesture.has_value())
@@ -4740,14 +4738,9 @@ std::int64_t validate_scene_source_rows_and_cols(
             luaL_error(state, "%s source tensor buffer is shorter than its declared shape", fn_name);
     }
 
-    if (rows > static_cast<std::int64_t>(limits::kSourceScenePointsMax)) {
-        luaL_error(
-            state,
-            "%s source has %lld rows, exceeding maximum %zu",
-            fn_name,
-            static_cast<long long>(rows),
-            limits::kSourceScenePointsMax);
-    }
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->check_guard(state, static_cast<std::uint64_t>(std::max<std::int64_t>(0, rows)),
+                      self->limits.max_source_scene_points, self->source_scene_points_max_used, "source scene points");
     if (rows == 0)
         return 0;
 

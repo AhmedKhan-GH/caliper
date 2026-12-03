@@ -1720,7 +1720,9 @@ bool parse_ui_source_image_dims(
     int* out_h,
     int* out_channels,
     bool* out_chw,
-    std::string* out_err) {
+    std::string* out_err,
+    std::uint64_t* out_side,
+    std::uint64_t* out_texels) {
     auto fail = [&](std::string msg) -> bool {
         if (out_err)
             *out_err = std::move(msg);
@@ -1776,6 +1778,12 @@ bool parse_ui_source_image_dims(
         }
     }
 
+    if (out_side) *out_side = static_cast<std::uint64_t>(std::max(w, h));
+    // Saturate before multiplication for malformed dimensions on both builds.
+    const std::uint64_t uw = static_cast<std::uint64_t>(w);
+    const std::uint64_t uh = static_cast<std::uint64_t>(h);
+    const std::uint64_t size = uw > UINT64_MAX / uh ? UINT64_MAX : uw * uh;
+    if (out_texels) *out_texels = size;
     if (w > static_cast<std::int64_t>(limits::kSourceTextureSideMax) ||
         h > static_cast<std::int64_t>(limits::kSourceTextureSideMax)) {
         return fail(
@@ -3131,6 +3139,31 @@ void UiVm::Impl::before_ui_or_plot_call(lua_State* state) {
     reset_path_recording();
 }
 
+void UiVm::Impl::check_guard(
+    lua_State* state, std::uint64_t used, std::uint64_t limit,
+    std::uint64_t& peak, const char* label) {
+    peak = std::max(peak, used);
+    if (used <= limit)
+        return;
+    limits_exceeded = true;
+    limits_error_msg = std::string(label) + " exceeded maximum " + std::to_string(limit);
+    luaL_error(state, "%s", limits_error_msg.c_str());
+}
+
+void UiVm::Impl::source_image_dims(
+    lua_State* state, const UiRawSource& raw, bool scalar_only,
+    int* w, int* h, int* channels, bool* chw, const char* fn_name) {
+    std::uint64_t side = 0;
+    std::uint64_t texels = 0;
+    std::string error;
+    const bool valid = parse_ui_source_image_dims(
+        raw, scalar_only, w, h, channels, chw, &error, &side, &texels);
+    check_guard(state, side, limits.max_source_texture_side, source_texture_side_max_used, "source texture side");
+    check_guard(state, texels, limits.max_source_texture_texels, source_texture_texels_max_used, "source texture texels");
+    if (!valid)
+        luaL_error(state, "%s: %s", fn_name, error.c_str());
+}
+
 void UiVm::Impl::consume_widget(lua_State* state) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
@@ -3503,6 +3536,13 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->tensor_values_max_used = 0;
     impl_->table_rows_max_used = 0;
     impl_->resource_elements_max_used = 0;
+    impl_->area_depth_max_used = 0;
+    impl_->source_texture_side_max_used = 0;
+    impl_->source_texture_texels_max_used = 0;
+    impl_->source_scene_points_max_used = 0;
+    impl_->gesture_path_points_max_used = 0;
+    impl_->recorded_path_points_max_used = 0;
+    impl_->gesture_lasso_vertices_max_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
     impl_->canvas_reserved = false;
@@ -3593,6 +3633,14 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("commands", impl_->commands_count, impl_->limits.max_commands);
         rec("cmd_array_values", dst.cmd_array_values_max_used, impl_->limits.max_cmd_array_values);
         rec("cmd_buffer_bytes", dst.cmd_buffer_bytes_used, impl_->limits.max_cmd_buffer_bytes);
+        rec("anim_channels", impl_->anim.size(), impl_->limits.max_anim_channels);
+        rec("area_depth", impl_->area_depth_max_used, impl_->limits.max_area_depth);
+        rec("source_texture_side", impl_->source_texture_side_max_used, impl_->limits.max_source_texture_side);
+        rec("source_texture_texels", impl_->source_texture_texels_max_used, impl_->limits.max_source_texture_texels);
+        rec("source_scene_points", impl_->source_scene_points_max_used, impl_->limits.max_source_scene_points);
+        rec("gesture_path_points", impl_->gesture_path_points_max_used, impl_->limits.max_vector_path_points);
+        rec("recorded_path_points", impl_->recorded_path_points_max_used, impl_->limits.max_vector_path_points);
+        rec("gesture_lasso_vertices", impl_->gesture_lasso_vertices_max_used, limits::kGestureLassoVerticesMax);
     };
 
     out.steps_used = impl_->steps;

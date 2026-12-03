@@ -1174,7 +1174,7 @@ UiRegionResult UiGestureStore::step_lasso(
             scene_kind = entry.has_selection ? UiRegionGestureKind::Lasso : UiRegionGestureKind::Clear;
         } else {
             bool appended = false;
-            if (ptr.valid && entry.vertices.size() < limits::kGestureLassoVerticesMax) {
+            if (ptr.valid) {
                 const auto [cx, cy] = clamp_to_surface(ptr.local_x, ptr.local_y, ptr);
                 if (entry.vertices.empty()) {
                     entry.vertices.emplace_back(cx, cy);
@@ -1183,8 +1183,11 @@ UiRegionResult UiGestureStore::step_lasso(
                     const float dx = cx - entry.vertices.back().first;
                     const float dy = cy - entry.vertices.back().second;
                     if (dx * dx + dy * dy >= kLassoDecimateSq) {
-                        entry.vertices.emplace_back(cx, cy);
-                        appended = true;
+                        res.lasso_vertices_attempted = entry.vertices.size() + 1;
+                        if (entry.vertices.size() < limits::kGestureLassoVerticesMax) {
+                            entry.vertices.emplace_back(cx, cy);
+                            appended = true;
+                        }
                     }
                 }
             }

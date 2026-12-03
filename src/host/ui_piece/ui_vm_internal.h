@@ -64,6 +64,13 @@ struct UiVm::Impl {
     std::size_t table_rows_max_used = 0;
     std::size_t resource_elements_max_used = 0;
     std::size_t loaded_source_bytes = 0;
+    std::uint64_t area_depth_max_used = 0;
+    std::uint64_t source_texture_side_max_used = 0;
+    std::uint64_t source_texture_texels_max_used = 0;
+    std::uint64_t source_scene_points_max_used = 0;
+    std::uint64_t gesture_path_points_max_used = 0;
+    std::uint64_t recorded_path_points_max_used = 0;
+    std::uint64_t gesture_lasso_vertices_max_used = 0;
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;
@@ -209,6 +216,10 @@ struct UiVm::Impl {
     void consume_scene_points(lua_State* state, std::size_t count);
     void notify_scene_pre_render();
     void consume_command(lua_State* state);
+    void check_guard(lua_State* state, std::uint64_t used, std::uint64_t limit,
+                     std::uint64_t& peak, const char* label);
+    void source_image_dims(lua_State* state, const UiRawSource& raw, bool scalar_only,
+                           int* w, int* h, int* channels, bool* chw, const char* fn_name);
 
     void reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes);
 

@@ -325,8 +325,11 @@ return {
         caliper_ui::UiFrameInput inp9;
         inp9.states = {{"depth", static_cast<int>(caliper_ui::limits::kAreaDepthMax + 1)}};
         const auto fail_res = run_panel_frame(host, inp9, 640.0f, 400.0f);
-        CHECK(fail_res.out.error_card);
-        CHECK(fail_res.out.error.code == caliper_codes::kProgramUiError);
+        CHECK(fail_res.out.kept_last_good_frame);
+        CHECK(fail_res.out.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK(fail_res.out.guard_usage.at("area_depth").used == caliper_ui::limits::kAreaDepthMax + 1);
+        const auto persistent = run_panel_frame(host, inp9, 640.0f, 400.0f);
+        CHECK(persistent.out.error_card);
         CHECK(fail_res.out.error.message.find("depth") != std::string::npos);
         CHECK(errors.count == 0);
     }

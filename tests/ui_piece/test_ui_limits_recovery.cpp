@@ -1,6 +1,7 @@
 #include "caliper_codes.gen.h"
 #include "ui/sternbild_theme.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vm.h"
 
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -1044,4 +1046,117 @@ return {
         CHECK(out.guard_usage.at("steps").used < caliper_ui::limits::kStepsMax);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
+}
+
+TEST_CASE("ui_piece: last good frame includes nested areas in overlap order") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    caliper_ui::UiFrameLimits lim;
+    lim.max_steps = 5000;
+    lim.quality_frame_ms = 0.000001;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("area_cache", "h", R"luau(
+return {draw = function(ctx: UiContext)
+    ui.area('under', 0, 0, 1, 1, {order=0, padding=0}, function()
+        canvas.begin('c', 200, 120)
+        canvas.rect_filled(0, 0, 160, 100, 0xFF228844)
+        canvas.finish()
+    end)
+    ui.area('over', 0, 0, 1, 1, {order=1, padding=0}, function()
+        canvas.begin('c', 200, 120)
+        canvas.rect_filled(0, 0, 80, 60, 0xFF886622)
+        canvas.finish()
+    end)
+    if ctx.frame == 2 then
+        local n = 0
+        for i = 1, 50000 do n += i end
+    end
+end}
+)luau", lim);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("Area Cache");
+        caliper_ui::UiFrameInput input;
+        input.frame = frame;
+        const auto out = host.draw(ImVec2(20, 30), ImVec2(320, 260), input, {});
+        ImGui::End();
+        ui.end_frame();
+        if (frame == 2) {
+            CHECK(out.kept_last_good_frame);
+            CHECK_FALSE(out.error_card);
+        }
+        if (frame == 1) {
+            CHECK(out.slow_frame);
+            REQUIRE(ImGui::GetDrawData()->CmdListsCount > 0);
+            const ImDrawList* top = ImGui::GetDrawData()->CmdLists.back();
+            bool has_warning = false;
+            for (const ImDrawVert& vertex : top->VtxBuffer)
+                has_warning = has_warning || vertex.col == sternbild::col::warning;
+            CHECK(has_warning);
+        }
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844));
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF886622));
+        std::vector<ImU32> colors;
+        for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+            for (const ImDrawVert& vertex : list->VtxBuffer)
+                if ((vertex.col == 0xFF228844 || vertex.col == 0xFF886622) &&
+                    (colors.empty() || colors.back() != vertex.col))
+                    colors.push_back(vertex.col);
+        REQUIRE(colors.size() == 2);
+        CHECK(colors.front() == 0xFF228844);
+        CHECK(colors.back() == 0xFF886622);
+    }
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: source fallback shares the image pool and preserves pinned pixels") {
+    HeadlessImGui ui(true);
+    caliper_ui::UiImageTexturePool pool;
+    std::vector<float> data(64, 0.0f);
+    caliper_ui::UiSourceImageRequest req;
+    req.source.source_id = "map";
+    req.source.serial = 1;
+    req.source.shape = {8, 8};
+    req.source.dtype = caliper_ui::UiRawDType::f32;
+    req.source.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    req.source.byte_len = data.size() * sizeof(float);
+    req.colormap = "greys";
+    req.min_val = 0;
+    req.max_val = 1;
+    int w = 0, h = 0;
+    pool.begin_frame();
+    ImTextureData* good = pool.resolve("map", req, &w, &h);
+    REQUIRE(good != nullptr);
+    CHECK(w == 8);
+    CHECK(h == 8);
+    const auto original = *static_cast<const std::uint32_t*>(good->GetPixels());
+    pool.end_frame(false, true);
+    const auto bank = pool.source_texture_bank();
+
+    std::fill(data.begin(), data.end(), 1.0f);
+    req.source.serial = 2;
+    pool.begin_frame();
+    ImTextureData* tentative = pool.resolve("map", req, &w, &h);
+    REQUIRE(tentative != nullptr);
+    CHECK(tentative != good);
+    CHECK(*static_cast<const std::uint32_t*>(good->GetPixels()) == original);
+    CHECK(*static_cast<const std::uint32_t*>(tentative->GetPixels()) != original);
+
+    // A failed attempt resets use flags and keeps the committed bank.
+    pool.begin_frame();
+    CHECK(pool.resolve("map", req, &w, &h) == tentative);
+    pool.end_frame(true, false);
+    CHECK(pool.source_texture_bank() == bank);
+    CHECK(*static_cast<const std::uint32_t*>(good->GetPixels()) == original);
+
+    // A direct RGBA image can reuse that same tentative allocation.
+    pool.begin_frame();
+    std::vector<std::uint32_t> pixels(64, 0xFF336699);
+    CHECK(pool.acquire(8, 8, pixels.data()) == tentative);
+    pool.begin_frame();
+    CHECK(pool.resolve("map", req, &w, &h) == tentative);
+    CHECK(*static_cast<const std::uint32_t*>(tentative->GetPixels()) != pixels.front());
 }

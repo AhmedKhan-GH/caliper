@@ -775,6 +775,7 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, 2048 vertex cap, and 
         store.end_frame();
     }
     CHECK(res.state.points.size() == caliper_ui::limits::kGestureLassoVerticesMax);
+    CHECK(res.lasso_vertices_attempted == caliper_ui::limits::kGestureLassoVerticesMax + 1);
 
     // Release to keep selection.
     store.begin_frame();
