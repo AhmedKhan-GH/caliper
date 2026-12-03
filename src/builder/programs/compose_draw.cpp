@@ -303,6 +303,9 @@ Composed compose_draw(const blueprint::Piece& piece, const Resolved& resolved, s
 
     std::uint32_t line = 1;
     append_part(&c, "prelude", std::string(draw_prelude()), &line);
+    if (std::find(resolved.modules.begin(), resolved.modules.end(), "pick@2") != resolved.modules.end())
+        bindings += "@group(0) @binding(" + std::to_string(kBindingKeyMask) +
+                    ") var<storage, read> caliper_key_mask: array<u32>;\n";
     append_part(&c, "header", params + counts + structs + bindings + accessors, &line);
     // The lib modules, with their segments moved to their place in the module.
     if (!resolved.lib_text.empty()) {

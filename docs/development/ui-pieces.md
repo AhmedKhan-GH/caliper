@@ -511,6 +511,19 @@ Key arrays count against the cumulative resource element guard. Each array also 
 Highlight strokes count against the vector primitive guard. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
 Furniture modules share the same VM, source aliases, and key spaces as the caller.
 
+### GPU Mask Access
+
+A draw piece imports `pick@2` to read a shared GPU mask for its key space.
+Each key uses one bit after a four-word header.
+The header holds the hovered key, selected count, key capacity, and version.
+The draw runtime binds this buffer at group 0, binding 6.
+The released `pick@1` module retains its list of 256 entries.
+
+`pick::hovered(key)` tests the hovered key, and `pick::selected(key)` tests a selection bit in constant time.
+Keys outside the buffer capacity return `false`.
+`pick::selected_count()` returns the selected count, and `pick::id(item)` supplies the ID output of a pick pass.
+A draw without a shared mask reads an empty selection.
+
 ### Theme Tokens, Data Access, Picks, and Commands
 
 Five additional modules expose Sternbild design tokens, blueprint data, the step cursor, linked picks, and typed commands. Every color token in `theme` is a read-only packed `RGBA8` integer from `sternbild_tokens.h` and `src/host/ui/sternbild_theme_colors.inc`. `theme.colormap(name, t)` evaluates all 16 built-in colormaps from `scripts/shared_colors.json` through `src/host/gfx/colormap_tables.h`. `theme.rgba(r, g, b, a?)` packs byte channel values from `0` to `255` into an `RGBA8` integer, and `theme.with_alpha(color, alpha)` replaces the alpha byte.

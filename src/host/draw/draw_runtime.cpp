@@ -436,7 +436,7 @@ void put_u32(std::uint8_t* at, std::uint32_t v) { std::memcpy(at, &v, 4); }
 std::uint32_t step_u32(std::int64_t s) { return s < 0 ? 0u : s > 0xffffffffll ? 0xffffffffu : std::uint32_t(s); }
 
 // One binding of a pass: what the prelude, the header or the piece names at (group, binding).
-enum class Object { view, selection, linear, nearest, colormaps, params, counts, slot, buffer, target, none };
+enum class Object { view, selection, key_mask, linear, nearest, colormaps, params, counts, slot, buffer, target, none };
 
 }  // namespace
 
@@ -486,11 +486,12 @@ void release_objects(DrawRuntime::Impl& m) {
     for (auto& t : m.targets)
         if (t.tex) g.release(t.tex);
     m.targets.clear();
-    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts})
+    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts, &m.empty_key_mask})
         if (*b) {
             g.release(*b);
             *b = {};
         }
+    m.bound_key_mask = {};
     if (m.linear) g.release(m.linear);
     if (m.nearest) g.release(m.nearest);
     if (m.colormaps) g.release(m.colormaps);
@@ -620,6 +621,10 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
         switch (binding) {
             case cp::kBindingView: *type = gfx::BindingType::Uniform; return Object::view;
             case cp::kBindingSelection: *type = gfx::BindingType::Storage; return Object::selection;
+            case cp::kBindingKeyMask:
+                if (!m.uses_key_mask) return Object::none;
+                *type = gfx::BindingType::Storage;
+                return Object::key_mask;
             case cp::kBindingLinear: *type = gfx::BindingType::Sampler; return Object::linear;
             case cp::kBindingNearest: *type = gfx::BindingType::Sampler; return Object::nearest;
             case cp::kBindingColormaps: *type = gfx::BindingType::Texture; return Object::colormaps;
@@ -667,6 +672,7 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
 std::uint32_t storage_size(const DrawRuntime::Impl& m, Object o, std::size_t index) {
     switch (o) {
         case Object::selection: return cp::kSelectedBytes;
+        case Object::key_mask: return 16;
         case Object::slot: return m.slots[index].texture ? 0u : m.slots[index].layout.stride;
         case Object::buffer: return m.buffers[index].stride;
         default: return 0;
@@ -868,6 +874,7 @@ void plan_bindings(DrawRuntime::Impl& m, std::size_t k, DrawRuntime::Impl::PassS
     };
     for (std::uint32_t b = 0; b <= cp::kBindingParams; ++b)
         add(cp::kGroupPrelude, b, b == cp::kBindingView ? cp::kViewBytes : b == cp::kBindingParams ? m.params_bytes : 0);
+    if (m.uses_key_mask) add(cp::kGroupPrelude, cp::kBindingKeyMask, 16);
     add(cp::kGroupInputs, 0, m.counts_bytes);
     for (std::uint32_t b = 1; b <= m.slots.size(); ++b) add(cp::kGroupInputs, b, 0);
     for (std::uint32_t b = 0; b < 4 + m.targets.size(); ++b) add(cp::kGroupResources, b, 0);
@@ -960,6 +967,7 @@ bool rebuild_groups(DrawRuntime::Impl& m) {
                 switch (object_at(m, p, g, b.binding, &type, &i)) {
                     case Object::view: e.buffer = m.view; break;
                     case Object::selection: e.buffer = m.selection; break;
+                    case Object::key_mask: e.buffer = m.bound_key_mask; break;
                     case Object::linear: e.sampler = m.linear; break;
                     case Object::nearest: e.sampler = m.nearest; break;
                     case Object::colormaps: e.texture = m.bound_colormaps; break;
@@ -1152,6 +1160,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
     if (!piece.hash.empty() && c.hash(piece) != piece.hash)
         return refuse(refusal(cp::kPieceHashMismatch, "The files of " + piece.name + " do not have the pinned hash."));
     const cp::Resolved resolved = c.resolve(piece);
+    m.uses_key_mask = std::find(resolved.modules.begin(), resolved.modules.end(), "pick@2") != resolved.modules.end();
     if (!resolved.verdict.ok()) return refuse(resolved.verdict);
     const cs::Draw& draw = *piece.draw;
     for (std::size_t k = 0; k < draw.passes.size(); ++k)
@@ -1289,6 +1298,14 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
     m.view = make_buffer(g, cp::kViewBytes, gfx::kUniform | gfx::kCopyDst, "caliper_view");
     m.selection = make_buffer(g, std::uint64_t(cp::kMaxSelected) * cp::kSelectedBytes, gfx::kStorage | gfx::kCopyDst,
                               "caliper_selection");
+    if (m.uses_key_mask) {
+        m.empty_key_mask = make_buffer(g, 16, gfx::kStorage | gfx::kCopyDst, "caliper_empty_key_mask");
+        const std::uint32_t empty[4] = {0xffffffffu, 0, 0, 0};
+        if (!m.empty_key_mask || !g.write_buffer(m.empty_key_mask, 0, empty, sizeof(empty)))
+            return refuse(refusal(cp::kProgramLayerRefused, "The graphics layer refused the empty key mask: " +
+                                                               g.last_error()));
+        m.bound_key_mask = m.empty_key_mask;
+    }
     if (m.params_bytes) m.params = make_buffer(g, m.params_bytes, gfx::kUniform | gfx::kCopyDst, "params");
     if (m.counts_bytes) m.counts = make_buffer(g, m.counts_bytes, gfx::kUniform | gfx::kCopyDst, "counts");
     gfx::SamplerDesc lin, near;
@@ -1570,6 +1587,11 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
         m.first_after_reset = true;
     }
     const gfx::Texture colormaps = target.colormaps ? target.colormaps : m.colormaps;
+    const gfx::Buffer key_mask = in.key_mask ? in.key_mask : m.empty_key_mask;
+    if (m.uses_key_mask && key_mask != m.bound_key_mask) {
+        m.bound_key_mask = key_mask;
+        m.groups_dirty = true;
+    }
     if (colormaps != m.bound_colormaps) {
         m.bound_colormaps = colormaps;
         m.groups_dirty = true;

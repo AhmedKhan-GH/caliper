@@ -104,6 +104,8 @@ struct DrawRuntime::Impl {
 
     // The prelude's objects and the uniforms of group 0 and 1.
     caliper_gfx::Buffer view, selection, params, counts;
+    caliper_gfx::Buffer empty_key_mask, bound_key_mask;
+    bool uses_key_mask = false;
     std::uint32_t params_bytes = 0, counts_bytes = 0;
     std::vector<std::uint8_t> params_default;
     std::vector<std::uint8_t> params_shown;  // the same packed parameters as the last encoded frame

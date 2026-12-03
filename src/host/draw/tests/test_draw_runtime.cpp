@@ -1716,3 +1716,43 @@ fn sample_fs() -> CaliperPicked {
         }
     }
 }
+
+TEST_CASE("pick version two shares host masks and leaves their lifetime with the host") {
+    for (bool webgpu : modes()) {
+        CAPTURE(webgpu);
+        Host h;
+        cs::Piece p;
+        p.name = "key_mask_probe";
+        p.imports = {"pick@2"};
+        cs::Draw d;
+        cs::DrawPass pass;
+        pass.fragment = "mask_fs";
+        d.passes = {pass};
+        p.draw = d;
+        p.files["draw.wgsl"] = R"(
+@fragment
+fn mask_fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(f32(pick::selected_count()), select(0.0, 1.0, pick::selected(257u)),
+                     select(0.0, 1.0, pick::hovered(257u)), 1.0);
+}
+)";
+        const auto mask = h.gfx.create_buffer({64, gfx::kStorage | gfx::kCopyDst, false, "shared mask"});
+        REQUIRE(mask);
+        {
+            cd::DrawRuntime a(h.gfx, webgpu, checks()), b(h.gfx, webgpu, checks());
+            for (auto* rt : {&a, &b}) {
+                const auto installed = rt->install(p, {p.name}, 1);
+                REQUIRE_MESSAGE(installed.ok(), installed.message);
+                REQUIRE_FALSE(frame(h, *rt).empty());
+                cd::FrameInputs in;
+                in.key_mask = mask;
+                const auto prior = h.gfx.last_use(mask);
+                REQUIRE_FALSE(frame(h, *rt, in).empty());
+                CHECK(h.gfx.last_use(mask) > prior);
+                REQUIRE_FALSE(frame(h, *rt).empty());
+            }
+        }
+        CHECK(h.gfx.alive(mask));
+        h.gfx.release(mask);
+    }
+}

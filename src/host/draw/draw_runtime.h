@@ -162,6 +162,8 @@ struct FrameInputs {
     // at an earlier step than the newest of the same attachment) zeroes every draw buffer.
     std::uint64_t epoch = 0;
     std::vector<Selected> selection; // at most kMaxSelected
+    // Shared by every draw in one key space. The caller owns this buffer.
+    caliper_gfx::Buffer key_mask;
     std::vector<std::uint8_t> params;   // the generated struct Params, in the manifest's order
     // The scissor of the passes into the host target: x, y, width and height in pixels, clamped to
     // the target; the whole target when absent. The scene view gives its shapes the picture of a
