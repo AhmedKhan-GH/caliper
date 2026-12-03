@@ -1411,6 +1411,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
         std::vector<uint8_t> ctrl_rgba;
         std::optional<std::size_t> control_heap_baseline;
         std::size_t control_heap = 0;
+        std::uint64_t control_peak_heap = 0;
         double last_draw_ms = 0.0;
         std::optional<caliper_ui::UiPanelDrawOutput> comp_out;
         const bool drawn = canvas_->render(
@@ -1423,7 +1424,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 last_draw_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 comp_out = last_drawn_component_output();
                 if (comp_out) {
-                    out.peak_heap_bytes = std::max<std::uint64_t>(out.peak_heap_bytes, comp_out->peak_memory_bytes);
+                    control_peak_heap = std::max<std::uint64_t>(control_peak_heap, comp_out->peak_memory_bytes);
                     for (const auto& [key, usage] : comp_out->guard_usage) {
                         auto& peak = out.guard_usage[key];
                         if (usage.used >= peak.used) peak = usage;
@@ -1435,6 +1436,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 }
             },
             &ctrl_rgba, &why);
+        out.peak_heap_bytes += control_peak_heap;
         if (control_heap_baseline) {
             out.heap_growth_bytes += static_cast<std::int64_t>(control_heap) -
                                      static_cast<std::int64_t>(*control_heap_baseline);

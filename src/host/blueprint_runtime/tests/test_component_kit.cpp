@@ -604,6 +604,11 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
         CHECK(res.peak_heap_bytes > 0);
         REQUIRE(res.guard_usage.count("widgets") == 1);
         CHECK(res.guard_usage.at("widgets").used > 0);
+        REQUIRE(res.panels.size() == 2);
+        for (const auto& panel : res.panels) {
+            CHECK_MESSAGE(panel.peak_heap_bytes > 0, panel.id);
+            CHECK_MESSAGE(!panel.guard_usage.empty(), panel.id);
+        }
 
         int sliders_checked = 0;
         double max_slider_ms = 0.0;
@@ -715,12 +720,6 @@ TEST_CASE("component kit: every saved blueprint across examples, tests, and docs
         CHECK_MESSAGE(res.runtime_errors.empty(),
                       path.filename().string() << ": " <<
                           (res.runtime_errors.empty() ? std::string() : res.runtime_errors[0]));
-        for (const auto& panel : res.panels) {
-            if (panel.primitive != "ui" && panel.primitive != "scene" && panel.runtime_error.empty()) {
-                CHECK_MESSAGE(panel.peak_heap_bytes > 0, panel.id);
-                CHECK_MESSAGE(!panel.guard_usage.empty(), panel.id);
-            }
-        }
         ++checked;
     }
     caliper_host::set_program_workspace({});
