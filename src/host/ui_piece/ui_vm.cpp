@@ -3764,7 +3764,7 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
             bool any_cleared = false;
             for (auto& [sp, snap] : working_key_spaces) {
                 (void)sp;
-                if (snap.selection.has_value() || (snap.mask && snap.mask->count)) {
+                if (snap.selection.has_value() || snap.mask) {
                     snap.selection.reset();
                     snap.selection_gpu = false;
                     snap.selection_seq = ++working_picks_next_seq;
@@ -3783,7 +3783,7 @@ void UiVm::Impl::apply_local_pick_write(UiPickWrite w) {
             cleared_selection_spaces.insert(resolved_space);
             bool cleared = false;
             if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
-                if (it->second.selection.has_value() || (it->second.mask && it->second.mask->count)) {
+                if (it->second.selection.has_value() || it->second.mask) {
                     if (it->second.selection && it->second.selection->panel.has_value() && working_panel_selections.is_object())
                         working_panel_selections.erase(*it->second.selection->panel);
                     it->second.selection.reset();
@@ -3860,8 +3860,10 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             bool any_cleared = false;
             for (auto& [sp, snap] : working_key_spaces) {
                 const bool had_prior = working_prior_implicit_hovers.erase(sp) > 0;
-                if (snap.hovered.has_value() || had_prior) {
+                if (snap.hovered.has_value() || had_prior ||
+                    (w.explicit_write && snap.mask)) {
                     snap.hovered.reset();
+                    snap.hover_seq = ++working_picks_next_seq;
                     if (w.explicit_write) snap.hover_gpu = false;
                     ++snap.version;
                     any_cleared = true;
@@ -3886,8 +3888,10 @@ void UiVm::Impl::apply_local_hover_write(UiHoverWrite w) {
             const bool had_prior = working_prior_implicit_hovers.erase(resolved_space) > 0;
             bool cleared = false;
             if (const auto it = working_key_spaces.find(resolved_space); it != working_key_spaces.end()) {
-                if (it->second.hovered.has_value() || had_prior) {
+                if (it->second.hovered.has_value() || had_prior ||
+                    (w.explicit_write && it->second.mask)) {
                     it->second.hovered.reset();
+                    it->second.hover_seq = ++working_picks_next_seq;
                     if (w.explicit_write) it->second.hover_gpu = false;
                     ++it->second.version;
                     ++working_picks_global_version;

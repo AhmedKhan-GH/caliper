@@ -1298,3 +1298,22 @@ TEST_CASE("CPU selection replaces a different GPU mask even when its prior key i
     pick.keys = {*pick.key};
     CHECK_FALSE(snapshot.mask_selection_differs(pick));
 }
+
+TEST_CASE("explicit clear reaches a GPU mask before its first snapshot arrives") {
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(R"(
+--!strict
+return {draw = function(_ctx: UiContext): ()
+    picks.select(nil)
+    picks.hover(nil)
+    assert(picks.version("cloud") == 2)
+end}
+)"));
+    caliper_ui::UiFrameInput input;
+    auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+    input.key_spaces["cloud"].mask = mask;
+    input.key_spaces["cloud"].hover_gpu = true;
+    NullBackend backend;
+    const auto result = vm.frame(input, backend);
+    CHECK_MESSAGE(result.ok(), result.error.message);
+}

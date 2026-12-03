@@ -729,7 +729,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             if (pw.space.empty()) {
                 bool any = false;
                 for (auto& kv : key_spaces_) {
-                    if (kv.second.selection.has_value() || (kv.second.mask && kv.second.mask->count)) {
+                    if (kv.second.selection.has_value() || kv.second.mask) {
                         kv.second.selection.reset();
                         kv.second.selection_gpu = false;
                         kv.second.selection_seq = ++picks_next_seq_;
@@ -741,7 +741,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                 if (selections_.is_object()) selections_ = nlohmann::json::object();
             } else {
                 if (const auto sit = key_spaces_.find(pw.space); sit != key_spaces_.end()) {
-                    if (sit->second.selection.has_value() || (sit->second.mask && sit->second.mask->count)) {
+                    if (sit->second.selection.has_value() || sit->second.mask) {
                         if (sit->second.selection && sit->second.selection->panel.has_value() && selections_.is_object())
                             selections_.erase(*sit->second.selection->panel);
                         sit->second.selection.reset();
@@ -825,8 +825,10 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                 if (hw.space.empty()) {
                     bool any = false;
                     for (auto& kv : key_spaces_) {
-                        if (kv.second.hovered.has_value()) {
+                        if (kv.second.hovered.has_value() ||
+                            (hw.explicit_write && kv.second.mask)) {
                             kv.second.hovered.reset();
+                            kv.second.hover_seq = ++picks_next_seq_;
                             if (hw.explicit_write) kv.second.hover_gpu = false;
                             ++kv.second.version;
                             hover_explicit_[kv.first] = false;
@@ -835,8 +837,10 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
                     }
                     if (any) ++picks_global_version_;
                 } else if (const auto sit = key_spaces_.find(hw.space); sit != key_spaces_.end()) {
-                    if (sit->second.hovered.has_value()) {
+                    if (sit->second.hovered.has_value() ||
+                        (hw.explicit_write && sit->second.mask)) {
                         sit->second.hovered.reset();
+                        sit->second.hover_seq = ++picks_next_seq_;
                         if (hw.explicit_write) sit->second.hover_gpu = false;
                         ++sit->second.version;
                         ++picks_global_version_;

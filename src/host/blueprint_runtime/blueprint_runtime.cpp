@@ -2184,7 +2184,7 @@ struct BlueprintRuntime::UiPanelStates {
                     }
                     panel_selection_space.clear();
                     for (auto& kv : snapshots) {
-                        if (kv.second.selection.has_value() || (kv.second.mask && kv.second.mask->count)) {
+                        if (kv.second.selection.has_value() || kv.second.mask) {
                             record_cleared_panel(meta[kv.first].selection_owner_panel);
                             kv.second.selection.reset();
                             kv.second.selection_gpu = false;
@@ -2207,7 +2207,7 @@ struct BlueprintRuntime::UiPanelStates {
                     }
                     if (const auto sit = snapshots.find(w.space); sit != snapshots.end()) {
                         caliper_ui::UiKeySpaceSnapshot& snap = sit->second;
-                        if (snap.selection.has_value() || (snap.mask && snap.mask->count)) {
+                        if (snap.selection.has_value() || snap.mask) {
                             record_cleared_panel(meta[w.space].selection_owner_panel);
                             snap.selection.reset();
                             snap.selection_gpu = false;
@@ -2286,9 +2286,11 @@ struct BlueprintRuntime::UiPanelStates {
                     if (hw.space.empty()) {
                         bool any_cleared = false;
                         for (auto& kv : snapshots) {
-                            if (kv.second.hovered.has_value()) {
+                            if (kv.second.hovered.has_value() ||
+                                (hw.explicit_write && kv.second.mask)) {
                                 record_cleared_owner(meta[kv.first].hover_owner_panel);
                                 kv.second.hovered.reset();
+                                kv.second.hover_seq = ++next_seq;
                                 if (hw.explicit_write) kv.second.hover_gpu = false;
                                 ++kv.second.version;
                                 ++meta[kv.first].hover_version;
@@ -2303,9 +2305,11 @@ struct BlueprintRuntime::UiPanelStates {
                         }
                     } else if (const auto sit = snapshots.find(hw.space); sit != snapshots.end()) {
                         caliper_ui::UiKeySpaceSnapshot& snap = sit->second;
-                        if (snap.hovered.has_value()) {
+                        if (snap.hovered.has_value() ||
+                            (hw.explicit_write && snap.mask)) {
                             record_cleared_owner(meta[hw.space].hover_owner_panel);
                             snap.hovered.reset();
+                            snap.hover_seq = ++next_seq;
                             if (hw.explicit_write) snap.hover_gpu = false;
                             ++snap.version;
                             ++meta[hw.space].hover_version;
