@@ -3700,6 +3700,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     }
                     ui_states_->scene_host.set_pre_render_writes_hook(nullptr);
 
+                    give_program_cursor(ui_states_->active_program_host(), history_);
                     caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
                     ui_states_->scene_host.set_key_spaces(nullptr);
                     ui_states_->scene_host.set_pre_render_writes_ex_hook(nullptr);

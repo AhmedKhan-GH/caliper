@@ -464,10 +464,17 @@ return {
         ImGui::GetIO().AddMousePosEvent(4.0f, 4.0f);
     });
 
-    // Frame 1: tint == 0.0 -> shader renders BLUE.
-    const Image f1 = render_runtime_frame(c, *rt, 400, 400);
-    const auto out1 = rt->ui_panel_output("main");
+    // The first complete frame follows the resource upload and renders blue.
+    Image f1 = render_runtime_frame(c, *rt, 400, 400);
+    auto out1 = rt->ui_panel_output("main");
     REQUIRE(out1.has_value());
+    for (int i = 0; i < 8 && out1->loading; ++i) {
+        f1 = render_runtime_frame(c, *rt, 400, 400);
+        out1 = rt->ui_panel_output("main");
+        REQUIRE(out1.has_value());
+    }
+    REQUIRE_FALSE(out1->loading);
+    REQUIRE_MESSAGE(!out1->empty_state, out1->source_gate.missing);
     REQUIRE_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
     for (const auto& ds : app_draw_status_host()->status()) {
         if (ds.id == "shader" && ds.draw && ds.draw->error) {
