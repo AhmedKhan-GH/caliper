@@ -1378,3 +1378,43 @@ return {
     CHECK(ImPlot::GetInputMap().PanMod == default_map.PanMod);
     CHECK(ImPlot::GetInputMap().SelectMod == default_map.SelectMod);
 }
+
+TEST_CASE("ui_gestures: right-button strokes retain capture through left release and cancel with Escape") {
+    caliper_ui::UiGestureStore store;
+    caliper_ui::UiDragOptions opts;
+    opts.right_button = true;
+    opts.min_x = 0;
+    opts.max_x = 100;
+    caliper_ui::UiGesturePointer ptr;
+    ptr.valid = ptr.hovered = true;
+    auto step = [&](double x, double y) {
+        store.begin_frame();
+        const auto result = store.step_drag("pad", "erase", 20, 30, opts, ptr, x, y, 20, 30, true);
+        store.end_frame();
+        return result;
+    };
+    ptr.left_pressed = ptr.left_down = true;
+    CHECK_FALSE(step(20, 30).state.active);
+    ptr.right_pressed = ptr.right_down = true;
+    REQUIRE(step(20, 30).state.started);
+    ptr.right_pressed = ptr.left_pressed = ptr.left_down = false;
+    ptr.left_released = true;
+    ptr.hovered = false;
+    const auto moved = step(150, 50);
+    CHECK(moved.state.active);
+    CHECK(moved.x == 100);
+    CHECK(moved.y == 50);
+    ptr.escape_pressed = true;
+    const auto cancelled = step(160, 70);
+    CHECK(cancelled.state.cancelled);
+    CHECK(cancelled.x == 20);
+    CHECK(cancelled.y == 30);
+    CHECK_FALSE(store.has_active_capture());
+    ptr.escape_pressed = ptr.left_released = false;
+    ptr.hovered = ptr.right_pressed = true;
+    REQUIRE(step(20, 30).state.active);
+    ptr.right_pressed = ptr.right_down = false;
+    ptr.right_released = true;
+    CHECK(step(40, 50).state.released);
+    CHECK_FALSE(store.has_active_capture());
+}

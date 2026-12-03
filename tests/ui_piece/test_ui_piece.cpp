@@ -1453,6 +1453,9 @@ return {
         if t.truncated ~= true then
             error("expected tensor truncated flag")
         end
+        if t.generation ~= 42 then
+            error("unexpected tensor generation")
+        end
 
         local missing_tb = sources.table("absent")
         if missing_tb ~= nil then
@@ -1516,6 +1519,7 @@ return {
         "f32",
         {1.5, 2.5, 3.5, 4.5, 5.5, 6.5},
         true,
+        42,
     };
     input.tables["metrics"] = caliper_ui::UiTableData{
         {"step", "loss", "tag", "ok"},

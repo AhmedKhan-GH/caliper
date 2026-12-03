@@ -4380,7 +4380,16 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         abs_idx,
         "DragOpts",
         {"space", "z", "axis", "path", "min_x", "max_x", "min_y", "max_y",
-         "snap_x", "snap_y", "snap_values", "radius"});
+         "snap_x", "snap_y", "snap_values", "radius", "button"});
+
+    lua_getfield(state, abs_idx, "button");
+    if (!lua_isnil(state, -1)) {
+        const std::string button(luaL_checkstring(state, -1));
+        if (button != "left" && button != "right")
+            luaL_error(state, "canvas DragOpts.button must be 'left' or 'right'");
+        opts.right_button = button == "right";
+    }
+    lua_pop(state, 1);
 
     std::optional<double> opt_z;
     read_opt_space_and_z(state, abs_idx, "DragOpts", opts.space, opt_z);

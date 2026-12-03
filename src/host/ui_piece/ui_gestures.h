@@ -71,6 +71,9 @@ struct UiGesturePointer {
     bool left_down = false;
     bool left_pressed = false;
     bool left_released = false;
+    bool right_down = false;
+    bool right_pressed = false;
+    bool right_released = false;
     bool escape_pressed = false;
 };
 
@@ -81,6 +84,7 @@ enum class UiDragAxis {
 };
 
 struct UiDragOptions {
+    bool right_button = false;
     std::optional<UiCoordSpace> space;
     double z = 0.0;
     UiDragAxis axis = UiDragAxis::None;
@@ -287,6 +291,7 @@ private:
     };
 
     struct ActiveDragState {
+        bool right_button = false;
         std::string scope;
         std::string id;
         double origin_x = 0.0;

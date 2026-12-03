@@ -501,6 +501,7 @@ bool WebUiPieceController::feed_data(const char* data_json) {
         for (const auto& [slot, entry] : ten_it->items()) {
             if (!entry.is_object()) continue;
             caliper_ui::UiTensorData td;
+            td.generation = entry.value("generation", std::uint64_t{0});
             td.dtype = string_field(entry, "dtype");
             td.truncated = bool_field(entry, "truncated", false);
             if (const auto shit = entry.find("shape"); shit != entry.end() && shit->is_array()) {

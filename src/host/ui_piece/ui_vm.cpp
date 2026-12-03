@@ -712,6 +712,9 @@ int l_sources_tensor(lua_State* state) {
     bool found_nan = false;
     lua_createtable(state, 0, 4);
 
+    lua_pushnumber(state, static_cast<double>(entry.generation));
+    lua_setfield(state, -2, "generation");
+
     lua_createtable(state, static_cast<int>(nshape), 0);
     for (std::size_t i = 0; i < nshape; ++i) {
         lua_pushnumber(state, static_cast<double>(entry.shape[i]));

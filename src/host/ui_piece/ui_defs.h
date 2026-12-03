@@ -26,6 +26,7 @@ export type TensorData = {
     dtype: string,
     values: { number },
     truncated: boolean?,
+    generation: number?,
 }
 
 export type TableData = {
@@ -232,6 +233,7 @@ export type CanvasMarkOpts = {
 }
 
 export type DragOpts = {
+    button: ("left" | "right")?,
     space: CoordSpace?,
     z: number?,
     axis: ("x" | "y")?,
