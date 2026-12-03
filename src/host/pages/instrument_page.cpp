@@ -48,6 +48,23 @@ bool begin_page_bar() {
     return open;
 }
 
+bool InstrumentPage::launch(InstrumentLoader& loader, int index, bool hidden, HostRenderer& renderer) {
+#ifdef CALIPER_SURFACE_SPIKE
+    if (caliper_surface::Session::requested(loader.at(index), hidden)) {
+        surface_ = std::make_unique<caliper_surface::Session>();
+        surface_->open(loader.at(index), renderer);
+        return true;
+    }
+#endif
+    return loader.launch(index, instrument_host_proto());
+}
+
+void InstrumentPage::close_surface() {
+#ifdef CALIPER_SURFACE_SPIKE
+    surface_.reset();
+#endif
+}
+
 InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instrument,
                                             const CaliperFrameInfo& fi,
                                             const char* renderer_name, bool chromeless,
@@ -60,6 +77,13 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
         if (draw_bars(loader, instrument, renderer_name)) r.home = true;
         if (tray) tray->draw();
     }
+
+#ifdef CALIPER_SURFACE_SPIKE
+    if (surface_) {
+        surface_->draw(fi);
+        return r;
+    }
+#endif
 
     // Docked desktop. A passthru dock space fills the work area the bars
     // leave this frame (work_area.h), so the instrument's windows can be docked

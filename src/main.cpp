@@ -1361,6 +1361,7 @@ public:
         // mid-teardown). Stores are still open here, so a finishing worker's
         // last metrics writes land safely.
         caliper_host::host_job_system().cancel_all_and_join();
+        page_view_.close_surface();
         loader_->close_all();
         caliper_host::set_dock_hint_sink(nullptr, nullptr);
         // An attached session's views go while the bridge still has the
@@ -1726,6 +1727,7 @@ private:
         // failure since the tray last looked is recorded first.
         note_failed_jobs(caliper_host::host_job_system().views());
         caliper_host::host_job_system().cancel_all_and_join();
+        page_view_.close_surface();
         loader_->teardown(idx);
         active_instrument_ = -1;
         agent_blueprint_note_.clear();
@@ -2234,7 +2236,7 @@ private:
         // initialize() runs inside the landing's frame, after its windows
         // have ended: checkpointed like frame(), in case it throws mid-UI.
         const auto ui_checkpoint = caliper_host::UiCheckpoint::store();
-        if (loader_->launch(idx, caliper_host::instrument_host_proto())) {
+        if (page_view_.launch(*loader_, idx, hidden_, *renderer_)) {
             enter_instrument(idx);
         } else {
             ui_checkpoint.recover();

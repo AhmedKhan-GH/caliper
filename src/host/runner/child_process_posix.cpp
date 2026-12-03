@@ -158,8 +158,9 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     envp.push_back(nullptr);
 
     pid_t pid = -1;
-    const int rc = input_rc ? input_rc : chdir_ok ? ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data())
-                            : ENOTSUP;
+    int rc = input_rc;
+    if (chdir_ok && rc == 0)
+        rc = ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     if (!chdir_ok) return failed("this platform cannot start a child in another working folder.");

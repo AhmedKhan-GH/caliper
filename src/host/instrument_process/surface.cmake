@@ -1,0 +1,10 @@
+set(_surface_dir ${CMAKE_CURRENT_LIST_DIR})
+add_executable(caliper-instrument-host ${_surface_dir}/child.mm ${_surface_dir}/shared_surface.mm)
+target_link_libraries(caliper-instrument-host PRIVATE libcaliper caliper_sternbild_ui "-framework IOSurface")
+target_sources(caliper PRIVATE ${_surface_dir}/session.mm ${_surface_dir}/shared_surface.mm)
+target_link_libraries(caliper PRIVATE "-framework IOSurface")
+target_compile_definitions(caliper PRIVATE CALIPER_SURFACE_SPIKE)
+set_source_files_properties(${_surface_dir}/child.mm ${_surface_dir}/shared_surface.mm
+    ${_surface_dir}/session.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_target_properties(caliper-instrument-host PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+add_dependencies(caliper caliper-instrument-host)
