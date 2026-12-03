@@ -23,22 +23,6 @@ local filt_img: TensorData = { shape = { 3, 3 }, dtype = "f32", values = filt_bu
 
 local last_p1_sig = ""
 
-local function read_text_state(key: string, fallback: string): string
-    local v = state.get(key)
-    if type(v) == "string" then
-        return v
-    end
-    return fallback
-end
-
-local function read_int_state(key: string, fallback: number): number
-    local v = state.get(key)
-    if type(v) == "number" then
-        return math.floor(v + 0.5)
-    end
-    return fallback
-end
-
 local function rebuild_pool1(vals: { number }, sort_energy: boolean): (number, number)
     local gmax = 1e-5
     local active = 0
@@ -95,11 +79,11 @@ end
 
 return {
     draw = function(_ctx: UiContext): ()
-        local sel_layer = read_text_state("selected_layer", "conv1")
-        local sel_ch = read_int_state("selected_channel", 0)
-        local act_mode = read_text_state("act_mode", "relu")
-        local sort_mode = read_text_state("sort_mode", "index")
-        local cmap = read_text_state("colormap", "magma")
+        local sel_layer = state_typed.str("selected_layer", "conv1")
+        local sel_ch = state_typed.int("selected_channel", 0)
+        local act_mode = state_typed.str("act_mode", "relu")
+        local sort_mode = state_typed.str("sort_mode", "index")
+        local cmap = state_typed.str("colormap", "magma")
 
         local p1 = sources.tensor("eval_pool1")
         local c1 = sources.tensor("eval_conv1")
@@ -122,13 +106,14 @@ return {
         end
 
         if ui.begin_table("pool_split", 2, { borders = false, row_bg = false, resizable = false }) then
+            local width, _ = ui.avail_size()
+            ui.table_setup_column("Pool", width * 0.40)
+            ui.table_setup_column("Detail")
             ui.table_next_row()
-
             ui.table_next_column()
-            ui.text("pool1")
-            ui.same_line()
+            ui.text("pool1  64x12x12")
             if has_p1 then
-                ui.text_muted(string.format("64x12x12  max %.2f  active %.0f%%", p1_gmax, p1_active_pct))
+                ui.text_muted(string.format("max %.2f  active %.0f%%", p1_gmax, p1_active_pct))
             else
                 ui.text_muted("64x12x12  waiting")
             end
@@ -138,6 +123,7 @@ return {
 
             local inp = canvas.begin("pool1_mosaic", side, side)
             local lp = canvas.local_pointer()
+            local _sx, _sy, selection = canvas.drag("pool_select", lp.x, lp.y, { radius = 0 })
             canvas.rect_filled(0, 0, side, side, theme.deep)
             if has_p1 then
                 canvas.image(0, 0, side, side, p1_img, {
@@ -179,7 +165,7 @@ return {
                 canvas.rect_filled(bx, by, bw + 8, bh + 4, theme.with_alpha(theme.plate, 235))
                 canvas.rect(bx, by, bw + 8, bh + 4, theme.rule, 1.0)
                 canvas.text(bx + 4, by + 2, badge, theme.text, { mono = true, size = theme.small_size })
-                if lp.pressed or inp.clicked then
+                if selection.active or selection.released then
                     state.set("selected_layer", "pool1")
                     state.set("selected_channel", hch)
                 end
@@ -201,7 +187,6 @@ return {
                 state.set("selected_channel", ch)
             end
 
-            ui.same_line()
             if ui.small_button("-") then
                 local nc = if ch <= 0 then max_ch else ch - 1
                 state.set("selected_channel", nc)
@@ -264,8 +249,8 @@ return {
             end
 
             local aw2, ah2 = ui.avail_size()
-            local stats_h = 84
-            local z_px = math.clamp(math.min(math.floor(aw2) - 4, math.floor(ah2) - stats_h), 72, 230)
+            local stats_h = 100
+            local z_px = math.clamp(math.min(math.floor(aw2) - 4, math.floor(ah2) - stats_h), 48, 230)
 
             local z_cmap = if signed_this then "rdbu" else cmap
             local z_vmin = if signed_this then -z_max else 0.0
@@ -297,47 +282,21 @@ return {
             canvas.rect(0, 0, z_px, z_px, theme.accent, 1.0)
             canvas.finish()
 
-            local info_w = math.max(96, math.floor(aw2) - 4)
-            local info_h = 66
-            canvas.begin("ch_meta", info_w, info_h)
-            canvas.rect_filled(0, 0, info_w, info_h, theme.plate)
-            canvas.rect(0, 0, info_w, info_h, theme.rule, 1.0)
-
-            local text_x = 8
-            if sel_layer == "conv1" and filters and filters.values and #filters.values >= (ch + 1) * 9 then
-                local fv = filters.values
+            local info_w = math.max(80, math.floor(aw2) - 4)
+            canvas.begin("ch_meta", info_w, 84)
+            canvas.text(0, 0, string.format("%s #%02d (%dx%d)", sel_layer, ch, z_side, z_side), theme.text, { mono = true, size = theme.small_size })
+            local text_x = 0
+            if sel_layer == "conv1" and filters and #filters.values >= (ch + 1) * 9 then
                 local fmax = 1e-4
-                local fbase = ch * 9
-                for i = 1, 9 do
-                    local wv = fv[fbase + i]
-                    filt_buf[i] = wv
-                    local awv = if wv < 0 then -wv else wv
-                    if awv > fmax then fmax = awv end
-                end
-                local fsize = 46
-                canvas.image(8, 10, fsize, fsize, filt_img, {
-                    colormap = "rdbu",
-                    min = -fmax,
-                    max = fmax,
-                })
-                local fstep = fsize / 3.0
-                for g = 1, 2 do
-                    canvas.line(8 + g * fstep, 10, 8 + g * fstep, 10 + fsize, theme.with_alpha(theme.ground, 160), 1.0)
-                    canvas.line(8, 10 + g * fstep, 8 + fsize, 10 + g * fstep, theme.with_alpha(theme.ground, 160), 1.0)
-                end
-                canvas.rect(8, 10, fsize, fsize, theme.rule, 1.0)
-                text_x = 64
+                for i = 1, 9 do filt_buf[i] = filters.values[ch * 9 + i] fmax = math.max(fmax, math.abs(filt_buf[i])) end
+                tensor_view.draw("filter", 0, 20, 48, 48, filt_img, { colormap = "rdbu", min = -fmax, max = fmax, colorbar = false, show_caption = false })
+                text_x = 56
             end
-
-            canvas.text(text_x, 8, string.format("%s #%02d (%dx%d)", sel_layer, ch, z_side, z_side), theme.text, { mono = true, size = theme.small_size })
             if has_zoom then
-                local mean_v = z_sum / slice_len
-                local l2_v = math.sqrt(z_l2)
-                local act_p = (z_active / slice_len) * 100.0
-                canvas.text(text_x, 26, string.format("max %6.3f   mean %6.3f", z_max, mean_v), theme.secondary, { mono = true, size = theme.small_size })
-                canvas.text(text_x, 44, string.format("L2  %6.3f   act  %5.1f%%", l2_v, act_p), theme.secondary, { mono = true, size = theme.small_size })
-            else
-                canvas.text(text_x, 28, "waiting", theme.faint, { mono = true, size = theme.small_size })
+                canvas.text(text_x, 20, string.format("max %.3f", z_max), theme.secondary, { mono = true, size = theme.small_size })
+                canvas.text(text_x, 34, string.format("mean %.3f", z_sum / slice_len), theme.secondary, { mono = true, size = theme.small_size })
+                canvas.text(text_x, 48, string.format("L2 %.3f", math.sqrt(z_l2)), theme.secondary, { mono = true, size = theme.small_size })
+                canvas.text(text_x, 62, string.format("active %.1f%%", z_active / slice_len * 100), theme.secondary, { mono = true, size = theme.small_size })
             end
             canvas.finish()
 

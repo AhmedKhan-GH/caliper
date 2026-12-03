@@ -1,0 +1,182 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Spatial Invariance"
+description = "Measure prediction changes and classification consistency under one-pixel shifts."
+
+[[source]]
+id = "images"
+catalog = "live:probe.images"
+
+[[source]]
+id = "labels"
+catalog = "live:probe.labels"
+
+[[source]]
+id = "eval_result"
+catalog = "live:eval.classification"
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+
+[[state]]
+id = "probe_method"
+type = "text"
+default = "shift"
+
+[[state]]
+id = "probe_digit"
+type = "integer"
+default = 0
+
+[[state]]
+id = "cover_index"
+type = "integer"
+default = 3
+
+[[state]]
+id = "probe_x"
+type = "integer"
+default = 0
+
+[[state]]
+id = "probe_y"
+type = "integer"
+default = 0
+
+[[state]]
+id = "true_class"
+type = "integer"
+default = 0
+
+[[state]]
+id = "probe_count"
+type = "integer"
+default = 0
+
+[[state]]
+id = "scan_step"
+type = "integer"
+default = 0
+
+[[state]]
+id = "score_case"
+type = "integer"
+default = -1
+
+[[state]]
+id = "score_step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "score_label"
+type = "integer"
+default = 0
+
+[[state]]
+id = "score_origin"
+type = "text"
+default = ""
+
+[[state]]
+id = "retained"
+type = "boolean"
+default = false
+
+[[state]]
+id = "completed"
+type = "integer"
+default = 0
+
+[[state]]
+id = "complete_digits"
+type = "integer"
+default = 0
+
+[[state]]
+id = "top1_change"
+type = "number"
+default = -1
+
+[[state]]
+id = "consistency"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_0"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_1"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_2"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_3"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_4"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_5"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_6"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_7"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_8"
+type = "number"
+default = -1
+
+[[state]]
+id = "score_9"
+type = "number"
+default = -1
+
+[[panel]]
+id = "probe_stage"
+primitive = "ui"
+title = "Digit Probe"
+bind = { loss = "loss", images = "images", labels = "labels", eval_result = "eval_result" }
+
+[[program]]
+id = "probe_stage_ui"
+panel = "probe_stage"
+piece = { from = "workspace", name = "mnist_transform_probe", version = 1, hash = "sha256:7b22edcc9d3a8f73245de422549bb0b3b626a42942c4b918d9e902de5a58418e" }
+
+[[panel]]
+id = "probe_scores"
+primitive = "ui"
+title = "Scores And Measures"
+
+[[program]]
+id = "probe_scores_ui"
+panel = "probe_scores"
+piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:ddef7166613252ba4318d49a709e260c71ca996ffd3252471452792dc9b2d47a" }
+
+[layout]
+split = "horizontal"
+shares = [68.0, 32.0]
+children = [{ panel = "probe_stage", min = [42, 25] }, { panel = "probe_scores", min = [24, 25] }]

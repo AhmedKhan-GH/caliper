@@ -8,8 +8,10 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -271,6 +273,16 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.tensors["eval_input"] = make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5);
         in.tensors["eval_fc1"] = make_synthetic_tensor({1, 128}, 1.0, 0.3);
     }
+    if (name == "digit_occlusion" || name == "spatial_invariance") {
+        in.tensors["images"] = make_synthetic_tensor({512, 28, 28}, 0.4, 0.5);
+        in.tensors["labels"] = {{512}, "f32", std::vector<double>(512, 4)};
+        in.states["probe_method"] = name == "spatial_invariance" ? "shift" : "occlusion";
+    }
+    if (name == "mnist_probe_scores") {
+        const auto probabilities = make_probs_tensor(1, 4);
+        for (int c = 0; c < 10; ++c) in.states["score_" + std::to_string(c)] = probabilities.values[c];
+        in.states["true_class"] = 4;
+    }
     return in;
 }
 
@@ -280,17 +292,33 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
     }
     for (const auto& cmd : out.commands) {
         if (cmd.name != "run.eval") continue;
-        if (!cmd.args.contains("values") || !cmd.args["values"].is_array()) continue;
-        const auto& vals = cmd.args["values"];
-        const std::size_t batch = vals.size() / 784u;
-        if (batch == 0) continue;
         caliper_ui::UiTensorData ev_in;
+        if (const auto found = cmd.buffers.find("values"); found != cmd.buffers.end()) {
+            const auto& bytes = *found->second;
+            ev_in.values.resize(bytes.size() / sizeof(float));
+            for (std::size_t i = 0; i < ev_in.values.size(); ++i) {
+                float value;
+                std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
+                ev_in.values[i] = value;
+            }
+        } else if (cmd.args.contains("values") && cmd.args["values"].is_array()) {
+            for (const auto& value : cmd.args["values"]) ev_in.values.push_back(value.get<double>());
+        }
+        const std::size_t batch = ev_in.values.size() / 784u;
+        if (batch == 0) continue;
         ev_in.shape = {static_cast<std::int64_t>(batch), 1, 28, 28};
         ev_in.dtype = "f32";
-        ev_in.values.reserve(vals.size());
-        for (const auto& v : vals) ev_in.values.push_back(v.get<double>());
+        auto probabilities = make_probs_tensor(batch, 4);
+        caliper_ui::UiTensorData paired{{static_cast<std::int64_t>(batch), 795}, "f32", std::vector<double>(batch * 795)};
+        paired.generation = in.tensors["eval_result"].generation + 1;
+        for (std::size_t row = 0; row < batch; ++row) {
+            paired.values[row * 795] = static_cast<double>(in.step.value_or(-1));
+            std::copy_n(ev_in.values.begin() + row * 784, 784, paired.values.begin() + row * 795 + 1);
+            std::copy_n(probabilities.values.begin() + row * 10, 10, paired.values.begin() + row * 795 + 785);
+        }
+        in.tensors["eval_result"] = std::move(paired);
         in.tensors["eval_input"] = std::move(ev_in);
-        in.tensors["eval_probs"] = make_probs_tensor(batch, 4);
+        in.tensors["eval_probs"] = std::move(probabilities);
         in.tensors["eval_output"] = make_logits_tensor(batch, 4);
         in.tensors["eval_fc1"] = make_synthetic_tensor({static_cast<std::int64_t>(batch), 128}, 1.0, 0.3);
     }
@@ -309,6 +337,9 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         "morph_boundary_stage",
         "morph_digit_selector",
         "pool_and_channel_detail",
+        "digit_occlusion",
+        "spatial_invariance",
+        "mnist_probe_scores",
     };
 
     HeadlessImGui ui;
@@ -323,7 +354,9 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
     for (const std::string& name : exemplars) {
         CAPTURE(name);
-        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau";
+        const bool probe = name == "digit_occlusion" || name == "spatial_invariance";
+        const std::string piece = probe ? "mnist_transform_probe" : name;
+        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / "1" / "ui.luau";
         const std::string src = read_file_text(path);
 
         caliper_ui::UiPanelHost host;
@@ -333,8 +366,10 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
         caliper_ui::UiFrameInput in = make_exemplar_input(name);
 
-        // Warmup frames let lazy tensor caches and morph's 3-pass adaptive sweep settle.
-        for (int f = 1; f <= kWarmupFrames; ++f) {
+        // Probe scans must finish before heap growth becomes a leak measurement.
+        const int expected = name == "spatial_invariance" ? 512 * 9 : 23 * 23;
+        int warmup_frames = 0;
+        for (int f = 1; f <= kSoakFrames; ++f) {
             ui.new_frame();
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
             ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
@@ -347,7 +382,10 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
                             name << " warmup frame " << f << ": " << out.error.code << ": " << out.error.message);
             REQUIRE_FALSE(out.error_card);
             service_synthetic_eval(out, in);
+            warmup_frames = f;
+            if (f >= kWarmupFrames && (!probe || in.states.at("completed") == expected)) break;
         }
+        if (probe) REQUIRE(in.states.at("completed") == expected);
 
         const std::size_t warmup_heap = host.collect_garbage();
         std::size_t heap_500 = 0;
@@ -361,7 +399,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
             ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
             ImGui::Begin(("Soak " + name).c_str());
-            in.frame = static_cast<std::uint64_t>(kWarmupFrames + f);
+            in.frame = static_cast<std::uint64_t>(warmup_frames + f);
             const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(768.0f, 608.0f), in, look);
             ImGui::End();
             ui.end_frame();
@@ -378,7 +416,8 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
         const std::size_t final_heap = host.collect_garbage();
         const std::size_t peak_heap = host.peak_memory_bytes();
-        const std::size_t samples[5] = {warmup_heap, heap_500, heap_1000, heap_1500, final_heap};
+        // A cache can shrink after warmup. Check its steady span separately from net growth.
+        const std::size_t samples[4] = {heap_500, heap_1000, heap_1500, final_heap};
         std::size_t min_heap = samples[0];
         std::size_t max_heap = samples[0];
         for (std::size_t s : samples) {
@@ -404,9 +443,9 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
                     avg_ms);
         std::fflush(stdout);
 
-        // Fixed fixtures retain constant live data. Two exemplars vary by at most
-        // 560 B across these checkpoints on arm64. A 1 KiB allowance covers that
-        // measured variation without counting free slots in Luau allocator pages.
+        // Fixed fixtures retain constant live data. The original arm64 measurement
+        // varied by 560 B. Keep its 1 KiB allowance for steady variation and growth,
+        // without counting free slots in Luau allocator pages.
         constexpr std::size_t kLiveHeapDriftBytes = 1024u;
         CHECK_MESSAGE(heap_range <= kLiveHeapDriftBytes,
                       name << " post-GC heap span " << heap_range << " B exceeded the 1 KiB live-heap allowance");

@@ -1,0 +1,46 @@
+--!strict
+
+return {
+    draw = function(_ctx: UiContext): ()
+        local digit = state_typed.int("probe_digit", 0)
+        local x, y = state_typed.int("probe_x", 0), state_typed.int("probe_y", 0)
+        local label = state_typed.int("true_class", 0, 0, 9)
+        local shift = state_typed.str("probe_method", "occlusion") == "shift"
+        ui.area("position", 0, 0, 1, 0.19, function()
+            ui.text(string.format("Probe %d  /  True Class %d", digit, label))
+            ui.text(string.format("%s (%+d, %+d) px", if shift then "Shift" else "Cover Origin", x, y))
+            if state_typed.bool("retained", false) then
+                ui.text_muted("Prior: " .. state_typed.str("score_origin", "No Result"))
+            else ui.text_muted("Selected Position Scores") end
+        end)
+        ui.area("probabilities", 0, 0.19, 1, 0.53, function()
+            local p: { number } = {}
+            for c = 0, 9 do
+                local value = state_typed.number("score_" .. c, -1)
+                if value >= 0 then table.insert(p, value) end
+            end
+            local w, h = ui.avail_size()
+            canvas.begin("scores", w, h)
+            class_bars.draw(0, 0, w, h, p, { index_base = 0, true_class = state_typed.int("score_label", label), retained = state_typed.bool("retained", false) })
+            canvas.finish()
+        end)
+        ui.area("summary", 0, 0.74, 1, 0.26, function()
+            if shift then
+                local n = state_typed.int("complete_digits", 0)
+                ui.text(string.format("%d / %d Complete Digits", n, state_typed.int("probe_count", 0)))
+                if n > 0 then
+                    ui.text(string.format("Top-1 Change: %.1f%%", state_typed.number("top1_change", 0) * 100))
+                    ui.text(string.format("Consistency: %.1f%%", state_typed.number("consistency", 0) * 100))
+                else ui.text_muted("Awaiting all nine shifts per digit.") end
+                ui.text_muted("Change: center to one pixel down.")
+                ui.text_muted("Consistency: all 81 shift pairs.")
+            else
+                ui.text("Occlusion Method")
+                ui.text_muted("Grey fill: training mean 0.1307.")
+                ui.text_muted("Stride: one pixel, valid origins.")
+                ui.text_muted("Cover: model receptive field.")
+                ui.text_muted("Map: true-label score or top class.")
+            end
+        end)
+    end,
+}

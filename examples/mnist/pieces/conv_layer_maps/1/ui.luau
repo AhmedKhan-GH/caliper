@@ -30,22 +30,6 @@ end
 
 local last_sig = ""
 
-local function read_text_state(key: string, fallback: string): string
-    local v = state.get(key)
-    if type(v) == "string" then
-        return v
-    end
-    return fallback
-end
-
-local function read_int_state(key: string, fallback: number): number
-    local v = state.get(key)
-    if type(v) == "number" then
-        return math.floor(v + 0.5)
-    end
-    return fallback
-end
-
 local function build_sig(c1: TensorData?, c2: TensorData?, probs: TensorData?, act_mode: string, sort_mode: string): string
     local p0 = 0.0
     local p3 = 0.0
@@ -222,6 +206,7 @@ local function draw_mosaic_band(
 
     local inp = canvas.begin(layer_id .. "_mosaic", cw, ch_px)
     local lp = canvas.local_pointer()
+    local _sx, _sy, selection = canvas.drag(layer_id .. "_select", lp.x, lp.y, { radius = 0 })
     canvas.rect_filled(0, 0, cw, ch_px, theme.deep)
     if has_data then
         canvas.image(0, 0, cw, ch_px, img, {
@@ -266,7 +251,7 @@ local function draw_mosaic_band(
             canvas.rect_filled(bx, by, bw + 8, bh + 4, theme.with_alpha(theme.plate, 238))
             canvas.rect(bx, by, bw + 8, bh + 4, theme.rule, 1.0)
             canvas.text(bx + 4, by + 2, badge, theme.text, { mono = true, size = theme.small_size })
-            if lp.pressed or inp.clicked then
+            if selection.active or selection.released then
                 state.set("selected_layer", layer_id)
                 state.set("selected_channel", hch)
             end
@@ -279,11 +264,11 @@ end
 
 return {
     draw = function(_ctx: UiContext): ()
-        local act_mode = read_text_state("act_mode", "relu")
-        local sort_mode = read_text_state("sort_mode", "index")
-        local cmap = read_text_state("colormap", "magma")
-        local sel_layer = read_text_state("selected_layer", "conv1")
-        local sel_ch = read_int_state("selected_channel", 0)
+        local act_mode = state_typed.str("act_mode", "relu")
+        local sort_mode = state_typed.str("sort_mode", "index")
+        local cmap = state_typed.str("colormap", "magma")
+        local sel_layer = state_typed.str("selected_layer", "conv1")
+        local sel_ch = state_typed.int("selected_channel", 0)
 
         local act_idx = if act_mode == "signed" then 2 else 1
         local next_act, act_ch = ui.segmented("##act", act_idx, { "ReLU", "Signed" })
@@ -308,7 +293,7 @@ return {
                 break
             end
         end
-        local next_pal, pal_ch = ui.combo("Palette", pal_idx, PALETTES)
+        local next_pal, pal_ch = ui.segmented("##palette", pal_idx, PALETTES)
         if pal_ch then
             cmap = PALETTES[next_pal] or "magma"
             state.set("colormap", cmap)

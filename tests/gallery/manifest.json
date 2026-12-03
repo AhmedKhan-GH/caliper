@@ -25,6 +25,20 @@
       "reference": "exemplars/morph.png"
     },
     {
+      "id": "exemplars/spatial_invariance",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/spatial_invariance/spatial_invariance.blueprint.toml",
+      "reference": "exemplars/spatial_invariance.png"
+    },
+    {
+      "id": "exemplars/digit_occlusion",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/digit_occlusion/digit_occlusion.blueprint.toml",
+      "reference": "exemplars/digit_occlusion.png"
+    },
+    {
       "id": "gesture_replay/before",
       "kind": "gesture_replay",
       "workspace": "tests/gallery/gesture_replay",

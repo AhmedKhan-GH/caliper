@@ -900,6 +900,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         "dense_layer_response",
         "morph_boundary_stage",
         "morph_digit_selector",
+        "mnist_transform_probe",
+        "mnist_probe_scores",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(name);
@@ -950,6 +952,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
         mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
         mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
+        mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
+        mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
     };
     for (const fs::path& bp_path : kGoodBlueprints) {
         CAPTURE(bp_path.string());

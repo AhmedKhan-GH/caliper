@@ -85,6 +85,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_label_layout.cpp
         tests/test_ui_scene_views.cpp
         tests/test_gesture_replay_gallery.cpp
+        tests/test_gallery_exemplars.cpp
         tests/test_gallery_motion.cpp
         tests/test_gallery_free_layout.cpp
         tests/test_gallery_source_views.cpp

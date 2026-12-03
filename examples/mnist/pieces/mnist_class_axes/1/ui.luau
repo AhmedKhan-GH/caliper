@@ -1,19 +1,6 @@
 --!strict
 
 -- Consistent 10-digit class palette (distinct on Sternbild dark ground and separate from bronze accent)
-local CLASS_RGB: { { number } } = {
-	{ 78, 154, 241 },  -- 0 Steel Blue
-	{ 239, 98, 98 },   -- 1 Coral Red
-	{ 64, 196, 170 },  -- 2 Mint Teal
-	{ 176, 122, 238 }, -- 3 Violet
-	{ 146, 204, 82 },  -- 4 Lime Olive
-	{ 235, 118, 178 }, -- 5 Rose Pink
-	{ 72, 196, 232 },  -- 6 Sky Cyan
-	{ 244, 152, 86 },  -- 7 Warm Peach
-	{ 124, 138, 240 }, -- 8 Periwinkle
-	{ 224, 206, 92 },  -- 9 Sand Gold
-}
-
 local DIGIT_LABELS: { string } = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
 local SPACE_ITEMS: { string } = { "Probabilities", "Logits" }
 local FILTER_ITEMS: { string } = { "All", "Errors" }
@@ -56,9 +43,7 @@ end
 local R_EQ = math.sqrt(0.2)
 
 local function class_color(c: number, alpha: number): number
-	local idx = math.clamp(math.floor(c) + 1, 1, 10)
-	local rgb = CLASS_RGB[idx]
-	return theme.rgba(rgb[1], rgb[2], rgb[3], alpha)
+	return theme.with_alpha(theme.series_color(c + 1), alpha)
 end
 
 -- Build initial 10x10 real orthogonal DFT basis (rows and columns orthonormal)
@@ -207,15 +192,7 @@ end
 -- Module-local interactive state
 local basis: { { number } } = make_initial_basis()
 local basis_ver = 1
-local dragging_axis: number? = nil
-local hovered_axis: number? = nil
-local was_down = false
-local last_drag_mx = 0.0
-local last_drag_my = 0.0
-local has_drag_pos = false
-local suppress_pick_frames = 0
-local scrubbing_timeline = false
-local was_timeline_down = false
+local basis_before_drag = make_initial_basis()
 local last_latest_step = 0
 
 local filter_mode = 1
@@ -834,12 +811,11 @@ end
 
 return {
 	draw = function(ctx: UiContext): ()
-		local raw_space = state.get("projection_space")
+		local raw_space = state_typed.str("projection_space", "probs")
 		local space_idx = if raw_space == "logits" then 2 else 1
 		local use_logits = space_idx == 2
 
-		local raw_sel = state.get("selected_digit")
-		local sel_idx = if type(raw_sel) == "number" then math.clamp(math.floor(raw_sel + 0.5), 0, 511) else 0
+		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
 
 		local cur_info = cursor.get()
 
@@ -861,8 +837,7 @@ return {
 			traj_proj_key = ""
 			data_ver += 1
 			traj_ver += 1
-			scrubbing_timeline = false
-			was_timeline_down = false
+
 		end
 		if cur_info.latest > 0 then
 			last_latest_step = cur_info.latest
@@ -949,24 +924,24 @@ return {
 			if ui.small_button("Reset Axes") then
 				basis = make_initial_basis()
 				basis_ver += 1
-				dragging_axis = nil
-				has_drag_pos = false
+
 			end
 
-			if cached_n > 0 then
-				ui.text_mono(
-					string.format(
-						"step %d  acc %.1f%%  err %d/%d",
-						cur_info.step,
-						cached_acc * 100.0,
-						cached_error_count,
-						cached_n
-					)
-				)
-			else
-				ui.text_muted("Waiting for probe batch")
-			end
 		end)
+
+		if cached_n > 0 then
+			ui.text_mono(
+				string.format(
+					"step %d  acc %.1f%%  err %d/%d",
+					cur_info.step,
+					cached_acc * 100.0,
+					cached_error_count,
+					cached_n
+				)
+			)
+		else
+			ui.text_muted("Waiting for probe batch")
+		end
 
 		-- Toolbar row 2: Class filter strip + vector Step History scrubber
 		ui.row(function()
@@ -976,6 +951,8 @@ return {
 				class_filter = next_cls
 			end
 
+        end)
+        ui.row(function()
 			if cur_info.has_history and #cur_info.steps > 1 then
 				local steps = cur_info.steps
 				local step_count = #steps
@@ -997,68 +974,10 @@ return {
 					cursor.step(1)
 				end
 
-				local rem_w, _rem_h = ui.avail_size()
-				local status_reserve = if cur_info.live then 130 else 176
-				local bar_w = math.clamp(rem_w - status_reserve, 96, 380)
-				local trect, tinp = canvas.reserve("step_timeline", bar_w, 22)
-
-				local pad_x = 8.0
-				local lx1 = pad_x
-				local lx2 = math.max(pad_x + 4.0, trect.w - pad_x)
-				local track_w = lx2 - lx1
-				local mid_y = trect.y + trect.h * 0.5
-
-				if (tinp.hovered and tinp.down and not was_timeline_down) or tinp.clicked then
-					scrubbing_timeline = true
-				elseif not tinp.down then
-					scrubbing_timeline = false
-				end
-				was_timeline_down = tinp.down
-
-				if tinp.clicked or (scrubbing_timeline and tinp.down) then
-					local frac = math.clamp((tinp.x - lx1) / track_w, 0.0, 1.0)
-					local target_idx = math.clamp(math.floor(frac * (step_count - 1) + 0.5) + 1, 1, step_count)
-					local target_step = steps[target_idx]
-					if target_step ~= nil and target_step ~= cur_info.step then
-						cursor.set(target_step)
-						active_pos = target_idx
-					end
-				end
-
-				if not tinp.down then
-					scrubbing_timeline = false
-				end
-
-				local frac_cur = if step_count > 1 then (active_pos - 1) / (step_count - 1) else 1.0
-				local tx1 = trect.x + lx1
-				local tx2 = trect.x + lx2
-				local thumb_x = tx1 + frac_cur * track_w
-
-				canvas.rect_filled(trect.x, trect.y, trect.w, trect.h, theme.plate)
-				canvas.rect(trect.x, trect.y, trect.w, trect.h, theme.rule, 1.0)
-				canvas.line(tx1, mid_y, tx2, mid_y, theme.rule, 2.0)
-				canvas.line(tx1, mid_y, thumb_x, mid_y, theme.accent, 2.5)
-
-				local tick_stride = math.max(1, math.floor(step_count / 48))
-				for k = 1, step_count, tick_stride do
-					local tf = (k - 1) / (step_count - 1)
-					local tx = tx1 + tf * track_w
-					canvas.line(tx, mid_y - 3.5, tx, mid_y + 3.5, theme.with_alpha(theme.secondary, 145), 1.0)
-				end
-
-				canvas.rect_filled(thumb_x - 3.5, trect.y + 4.0, 7.0, trect.h - 8.0, theme.accent)
-				canvas.rect(thumb_x - 3.5, trect.y + 4.0, 7.0, trect.h - 8.0, theme.text, 1.0)
-
-				ui.text_mono(string.format("%d..%d (%d)", cur_info.first, cur_info.latest, step_count))
-				if not cur_info.live then
-					if ui.small_button("Live") then
-						cursor.follow()
-					end
-				end
-			else
-				scrubbing_timeline = false
-				was_timeline_down = false
-			end
+                local next_pos, changed = ui.slider_int("##step", active_pos, 1, step_count, { format = tostring(cur_info.step) })
+                if changed then cursor.set(steps[next_pos]) end
+                if not cur_info.live and ui.small_button("Live") then cursor.follow() end
+            end
 		end)
 
 		-- Prominent Live Empirical Caption (separation milestones + exact confused/boundary digits)
@@ -1085,11 +1004,10 @@ return {
 		local legend_h = 26
 		local view_h = math.max(180, avail_h - legend_h - theme.gap * 2 - 4)
 
-		local scene_interactive = (dragging_axis == nil) and (hovered_axis == nil)
 
 		if scene.begin("class_axes_scene", avail_w, view_h, {
 			camera = "pan_zoom",
-			interactive = scene_interactive,
+			interactive = true,
 			half_height = 1.06,
 			center_x = 0.0,
 			center_y = 0.0,
@@ -1101,72 +1019,33 @@ return {
 				handle_py[c] = hy
 			end
 
-			local cur = scene.input()
-			local pressed = cur.down and not was_down
-			local released = (not cur.down) and was_down
-			was_down = cur.down
-
-			local nearest_axis: number? = nil
-			local nearest_d2 = 18.0 * 18.0
-			if cur.hovered or dragging_axis ~= nil then
-				for c = 1, 10 do
-					local dx = cur.x - handle_px[c]
-					local dy = cur.y - handle_py[c]
-					local d2 = dx * dx + dy * dy
-					if d2 <= nearest_d2 then
-						nearest_d2 = d2
-						nearest_axis = c
-					end
-				end
-			end
-			hovered_axis = nearest_axis
-
-			if cur.double_clicked and nearest_axis ~= nil then
-				local ax = basis[nearest_axis]
-				local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
-				local dx_w = if len > 1e-4 then ax[1] / len else 1.0
-				local dy_w = if len > 1e-4 then ax[2] / len else 0.0
-				if rotate_basis_for_drag(basis, nearest_axis, dx_w * 0.92, dy_w * 0.92) then
-					basis_ver += 1
-					for c = 1, 10 do
-						local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
-						handle_px[c] = hx
-						handle_py[c] = hy
-					end
-				end
-				suppress_pick_frames = 3
-			elseif pressed and nearest_axis ~= nil then
-				dragging_axis = nearest_axis
-				last_drag_mx = cur.x
-				last_drag_my = cur.y
-				has_drag_pos = true
-			end
-
-			if dragging_axis ~= nil and cur.down then
-				local mx = cur.x
-				local my = cur.y
-				if (not has_drag_pos) or math.abs(mx - last_drag_mx) > 1e-4 or math.abs(my - last_drag_my) > 1e-4 then
-					last_drag_mx = mx
-					last_drag_my = my
-					has_drag_pos = true
-					local wx, wy, _wz = scene.pixels_to_world(mx, my, 0.0)
-					if rotate_basis_for_drag(basis, dragging_axis, wx, wy) then
-						basis_ver += 1
-						for c = 1, 10 do
-							local hx, hy = scene.world_to_pixels(basis[c][1], basis[c][2], 0.0)
-							handle_px[c] = hx
-							handle_py[c] = hy
-						end
-					end
-				end
-			elseif released and dragging_axis ~= nil then
-				dragging_axis = nil
-				has_drag_pos = false
-				suppress_pick_frames = 3
-			elseif not cur.down then
-				dragging_axis = nil
-				has_drag_pos = false
-			end
+            local cur = scene.input()
+            local active_axis: number? = nil
+            local nearest_axis: number? = nil
+            for c = 1, 10 do
+                local wx, wy, drag = canvas.drag("axis_" .. tostring(c), basis[c][1], basis[c][2], {
+                    space = "world", radius = 18,
+                })
+                if drag.hovered then nearest_axis = c end
+                if drag.active then active_axis = c end
+                if drag.started then
+                    for row = 1, 10 do basis_before_drag[row] = table.clone(basis[row]) end
+                end
+                if drag.cancelled then
+                    for row = 1, 10 do basis[row] = table.clone(basis_before_drag[row]) end
+                    basis_ver += 1
+                elseif drag.changed and rotate_basis_for_drag(basis, c, wx, wy) then basis_ver += 1 end
+                if drag.hovered and cur.double_clicked then
+                    local ax = basis[c]
+                    local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
+                    local ux = if len > 1e-4 then ax[1] / len else 1
+                    local uy = if len > 1e-4 then ax[2] / len else 0
+                    if rotate_basis_for_drag(basis, c, ux * 0.92, uy * 0.92) then basis_ver += 1 end
+                end
+            end
+            for c = 1, 10 do
+                handle_px[c], handle_py[c] = scene.world_to_pixels(basis[c][1], basis[c][2], 0)
+            end
 
 			if cached_n > 0 then
 				local key = string.format("%d:%d:%d:%d:%d:%d", data_ver, basis_ver, if use_logits then 1 else 0, filter_mode, class_filter, sel_idx)
@@ -1215,24 +1094,24 @@ return {
 				local ca = CIRCLE_COS[s]
 				local sa = CIRCLE_SIN[s]
 				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				scene.draw_line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
 				prev_ux, prev_uy = ux, uy
 
 				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
-				scene.draw_line(prev_ix, prev_iy, ix, iy, inner_col, 1.0)
+				canvas.line(prev_ix, prev_iy, ix, iy, inner_col, 1.0)
 				prev_ix, prev_iy = ix, iy
 			end
-			scene.draw_line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
-			scene.draw_line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
+			canvas.line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
+			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
 
 			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-			scene.draw_text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+			canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
 
 			-- 5. Hollow error rings over misclassified test digits
 			local err_ring_col = theme.with_alpha(theme.text, 210)
 			for _, idx1 in proj_err_indices do
 				local ex, ey = scene.world_to_pixels(proj_xs[idx1], proj_ys[idx1], 0.0)
-				scene.draw_circle(ex, ey, 6.2, err_ring_col, 1.2)
+				canvas.circle(ex, ey, 6.2, err_ring_col, 1.2)
 			end
 
 			-- 6. 10 class centroids (diamonds)
@@ -1248,10 +1127,10 @@ return {
 						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
 						local d = 5.5
 						local cc = class_color(c - 1, 245)
-						scene.draw_line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
-						scene.draw_line(cpx + d, cpy, cpx, cpy + d, cc, 1.6)
-						scene.draw_line(cpx, cpy + d, cpx - d, cpy, cc, 1.6)
-						scene.draw_line(cpx - d, cpy, cpx, cpy - d, cc, 1.6)
+						canvas.line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
+						canvas.line(cpx + d, cpy, cpx, cpy + d, cc, 1.6)
+						canvas.line(cpx, cpy + d, cpx - d, cpy, cc, 1.6)
+						canvas.line(cpx - d, cpy, cpx, cpy - d, cc, 1.6)
 					end
 				end
 			end
@@ -1260,32 +1139,32 @@ return {
 			for c = 1, 10 do
 				local hx = handle_px[c]
 				local hy = handle_py[c]
-				local is_drag = dragging_axis == c
-				local is_hov = hovered_axis == c
+				local is_drag = active_axis == c
+				local is_hov = nearest_axis == c
 				local spoke_alpha = if (is_drag or is_hov) then 240 else 135
 				local spoke_w = if is_drag then 2.6 elseif is_hov then 2.1 else 1.3
-				scene.draw_line(ox, oy, hx, hy, class_color(c - 1, spoke_alpha), spoke_w)
+				canvas.line(ox, oy, hx, hy, class_color(c - 1, spoke_alpha), spoke_w)
 
 				local r = if is_drag then 13.0 elseif is_hov then 11.8 else 10.5
 				local fill_col = if is_drag then class_color(c - 1, 240) else theme.with_alpha(theme.plate, 242)
 				local ring_col = if is_drag then theme.text else class_color(c - 1, 250)
 				local txt_col = if is_drag then theme.ground else theme.text
 
-				scene.draw_circle_filled(hx, hy, r, fill_col)
-				scene.draw_circle(hx, hy, r, ring_col, if (is_drag or is_hov) then 2.5 else 1.8)
-				scene.draw_text(hx - 4.0, hy - 6.5, DIGIT_LABELS[c], txt_col, true)
+				canvas.circle_filled(hx, hy, r, fill_col)
+				canvas.circle(hx, hy, r, ring_col, if (is_drag or is_hov) then 2.5 else 1.8)
+				canvas.text(hx - 4.0, hy - 6.5, DIGIT_LABELS[c], txt_col, true)
 			end
 
 			-- 8. Highlight selected digit, its trajectory start marker, and a non-overlapping pill tag
 			if cached_n > 0 and sel_idx >= 0 and sel_idx < cached_n then
 				if show_trail and #traj_xs >= 2 then
 					local sx, sy = scene.world_to_pixels(traj_xs[1], traj_ys[1], 0.0)
-					scene.draw_circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
-					scene.draw_circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)
+					canvas.circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
+					canvas.circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)
 				end
 				local spx, spy = scene.world_to_pixels(proj_xs[sel_idx + 1], proj_ys[sel_idx + 1], 0.0)
-				scene.draw_circle(spx, spy, 10.0, theme.accent, 2.2)
-				scene.draw_circle(spx, spy, 12.5, theme.with_alpha(theme.text, 215), 1.0)
+				canvas.circle(spx, spy, 10.0, theme.accent, 2.2)
+				canvas.circle(spx, spy, 12.5, theme.with_alpha(theme.text, 215), 1.0)
 
 				local slbl = cached_labels[sel_idx + 1]
 				local spred = cached_preds[sel_idx + 1]
@@ -1299,26 +1178,24 @@ return {
 				local pill_h = 18.0
 				local lx = spx + dir_x * 22.0 - (if dir_x < 0.0 then pill_w else 0.0)
 				local ly = spy + dir_y * 22.0 - pill_h * 0.5
-				scene.draw_line(spx + dir_x * 12.5, spy + dir_y * 12.5, spx + dir_x * 21.0, spy + dir_y * 21.0, theme.accent, 1.2)
-				scene.draw_rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
-				scene.draw_rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)
-				scene.draw_text(lx + 6.0, ly + 2.5, tag, theme.text, true)
+				canvas.line(spx + dir_x * 12.5, spy + dir_y * 12.5, spx + dir_x * 21.0, spy + dir_y * 21.0, theme.accent, 1.2)
+				canvas.rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
+				canvas.rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)
+				canvas.text(lx + 6.0, ly + 2.5, tag, theme.text, true)
 			end
 
 			local inp = scene.finish()
 
-			if suppress_pick_frames > 0 then
-				suppress_pick_frames -= 1
-			elseif dragging_axis == nil and nearest_axis == nil and inp.pick ~= nil and inp.pick.entity == "digits" and inp.pick.index ~= nil then
+			if active_axis == nil and nearest_axis == nil and inp.pick ~= nil and inp.pick.entity == "digits" and inp.pick.index ~= nil then
 				local picked = math.clamp(math.floor(inp.pick.index), 0, math.max(0, cached_n - 1))
 				state.set("selected_digit", picked)
 				picks.select({ entity = "digits", index = picked })
 			end
 
-			if dragging_axis ~= nil then
-				local ax = basis[dragging_axis]
+			if active_axis ~= nil then
+				local ax = basis[active_axis]
 				local norm2 = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
-				ui.tooltip(string.format("Class %d Axis  ||proj|| %.2f", dragging_axis - 1, norm2))
+				ui.tooltip(string.format("Class %d Axis  ||proj|| %.2f", active_axis - 1, norm2))
 			elseif nearest_axis ~= nil then
 				local ax = basis[nearest_axis]
 				local norm2 = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
@@ -1339,40 +1216,13 @@ return {
 			end
 		end
 
-		-- Bottom vector legend strip (every mark has a key entry)
-		local lrect, _linp = canvas.reserve("legend_bar", avail_w, legend_h)
-		canvas.rect_filled(lrect.x, lrect.y, lrect.w, lrect.h, theme.with_alpha(theme.plate, 210))
-		canvas.line(lrect.x, lrect.y, lrect.x + lrect.w, lrect.y, theme.rule, 1.0)
-		local cy = lrect.y + lrect.h * 0.5
-		local x = lrect.x + 10.0
-		local muted = theme.secondary
-
-		canvas.circle_filled(x + 4, cy, 4.0, class_color(0, 235))
-		canvas.text(x + 14, cy - 6.5, "Test digit", muted, false)
-		x += 94.0
-
-		canvas.circle_filled(x + 4, cy, 3.2, class_color(1, 225))
-		canvas.circle(x + 4, cy, 5.8, theme.text, 1.2)
-		canvas.text(x + 15, cy - 6.5, "Misclassified", muted, false)
-		x += 116.0
-
-		local d = 4.5
-		local dc = class_color(2, 240)
-		canvas.line(x + 5, cy - d, x + 5 + d, cy, dc, 1.5)
-		canvas.line(x + 5 + d, cy, x + 5, cy + d, dc, 1.5)
-		canvas.line(x + 5, cy + d, x + 5 - d, cy, dc, 1.5)
-		canvas.line(x + 5 - d, cy, x + 5, cy - d, dc, 1.5)
-		canvas.text(x + 16, cy - 6.5, "Class centroid", muted, false)
-		x += 124.0
-
-		canvas.line(x, cy, x + 16, cy, theme.accent, 2.2)
-		canvas.circle_filled(x, cy, 2.5, theme.accent)
-		canvas.text(x + 22, cy - 6.5, "Digit trajectory", muted, false)
-		x += 132.0
-
-		canvas.circle_filled(x + 7, cy, 7.2, theme.plate)
-		canvas.circle(x + 7, cy, 7.2, class_color(4, 245), 1.6)
-		canvas.text(x + 4.0, cy - 6.0, "4", theme.text, true)
-		canvas.text(x + 20, cy - 6.5, "Class axis", muted, false)
-	end,
+        local lrect, _linp = canvas.reserve("legend_bar", avail_w, legend_h)
+        legend.draw(lrect.x, lrect.y, lrect.w, {
+            { label = "Test digit", color = theme.series_color(1) },
+            { label = "Misclassified", color = theme.text },
+            { label = "Class centroid", color = theme.series_color(3) },
+            { label = "Digit trajectory", color = theme.accent },
+            { label = "Class axis", color = theme.series_color(5) },
+        }, { max_height = legend_h })
+    end,
 }

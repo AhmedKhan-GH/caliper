@@ -22,14 +22,6 @@ local fc1_active_cnt = 0
 local fc1_max_val = 1.0
 local fc1_abs_max = 1.0
 
-local function read_text_state(key: string, fallback: string): string
-    local v = state.get(key)
-    if type(v) == "string" then
-        return v
-    end
-    return fallback
-end
-
 local function sample_layer(vals: { number }?, stride: number): (number, number, number)
     if not vals or #vals == 0 then
         return 0.0, 0.0, 0.0
@@ -70,9 +62,9 @@ end
 
 return {
     draw = function(_ctx: UiContext): ()
-        local act_mode = read_text_state("act_mode", "relu")
-        local cmap = read_text_state("colormap", "magma")
-        local sel_layer = read_text_state("selected_layer", "conv1")
+        local act_mode = state_typed.str("act_mode", "relu")
+        local cmap = state_typed.str("colormap", "magma")
+        local sel_layer = state_typed.str("selected_layer", "conv1")
 
         local c1 = sources.tensor("eval_conv1")
         local c2 = sources.tensor("eval_conv2")
@@ -170,10 +162,8 @@ return {
         local w = math.max(180, math.floor(aw) - 2)
         local h = math.max(200, math.floor(ah))
 
-        ui.text("Layer Profile")
         local flow_h = 68
         local f_inp = canvas.begin("layer_flow", w, flow_h)
-        local flp = canvas.local_pointer()
         canvas.rect_filled(0, 0, w, flow_h, theme.ground)
 
         local arrow_w = 14
@@ -214,7 +204,7 @@ return {
                 canvas.line(ax1 - 3, ay + 3, ax1, ay, theme.secondary, 1.2)
             end
 
-            if st.selectable and is_hov and (flp.pressed or f_inp.clicked) then
+            if st.selectable and is_hov and f_inp.clicked then
                 state.set("selected_layer", st.name)
             end
         end
@@ -223,7 +213,7 @@ return {
         ui.spacing()
 
         local signed_mode = (act_mode == "signed")
-        local fc1_h = math.clamp(math.floor((h - flow_h - 90) * 0.44), 68, 132)
+        local fc1_h = math.clamp(math.floor(h * 0.22), 40, 96)
 
         ui.text("fc1")
         ui.same_line()
@@ -233,53 +223,21 @@ return {
             ui.text_muted("128 units  waiting")
         end
 
-        local fc1_inp = canvas.begin("fc1_grid", w, fc1_h)
-        local fc1_lp = canvas.local_pointer()
-        canvas.rect_filled(0, 0, w, fc1_h, theme.deep)
-
-        local cols = 16
-        local rows = 8
-        local cw = w / cols
-        local ch = fc1_h / rows
-        local fc1_cmap = if signed_mode then "rdbu" else cmap
-
-        if has_fc1 and fc1_post then
-            for r = 0, rows - 1 do
-                for c = 0, cols - 1 do
-                    local u = r * cols + c
-                    local val = if signed_mode and has_fc1_pre and fc1_pre then fc1_pre.values[u + 1] else fc1_post.values[u + 1]
-                    local t = 0.0
-                    if signed_mode then
-                        t = math.clamp(0.5 + 0.5 * (val / fc1_abs_max), 0.0, 1.0)
-                    else
-                        t = math.clamp(val / fc1_max_val, 0.0, 1.0)
-                    end
-                    local col = theme.colormap(fc1_cmap, t)
-                    local x = c * cw
-                    local y = r * ch
-                    canvas.rect_filled(x + 0.5, y + 0.5, math.max(1.0, cw - 1.0), math.max(1.0, ch - 1.0), col)
-                end
-            end
-
-            if fc1_lp.hovered then
-                local hc = math.clamp(math.floor(fc1_lp.x / cw), 0, cols - 1)
-                local hr = math.clamp(math.floor(fc1_lp.y / ch), 0, rows - 1)
-                local hov_u = hr * cols + hc
-                canvas.rect(hc * cw + 0.5, hr * ch + 0.5, cw - 1.0, ch - 1.0, theme.accent, 1.8)
-                local post_v = fc1_post.values[hov_u + 1] or 0.0
-                local pre_v = if has_fc1_pre and fc1_pre then (fc1_pre.values[hov_u + 1] or 0.0) else post_v
-                local tip = string.format("fc1 #%03d  relu %.3f  raw %.3f", hov_u, post_v, pre_v)
-                local bw, bh = canvas.text_size(tip, { mono = true, size = theme.small_size })
-                local bx = math.clamp(hc * cw + 6, 2, math.max(2, w - bw - 10))
-                local by = math.clamp(hr * ch - bh - 6, 2, math.max(2, fc1_h - bh - 6))
-                canvas.rect_filled(bx, by, bw + 8, bh + 4, theme.with_alpha(theme.plate, 238))
-                canvas.rect(bx, by, bw + 8, bh + 4, theme.rule, 1.0)
-                canvas.text(bx + 4, by + 2, tip, theme.text, { mono = true, size = theme.small_size })
-            end
-        end
-        local _ = fc1_inp.hovered
-        canvas.rect(0, 0, w, fc1_h, theme.rule, 1.0)
+        canvas.begin("fc1_grid", w, fc1_h)
+        local data = if signed_mode and has_fc1_pre then fc1_pre else fc1_post
+        local grid = tensor_view.draw("fc1", 0, 0, w, fc1_h, if data then data.values else nil, {
+            width = 16, height = 8, colormap = if signed_mode then "rdbu" else cmap,
+            min = if signed_mode then -fc1_abs_max else 0,
+            max = if signed_mode then fc1_abs_max else fc1_max_val,
+            show_caption = false, colorbar = false,
+        })
         canvas.finish()
+        if grid.hovered and grid.row and grid.col then
+            local unit = grid.row * 16 + grid.col
+            local post = if has_fc1 and fc1_post then fc1_post.values[unit + 1] or 0 else 0
+            local pre = if has_fc1_pre and fc1_pre then fc1_pre.values[unit + 1] or post else post
+            ui.tooltip(string.format("fc1 #%03d  relu %.3f  raw %.3f", unit, post, pre))
+        end
 
         ui.spacing()
 
@@ -321,13 +279,13 @@ return {
         end
 
         local _, rem_h = ui.avail_size()
-        local fc2_h = math.max(96, math.floor(rem_h) - 2)
+        local fc2_h = math.max(32, math.floor(rem_h) - 2)
         canvas.begin("fc2_logits", w, fc2_h)
         canvas.rect_filled(0, 0, w, fc2_h, theme.deep)
 
-        local top_m = 18
-        local bot_m = 32
-        local plot_h = math.max(24, fc2_h - top_m - bot_m)
+        local top_m = theme.space_2
+        local bot_m = theme.row_height
+        local plot_h = math.max(1, fc2_h - top_m - bot_m)
         local pos_frac = math.clamp(pos_max / (pos_max + neg_max), 0.28, 0.72)
         local zero_y = top_m + plot_h * pos_frac
         local pos_space = math.max(8, zero_y - top_m)
@@ -336,7 +294,7 @@ return {
 
         local slot_w = (w - 12) / 10.0
         local bar_w = math.max(8, slot_w - 8)
-        local neg_col = theme.rgba(96, 134, 178, 210)
+        local neg_col = theme.with_alpha(theme.series_color(1), 210)
         local pos_col = theme.with_alpha(theme.line, 195)
 
         if has_fc2 and fc2 then
@@ -350,13 +308,13 @@ return {
                     local bh = (lv / pos_max) * pos_space
                     local col = if is_top then theme.accent else pos_col
                     canvas.rect_filled(bx, zero_y - bh, bar_w, math.max(1.5, bh), col)
-                    canvas.text(cx, math.max(2, zero_y - bh - 13), string.format("%+.1f", lv), if is_top then theme.accent else theme.secondary, { mono = true, size = theme.small_size, align_x = 0.5 })
                 else
                     local bh = (-lv / neg_max) * neg_space
                     canvas.rect_filled(bx, zero_y, bar_w, math.max(1.5, bh), neg_col)
-                    canvas.text(cx, math.min(fc2_h - 28, zero_y + bh + 2), string.format("%.1f", lv), theme.faint, { mono = true, size = theme.small_size, align_x = 0.5 })
                 end
 
+                local lp = canvas.local_pointer()
+                if lp.hovered and math.abs(lp.x - cx) < slot_w / 2 then ui.tooltip(string.format("Class %d: %+.3f", d, lv)) end
                 local lbl_col = if is_top then theme.accent else theme.secondary
                 canvas.text(cx, fc2_h - 14, string.format("%d", d), lbl_col, { mono = true, size = theme.mono_size, align_x = 0.5 })
             end

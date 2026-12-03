@@ -1,0 +1,8 @@
+name = "mnist_probe_scores"
+version = 1
+description = "Linked probe coordinates, retained class scores, and multi-digit shift measures"
+
+hash = "sha256:ddef7166613252ba4318d49a709e260c71ca996ffd3252471452792dc9b2d47a"
+
+[ui]
+frame_ms = 8

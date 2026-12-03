@@ -4,7 +4,8 @@ local MNIST_MEAN = 0.1307
 local MNIST_STD = 0.3081
 
 local pixels: { number } = table.create(784, 0.0)
-local normalized: { number } = table.create(784, -MNIST_MEAN / MNIST_STD)
+local normalized = buffer.create(784 * 4)
+local stroke_pixels = table.clone(pixels)
 local img_data: TensorData = {
     shape = { 28, 28 },
     dtype = "f32",
@@ -13,9 +14,6 @@ local img_data: TensorData = {
 
 local tool_mode = 1
 local brush_radius = 1.95
-local is_stroke = false
-local prev_gx = 0.0
-local prev_gy = 0.0
 local eval_count = 0
 local adopted_initial = false
 local awaiting_own_eval = false
@@ -24,7 +22,7 @@ local idle_time = 0.0
 
 local function submit_eval(): ()
     for i = 1, 784 do
-        normalized[i] = (pixels[i] - MNIST_MEAN) / MNIST_STD
+        buffer.writef32(normalized, (i - 1) * 4, (pixels[i] - MNIST_MEAN) / MNIST_STD)
     end
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
@@ -219,28 +217,10 @@ return {
     draw = function(ctx: UiContext): ()
         idle_time += (ctx.dt or 0.016)
 
-        local stamp_raw = state.get("stamp_digit")
-        if type(stamp_raw) == "number" and stamp_raw >= 0 and stamp_raw <= 9 then
-            local d = math.floor(stamp_raw + 0.5)
+        local stamp = state_typed.int("stamp_digit", -1, -1, 9)
+        if stamp >= 0 then
             state.set("stamp_digit", -1)
-            stamp_digit_strokes(d)
-        end
-
-        local ev_in = sources.tensor("eval_input")
-        if ev_in and ev_in.values and #ev_in.values >= 784 then
-            local sig = compute_sig(ev_in.values)
-            if not adopted_initial and eval_count == 0 and not is_stroke then
-                adopt_input(ev_in.values)
-                last_seen_sig = sig
-                adopted_initial = true
-            elseif sig ~= last_seen_sig then
-                last_seen_sig = sig
-                if awaiting_own_eval then
-                    awaiting_own_eval = false
-                elseif not is_stroke and idle_time > 0.45 then
-                    adopt_input(ev_in.values)
-                end
-            end
+            stamp_digit_strokes(stamp)
         end
 
         local probs_t = sources.tensor("eval_probs")
@@ -284,7 +264,7 @@ return {
 
         ui.spacing()
 
-        local reserved_below = 296
+        local reserved_below = 250
         local pad_size = math.clamp(math.min(w, h - banner_h - reserved_below), 140, 326)
         local pad_x_offset = math.max(0, math.floor((w - pad_size) * 0.5))
         if pad_x_offset > 0 then
@@ -292,30 +272,47 @@ return {
             ui.same_line(0, 0)
         end
 
-        local inp = canvas.begin("digit_pad", pad_size, pad_size)
+        canvas.begin("digit_pad", pad_size, pad_size)
         local lp = canvas.local_pointer()
-        local left_down = lp.down or lp.pressed or lp.dragging
-        local right_down = inp.buttons_down.right
-        local active_btn = left_down or right_down
-        local erase_now = right_down or (tool_mode == 2)
+        local x, y, stroke = canvas.drag("ink", lp.x, lp.y, {
+            radius = 0, min_x = 0, min_y = 0, max_x = pad_size, max_y = pad_size,
+        })
+        local ex, ey, erase = canvas.drag("eraser", lp.x, lp.y, {
+            button = "right", radius = 0, min_x = 0, min_y = 0, max_x = pad_size, max_y = pad_size,
+        })
+        local gesture = if erase.active or erase.released or erase.cancelled then erase else stroke
+        local erase_now = erase.active or erase.released or tool_mode == 2
+        if erase.active or erase.released then x, y = ex, ey end
+        local is_stroke = gesture.active or gesture.released
+        local ev_in = sources.tensor("eval_input")
+        if ev_in and ev_in.values and #ev_in.values >= 784 then
+            local sig = compute_sig(ev_in.values)
+            if not adopted_initial and eval_count == 0 and not is_stroke then
+                adopt_input(ev_in.values)
+                last_seen_sig = sig
+                adopted_initial = true
+            elseif sig ~= last_seen_sig then
+                last_seen_sig = sig
+                if awaiting_own_eval then
+                    awaiting_own_eval = false
+                elseif not is_stroke and idle_time > 0.45 then
+                    adopt_input(ev_in.values)
+                end
+            end
+        end
 
-        if active_btn and (is_stroke or lp.hovered) then
-            local gx = math.clamp(lp.x * 28.0 / pad_size, 0.0, 27.999)
-            local gy = math.clamp(lp.y * 28.0 / pad_size, 0.0, 27.999)
-            local changed = false
-            if not is_stroke then
-                is_stroke = true
-                changed = paint_dab(gx, gy, brush_radius, erase_now)
-            else
-                changed = paint_segment(prev_gx, prev_gy, gx, gy, brush_radius, erase_now)
-            end
-            prev_gx = gx
-            prev_gy = gy
-            if changed then
-                submit_eval()
-            end
-        elseif not active_btn then
-            is_stroke = false
+        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
+        if gesture.cancelled then
+            table.move(stroke_pixels, 1, 784, 1, pixels)
+            submit_eval()
+        end
+        if gesture.active or gesture.released then
+            local scale = 28 / pad_size
+            local changed = if gesture.started
+                then paint_dab(x * scale, y * scale, brush_radius, erase_now)
+                else paint_segment((x - gesture.dx) * scale, (y - gesture.dy) * scale,
+                    x * scale, y * scale, brush_radius, erase_now)
+            if changed then submit_eval() end
         end
 
         canvas.rect_filled(0, 0, pad_size, pad_size, theme.deep)
@@ -391,41 +388,9 @@ return {
         ui.text_muted(string.format("evals %d", eval_count))
 
         local _, rem_h = ui.avail_size()
-        local bars_h = math.max(150, math.min(230, math.floor(rem_h) - 2))
+        local bars_h = math.max(32, math.floor(rem_h) - 2)
         canvas.begin("probs_bars", w, bars_h)
-        canvas.rect_filled(0, 0, w, bars_h, theme.ground)
-        local row_h = bars_h / 10.0
-        local label_w = 22
-        local val_w = 54
-        local bar_x = label_w
-        local bar_max_w = math.max(20, w - label_w - val_w - 6)
-
-        for d = 0, 9 do
-            local ry = d * row_h
-            local cy = ry + row_h * 0.5
-            local p = 0.0
-            if has_probs and probs_t then
-                p = math.clamp(probs_t.values[d + 1] or 0.0, 0.0, 1.0)
-            end
-            local is_top = (d == top_digit) and has_probs
-
-            local num_col = if is_top then theme.accent else theme.secondary
-            canvas.text(4, cy, string.format("%d", d), num_col, { mono = true, size = theme.mono_size, align_y = 0.5 })
-
-            local bh = math.max(4.0, row_h - 5.0)
-            local by = cy - bh * 0.5
-            canvas.rect_filled(bar_x, by, bar_max_w, bh, theme.deep)
-
-            local fill_w = bar_max_w * p
-            if fill_w > 0.5 then
-                local fill_col = if is_top then theme.accent else theme.with_alpha(theme.line, 150)
-                canvas.rect_filled(bar_x, by, fill_w, bh, fill_col)
-            end
-            canvas.rect(bar_x, by, bar_max_w, bh, theme.rule_faint, 1.0)
-
-            local pct_col = if is_top then theme.text else theme.secondary
-            canvas.text(w - 4, cy, string.format("%4.1f%%", p * 100.0), pct_col, { mono = true, size = theme.small_size, align_x = 1.0, align_y = 0.5 })
-        end
+        class_bars.draw(0, 0, w, bars_h, probs_t, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
         canvas.finish()
     end,
 }

@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.digit-occlusion"
+name = "Digit Occlusion"
+version = "0.1.0"
+summary = "Move a grey cover across a digit and inspect true-class probability."
+kind = "blueprint"
+blueprint = "digit_occlusion.blueprint.toml"

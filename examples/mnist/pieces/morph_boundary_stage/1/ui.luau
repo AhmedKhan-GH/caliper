@@ -1,17 +1,4 @@
 --!strict
-local CLASS_COLORS: { number } = {
-    theme.rgba(92, 168, 240, 255),  -- 0
-    theme.rgba(82, 206, 148, 255),  -- 1
-    theme.rgba(235, 108, 102, 255), -- 2
-    theme.rgba(176, 132, 242, 255), -- 3
-    theme.rgba(74, 206, 224, 255),  -- 4
-    theme.rgba(238, 186, 78, 255),  -- 5
-    theme.rgba(236, 120, 178, 255), -- 6
-    theme.rgba(164, 214, 92, 255),  -- 7
-    theme.rgba(128, 152, 248, 255), -- 8
-    theme.rgba(242, 142, 82, 255),  -- 9
-}
-
 local PLOT_MODES: { string } = { "Probabilities", "Logits & Margin", "fc1 Drift" }
 
 local FP_IDX: { number } = {
@@ -100,42 +87,9 @@ local has_live_probs = false
 
 local playing = false
 local play_dir = 1.0
-local dragging_rail = false
-
-local function get_int_state(id: string, fallback: number): number
-    local v = state.get(id)
-    if type(v) == "number" then
-        return math.floor(v + 0.5)
-    end
-    return fallback
-end
-
-local function get_num_state(id: string, fallback: number): number
-    local v = state.get(id)
-    if type(v) == "number" then
-        return v
-    end
-    return fallback
-end
-
-local function get_bool_state(id: string, fallback: boolean): boolean
-    local v = state.get(id)
-    if type(v) == "boolean" then
-        return v
-    end
-    return fallback
-end
-
-local function get_str_state(id: string, fallback: string): string
-    local v = state.get(id)
-    if type(v) == "string" then
-        return v
-    end
-    return fallback
-end
 
 local function class_color(c: number): number
-    return CLASS_COLORS[c + 1] or theme.secondary
+    return theme.series_color(c + 1)
 end
 
 local function read_meta(meta_vals: { number }?, slot: number): (number, number, number, number)
@@ -610,26 +564,21 @@ return {
 
         local meta = sources.tensor("meta")
         local meta_vals: { number }? = if meta and #meta.values >= 320 then meta.values else nil
-        local slot_a = math.clamp(get_int_state("digit_a", 32), 0, 79)
-        local slot_b = math.clamp(get_int_state("digit_b", 72), 0, 79)
-        local mode = get_str_state("morph_mode", "linear")
-        local rescan = get_int_state("rescan_seq", 0)
-        local cur_alpha = math.clamp(get_num_state("morph_alpha", 0.48), 0.0, 1.0)
-        local plot_mode = math.clamp(get_int_state("plot_mode", 1), 1, 3)
-        local zoom_flip = get_bool_state("zoom_flip", false)
+        local slot_a = state_typed.int("digit_a", 32, 0, 79)
+        local slot_b = state_typed.int("digit_b", 72, 0, 79)
+        local mode = state_typed.str("morph_mode", "linear")
+        local rescan = state_typed.int("rescan_seq", 0)
+        local cur_alpha = state_typed.number("morph_alpha", 0.48, 0.0, 1.0)
+        local plot_mode = state_typed.int("plot_mode", 1, 1, 3)
+        local zoom_flip = state_typed.bool("zoom_flip", false)
 
         if playing then
-            local dt = math.clamp(ctx.dt or 0.016, 0.001, 0.1)
-            local next_a = cur_alpha + play_dir * dt * 0.22
-            if next_a >= 1.0 then
-                next_a = 1.0
-                play_dir = -1.0
-            elseif next_a <= 0.0 then
-                next_a = 0.0
-                play_dir = 1.0
-            end
-            cur_alpha = next_a
+            local target = if play_dir > 0 then 1 else 0
+            cur_alpha = anim.value("morph_play", target, { duration = math.abs(target - cur_alpha) / 0.22, curve = "linear", from = cur_alpha })
+            if anim.settled("morph_play") then play_dir = -play_dir end
             state.set("morph_alpha", cur_alpha)
+        else
+            anim.value("morph_play", cur_alpha, { duration = 0 })
         end
 
         local pair_changed = (slot_a ~= active_slot_a)
@@ -1011,16 +960,14 @@ return {
         canvas.line(cur_rx, rail_y - 5.0, cur_rx, rail_y + rail_h + 5.0, theme.text, 2.0)
         canvas.circle_filled(cur_rx, rail_y - 5.0, 3.0, theme.text)
 
-        if h_inp.pressed and h_inp.hit == "morph_rail" then
-            dragging_rail = true
-        end
-        if dragging_rail and (h_inp.down or h_inp.dragging) then
+        local lp = canvas.local_pointer()
+        local rx, _ry, rail = canvas.drag("morph_rail", math.clamp(lp.x, rail_x0, rail_x0 + rail_w), rail_y + rail_h / 2, {
+            radius = rail_h, axis = "x", min_x = rail_x0, max_x = rail_x0 + rail_w,
+        })
+        if rail.active or rail.changed then
             playing = false
-            local next_ra = math.clamp((h_inp.x - rail_x0) / rail_w, 0.0, 1.0)
-            cur_alpha = next_ra
-            state.set("morph_alpha", next_ra)
-        elseif dragging_rail and not h_inp.down then
-            dragging_rail = false
+            cur_alpha = (rx - rail_x0) / rail_w
+            state.set("morph_alpha", cur_alpha)
         end
 
         canvas.finish()
@@ -1117,7 +1064,7 @@ return {
 
         local _, rem_h = ui.avail_size()
         local bars_h = 104.0
-        local plot_h = math.clamp(rem_h - bars_h - 8.0, 165.0, 420.0)
+        local plot_h = math.clamp(rem_h - bars_h - 8.0, 92.0, 420.0)
 
         local x_lo = 0.0
         local x_hi = 1.0
@@ -1275,8 +1222,8 @@ return {
                     if f.alpha >= lim.x_min and f.alpha <= lim.x_max then
                         local mark_y = if plot_mode == 1 then f.prob elseif plot_mode == 2 then 0.0 else 0.5
                         local px, py = plot.plot_to_pixels(f.alpha, mark_y)
-                        plot.draw_circle_filled(px, py, 5.0, theme.accent)
-                        plot.draw_circle(px, py, 7.5, theme.text, 1.5)
+                        canvas.circle_filled(px, py, 5.0, theme.accent)
+                        canvas.circle(px, py, 7.5, theme.text, 1.5)
 
                         local lbl = string.format("FLIP %d->%d @ %.4f", f.from_c, f.to_c, f.alpha)
                         local box_w = math.max(146.0, #lbl * 7.4 + 12.0)
@@ -1284,24 +1231,24 @@ return {
                         local on_right = f.alpha < (lim.x_min + lim.x_max) * 0.58
                         local tx = if on_right then top_px + 6.0 else top_px - box_w - 6.0
                         local ty = top_py + 6.0 + (fi - 1) * 19.0
-                        plot.draw_rect_filled(tx - 3.0, ty - 2.0, box_w, 16.0, theme.with_alpha(theme.ground, 225))
-                        plot.draw_rect(tx - 3.0, ty - 2.0, box_w, 16.0, theme.accent, 1.0)
-                        plot.draw_text(tx, ty, lbl, theme.accent, true)
+                        canvas.rect_filled(tx - 3.0, ty - 2.0, box_w, 16.0, theme.with_alpha(theme.ground, 225))
+                        canvas.rect(tx - 3.0, ty - 2.0, box_w, 16.0, theme.accent, 1.0)
+                        canvas.text(tx, ty, lbl, theme.accent, true)
                     end
                 end
 
                 if has_live_probs and cur_alpha >= lim.x_min and cur_alpha <= lim.x_max then
                     if plot_mode == 1 then
                         local lx, ly = plot.plot_to_pixels(cur_alpha, pred_p)
-                        plot.draw_circle_filled(lx, ly, 4.5, pred_col)
-                        plot.draw_circle(lx, ly, 6.0, theme.text, 1.5)
+                        canvas.circle_filled(lx, ly, 4.5, pred_col)
+                        canvas.circle(lx, ly, 6.0, theme.text, 1.5)
                     elseif plot_mode == 2 then
                         local c_from = if active_flip then active_flip.from_c else ta
                         local c_to = if active_flip then active_flip.to_c else tb
                         local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
                         local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
-                        plot.draw_circle_filled(lx, ly, 4.5, theme.accent)
-                        plot.draw_circle(lx, ly, 6.0, theme.text, 1.5)
+                        canvas.circle_filled(lx, ly, 4.5, theme.accent)
+                        canvas.circle(lx, ly, 6.0, theme.text, 1.5)
                     end
                 end
             end
@@ -1323,69 +1270,11 @@ return {
             plot.finish()
         end
 
-        -- ROW 5: Live 10-Class Output Probability Bars at Current alpha
-        local b_inp = canvas.begin("prob_bars", cw, bars_h)
-        canvas.rect_filled(0, 0, cw, bars_h, theme.deep)
-        canvas.rect(0.5, 0.5, cw - 1.0, bars_h - 1.0, theme.rule_faint, 1.0)
-
-        local header_y = 5.0
-        canvas.text(10.0, header_y, string.format("Live Class Probabilities at alpha = %.4f", cur_alpha), theme.secondary, {
-            mono = true, size = 11, align_x = 0.0, align_y = 0.0,
+        canvas.begin("prob_bars", cw, bars_h)
+        class_bars.draw(0, 0, cw, bars_h, if has_live_probs then live_probs else nil, {
+            index_base = 0, true_class = ta, pred_class = pred_c,
+            retained = pending_batch > 0, title = "Live Probabilities", orientation = "vertical",
         })
-        if has_live_probs then
-            canvas.text(cw - 10.0, header_y,
-                string.format("Pred %d (%.1f%%)  |  2nd %d (%.1f%%)  |  dP +%.1f%%",
-                    pred_c, pred_p * 100.0, sec_c, sec_p * 100.0, (pred_p - sec_p) * 100.0),
-                pred_col, { mono = true, size = 11, align_x = 1.0, align_y = 0.0 })
-        end
-
-        local bar_area_x = 14.0
-        local bar_area_w = math.max(cw - 28.0, 200.0)
-        local bar_top = 34.0
-        local bar_bot = bars_h - 20.0
-        local bar_max_h = math.max(bar_bot - bar_top, 24.0)
-        local slot_w = bar_area_w / 10.0
-        local bar_w = math.max(slot_w * 0.62, 16.0)
-
-        canvas.line(bar_area_x, bar_bot, bar_area_x + bar_area_w, bar_bot, theme.rule, 1.0)
-        local half_y = bar_bot - bar_max_h * 0.5
-        canvas.line(bar_area_x, half_y, bar_area_x + bar_area_w, half_y, theme.rule_faint, 1.0)
-
-        for c = 0, 9 do
-            local p = math.clamp(live_probs[c + 1] or 0.0, 0.0, 1.0)
-            local bx = bar_area_x + c * slot_w + (slot_w - bar_w) * 0.5
-            local bh = math.max(p * bar_max_h, if p > 0.001 then 2.0 else 0.0)
-            local by = bar_bot - bh
-            local col = class_color(c)
-            local is_top = (has_live_probs and c == pred_c)
-
-            canvas.rect_filled(bx, bar_top, bar_w, bar_max_h, theme.with_alpha(theme.plate, 90))
-            if bh > 0.0 then
-                canvas.rect_filled(bx, by, bar_w, bh, if is_top then col else theme.with_alpha(col, 175))
-            end
-            if is_top then
-                canvas.rect(bx, bar_top, bar_w, bar_max_h, col, 1.5)
-            end
-
-            local p_str = if p >= 0.0095 then string.format("%.1f%%", p * 100.0)
-                elseif p >= 0.0005 then "<1%"
-                else "0%"
-            canvas.text(bx + bar_w * 0.5, math.max(bar_top - 13.0, by - 13.0), p_str,
-                if is_top then theme.text else theme.faint, {
-                    mono = true, size = 10, align_x = 0.5, align_y = 0.0,
-                })
-
-            local tag = if c == ta and c == tb then string.format("%d (A,B)", c)
-                elseif c == ta then string.format("%d (A)", c)
-                elseif c == tb then string.format("%d (B)", c)
-                else tostring(c)
-            canvas.text(bx + bar_w * 0.5, bar_bot + 3.0, tag,
-                if is_top or c == ta or c == tb then col else theme.secondary, {
-                    mono = true, size = 11, align_x = 0.5, align_y = 0.0,
-                })
-        end
-
-        local _bhit = b_inp.hit
         canvas.finish()
     end,
 }
