@@ -82,7 +82,7 @@ features:
     title: Large File Splits
     status: planned
     scope: supporting
-    summary: "Each of the largest sources is split into focused files: src/host/renderer/vulkan_renderer.cpp (4,157 lines), src/host/net/hub.cpp, src/host/builder/side_chat.cpp, src/main.cpp, src/host/builder/builder_pane_draw.cpp and tests/gfx/gfx_main.cpp."
+    summary: "Each product file above 2,000 lines (23 on 2026-12-03) is split along its existing boundaries, first ui_vm_graphics.cpp, ui_vm.cpp, blueprint_runtime.cpp, agent_settings.cpp and main.cpp."
     depends_on: []
     issue: null
 
@@ -99,5 +99,29 @@ features:
     status: planned
     scope: supporting
     summary: A script with tests checks every docs page against the page template, and the docs workflow runs it before the strict build and fails on any page that breaks a rule.
+    depends_on: []
+    issue: null
+
+  - id: HYG-13
+    title: Tooling Audit
+    status: planned
+    scope: supporting
+    summary: The check scripts and the test code are audited, checks that only police the process are removed, and the tests stay in proportion to the code that they cover (about 209,000 test lines beside 381,000 product lines on 2026-12-03).
+    depends_on: []
+    issue: null
+
+  - id: HYG-14
+    title: Concept Consolidation
+    status: planned
+    scope: supporting
+    summary: The overlapping terms panel, view, piece, program, entity and primitive become fewer concepts with one name each, in the code, the docs and the blueprint format.
+    depends_on: []
+    issue: null
+
+  - id: HYG-15
+    title: Browser Renderer Decision
+    status: planned
+    scope: supporting
+    summary: Before M22 starts, Caliper Web either keeps its TypeScript blueprint renderer or uses the C++ blueprint runtime compiled to WebAssembly, so that each view feature is built once.
     depends_on: []
     issue: null
