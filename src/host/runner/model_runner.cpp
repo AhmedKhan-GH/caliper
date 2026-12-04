@@ -918,13 +918,18 @@ std::string ModelRunner::run_for_stream(const std::string& link) const {
     return {};
 }
 
-std::string ModelRunner::frame(bool attached, const std::string& attached_link) {
+std::string ModelRunner::frame(bool attached, const std::string& attached_link, bool* awaiting_attachment) {
     std::lock_guard<std::mutex> lock(state_->m);
     state_->attached = attached;
     state_->attached_link = attached ? attached_link : std::string();
     std::string next;
     next.swap(state_->attach_next);
     if (!next.empty() && attached && next == attached_link) next.clear();
+    if (awaiting_attachment) {
+        *awaiting_attachment = !attached && (!next.empty() ||
+            std::any_of(state_->runs.begin(), state_->runs.end(),
+                [](const auto& run) { return run.second->entry.state == "starting"; }));
+    }
     return next;
 }
 

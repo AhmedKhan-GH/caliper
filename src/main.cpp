@@ -624,7 +624,8 @@ public:
                 providers_.restore(pending_history_run_);
                 pending_history_run_.clear();
             }
-            frame_runner();
+            const bool starting_run = frame_runner();
+            providers_.frame(*session_, live_, starting_run);
             // GPU programs (design/gpu-programs.md, Attachment): the attached
             // script's programs follow the open blueprint's, and its PROGRAM_STATE
             // becomes program.status and the program events.
@@ -840,11 +841,6 @@ public:
                                  caliper_host::house_blueprint_look());
             }
 #endif
-
-            // The session's catalog providers: registered once the session is
-            // open, and the live views handed over after the live poll and
-            // the page's draw, on every page, so that a detach is seen.
-            providers_.frame(*session_, live_);
 
             // Sampled after every window of the frame: next frame's Esc test
             // needs to know a popup was open before NewFrame() closed it.
@@ -2372,8 +2368,8 @@ private:
     // session is adopted, its run sources join the catalog and the data
     // sources and its runner events go to the session's ring; then a managed
     // run that became ready, or that a run command named, is attached.
-    void frame_runner() {
-        if (!runner_) return;
+    bool frame_runner() {
+        if (!runner_) return false;
         if (!runner_session_) {
             caliper_builder::Session* s = session_->session();
             if (s && !session_->worker_busy()) {
@@ -2384,8 +2380,9 @@ private:
                 runner_session_ = s;
             }
         }
-        const std::string next = runner_->frame(live_.attached(), live_.attached() ? live_url_ : std::string());
-        if (next.empty()) return;
+        bool starting = false;
+        const std::string next = runner_->frame(live_.attached(), live_url_, &starting);
+        if (next.empty()) return starting;
         // The blueprint page stays: its panels draw the runs. When a blueprint
         // open is already in flight (such as launching a built-in demo), keep
         // the current page instead of flashing the live page before the
@@ -2403,6 +2400,7 @@ private:
             else title = app_window_title();
             glfwSetWindowTitle(window_, title.c_str());
         }
+        return starting;
     }
 
     // Before the session closes: the session lets go of the runner, and the

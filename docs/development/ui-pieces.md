@@ -464,9 +464,9 @@ return {
 
 ### Host Loading Gate
 
-Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Sources with step stamps must agree on one step. Static sources have no step stamp and can serve every step.
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. On-demand evaluation sources (`live:eval.*`) do not block UI pieces before the first evaluation.
 
-When source stamps differ, Caliper tries retained history at the oldest current stamp. It moves back through available stamps until every source agrees or no earlier candidate remains. This keeps a history window with the same step as a slower snapshot. The public cursor remains in live mode. A scalar history snapshot supplies one series sample at its recorded step.
+A scalar history snapshot supplies one series sample at its recorded step.
 
 Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
 
@@ -478,13 +478,13 @@ Resident allocations count against `draw.memory_mb` or the UI memory guard. Hist
 
 Controls remain active when Caliper can retain the complete source input. They read the displayed snapshot while newer data waits. Caliper retains external program resources and uniforms for this frame. Borrowed entity scenes and source buffers without ownership use pixel replay until a complete replacement arrives.
 
-A declared live source or program resource without its first payload has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
+Caliper waits for a new managed run to connect. A training script can announce views during its first step. Caliper waits for these announcements until the script reports another checkpoint or pauses. A declared live source or program resource without its first payload stays pending. A detached run or a confirmed absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source.
 
-A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
+A script can choose a source during its draw call. If that source is missing and is not an on-demand bound source, Caliper removes the candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution.
 
 Borrowed scenes contribute their entity sources to the enclosing gate. Caliper App checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
 
-`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
+`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. If any panel still waits for data or reports `partial_frame`, `blueprint.check` returns `ok` as `false`. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
 
 ### Host Gestures
 

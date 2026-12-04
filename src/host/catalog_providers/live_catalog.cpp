@@ -4,6 +4,7 @@
 #include "catalog_providers/catalog_util.h"
 
 #include <caliper/live.h>
+#include <caliper/live_net.h>
 #include <caliper/live_views.h>
 #include <caliper_builder/catalog/tensor_sample.h>
 #include <caliper_builder/session/events.h>
@@ -11,6 +12,7 @@
 
 #include "embed/embed_core.h"
 #include "live/live_attach.h"
+#include "live/live_controls.h"
 #include "live/live_source.h"
 
 #include <nlohmann/json.hpp>
@@ -279,14 +281,28 @@ void LiveCatalog::restore() {
     apply(true, options_.history->run(), frames);
 }
 
-void LiveCatalog::update(const caliper_live::Attachment& attachment) {
-    update(attachment.attached() ? attachment.core() : nullptr, attachment.status().session);
+void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starting_run) {
+    const auto& status = attachment.status();
+    const bool new_attachment = !attached_ || status.session != session_;
+    if (!attachment.attached() || new_attachment) first_checkpoint_.reset();
+    const bool starting = new_attachment || announcing_views_;
+    bool announcing = starting && (status.pending || (status.alive && status.views == 0));
+    if (const auto* controls = attachment.controls(); starting && status.alive && controls &&
+        (controls->have() || controls->access().allowed)) {
+        // A training script can announce views after its first optimizer checkpoint.
+        // A later checkpoint or a flushed pause completes that first set of announcements.
+        const auto& state = controls->state();
+        if (state.has_step && !first_checkpoint_) first_checkpoint_ = state.step;
+        announcing = !state.has_step || (state.step == first_checkpoint_ && state.run_state != CALIPER_NET_RUN_PAUSED);
+    }
+    update(attachment.attached() ? attachment.core() : nullptr, status.session,
+           announcing || (!attachment.attached() && starting_run));
 }
 
-void LiveCatalog::update(CaliperCore* core, const std::string& session) {
+void LiveCatalog::update(CaliperCore* core, const std::string& session, bool announcing_views) {
     if (!core) {
         if (options_.history && !options_.history->run().empty()) return;
-        apply(false, {}, {});
+        apply(false, {}, {}, announcing_views);
         return;
     }
     std::vector<ViewFrame> frames;
@@ -317,16 +333,19 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session) {
             for (ViewFrame& f : frames)
                 if (const auto it = cadences.find(f.name); it != cadences.end()) f.note = cadence_note(it->second);
     }
-    apply(true, session, frames);
+    apply(true, session, frames, announcing_views);
 }
 
-void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views) {
+void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views,
+                        bool announcing_views) {
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (announcing_views_ != announcing_views) ++revision_;
+        announcing_views_ = announcing_views;
         if (!attached) {
             if (attached_ || !views_.empty()) ++revision_;
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
@@ -548,8 +567,13 @@ ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request
         const auto name = view_name(id);
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = name ? views_.find(*name) : views_.end();
-        const bool pending = attached_ && it != views_.end() &&
+        const bool pending_view = it != views_.end() &&
             !it->second.copy_too_large && (!it->second.has_payload || it->second.readable);
+        const bool pending_announcement = it == views_.end() && name &&
+            (announcing_views_ || (attached_ && name->rfind("program.", 0) == 0));
+        const bool pending = (attached_ && pending_view) || pending_announcement;
+        if (pending_announcement && announcing_views_)
+            why = "The live session has not announced the view " + *name + " yet.";
         out.error = Error(pending ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable, why);
         return out;
     }

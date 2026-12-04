@@ -503,6 +503,9 @@ TEST_CASE("runner: a start that writes no link fails at the start limit, and its
     CHECK(e.id == "silent-1");
     CHECK(e.state == "starting");
     CHECK(fs::is_directory(w.ws + "/runs/silent-1"));
+    bool awaiting_attachment = false;
+    CHECK(runner.frame(false, "", &awaiting_attachment).empty());
+    CHECK(awaiting_attachment);
     bool printed = false;
     // Hang guard: polls up to 60 s for the child to flush its first line.
     for (int i = 0; i < 3000 && !printed; ++i) {
@@ -512,6 +515,8 @@ TEST_CASE("runner: a start that writes no link fails at the start limit, and its
     REQUIRE(printed);
     gate.open();
     REQUIRE(runner.wait_for(state_is("silent-1", "failed"), 20000));   // hang guard
+    CHECK(runner.frame(false, "", &awaiting_attachment).empty());
+    CHECK_FALSE(awaiting_attachment);
     const cb::RunEntry got = runner.list().at(0);
     REQUIRE(got.error);
     CHECK(got.error->find("no stream link") != std::string::npos);

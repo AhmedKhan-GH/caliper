@@ -19,7 +19,7 @@
 //   histogram   f32 [B], the bin counts
 //
 // A view that is announced but has drawn nothing yet has a null dtype and
-// shape and answers catalog.no_data and resolve.unavailable.
+// shape and answers catalog.no_data and resolve.waiting.
 //
 // THE HAND-OVER. update() runs on the frame thread once per frame, after the
 // live poll (Attachment::poll()). The live core has then applied the newest
@@ -97,14 +97,14 @@ public:
 
     // Frame thread, once per frame after the live poll: the views of the
     // attachment, or none when it is not attached.
-    void update(const caliper_live::Attachment& attachment);
+    void update(const caliper_live::Attachment& attachment, bool starting_run = false);
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
     // Frame thread: restore the active run from its bounded raw history.
     void restore();
     // The same for any core whose live views to read (null: detached), with
     // the session's label for the origin.
-    void update(CaliperCore* core, const std::string& session);
+    void update(CaliperCore* core, const std::string& session, bool announcing_views = false);
 
     // CatalogProvider
     caliper_builder::CatalogListResult list(const caliper_builder::CatalogFilter& filter) override;
@@ -156,7 +156,8 @@ public:
     };
     // The frame-thread step that update() ends with: `views` is the full list,
     // `attached` false means detached.
-    void apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views);
+    void apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views,
+               bool announcing_views = false);
 
 private:
     struct View {
@@ -195,6 +196,8 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
     bool attached_ = false;
+    bool announcing_views_ = false;
+    std::optional<std::uint64_t> first_checkpoint_;  // frame thread only
     std::string session_;
     std::uint64_t revision_ = 1;
     std::uint64_t next_generation_ = 1;

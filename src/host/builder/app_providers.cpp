@@ -28,7 +28,7 @@ AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
 
 AppProviders::~AppProviders() = default;
 
-void AppProviders::frame(AppSession& session, const caliper_live::Attachment& live) {
+void AppProviders::frame(AppSession& session, const caliper_live::Attachment& live, bool starting_run) {
     Impl& im = *impl_;
     if (!im.session) {
         caliper_builder::Session* s = session.session();
@@ -38,7 +38,7 @@ void AppProviders::frame(AppSession& session, const caliper_live::Attachment& li
         if (!im.providers.error.ok())
             std::cerr << "[session] catalog providers: " << im.providers.error.message << std::endl;
     }
-    if (im.providers.live) im.providers.live->update(live);
+    if (im.providers.live) im.providers.live->update(live, starting_run);
 }
 
 void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
@@ -87,7 +87,7 @@ void AppProviders::close(AppSession& session) {
 struct AppProviders::Impl {};
 AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
 AppProviders::~AppProviders() = default;
-void AppProviders::frame(AppSession&, const caliper_live::Attachment&) {}
+void AppProviders::frame(AppSession&, const caliper_live::Attachment&, bool) {}
 void AppProviders::close(AppSession&) {}
 void AppProviders::connect(AppSession&, caliper_live::Attachment&, caliper_live::AppProgramHost&, const std::string&) {}
 void AppProviders::refresh_retention(caliper_live::AppProgramHost&) {}
