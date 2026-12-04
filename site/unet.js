@@ -15,6 +15,7 @@
 // createUnetView(view) draws into an element and renders only when asked. Sections marked
 // data-unet-scroll drive it from the scroll position and load the recording when they come near.
 import * as THREE from 'three';
+import { createLoadingGate } from './loading-gate.js?v=202612031600';
 
 // ---- Architecture ----
 // arm: L down path, M mid block, R up path. d: rank down the arm (0 at the top).
@@ -916,7 +917,15 @@ function mountScroll(section) {
   const request = () => { if (!raf && visible) { lastNow = 0; raf = requestAnimationFrame(unetFrame); } };
   const force = () => { lastView = ''; lastHandoff = ''; request(); };
   const snap = () => { lastView = ''; lastHandoff = ''; snapNext = true; request(); };
-  try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) { section.classList.add('is-static'); settleUnet(); return; }
+  const gate = createLoadingGate(viewEl, { total: 20 });
+  let dataReady = false;
+  try { view = createUnetView(viewEl, { look: 'panel', labels: true, onRequest: force }); } catch (e) {
+    section.classList.add('is-static');
+    section.dataset.unetData = 'error';
+    gate.fail('WebGL is not available in this browser.');
+    settleUnet();
+    return;
+  }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let frames = 1;
 
@@ -1006,7 +1015,7 @@ function mountScroll(section) {
       }
     }
     const viewKey = `${t.toFixed(4)}|${step}|${az.toFixed(3)}|${el.toFixed(3)}|${lift.toFixed(4)}|${labelAlpha.toFixed(3)}|${clickGate.val.toFixed(4)}|${viewEl.clientWidth}x${viewEl.clientHeight}`;
-    if (viewKey !== lastView) {
+    if (dataReady && viewKey !== lastView) {
       lastView = viewKey;
       view.set({ t, az, el, lift, labelAlpha, step });
       view.render();
@@ -1016,60 +1025,56 @@ function mountScroll(section) {
     }
   }
   window.addEventListener('scroll', request, { passive: true });
-  let loading = false, tries = 0, loadingTimer = 0;
-  // The recording starts loading on the first idle moment after the document has parsed, so it is ready
-  // before the visitor reaches the section. The loads that follow the first paint wait for that idle moment,
-  // and the section being near the viewport does not matter.
+  let loading = false, tries = 0;
+  // Load all 20 diffusion recording resources (scene.json, 18 slab atlases, and x0.png)
+  // behind the loading gate, then upload GPU textures, render frame 0, and reveal whole.
+  async function runLoad() {
+    try {
+      const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612031600');
+      const rec = await loadRecording(new URL(DATA_URL, document.baseURI), {
+        onProgress: ({ ready, total, fraction }) => {
+          gate.setProgress(ready, total, { fraction });
+        },
+      });
+      const total = 1 + rec.slabs.size + 1;
+      gate.setProgress(total, total, { fraction: 1, uploading: true });
+      frames = rec.frameCount;
+      view.setRecording(rec, VIRIDIS_RGBA);
+      view.resize();
+      dataReady = true;
+      lastView = '';
+      unetFrame();
+      requestAnimationFrame(() => {
+        gate.reveal();
+        section.dataset.unetData = 'ready';
+        force();
+        settleUnet();
+      });
+    } catch (e) {
+      section.dataset.unetData = 'error';
+      section.dataset.unetError = String((e && e.message) || e);
+      console.error('Caliper: the recorded U-Net tensors did not load.', e);
+      if (tries < 2) {
+        loading = false;
+        gate.setProgress(0, 20, { fraction: 0 });
+        setTimeout(load, 2000);
+      } else {
+        gate.fail('The recorded tensors did not load. Reload the page to try again.');
+        settleUnet();
+      }
+    }
+  }
   function load() {
     if (loading) return;
     loading = true;
     tries += 1;
     section.dataset.unetData = 'loading';
-    // A quiet note appears only when the visitor is already at the view and the data is still on its way.
-    clearTimeout(loadingTimer);
-    loadingTimer = setTimeout(() => { if (section.dataset.unetData === 'loading' && visible) showNote('Loading the recorded tensors.'); }, 700);
-    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
-    idle(async () => {
-      try {
-        const { loadRecording, VIRIDIS_RGBA } = await import('./unet-data.js?v=202612021500');
-        const rec = await loadRecording(new URL(DATA_URL, document.baseURI), { early: true });
-        frames = rec.frameCount;
-        view.setRecording(rec, VIRIDIS_RGBA);
-        section.dataset.unetData = 'ready';
-        rec.x0Ready.then(() => { view.refresh(); force(); }, () => {}).then(settleUnet);
-        clearTimeout(loadingTimer);
-        showNote('');
-        force();
-      } catch (e) {
-        section.dataset.unetData = 'error';
-        section.dataset.unetError = String((e && e.message) || e);
-        console.error('Caliper: the recorded U-Net tensors did not load.', e);
-        if (tries < 2) {
-          loading = false;
-          setTimeout(load, 2000);
-        } else {
-          showNote(`The recorded tensors did not load (${section.dataset.unetError}). Reload the page to try again.`);
-          settleUnet();
-        }
-      }
-    }, { timeout: 1000 });
-  }
-  // A failed load says so inside the view, so the empty slabs never stand as the result.
-  let note = null;
-  function showNote(text) {
-    if (!text) { if (note) note.hidden = true; return; }
-    if (!note) {
-      note = document.createElement('p');
-      note.className = 'unet-note';
-      note.setAttribute('role', 'status');
-      Object.assign(note.style, {
-        position: 'absolute', left: '12px', right: '12px', bottom: '12px', margin: '0', padding: '8px 10px',
-        background: 'rgba(18, 17, 15, .92)', border: '1px solid #4b4945', color: '#c1baaa', font: '12px/1.4 var(--text)',
-      });
-      viewEl.append(note);
+    if (visible) {
+      void runLoad();
+      return;
     }
-    note.textContent = text;
-    note.hidden = false;
+    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1));
+    idle(() => { void runLoad(); }, { timeout: 1000 });
   }
   const start = () => setTimeout(load, 0);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
@@ -1077,7 +1082,10 @@ function mountScroll(section) {
     const now = entries.some((e) => e.isIntersecting);
     if (now !== visible) {
       visible = now;
-      if (visible) request(); else unetFrame();
+      if (visible) {
+        if (!loading) load();
+        request();
+      } else unetFrame();
     }
   }, { rootMargin: '50% 0px' }).observe(section);
   new ResizeObserver(() => { view.resize(); force(); }).observe(viewEl);

@@ -56,7 +56,8 @@ const STYLE = `
 :host { display: block; color: ${C.parchment}; font: 13px/1.45 ${FONT_TEXT}; -webkit-font-smoothing: antialiased; }
 :host([hidden]) { display: none; }
 * { box-sizing: border-box; }
-.shell { background: ${C.ground}; border: 1px solid ${C.ruleFaint}; border-radius: 8px; overflow: hidden; }
+.shell { position: relative; background: ${C.ground}; border: 1px solid ${C.ruleFaint}; border-radius: 8px; overflow: hidden; }
+.stage.is-gated { visibility: hidden; pointer-events: none; }
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 14px;
   background: ${C.plate}; border-bottom: 1px solid ${C.ruleFaint}; }
 .brand { font: 12px/1 ${FONT_TEXT}; letter-spacing: .14em; text-transform: uppercase; color: ${C.parchment}; }
@@ -71,7 +72,14 @@ const STYLE = `
 .range { flex: 1; min-width: 90px; accent-color: ${C.bronze}; cursor: pointer; margin: 0; }
 .step { font: 11.5px ${FONT_MONO}; color: ${C.secondary}; white-space: nowrap; flex: none; min-width: 9.5em; text-align: right; margin-left: auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px; padding: 12px; }
-.loading { padding: 36px 20px; text-align: center; color: ${C.faint}; font: 13px ${FONT_TEXT}; }
+.loading { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+  padding: 16px; background: ${C.ground}; }
+.loading-card { width: min(360px, 100%); display: flex; flex-direction: column; text-align: left; }
+.loading-title { margin: 0 0 10px; font: 16px/1.3 ${FONT_TEXT}; color: ${C.parchment}; }
+.loading-track { width: 100%; height: 6px; background: ${C.rule}; overflow: hidden; margin: 0 0 12px; }
+.loading-fill { height: 100%; width: 0%; background: ${C.bronze}; }
+.loading-detail { margin: 0; font: 13px/1.45 ${FONT_TEXT}; color: ${C.secondary}; white-space: pre-line;
+  font-variant-numeric: tabular-nums; }
 .fallback { padding: 12px; background: ${C.ground}; }
 .fallback-img { display: block; width: 100%; height: auto; border: 1px solid ${C.ruleFaint}; border-radius: 6px; background: ${C.plate}; }
 .fallback-note { margin: 0 0 12px; padding: 12px 16px; color: ${C.parchment}; font: 16px/1.5 ${FONT_TEXT};
@@ -106,8 +114,17 @@ export class CaliperReplay extends HTMLElement {
   private visibleWaitMs = 0;
   private readyMs: number | null = null;
   private plates: CaliperView[] = [];
+  private loadReady = 0;
+  private loadTotal = 2;
+  private wasmDone = false;
+  private recDone = false;
+  private recFrac = 0;
+  private platesReady = 0;
+  private uploading = false;
+  private revealing = false;
   private readonly parts: {
     shell: HTMLElement;
+    stage: HTMLElement;
     bar: HTMLElement;
     script: HTMLElement;
     transport: HTMLElement;
@@ -117,6 +134,11 @@ export class CaliperReplay extends HTMLElement {
     step: HTMLElement;
     grid: HTMLElement;
     loading: HTMLElement;
+    loadingCard: HTMLElement;
+    loadingTitle: HTMLElement;
+    loadingTrack: HTMLElement;
+    loadingFill: HTMLElement;
+    loadingDetail: HTMLElement;
     fallback: HTMLElement;
     fallbackImg: HTMLImageElement;
     fallbackNote: HTMLElement;
@@ -132,6 +154,7 @@ export class CaliperReplay extends HTMLElement {
     };
     this.parts = {
       shell: el('div', 'shell'),
+      stage: el('div', 'stage'),
       bar: el('div', 'bar'),
       script: el('span', 'script'),
       transport: el('div', 'transport'),
@@ -141,6 +164,11 @@ export class CaliperReplay extends HTMLElement {
       step: el('span', 'step'),
       grid: el('div', 'grid'),
       loading: el('div', 'loading'),
+      loadingCard: el('div', 'loading-card'),
+      loadingTitle: el('div', 'loading-title'),
+      loadingTrack: el('div', 'loading-track'),
+      loadingFill: el('div', 'loading-fill'),
+      loadingDetail: el('p', 'loading-detail'),
       fallback: el('div', 'fallback'),
       fallbackImg: el('img', 'fallback-img'),
       fallbackNote: el('p', 'fallback-note'),
@@ -210,7 +238,11 @@ export class CaliperReplay extends HTMLElement {
       fallbackImgVisible: !this.parts.fallback.hidden && !this.parts.fallbackImg.hidden,
       fallbackSrc: this.parts.fallbackImg.getAttribute('src') ?? '',
       fallbackText: this.parts.fallbackNote.textContent ?? '',
-      scrubberVisible: !this.parts.bar.hidden && !this.parts.transport.hidden,
+      scrubberVisible: this.mode === 'live' && !this.parts.stage.hidden && !this.parts.bar.hidden && !this.parts.transport.hidden,
+      loadingVisible: !this.parts.loading.hidden,
+      loadingReady: this.loadReady,
+      loadingTotal: this.loadTotal,
+      stageHidden: this.parts.stage.hidden || this.parts.stage.classList.contains('is-gated'),
       views: this.plates.map((p) => p.debugState()),
     };
   }
@@ -251,7 +283,21 @@ export class CaliperReplay extends HTMLElement {
     p.bar.append(brand, p.script, tag, p.transport);
 
     p.grid.hidden = true;
-    p.loading.textContent = 'WebGPU replay load in progress.';
+    p.stage.hidden = true;
+    p.stage.append(p.bar, p.grid);
+
+    p.loading.setAttribute('role', 'status');
+    p.loading.setAttribute('aria-live', 'polite');
+    p.loadingTitle.textContent = 'View Loading';
+    p.loadingTrack.setAttribute('role', 'progressbar');
+    p.loadingTrack.setAttribute('aria-label', 'View Loading');
+    p.loadingTrack.setAttribute('aria-valuemin', '0');
+    p.loadingTrack.setAttribute('aria-valuemax', '2');
+    p.loadingTrack.setAttribute('aria-valuenow', '0');
+    p.loadingTrack.append(p.loadingFill);
+    p.loadingDetail.textContent = '0 of 2 ready';
+    p.loadingCard.append(p.loadingTitle, p.loadingTrack, p.loadingDetail);
+    p.loading.append(p.loadingCard);
 
     p.fallbackImg.decoding = 'async';
     p.fallbackImg.addEventListener('error', () => {
@@ -262,7 +308,7 @@ export class CaliperReplay extends HTMLElement {
     p.fallback.hidden = true;
     p.fallback.append(p.fallbackNote, p.fallbackImg);
 
-    p.shell.append(p.bar, p.loading, p.grid, p.fallback);
+    p.shell.append(p.stage, p.loading, p.fallback);
     this.root.append(style, p.shell);
   }
 
@@ -273,6 +319,12 @@ export class CaliperReplay extends HTMLElement {
       this.healthTimer = null;
     }
     this.readyMs = null;
+    this.revealing = false;
+    this.uploading = false;
+    this.wasmDone = false;
+    this.recDone = false;
+    this.recFrac = 0;
+    this.platesReady = 0;
     this.unlistenTimeline?.();
     this.unlistenTimeline = null;
     for (const plate of this.plates) plate.remove();
@@ -287,10 +339,40 @@ export class CaliperReplay extends HTMLElement {
     return new URL('./', import.meta.url).href;
   }
 
-  private showLoading(): void {
+  private plateHeight(): number {
+    return Math.max(160, Number(this.getAttribute('height')) || 280);
+  }
+
+  private updateLoadingUi(): void {
+    const p = this.parts;
+    const total = Math.max(1, this.loadTotal);
+    const ready = Math.min(total, (this.wasmDone ? 1 : 0) + (this.recDone ? 1 : 0) + this.platesReady);
+    this.loadReady = ready;
+    const partial = (this.wasmDone ? 1 : 0) + (this.recDone ? 1 : this.recFrac) + this.platesReady;
+    const ratio = Math.max(0, Math.min(1, partial / total));
+    p.loadingFill.style.width = `${(ratio * 100).toFixed(2)}%`;
+    p.loadingTrack.setAttribute('aria-valuemax', String(total));
+    p.loadingTrack.setAttribute('aria-valuenow', String(ready));
+    p.loadingDetail.textContent = this.uploading
+      ? `${ready} of ${total} ready\nWait for the GPU upload.`
+      : `${ready} of ${total} ready`;
+  }
+
+  private showLoading(expectedViews: number): void {
     const p = this.parts;
     this.mode = 'loading';
     this.reason = '';
+    this.wasmDone = false;
+    this.recDone = false;
+    this.recFrac = 0;
+    this.platesReady = 0;
+    this.uploading = false;
+    this.revealing = false;
+    this.loadTotal = 2 + Math.max(0, expectedViews);
+    this.updateLoadingUi();
+    p.shell.style.minHeight = `${Math.max(240, this.plateHeight() + 64)}px`;
+    p.stage.hidden = true;
+    p.stage.classList.add('is-gated');
     p.bar.hidden = true;
     p.grid.hidden = true;
     p.fallback.hidden = true;
@@ -303,6 +385,7 @@ export class CaliperReplay extends HTMLElement {
       clearInterval(this.healthTimer);
       this.healthTimer = null;
     }
+    this.revealing = false;
     for (const plate of this.plates) plate.remove();
     this.plates = [];
     this.replay?.close();
@@ -310,6 +393,9 @@ export class CaliperReplay extends HTMLElement {
 
     this.mode = 'fallback';
     this.reason = reason;
+    p.shell.style.minHeight = '';
+    p.stage.hidden = true;
+    p.stage.classList.remove('is-gated');
     p.bar.hidden = true;
     p.grid.hidden = true;
     p.loading.hidden = true;
@@ -354,6 +440,52 @@ export class CaliperReplay extends HTMLElement {
     p.step.style.minWidth = `${`Step ${last} / ${last}`.length}ch`;
   }
 
+  private checkPlates(gen: number, tickTimeout = false): void {
+    if (gen !== this.generation || this.mode !== 'loading') return;
+    let readyCount = 0;
+    for (const plate of this.plates) {
+      const st = plate.debugState();
+      const wStats = st.wasmStats as { error?: string } | null;
+      if (wStats && typeof wStats.error === 'string' && wStats.error.length > 0) {
+        this.showFallback(`wasm-error:${wStats.error}`);
+        return;
+      }
+      if (st.drawer === 'ts') {
+        this.showFallback('wasm-mount-failed');
+        return;
+      }
+      if (st.wasmReady) readyCount++;
+    }
+    this.platesReady = readyCount;
+    const allReady = this.plates.length > 0 && readyCount === this.plates.length;
+    this.uploading = allReady;
+    this.updateLoadingUi();
+    if (allReady) {
+      if (this.healthTimer) {
+        clearInterval(this.healthTimer);
+        this.healthTimer = null;
+      }
+      if (!this.revealing) {
+        this.revealing = true;
+        // Wait one animation frame after every plate reports wasmReady so the browser
+        // commits every WebGPU canvas before the whole replay appears at once.
+        requestAnimationFrame(() => {
+          if (gen !== this.generation || this.mode !== 'loading') return;
+          this.readyMs = performance.now() - this.liveSince;
+          this.mode = 'live';
+          this.reason = '';
+          this.parts.loading.hidden = true;
+          this.parts.shell.style.minHeight = '';
+          this.parts.stage.classList.remove('is-gated');
+          this.syncTimeline();
+        });
+      }
+    } else if (tickTimeout && !document.hidden) {
+      this.visibleWaitMs += HEALTH_POLL_MS;
+      if (this.visibleWaitMs > READY_DEADLINE_MS) this.showFallback('wasm-ready-timeout');
+    }
+  }
+
   private async start(): Promise<void> {
     this.teardown();
     const gen = this.generation;
@@ -362,7 +494,9 @@ export class CaliperReplay extends HTMLElement {
       this.showFallback('No recording path is set.');
       return;
     }
-    this.showLoading();
+    const wantAttr = this.getAttribute('views')?.trim();
+    const requestedNames = wantAttr ? wantAttr.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    this.showLoading(requestedNames.length);
 
     // Check WebGPU before fetching the WebAssembly module or recording.
     const adapterOk = await hasAdapter();
@@ -376,16 +510,36 @@ export class CaliperReplay extends HTMLElement {
 
     const wasmBase = this.resolveWasmDir();
     const recUrl = resolvePageUrl(srcAttr);
-    const replay = new ReplaySource(recUrl, { initialStep: parseInitialStep(this.getAttribute('step')) });
+    const replay = new ReplaySource(recUrl, {
+      initialStep: parseInitialStep(this.getAttribute('step')),
+      onProgress: (loaded, total) => {
+        if (gen !== this.generation || this.mode !== 'loading') return;
+        this.recFrac = total && total > 0 ? Math.min(0.99, loaded / total) : 0;
+        this.updateLoadingUi();
+      },
+    });
     this.replay = replay;
     replay.connect();
 
-    // Load the WebAssembly module and the static recording in parallel.
-    const [kinds, preloaded] = await Promise.all([
-      wasmKinds(wasmBase),
-      preloadWasm(wasmBase),
-      replay.ready,
-    ]);
+    // Load the WebAssembly module and the static recording in parallel, updating progress as each settles.
+    let kinds: readonly string[] | null = null;
+    let preloaded = false;
+    const wasmTask = Promise.all([wasmKinds(wasmBase), preloadWasm(wasmBase)]).then(([k, ok]) => {
+      kinds = k;
+      preloaded = ok;
+      if (gen === this.generation && this.mode === 'loading' && k && ok) {
+        this.wasmDone = true;
+        this.updateLoadingUi();
+      }
+    });
+    const recTask = replay.ready.then(() => {
+      if (gen === this.generation && this.mode === 'loading' && !replay.error && replay.views.length) {
+        this.recDone = true;
+        this.recFrac = 1;
+        this.updateLoadingUi();
+      }
+    });
+    await Promise.all([wasmTask, recTask]);
     if (gen !== this.generation) return;
     if (!kinds || !preloaded) {
       this.showFallback('wasm-unavailable');
@@ -397,25 +551,37 @@ export class CaliperReplay extends HTMLElement {
     }
 
     // Select views to render (all declared views, or the requested subset in order).
-    const wantAttr = this.getAttribute('views')?.trim();
-    const entries = wantAttr
-      ? wantAttr.split(',').map((s) => s.trim()).filter(Boolean)
+    const entries = requestedNames.length
+      ? requestedNames
           .map((name) => replay.views.find((v) => v.name === name)).filter((v): v is NonNullable<typeof v> => !!v)
       : [...replay.views];
     const supported = entries.filter((v) => {
       const k = kindName(v.kind);
-      return k !== null && kinds.includes(k);
+      return k !== null && kinds!.includes(k);
     });
     if (!supported.length) {
       this.showFallback('no-supported-views');
       return;
     }
 
-    const height = Math.max(160, Number(this.getAttribute('height')) || 280);
+    this.loadTotal = 2 + supported.length;
+    this.platesReady = 0;
+    this.updateLoadingUi();
+
+    const height = this.plateHeight();
     const p = this.parts;
     p.script.textContent = replay.session?.script ?? '';
     p.script.title = p.script.textContent;
     p.grid.replaceChildren();
+    // Keep .stage in layout (visibility: hidden behind the opaque loading gate) so every
+    // WebGPU canvas receives its real non-zero CSS box and completes its initial draw passes
+    // before the replay appears whole.
+    p.bar.hidden = false;
+    p.grid.hidden = false;
+    p.stage.classList.add('is-gated');
+    p.stage.hidden = false;
+    this.syncTimeline();
+
     this.plates = supported.map((v) => {
       const el = document.createElement('caliper-view') as CaliperView;
       el.setAttribute('view', v.name);
@@ -425,52 +591,27 @@ export class CaliperReplay extends HTMLElement {
       el.setAttribute('renderer', 'wasm');
       el.setAttribute('wasm-base', wasmBase);
       el.setAttribute('no-scrubber', '');
+      el.addEventListener('caliper-wasm-ready', () => {
+        if (gen !== this.generation || this.mode !== 'loading') return;
+        this.checkPlates(gen);
+      });
       el.source = replay;
       p.grid.append(el);
       return el;
     });
 
     this.unlistenTimeline = replay.onTimeline(() => this.syncTimeline());
-    this.mode = 'live';
-    this.reason = '';
-    p.loading.hidden = true;
-    p.fallback.hidden = true;
-    p.bar.hidden = false;
-    p.grid.hidden = false;
-    this.syncTimeline();
 
-    // Monitor WASM device startup: if any plate fails to acquire a WebGPU device or falls off WASM,
-    // switch cleanly to the static fallback instead of showing a blank box. A plate that never gets
-    // ready and never reports an error also falls back, after READY_DEADLINE_MS.
+    // Monitor WASM device startup behind the loading gate: reveal whole once every plate is ready,
+    // or switch cleanly to the static fallback if any plate errors, falls off WASM, or exceeds
+    // READY_DEADLINE_MS.
     this.liveSince = performance.now();
     this.visibleWaitMs = 0;
     this.readyMs = null;
     this.healthTimer = setInterval(() => {
-      if (gen !== this.generation || this.mode !== 'live') return;
-      let allReady = true;
-      for (const plate of this.plates) {
-        const st = plate.debugState();
-        const wStats = st.wasmStats as { error?: string } | null;
-        if (wStats && typeof wStats.error === 'string' && wStats.error.length > 0) {
-          this.showFallback(`wasm-error:${wStats.error}`);
-          return;
-        }
-        if (st.drawer === 'ts') {
-          this.showFallback('wasm-mount-failed');
-          return;
-        }
-        if (!st.wasmReady) allReady = false;
-      }
-      if (allReady && this.healthTimer) {
-        // The first poll that saw every plate ready: an upper bound at the poll's resolution.
-        this.readyMs = performance.now() - this.liveSince;
-        clearInterval(this.healthTimer);
-        this.healthTimer = null;
-      } else if (!allReady && !document.hidden) {
-        this.visibleWaitMs += HEALTH_POLL_MS;
-        if (this.visibleWaitMs > READY_DEADLINE_MS) this.showFallback('wasm-ready-timeout');
-      }
+      this.checkPlates(gen, true);
     }, HEALTH_POLL_MS);
+    this.checkPlates(gen);
   }
 }
 

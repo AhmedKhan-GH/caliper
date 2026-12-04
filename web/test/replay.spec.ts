@@ -739,3 +739,93 @@ test('<caliper-view> takes a static recording src with a scrubber only when the 
     site.close();
   }
 });
+
+test('docs embed holds the loading bar until all WebGPU views are ready and reveals whole', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  test.skip(info.project.name === 'canvas2d', 'requires WebGPU');
+  test.skip(!WASM_FILES.every((f) => fs.existsSync(path.join(WASM_DIR, f))), `needs WebAssembly views in ${WASM_DIR}`);
+
+  const recBytes = syntheticRecording([0, 10, 20]);
+  const fallbackBytes = makeFallbackPng();
+  let releaseRec!: () => void;
+  const recGate = new Promise<void>((ok) => { releaseRec = ok; });
+  const html = `<!doctype html><html><body style="margin:0;padding:16px;background:#12110f">
+<script type="module" src="./caliper-replay.js"></script>
+<caliper-replay src="./rec.calrec" views="loss,filters,embedding,weights_hist" wasm-base="./wasm/" fallback="./fallback.png" height="220"></caliper-replay>
+</body></html>`;
+  const routes: Record<string, { type: string; body: Buffer | string }> = {
+    '/index.html': { type: 'text/html; charset=utf-8', body: html },
+    '/caliper-replay.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(EMBED_BUNDLE) },
+    '/fallback.png': { type: 'image/png', body: fallbackBytes },
+    ...wasmRoutes('/wasm'),
+  };
+  const srv = http.createServer(async (req, res) => {
+    const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+    if (pathname === '/rec.calrec') {
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(recBytes.length),
+        'cache-control': 'no-store',
+      });
+      const half = Math.floor(recBytes.length / 2);
+      res.write(recBytes.subarray(0, half));
+      await recGate;
+      res.end(recBytes.subarray(half));
+      return;
+    }
+    const entry = routes[pathname];
+    if (!entry) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': entry.type, 'cache-control': 'no-store' });
+    res.end(entry.body);
+  });
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+  const origin = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  try {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.goto(`${origin}/index.html`);
+
+    // While the recording is still downloading, the loading gate stays visible with real progress
+    // (WASM done -> 1 of 6 ready, plus partial recording bytes) and the stage stays hidden.
+    await page.waitForFunction(() => {
+      const el = document.querySelector('caliper-replay') as (HTMLElement & { debugState(): Record<string, unknown> }) | null;
+      const s = el?.debugState();
+      return !!s && s.mode === 'loading' && Number(s.loadingReady) >= 1 && s.loadingTotal === 6;
+    }, null, { timeout: 30_000 });
+    const mid = await page.evaluate(() => {
+      const el = document.querySelector('caliper-replay') as HTMLElement & { debugState(): Record<string, unknown> };
+      const root = el.shadowRoot!;
+      const fill = root.querySelector('.loading-fill') as HTMLElement;
+      return {
+        debug: el.debugState(),
+        title: root.querySelector('.loading-title')?.textContent ?? '',
+        detail: root.querySelector('.loading-detail')?.textContent ?? '',
+        fillWidth: fill.style.width,
+        barHidden: (root.querySelector('.bar') as HTMLElement).hidden,
+      };
+    });
+    expect(mid.debug.mode).toBe('loading');
+    expect(mid.debug.loadingVisible).toBe(true);
+    expect(mid.debug.stageHidden).toBe(true);
+    expect(mid.debug.scrubberVisible).toBe(false);
+    expect(mid.title).toBe('View Loading');
+    expect(mid.detail).toBe('1 of 6 ready');
+    expect(parseFloat(mid.fillWidth)).toBeGreaterThan(16);
+
+    releaseRec();
+    const live = await waitReplayLive(page, 2);
+    expect(live.mode).toBe('live');
+    expect(live.loadingVisible).toBe(false);
+    expect(live.stageHidden).toBe(false);
+    expect(live.loadingReady).toBe(6);
+    expect(live.loadingTotal).toBe(6);
+    expect(errors).toEqual([]);
+  } finally {
+    releaseRec();
+    srv.close();
+  }
+});

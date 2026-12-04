@@ -4,14 +4,15 @@
 // Both heavy data bundles (attribution-view.js and assets/finetune/) load lazily when
 // #attribution nears the viewport.
 import { QUESTION, COMMIT_AT, mountAgentLog } from './attribution-log.js?v=202612022000';
-import { mountFinetune, FINETUNE_BEATS } from './finetune.js?v=202612022000';
+import { mountFinetune, FINETUNE_BEATS } from './finetune.js?v=202612031600';
+import { createLoadingGate } from './loading-gate.js?v=202612031600';
 
 const gsap = window.gsap;
 const section = document.querySelector('[data-attrib-scroll]');
 
 if (gsap && section) {
   const DATA_URL = new URL('assets/attribution/', document.baseURI);
-  const VIEW_URL = './attribution-view.js?v=202612022100';
+  const VIEW_URL = './attribution-view.js?v=202612031600';
   const FINETUNE_DATA_URL = new URL('assets/finetune/', document.baseURI);
   const DEFAULT_WORDS = ['a', 'coral', 'reef', 'underwater', 'photograph', 'soft', 'light'];
 
@@ -586,45 +587,92 @@ if (gsap && section) {
   if (media.addEventListener) media.addEventListener('change', motion); else media.addListener(motion);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { layout(); motion(); });
 
-  // ---- Lazy data, as in demo 1: after load, when idle, when the section is within one screen ----
+  // ---- Lazy data behind the loading gate: reveal whole once every asset and GPU object is ready ----
+  const imgVp = q('.at-vp');
+  const stageGate = stage3d ? createLoadingGate(stage3d, { total: 3 }) : null;
+  const imgGate = imgVp ? createLoadingGate(imgVp, { total: 3, compact: true }) : null;
   let wantData = false;
   let loading = false;
-  const fail = () => section.classList.add('is-static');
+  let onScreenNow = false;
+  let wakeWait = null;
+  const onScreenPromise = new Promise((r) => { wakeWait = r; });
 
   async function loadView() {
     const mod = await import(VIEW_URL);
-    const d = await mod.loadAttribution(DATA_URL);
-    section.style.setProperty('--at-atlas', `url("${new URL(d.bundle.frames.file, DATA_URL).href}")`);
-    data = d;
-    view = mod.createAttributionView(stage3d, d, {
-      interactive: true,
-      onRequest: requestView,
-      onSelect: handleSelect,
+    const d = await mod.loadAttribution(DATA_URL, {
+      onProgress: ({ ready, total, fraction }) => {
+        stageGate?.setProgress(ready, total, { fraction });
+        imgGate?.setProgress(ready, total, { fraction });
+      },
     });
-    requestView();
+    stageGate?.setProgress(3, 3, { fraction: 1, uploading: true });
+    imgGate?.setProgress(3, 3, { fraction: 1, uploading: true });
+    section.style.setProperty('--at-atlas', `url("${d.framesUrl}")`);
+    data = d;
+    try {
+      view = mod.createAttributionView(stage3d, d, {
+        interactive: true,
+        onRequest: requestView,
+        onSelect: handleSelect,
+      });
+    } catch (err) {
+      section.classList.add('is-static');
+      imgGate?.reveal();
+      stageGate?.fail('WebGL is not available in this browser.');
+      throw err;
+    }
+    layout();
+    sync(true);
+    view.render();
+    requestAnimationFrame(() => {
+      stageGate?.reveal();
+      imgGate?.reveal();
+      requestView();
+    });
   }
   function load() {
-    if (loading || !wantData || document.readyState !== 'complete') return;
+    if (loading || !wantData) return;
     loading = true;
-    // The U-Net recording on the same page is the first thing a visitor sees, so these larger files wait for it
-    // (at most 20 seconds) instead of sharing the connection with it.
+    section.dataset.attribData = 'loading';
+    section.dataset.finetuneData = 'loading';
+    // Offscreen, let the U-Net recording finish first so it gets the bandwidth; as soon as the
+    // visitor actually reaches #attribution on screen, start loading immediately.
     const idleNow = window.requestIdleCallback || ((f) => setTimeout(f, 1));
-    const idle = (fn, options) => Promise.race([window.caliperUnetSettled, new Promise((r) => setTimeout(r, 20000))])
-      .then(() => idleNow(fn, options));
-    idle(async () => {
-      const tasks = [loadView()];
-      if (ftCtrl) tasks.push(ftCtrl.load(FINETUNE_DATA_URL));
-      const results = await Promise.allSettled(tasks);
-      const viewOk = results[0].status === 'fulfilled';
-      const ftOk = !ftCtrl || (results[1] && results[1].status === 'fulfilled');
-      if (!viewOk) fail();
-      section.dataset.attribData = viewOk ? 'ready' : 'error';
-      section.dataset.finetuneData = ftOk ? 'ready' : 'error';
-      layout();
-      if (reduced) { M.p = 1; sync(true); } else requestView();
-    }, { timeout: 1500 });
+    const readyToStart = onScreenNow
+      ? Promise.resolve()
+      : Promise.race([
+          window.caliperUnetSettled || Promise.resolve(),
+          onScreenPromise,
+          new Promise((r) => setTimeout(r, 20000)),
+        ]);
+    readyToStart.then(() => {
+      const startBoth = async () => {
+        const tasks = [loadView()];
+        if (ftCtrl) tasks.push(ftCtrl.load(FINETUNE_DATA_URL));
+        const results = await Promise.allSettled(tasks);
+        const viewOk = results[0].status === 'fulfilled';
+        const ftOk = !ftCtrl || (results[1] && results[1].status === 'fulfilled');
+        if (!viewOk && stageGate && !stageGate.isReady() && stage3d.dataset.gateState !== 'error') {
+          stageGate.fail('The attribution data did not load. Reload the page to try again.');
+          imgGate?.fail('The attribution data did not load. Reload the page to try again.');
+        }
+        section.dataset.attribData = viewOk ? 'ready' : 'error';
+        section.dataset.finetuneData = ftOk ? 'ready' : 'error';
+        layout();
+        if (reduced) { M.p = 1; sync(true); } else requestView();
+      };
+      if (onScreenNow) void startBoth();
+      else idleNow(() => { void startBoth(); }, { timeout: 1500 });
+    });
   }
-  window.addEventListener('load', load);
+  new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) {
+      onScreenNow = true;
+      wantData = true;
+      if (wakeWait) { wakeWait(); wakeWait = null; }
+      load();
+    }
+  }, { rootMargin: '0px' }).observe(section);
   new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) { wantData = true; load(); }
   }, { rootMargin: '100% 0px' }).observe(section);

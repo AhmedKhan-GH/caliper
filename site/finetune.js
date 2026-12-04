@@ -2,7 +2,8 @@
 // Maps normalized scroll progress u in [0, 1] into four deterministic beats and
 // drives the panel renderer from ./finetune-panels.js. Asset loading stays lazy
 // until attribution.js triggers load() when #attribution nears the viewport.
-import { loadFinetuneBundle, createFinetunePanels } from './finetune-panels.js?v=202612022000';
+import { loadFinetuneBundle, createFinetunePanels } from './finetune-panels.js?v=202612031600';
+import { createLoadingGate } from './loading-gate.js?v=202612031600';
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const ease01 = (v) => {
@@ -324,6 +325,7 @@ function structKeyOf(s) {
 
 export function mountFinetune(containerEl) {
   const panels = createFinetunePanels(containerEl);
+  const gate = createLoadingGate(containerEl, { total: 4 });
 
   const easeOut = (t) => 1 - Math.pow(1 - t, 3);
   function makeGate(durSec) {
@@ -443,11 +445,19 @@ export function mountFinetune(containerEl) {
     } else if (!stateChanged) {
       panels.render();
     }
+    if (data !== null && !gate.isReady()) {
+      gate.reveal();
+    }
   }
 
   function load(baseUrl) {
     if (loadPromise) return loadPromise;
-    loadPromise = loadFinetuneBundle(baseUrl).then((ftData) => {
+    loadPromise = loadFinetuneBundle(baseUrl, {
+      onProgress: ({ ready, total, fraction }) => {
+        gate.setProgress(ready, total, { fraction });
+      },
+    }).then((ftData) => {
+      gate.setProgress(4, 4, { fraction: 1, uploading: true });
       data = ftData;
       panels.setData(ftData);
       needsResize = true;
@@ -456,6 +466,10 @@ export function mountFinetune(containerEl) {
         flush(currentState);
       }
       return ftData;
+    }, (err) => {
+      loadPromise = null;
+      gate.fail('The fine-tune data did not load. Reload the page to try again.');
+      throw err;
     });
     return loadPromise;
   }

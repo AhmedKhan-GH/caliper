@@ -85,6 +85,7 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 1px s
 .body canvas.overlay { z-index: 1; cursor: crosshair; touch-action: none; }
 .plate[hidden], .wasm[hidden], canvas.overlay[hidden] { display: none; }
 .wasm { position: absolute; inset: 0; }
+.wasm.is-pending { visibility: hidden; }
 .tip { position: absolute; z-index: 2; pointer-events: none; background: rgba(24, 23, 21, .94); border: 1px solid ${C.rule};
   border-radius: 4px; padding: 4px 7px; font: 11.5px/1.45 ${FONT_MONO}; color: ${C.parchment}; white-space: pre; }
 .msg { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: 16px;
@@ -570,6 +571,8 @@ export class CaliperView extends HTMLElement {
       this.useWasm(handle);
       return;
     }
+    this.parts.wasm.classList.remove('is-pending');
+    this.parts.wasm.hidden = true;
     this.drawer = 'ts';
     // A scene is drawn only by the WebAssembly views on WebGPU (protocol 3.2 draft): the element's
     // own views do not draw scenes, so it subscribes to nothing and shows a notice in its place.
@@ -579,6 +582,7 @@ export class CaliperView extends HTMLElement {
 
   private async mountWasmReplay(gen: number, replay: ReplaySource, base: string, kind: Kind): Promise<WasmHandle | null> {
     const view = this.names[0];
+    this.parts.wasm.classList.add('is-pending');
     this.parts.wasm.hidden = false;
     let currentHandle: WasmHandle | null = null;
     const peer = replay.attachFramePeer((frame) => { currentHandle?.feedFrame?.(frame); });
@@ -623,6 +627,7 @@ export class CaliperView extends HTMLElement {
 
   private mountWasm(src: string, base: string, kind: Kind): Promise<WasmHandle | null> {
     const view = this.names[0];
+    this.parts.wasm.classList.add('is-pending');
     this.parts.wasm.hidden = false;
     return mountWasm(this.parts.wasm, {
       src, view, kind, header: false, assetBase: base,
@@ -658,16 +663,31 @@ export class CaliperView extends HTMLElement {
     this.drawer = 'wasm';
     this.wasmTools(handle);
     this.parts.overlay.hidden = true;
+    this.parts.wasm.classList.add('is-pending');
     this.parts.wasm.hidden = false;
     if (this.wanted) handle.setDataView(this.wanted);
     const gen = this.generation;
-    const ready = handle.ready ?? Promise.resolve();
-    ready.then(() => {
+    const finish = () => {
       if (gen !== this.generation) return;
       this.wasmReady = true;
+      this.parts.wasm.classList.remove('is-pending');
       this.refreshLink();
       this.message(null);
       this.status();
+      this.dispatchEvent(new CustomEvent('caliper-wasm-ready', { bubbles: false, composed: false }));
+    };
+    if (!handle.ready) {
+      finish();
+      return;
+    }
+    handle.ready.then(() => {
+      if (gen !== this.generation) return;
+      // Wait two animation frames after onReady so WebGPU renders settled ImGui/ImPlot
+      // geometry onto the canvas before revealing it.
+      requestAnimationFrame(() => {
+        if (gen !== this.generation) return;
+        requestAnimationFrame(() => finish());
+      });
     });
     this.message('Waiting for data');
     this.status();
@@ -805,6 +825,7 @@ export class CaliperView extends HTMLElement {
       this.wasmToggles.clear();
     }
     this.parts.wasm.replaceChildren();
+    this.parts.wasm.classList.remove('is-pending');
     this.parts.wasm.hidden = true;
     this.parts.overlay.hidden = false;
     if (this.client) for (const s of this.subs) this.client.unsubscribe(s);
