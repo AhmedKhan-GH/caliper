@@ -94,52 +94,45 @@ blueprint::Blueprint preview_blueprint(const json& v) {
 
 }  // namespace
 
-SessionStateWriter::SessionStateWriter() : worker_([this] {
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-        wake_.wait(lock, [this] { return !jobs_.empty() || closed_; });
-        if (jobs_.empty()) return;
-        auto job = std::move(jobs_.front());
-        jobs_.pop_front();
-        lock.unlock();
-        job();
-        lock.lock();
-    }
-}) {}
+SessionStateWriter::SessionStateWriter(std::function<void()> write, std::function<void(const std::string&)> report)
+    : worker_([this, write = std::move(write), report = std::move(report)] {
+          std::unique_lock<std::mutex> lock(mutex_);
+          for (;;) {
+              wake_.wait(lock, [this] { return pending_ || closed_; });
+              const bool last = closed_;
+              if (!pending_ && !failed_) return;
+              pending_ = false;
+              lock.unlock();
+              try {
+                  write();
+                  lock.lock();
+                  failed_ = false;
+              } catch (const std::exception& e) {
+                  lock.lock();
+                  failed_ = true;
+                  lock.unlock();
+                  report(e.what());
+                  lock.lock();
+              }
+              if (last) return;
+          }
+      }) {}
 
 SessionStateWriter::~SessionStateWriter() { close(); }
 
-SessionStateWriter::Completion SessionStateWriter::ordered(std::function<Error()> publish, std::function<void(Error)> reply, bool defer) {
+void SessionStateWriter::schedule(bool changed) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto done = std::make_shared<std::promise<void>>();
-    auto run = [previous = tail_, done, publish = std::move(publish), reply = std::move(reply)] {
-        if (previous.valid()) previous.wait();
-        auto error = publish();
-        done->set_value();
-        reply(std::move(error));
-    };
-    tail_ = done->get_future().share();
-    if (!defer) return run;
-    jobs_.emplace_back(std::move(run));
+    if (closed_ || (!changed && !failed_)) return;
+    pending_ = true;
     wake_.notify_one();
-    return {};
-}
-
-std::shared_future<void> SessionStateWriter::pending() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (tail_.valid() && tail_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return tail_;
-    return {};
 }
 
 void SessionStateWriter::close() {
-    std::shared_future<void> last;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         closed_ = true;
-        last = tail_;
         wake_.notify_one();
     }
-    if (last.valid()) last.wait();
     if (worker_.joinable()) worker_.join();
 }
 
@@ -149,15 +142,13 @@ void Session::Impl::state_problem(const char* code, const std::string& message) 
             options.on_state_problem(Error(code, message));
             return;
         } catch (...) {
-            // A failure in the log sink must still release the command's caller.
+            // Use the standard error stream if the log sink fails.
         }
     }
     std::fprintf(stderr, "%s: %s\n", code, message.c_str());
 }
 
-CommandRegistry::Completion Session::Impl::checkpoint(CommandResult result, CommandRegistry::Reply reply, bool defer) {
-    if (!state_dirty.exchange(false))
-        return [result = std::move(result), reply = std::move(reply)]() mutable { reply(std::move(result)); };
+void Session::Impl::write_state() {
     std::shared_ptr<const Document> document;
     std::vector<std::shared_ptr<const Preview>> kept;
     std::uint64_t document_counter, preview_counter;
@@ -168,30 +159,12 @@ CommandRegistry::Completion Session::Impl::checkpoint(CommandResult result, Comm
         document_counter = next_doc;
         preview_counter = next_preview;
     });
-    auto publish = [this, stacks = std::move(stacks), document = std::move(document),
-                    kept = std::move(kept), document_counter, preview_counter]() -> Error {
-        try {
-            json open_previews = json::array();
-            for (const auto& preview : kept) open_previews.push_back(preview_json(*preview));
-            session_detail::publish_state(ws() / "session",
-                {{"version", caliper_versions::kSessionState}, {"document", document ? document_fields(*document) : json(nullptr)},
-                 {"next_document", document_counter}, {"next_preview", preview_counter}, {"previews", std::move(open_previews)},
-                 {"undo", stack_json(stacks.undo_stack())}, {"redo", stack_json(stacks.redo_stack())}}, options.before_checkpoint_publish);
-            retry_state.store(false);
-            return {};
-        } catch (const std::exception& e) {
-            retry_state.store(true);
-            return Error(caliper_codes::kSessionStateWrite, e.what());
-        }
-    };
-    auto finish = [this, result = std::move(result), reply = std::move(reply)](Error error) mutable {
-        if (error) {
-            state_problem(caliper_codes::kSessionStateWrite, error.message);
-            if (result.ok) result = CommandResult::failure(result.id, std::move(error));
-        }
-        reply(std::move(result));
-    };
-    return state_writer->ordered(std::move(publish), std::move(finish), defer);
+    json open_previews = json::array();
+    for (const auto& preview : kept) open_previews.push_back(preview_json(*preview));
+    session_detail::publish_state(ws() / "session",
+        {{"version", caliper_versions::kSessionState}, {"document", document ? document_fields(*document) : json(nullptr)},
+         {"next_document", document_counter}, {"next_preview", preview_counter}, {"previews", std::move(open_previews)},
+         {"undo", stack_json(stacks.undo_stack())}, {"redo", stack_json(stacks.redo_stack())}}, options.before_checkpoint_publish);
 }
 
 void Session::Impl::check_saved_file(Document& d) const {

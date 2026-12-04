@@ -34,11 +34,7 @@ using caliper_builder::Error;
 SessionWidgetSession::SessionWidgetSession(caliper_builder::Session& session, std::function<bool()> busy)
     : session_(session), busy_(std::move(busy)) {}
 
-bool SessionWidgetSession::ready() const { return (!busy_ || !busy_()) && !session_.registry().checkpoint_pending(); }
-
-std::future<CommandResult> SessionWidgetSession::dispatch_action(const std::function<CommandResult()>& apply) {
-    return session_.registry().dispatch_action(apply);
-}
+bool SessionWidgetSession::ready() const { return !busy_ || !busy_(); }
 
 CommandResult SessionWidgetSession::run(const std::string& name, json args) {
     caliper_builder::CommandInvocation inv;
@@ -201,8 +197,8 @@ WidgetSurface::~WidgetSurface() {
     if (state_ == WidgetState::running) agent_.cancel();
     const std::uint64_t own = created_step_ ? created_step_ : pending_undo_;
     if ((!preview_.empty() || !pending_discards_.empty() || own) && session_.ready()) {
-        for (const std::string& id : pending_discards_) discard(id);
-        if (!preview_.empty()) discard(preview_);
+        for (const std::string& id : pending_discards_) session_.run("preview.discard", {{"id", id}});
+        if (!preview_.empty()) session_.run("preview.discard", {{"id", preview_}});
         undo_own_step(own);
     }
     if (session_open_) agent_.close();
@@ -302,10 +298,6 @@ bool WidgetSurface::ensure_preview() {
     return true;
 }
 
-void WidgetSurface::discard(const std::string& id) {
-    session_.dispatch_action([&] { return session_.run("preview.discard", {{"id", id}}); });
-}
-
 void WidgetSurface::begin_turn(const std::string& text) {
     const std::string request = text;
     progress_.clear();
@@ -322,28 +314,10 @@ void WidgetSurface::begin_turn(const std::string& text) {
         enter(WidgetState::running);
         return;
     }
-    pending_kind_ = Pending::begin;
-    command_ = session_.dispatch_action([&] {
-        return ensure_preview() ? CommandResult::success({}, json::object()) : CommandResult::failure({}, error_);
-    });
-    enter(WidgetState::running);
-    finish_command();
-}
-
-void WidgetSurface::finish_command() {
-    if (!command_.valid() || command_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    auto r = command_.get();
-    if (pending_kind_ == Pending::commit) {
-        finish_commit(r);
-    } else if (r.ok) {
-        start_prompt(request_);
-    } else {
-        error_ = r.error;
+    if (!ensure_preview()) {
         enter(WidgetState::failed);
+        return;
     }
-}
-
-void WidgetSurface::start_prompt(const std::string& request) {
     json context;
     if (!session_open_ || fresh_session_) {
         // A new session: the context bundle goes before its first request,
@@ -432,9 +406,7 @@ void WidgetSurface::finish_turn(const WidgetAgentEvent& e) {
 
 bool WidgetSurface::read_preview() {
     if (preview_.empty()) return false;
-    // The read can rebase the preview. Its checkpoint completes off the frame thread.
-    CommandResult r;
-    session_.dispatch_action([&] { return r = session_.run("preview.diff", {{"id", preview_}}); });
+    const CommandResult r = session_.run("preview.diff", {{"id", preview_}});
     if (!r.ok) {
         error_ = r.error;
         return false;
@@ -503,7 +475,7 @@ void WidgetSurface::show_preview() {
 
 void WidgetSurface::drop_preview() {
     if (!preview_.empty()) {
-        if (session_.ready()) discard(preview_);
+        if (session_.ready()) session_.run("preview.discard", {{"id", preview_}});
         else pending_discards_.push_back(preview_);
     }
     preview_.clear();
@@ -537,8 +509,7 @@ std::uint64_t WidgetSurface::top_undo_step(std::string* label) {
 // drains between two frames, so nothing commits between them.
 void WidgetSurface::undo_own_step(std::uint64_t step) {
     if (step == 0) return;
-    if (top_undo_step(nullptr) == step)
-        session_.dispatch_action([&] { return session_.run("history.undo", json::object()); });
+    if (top_undo_step(nullptr) == step) session_.run("history.undo", json::object());
 }
 
 void WidgetSurface::end_session() {
@@ -554,13 +525,7 @@ void WidgetSurface::accept() {
         return;
     }
     pending_commit_ = false;
-    if (command_.valid()) return;
-    pending_kind_ = Pending::commit;
-    command_ = session_.dispatch_action([&] { return session_.run("preview.commit", {{"id", preview_}}); });
-    finish_command();
-}
-
-void WidgetSurface::finish_commit(const CommandResult& r) {
+    const CommandResult r = session_.run("preview.commit", {{"id", preview_}});
     if (!r.ok) {
         error_ = r.error;
         if (r.error.code == caliper_codes::kHistoryConflict) {
@@ -616,8 +581,7 @@ void WidgetSurface::escape() {
 
 void WidgetSurface::cancel() {
     if (state_ != WidgetState::running) return;
-    if (command_.valid()) command_ = {};
-    else if (!pending_turn_.empty()) pending_turn_.clear();
+    if (!pending_turn_.empty()) pending_turn_.clear();
     else agent_.cancel();
     drop_preview();
     end_session();
@@ -668,7 +632,6 @@ void WidgetSurface::toggle_diff() {
 }
 
 void WidgetSurface::close() {
-    command_ = {};
     if (state_ == WidgetState::running && pending_turn_.empty()) agent_.cancel();
     pending_turn_.clear();
     pending_commit_ = false;
@@ -682,7 +645,6 @@ void WidgetSurface::close() {
 }
 
 void WidgetSurface::abandon() {
-    command_ = {};
     if (state_ == WidgetState::running && pending_turn_.empty()) agent_.cancel();
     pending_turn_.clear();
     pending_discards_.clear();
@@ -704,7 +666,6 @@ void WidgetSurface::abandon() {
 }
 
 void WidgetSurface::act(WidgetAction action) {
-    if (command_.valid() && pending_kind_ == Pending::commit) return;
     switch (action) {
         case WidgetAction::accept: accept(); break;
         case WidgetAction::reject: reject(); break;
@@ -726,8 +687,7 @@ void WidgetSurface::act(WidgetAction action) {
 
 void WidgetSurface::update() {
     if (session_.ready()) {
-        finish_command();
-        for (const std::string& id : pending_discards_) discard(id);
+        for (const std::string& id : pending_discards_) session_.run("preview.discard", {{"id", id}});
         pending_discards_.clear();
         undo_own_step(pending_undo_);
         pending_undo_ = 0;
@@ -740,7 +700,6 @@ void WidgetSurface::update() {
     }
     WidgetAgentEvent e;
     while (agent_.poll(&e)) on_agent(e);
-    if (command_.valid()) return;
     // The open blueprint changed under the preview (the side chat, the person):
     // the preview is the open blueprint with its edits applied again, or a
     // conflict when one no longer applies.
@@ -765,7 +724,6 @@ std::string WidgetSurface::tag() const {
 }
 
 std::vector<WidgetAction> WidgetSurface::card_actions() const {
-    if (command_.valid() && pending_kind_ == Pending::commit) return {};
     using A = WidgetAction;
     switch (state_) {
         case WidgetState::preview:
@@ -1182,10 +1140,7 @@ void WidgetSurface::frame(const BlueprintLook& look, const std::string& focused,
             escape();
         else if ((state_ == WidgetState::preview || state_ == WidgetState::handoff) && !ImGui::GetIO().WantTextInput &&
                  (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
-        {
-            const auto actions = card_actions();
-            if (!actions.empty()) act(actions.front());
-        }
+            act(card_actions().front());
     }
     update();
 }

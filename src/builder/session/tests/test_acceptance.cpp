@@ -279,28 +279,24 @@ TEST_CASE("a host killed during a checkpoint restores the last complete document
             }
             return true;
         };
+        REQUIRE(wait_for([&] { return fs::exists(manifest); }));
         checkpoint = read_text(manifest);
         REQUIRE(json::parse(checkpoint).at("undo").size() == 1);
         write_text(barrier, "armed");
-        auto request = std::async(std::launch::async, [&] {
-            return http(host.port, "POST", "/v0/commands/source.add", host.token,
-                        json{{"id", "rows"}, {"sql", "SELECT 1"}}.dump());
-        });
-        const bool reached = wait_for([&] { return fs::exists(barrier + ".ready"); });
-        CHECK(reached);
-        CHECK(request.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+        host.ok_call("source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+        REQUIRE(wait_for([&] { return fs::exists(barrier + ".ready"); }));
+        host.ok_call("source.add", {{"id", "other"}, {"sql", "SELECT 2"}});
         CHECK(read_text(manifest) == checkpoint);
         REQUIRE(::kill(static_cast<pid_t>(host.process->pid()), SIGKILL) == 0);
         acp::ExitStatus status;
         REQUIRE(host.process->wait_for(20000, &status));
         CHECK(status.signal == SIGKILL);
-        CHECK(request.get().status == 0);
     }
     REQUIRE(read_text(manifest) == checkpoint);
     Host reopened(ws, root + "/new-api");
     const auto document = reopened.ok_call("blueprint.get", json::object());
     CHECK(document.at("open") == true);
-    CHECK(document.at("text").get<std::string>().find("SELECT 1") == std::string::npos);
+    CHECK(document.at("text").get<std::string>().find("SELECT") == std::string::npos);
     CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == 1);
     for (const auto& blob : fs::directory_iterator(fs::path(ws) / "session" / "blobs"))
         CHECK(checkpoint.find("@" + blob.path().filename().string()) != std::string::npos);

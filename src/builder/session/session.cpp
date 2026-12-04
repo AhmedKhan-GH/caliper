@@ -675,15 +675,10 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             im.review_on[static_cast<std::size_t>(o)].store(im.options.review.on(o));
         im.bind_all();
         const bool repaired = im.restore_state();
-        im.state_writer = std::make_unique<SessionStateWriter>();
-        im.registry->set_checkpoint([raw](CommandResult r, CommandRegistry::Reply reply, bool defer) {
-            return raw->checkpoint(std::move(r), std::move(reply), defer);
-        }, [raw] { return raw->state_writer->pending(); });
-        im.registry->set_history_observer([raw] { raw->state_changed(); });
-        if (repaired) {
-            im.state_changed();
-            im.checkpoint({}, [](CommandResult) {}, false)();
-        }
+        im.state_writer = std::make_unique<SessionStateWriter>([raw] { raw->write_state(); },
+            [raw](const std::string& message) { raw->state_problem(caliper_codes::kSessionStateWrite, message); });
+        im.registry->set_history_observer([raw](bool changed) { raw->state_writer->schedule(changed); });
+        if (repaired) im.state_changed();
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
         out.session = std::move(s);
     } catch (const std::exception& e) {
@@ -844,7 +839,6 @@ Error Session::Impl::read_preview(std::string_view id, std::shared_ptr<const Pre
         error = use_preview(std::string(id), "preview", &p);
         if (!error) view = previews.at(p->id);
     }
-    if (state_dirty.load()) registry->checkpoint_after_read();
     return error;
 }
 
@@ -874,11 +868,7 @@ void Session::close() {
     }
     if (impl_->queue) impl_->queue->shutdown();
     if (impl_->registry) impl_->registry->stop_commands();
-    if (impl_->state_writer) {
-        impl_->state_writer->close();
-        if (impl_->retry_state.load()) impl_->state_changed();
-        if (impl_->state_dirty.load()) impl_->checkpoint({}, [](CommandResult) {}, false)();
-    }
+    if (impl_->state_writer) impl_->state_writer->close();
     impl_->events->close();  // wakes a caller held in wait_for_events()
     if (impl_->registry) impl_->registry->set_journal(nullptr);
     if (impl_->journal) impl_->journal->close();

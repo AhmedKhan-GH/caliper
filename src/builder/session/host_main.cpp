@@ -38,6 +38,7 @@
 #include <cstring>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -134,7 +135,11 @@ int main(int argc, char** argv) {
         session_options.before_checkpoint_publish = [arm = checkpoint_barrier] {
             if (std::ifstream(arm).good()) {
                 std::ofstream(arm + ".ready").put('1');
-                std::raise(SIGSTOP);
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // test hang guard
+                while (std::ifstream(arm).good()) {
+                    if (std::chrono::steady_clock::now() >= end) throw std::runtime_error("Checkpoint barrier timed out.");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
             }
         };
     }

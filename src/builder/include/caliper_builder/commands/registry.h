@@ -43,7 +43,6 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -153,19 +152,6 @@ public:
     void set_journal(CommandJournal* journal);        // not owned; may be null
     void set_frame_thread(std::optional<std::thread::id> id);
 
-    using Reply = std::function<void(CommandResult)>;
-    using Completion = std::function<void()>;
-    // Capture under the registry lock. Run the returned completion after release.
-    using Checkpoint = std::function<Completion(CommandResult, Reply, bool defer)>;
-    using PendingCheckpoint = std::function<std::shared_future<void>()>;
-    void set_checkpoint(Checkpoint checkpoint, PendingCheckpoint pending = {});
-    void stop_commands();
-    bool checkpoint_pending() const;
-    void checkpoint_after_read();
-    void dispatch(CommandInvocation invocation, Reply reply);
-    // Run a frame gesture's commands together and complete its result after publication.
-    std::future<CommandResult> dispatch_action(const std::function<CommandResult()>& apply);
-    void dispatch_approval(const std::string& approval, bool reissue, Reply reply);
     CommandResult invoke(CommandInvocation invocation);
     // Runs a parked invocation the person approved. When the approval check
     // says that the content it was approved for changed, the approval is
@@ -197,17 +183,11 @@ public:
     // A consistent copy of both stacks, including the fields for each undo and redo.
     CommandHistory history_snapshot(const std::function<void()>& capture_document = {}) const;
     void restore_history(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo);
-    void set_history_observer(std::function<void()> observer);
+    // A successful mutation without a history change can retry a failed checkpoint.
+    void set_history_observer(std::function<void(bool changed)> observer);
+    void stop_commands();
 
 private:
-    CommandResult invoke_locked(CommandInvocation inv);
-    CommandResult approve_locked(const std::string& id, bool reissue);
-    Completion complete(CommandResult result, Reply reply, bool defer);
-    bool applying_action_ = false;
-    Checkpoint checkpoint_;
-    PendingCheckpoint checkpoint_pending_;
-    bool stopped_ = false;
-    void await_previous(std::unique_lock<std::recursive_mutex>& lock);
     struct Entry {
         CommandDescriptor descriptor;
         CommandHandler handler;
@@ -255,7 +235,8 @@ private:
     std::vector<std::string> order_;
     std::vector<Parked> pending_;
     CommandHistory history_;
-    std::function<void()> history_observer_;
+    std::function<void(bool)> history_observer_;
+    bool stopped_ = false;
     CommandJournal* journal_ = nullptr;
     ApprovalPolicy policy_;
     ApprovalReview review_;

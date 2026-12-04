@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <cstdint>
 #include <optional>
@@ -33,6 +34,9 @@ std::optional<std::string> file_mtime_utc(const std::string& path);
 // it is larger, and with session.io when it cannot be read.
 Error read_file_bounded(const std::string& path, std::size_t max, std::string* out,
                         const std::string& too_large_code = caliper_codes::kSessionTooLarge);
+
+// Sync the directory entries of a checkpoint. Windows uses write-through renames.
+void sync_checkpoint_directory(const std::filesystem::path& path);
 
 // Writes a file through a temporary name in the same folder and a rename, so
 // a reader sees the old text or the new one, never a mix.

@@ -1106,12 +1106,13 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     };
     std::vector<json> checkpoints{visible()};
     auto restart = [&] {
-        const json state = json::parse(read_text(f.ws + "/session/state.json"));
         const json stacks = ok(*f.s, "history.list");
+        checkpoints.push_back(visible());
+        f.s.reset();  // Closing the workspace flushes its last edit.
+        const json state = json::parse(read_text(f.ws + "/session/state.json"));
         CHECK(state.at("undo").size() == stacks.at("undo").size());
         CHECK(state.at("redo").size() == stacks.at("redo").size());
-        checkpoints.push_back(visible());
-        f.reopen();
+        f.s = open_session(f.ws);
         CHECK(visible() == checkpoints.back());
         CHECK(ok(*f.s, "history.list") == stacks);
     };
@@ -1240,7 +1241,7 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
     Fixture f("session-recovery");
     ok(*f.s, "blueprint.new", {{"title", "Original"}});
     ok(*f.s, "instrument.save", {{"id", "original"}});
-    SUBCASE("the frame can return while the command waits for its checkpoint") {
+    SUBCASE("the frame and its command return while the writer holds the checkpoint") {
         std::promise<void> reached, release;
         auto gate = release.get_future().share();
         SessionOptions options;
@@ -1257,36 +1258,39 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
         auto reply = f.s->queue().submit(add);
         CHECK(f.s->queue().drain() == 1);
         CHECK(reached.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
-        CHECK(reply.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+        CHECK(reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
         CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
         release.set_value();
         REQUIRE(reply.get().ok);
-        CHECK(json::parse(read_text(f.ws + "/session/state.json")).at("undo").size() == 2);
         f.s.reset();
+        CHECK(json::parse(read_text(f.ws + "/session/state.json")).at("undo").size() == 2);
         return;
     }
     SUBCASE("a failed publication reports the error and keeps the edit for the next checkpoint") {
-        std::vector<Error> errors;
+        std::promise<Error> failure;
+        auto reported = failure.get_future();
         SessionOptions options;
-        options.on_state_problem = [&](const Error& e) { errors.push_back(e); };
-        f.s.reset();
-        f.s = open_session(f.ws, options);
+        options.on_state_problem = [&](const Error& e) { failure.set_value(e); };
+        f.reopen(options);
         const auto manifest = fs::path(f.ws) / "session/state.json";
         const auto previous = manifest.parent_path() / "previous";
         fs::rename(manifest, previous);
         fs::create_directory(manifest);
-        CHECK(err(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}}) == caliper_codes::kSessionStateWrite);
-        REQUIRE(errors.size() == 1);
-        CHECK(errors.front().code == caliper_codes::kSessionStateWrite);
-        CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
+        const json args = {{"text", "caliper_blueprint = 4\n[instrument]\ntitle = 'Retry'\n"}};
+        ok(*f.s, "blueprint.set_text", args);
+        REQUIRE(reported.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        CHECK(reported.get().code == caliper_codes::kSessionStateWrite);
+        CHECK(f.s->open_blueprint()->text.find("Retry") != std::string::npos);
         fs::remove(manifest);
         fs::rename(previous, manifest);
-        ok(*f.s, "history.undo");
-        const auto published = json::parse(read_text(manifest.string()));
-        REQUIRE(published.at("redo").size() == 1);
+        ok(*f.s, "blueprint.set_text", args);  // The identical edit must retry the failed write.
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (json::parse(read_text(manifest.string())).at("undo").size() != 2) {
+            REQUIRE(std::chrono::steady_clock::now() < end);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         f.reopen();
-        ok(*f.s, "history.redo");
-        CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
+        CHECK(f.s->open_blueprint()->text.find("Retry") != std::string::npos);
         return;
     }
     const auto path = f.s->open_blueprint()->path.value();

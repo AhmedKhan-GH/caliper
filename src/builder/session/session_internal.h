@@ -207,9 +207,8 @@ struct Session::Impl {
     std::deque<std::string> expired;
     std::uint64_t next_preview = 1;
     std::unique_ptr<SessionStateWriter> state_writer;
-    std::atomic<bool> state_dirty{false}, retry_state{false};
-    void state_changed() { state_dirty.store(true); }
-    CommandRegistry::Completion checkpoint(CommandResult result, CommandRegistry::Reply reply, bool defer);
+    void state_changed() { if (state_writer) state_writer->schedule(); }
+    void write_state();
     bool restore_state();
     void restore_preview(const nlohmann::json& item);
     void check_saved_file(Document& document) const;

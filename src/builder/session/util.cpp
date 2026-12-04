@@ -4,6 +4,7 @@
 #include <caliper_builder/loaders/paths.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -12,8 +13,12 @@
 #include <sys/stat.h>
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
 #else
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
 #endif
 
@@ -88,6 +93,29 @@ Error read_file_bounded(const std::string& path, std::size_t max, std::string* o
     return {};
 }
 
+#ifndef _WIN32
+static void sync_checkpoint_entry(const fs::path& path, int flags) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | flags);
+    if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open checkpoint for sync");
+#ifdef __APPLE__
+    const int status = ::fcntl(fd, F_FULLFSYNC);
+#else
+    const int status = ::fsync(fd);
+#endif
+    const int error = errno;
+    ::close(fd);
+    if (status < 0) throw std::system_error(error, std::generic_category(), "Sync workspace checkpoint");
+}
+#endif
+
+void sync_checkpoint_directory(const fs::path& path) {
+#ifndef _WIN32
+    sync_checkpoint_entry(path, O_DIRECTORY);
+#else
+    (void)path;
+#endif
+}
+
 Error write_file_atomic(const std::string& path, const std::string& text,
                         const std::function<void()>& before_rename) {
     static std::atomic<unsigned> counter{0};
@@ -120,8 +148,22 @@ Error write_file_atomic(const std::string& path, const std::string& text,
             return Error(caliper_codes::kSessionIo, "The file could not be written.", path);
         }
     }
+#ifdef _WIN32
+    const int fd = _wopen(temp.c_str(), _O_WRONLY | _O_BINARY);
+    if (fd < 0) return Error(caliper_codes::kSessionIo, "The checkpoint could not open for sync.", path);
+    const int status = _commit(fd);
+    _close(fd);
+    if (status != 0) return Error(caliper_codes::kSessionIo, "The checkpoint could not sync.", path);
+#else
+    sync_checkpoint_entry(temp, 0);
+#endif
     if (before_rename) before_rename();
+#ifdef _WIN32
+    if (!MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        ec.assign(static_cast<int>(GetLastError()), std::system_category());
+#else
     fs::rename(temp, target, ec);
+#endif
     if (ec) {
         fs::remove(temp, ec);
         return Error(caliper_codes::kSessionIo, "The file could not be put in place.", path);

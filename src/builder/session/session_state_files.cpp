@@ -107,7 +107,12 @@ void publish_state(const fs::path& folder, json manifest,
     }, nodes);
     const std::string text = manifest.dump();
     consume(left, text.size());
+    // Persist the blob names and the session directory before replacing the manifest.
+    sync_checkpoint_directory(blobs);
+    sync_checkpoint_directory(folder);
+    sync_checkpoint_directory(folder.parent_path());
     write(folder / "state.json", text, before_rename);
+    sync_checkpoint_directory(folder);
     collect_unused(folder, used);
 }
 

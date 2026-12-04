@@ -19,11 +19,6 @@ using nlohmann::json;
 // so that a handler cannot invoke a command.
 thread_local bool g_in_handler = false;
 
-CommandResult reentrant_invocation(const CommandInvocation& inv) {
-    return CommandResult::failure(inv.id, Error(caliper_codes::kCommandReentrant,
-        "A handler cannot invoke a command; it calls library functions.", inv.name));
-}
-
 struct HandlerScope {
     bool previous = g_in_handler;
     HandlerScope() { g_in_handler = true; }
@@ -342,9 +337,15 @@ void CommandRegistry::restore_history(std::vector<HistoryStep> undo, std::vector
     history_.restore(std::move(undo), std::move(redo));
 }
 
-void CommandRegistry::set_history_observer(std::function<void()> observer) {
+void CommandRegistry::set_history_observer(std::function<void(bool)> observer) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     history_observer_ = std::move(observer);
+}
+
+void CommandRegistry::stop_commands() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    stopped_ = true;
+    history_observer_ = {};
 }
 
 CommandHistory CommandRegistry::history_snapshot(const std::function<void()>& capture_document) const {
@@ -471,105 +472,12 @@ CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation&
     }
 }
 
-void CommandRegistry::set_checkpoint(Checkpoint checkpoint, PendingCheckpoint pending) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    checkpoint_ = std::move(checkpoint);
-    checkpoint_pending_ = std::move(pending);
-}
-
-bool CommandRegistry::checkpoint_pending() const {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    return checkpoint_pending_ && checkpoint_pending_().valid();
-}
-
-void CommandRegistry::checkpoint_after_read() {
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    if (!checkpoint_ || applying_action_ || g_in_handler) return;
-    auto finish = checkpoint_({}, [](CommandResult) {}, frame_thread_ == std::this_thread::get_id());
-    lock.unlock();
-    if (finish) finish();
-}
-
-void CommandRegistry::await_previous(std::unique_lock<std::recursive_mutex>& lock) {
-    if (applying_action_ || g_in_handler || frame_thread_ == std::this_thread::get_id()) return;
-    while (!stopped_ && checkpoint_pending_) {
-        auto previous = checkpoint_pending_();
-        if (!previous.valid()) break;
-        lock.unlock();
-        previous.wait();
-        lock.lock();
-    }
-}
-
-void CommandRegistry::stop_commands() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    stopped_ = true;
-    history_observer_ = {};
-    checkpoint_ = {};
-    checkpoint_pending_ = {};
-}
-
-CommandRegistry::Completion CommandRegistry::complete(CommandResult result, Reply reply, bool defer) {
-    if (checkpoint_ && !g_in_handler)
-        return checkpoint_(std::move(result), std::move(reply), defer);
-    return [reply = std::move(reply), result = std::move(result)]() mutable { reply(std::move(result)); };
-}
-
-void CommandRegistry::dispatch(CommandInvocation inv, Reply reply) {
-    if (g_in_handler) {
-        reply(reentrant_invocation(inv));
-        return;
-    }
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    await_previous(lock);
-    auto finish = complete(invoke_locked(std::move(inv)), std::move(reply), frame_thread_ == std::this_thread::get_id());
-    lock.unlock();
-    if (finish) finish();
-}
-
-std::future<CommandResult> CommandRegistry::dispatch_action(const std::function<CommandResult()>& apply) {
-    auto promise = std::make_shared<std::promise<CommandResult>>();
-    auto future = promise->get_future();
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    await_previous(lock);
-    CommandResult result;
-    if (stopped_) {
-        promise->set_value(CommandResult::failure({}, Error(caliper_codes::kCommandShutdown, "The session is closed.")));
-        return future;
-    }
-    if (applying_action_ || g_in_handler) {
-        promise->set_value(CommandResult::failure({}, Error(caliper_codes::kCommandReentrant, "Nested frame action.")));
-        return future;
-    }
-    applying_action_ = true;
-    try {
-        result = apply();
-    } catch (const std::exception& e) {
-        result = CommandResult::failure({}, Error(caliper_codes::kCommandHandlerFailed, e.what()));
-    } catch (...) {
-        result = CommandResult::failure({}, Error(caliper_codes::kCommandHandlerFailed, "The frame action failed."));
-    }
-    applying_action_ = false;
-    auto finish = complete(std::move(result), [promise](CommandResult r) { promise->set_value(std::move(r)); },
-                           frame_thread_ == std::this_thread::get_id());
-    lock.unlock();
-    if (finish) finish();
-    return future;
-}
-
 CommandResult CommandRegistry::invoke(CommandInvocation inv) {
-    if (g_in_handler) return reentrant_invocation(inv);
-    CommandResult result;
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    await_previous(lock);
-    if (applying_action_) return invoke_locked(std::move(inv));
-    auto finish = complete(invoke_locked(std::move(inv)), [&](CommandResult r) { result = std::move(r); }, false);
-    lock.unlock();
-    finish();
-    return result;
-}
-
-CommandResult CommandRegistry::invoke_locked(CommandInvocation inv) {
+    if (g_in_handler)
+        return CommandResult::failure(inv.id, Error(caliper_codes::kCommandReentrant,
+                                                    "A handler cannot invoke a command; it calls library functions.",
+                                                    inv.name));
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (stopped_) return CommandResult::failure(inv.id, Error(caliper_codes::kCommandShutdown, "The session is closed."));
     if (inv.id.empty()) inv.id = "c-" + std::to_string(next_invocation_++);
     if (inv.args.is_null()) inv.args = json::object();  // no arguments, as when the field is absent
@@ -680,25 +588,8 @@ CommandResult CommandRegistry::finish_refused(const CommandInvocation& inv, cons
     return CommandResult::failure(inv.id, Error(code, std::move(message), ""));
 }
 
-void CommandRegistry::dispatch_approval(const std::string& id, bool reissue, Reply reply) {
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    await_previous(lock);
-    auto finish = complete(approve_locked(id, reissue), std::move(reply), frame_thread_ == std::this_thread::get_id());
-    lock.unlock();
-    if (finish) finish();
-}
-
-CommandResult CommandRegistry::approve(const std::string& id, bool reissue) {
-    CommandResult result;
-    std::unique_lock<std::recursive_mutex> lock(mutex_);
-    await_previous(lock);
-    auto finish = complete(approve_locked(id, reissue), [&](CommandResult r) { result = std::move(r); }, false);
-    lock.unlock();
-    finish();
-    return result;
-}
-
-CommandResult CommandRegistry::approve_locked(const std::string& approval_id, bool reissue) {
+CommandResult CommandRegistry::approve(const std::string& approval_id, bool reissue) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (stopped_) return CommandResult::failure({}, Error(caliper_codes::kCommandShutdown, "The session is closed."));
     const auto it = std::find_if(pending_.begin(), pending_.end(),
                                  [&](const Parked& p) { return p.approval == approval_id; });
@@ -789,14 +680,14 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
-        if (history_observer_ && !steps.empty()) history_observer_();
+        if (history_observer_) history_observer_(!steps.empty());
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
         CommandOutput out = call(entry, inv, false, approved_digest);
         if (!out.error && !out.follow_ups.empty()) {
             result = run_follow_ups(inv, entry, out);
-            if (history_observer_) history_observer_();
+            if (history_observer_) history_observer_(true);
             return result;
         }
         // What the journal and the redo record keep: the arguments as the
@@ -831,8 +722,8 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
             return CommandResult::failure(inv.id, out.error);
         }
         const std::uint64_t seq = journal_this ? journal_do(kept, true, {}, allowed_by) : 0;
+        const bool history_changed = changed && (!out.undo.kind.empty() || history_.can_redo());
         if (changed) {
-            const bool history_changed = !out.undo.kind.empty() || history_.can_redo();
             if (out.undo.kind.empty()) {
                 history_.pass_by();
             } else {
@@ -844,8 +735,8 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
                 record.last = options_.steady_now();
                 history_.record(std::move(record), now_text());
             }
-            if (history_changed && history_observer_) history_observer_();
         }
+        if (entry.descriptor.mutates && history_observer_) history_observer_(history_changed);
         result = CommandResult::success(inv.id, std::move(out.result));
     }
     if (result.ok && options_.check_results)
