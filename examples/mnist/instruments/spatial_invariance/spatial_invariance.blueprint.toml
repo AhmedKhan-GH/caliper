@@ -16,6 +16,7 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
+history = 64
 
 [[source]]
 id = "images_0"
