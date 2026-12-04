@@ -251,14 +251,14 @@ bool dashboard(const InstrumentLoader& loader, int i) {
            loader.at(i).manifest.tag != "Demo";
 }
 
-std::string folder_id(const InstrumentEntry& entry) {
-    return std::filesystem::path(entry.folder).filename().string();
+const LandingScreen::SavedRow* saved_row(const LandingScreen::Context& ctx, int index) {
+    if (!ctx.saved) return nullptr;
+    const auto it = ctx.saved->find(ctx.loader->saved_id(ctx.loader->at(index)));
+    return it == ctx.saved->end() ? nullptr : &it->second;
 }
 
-const LandingScreen::SavedRow* saved_row(const LandingScreen::Context& ctx, int index) {
-    if (!ctx.saved || !ctx.loader->in_workspace(index)) return nullptr;
-    const auto it = ctx.saved->find(folder_id(ctx.loader->at(index)));
-    return it == ctx.saved->end() ? nullptr : &it->second;
+bool saved_unavailable(const LandingScreen::Context& ctx, const InstrumentEntry& entry) {
+    return (ctx.saved_loading || !ctx.saved_error.empty()) && !ctx.loader->saved_id(entry).empty();
 }
 
 const std::string& row_id(const InstrumentEntry& entry, const LandingScreen::SavedRow* saved) {
@@ -678,7 +678,7 @@ void LandingScreen::draw(const Context& ctx) {
         const int i = pending_launch_;
         pending_launch_ = -1;
         if (ctx.loader && ctx.launch && i < ctx.loader->count() &&
-            launchable(ctx.loader->at(i)))
+            launchable(ctx.loader->at(i)) && !saved_unavailable(ctx, ctx.loader->at(i)))
             ctx.launch(i);
     }
     if (pending_restart_ >= 0) {
@@ -1347,7 +1347,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
         ImGui::TableNextColumn();
         cell_text(row_id(e, saved).c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
         ImGui::TableNextColumn();
-        draw_row_status(e, saved, selected);
+        draw_row_status(e, saved, selected, ctx);
         ImGui::PopID();
     }
     if (project_rows_.empty()) empty_row(("No dashboards match \"" + command_ + "\".").c_str());
@@ -1721,7 +1721,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.tag.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
-            draw_row_status(e, saved, selected);
+            draw_row_status(e, saved, selected, ctx);
             ImGui::PopID();
         }
         if (shown.empty())
@@ -1734,7 +1734,15 @@ void LandingScreen::draw_instruments(const Context& ctx) {
         scroll_to_selected_ = false;
 }
 
-void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected) {
+void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx) {
+    if (saved_unavailable(ctx, entry)) {
+        if (ctx.saved_loading)
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-1, ImGui::GetTextLineHeight()), "Loading");
+        else
+            ImGui::TextUnformatted(ctx.saved_error.c_str());
+        row_status_[ctx.loader->saved_id(entry)] = ctx.saved_loading ? "Loading" : ctx.saved_error;
+        return;
+    }
     std::string status = status_word(entry.status);
     if (saved && saved->original) status += " · Original";
     if (saved && saved->dirty) status += " · unsaved";
@@ -1816,7 +1824,7 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     // ⌘R Restart key button that unloads and relaunches it; after a signal
     // (memory may be corrupt) only a restart of Caliper itself.
     ImGui::SetCursorPosY(table_y + table_h + metric::pad);
-    const bool ready = launchable(e);
+    const bool ready = launchable(e) && !saved_unavailable(ctx, e);
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!ready);
     if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))

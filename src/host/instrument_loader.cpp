@@ -934,6 +934,14 @@ void InstrumentLoader::resolve_duplicates() {
     }
 }
 
+std::string InstrumentLoader::saved_id(const InstrumentEntry& entry) const {
+    if (workspace_rank_ < 0 || entry.search_rank != workspace_rank_ ||
+        entry.manifest.kind != InstrumentKind::Blueprint) return {};
+    const std::filesystem::path folder(entry.folder);
+    const auto id = folder.filename().string();
+    return std::filesystem::path(entry.manifest_path) == folder / (id + ".caliper.toml") ? id : std::string{};
+}
+
 int InstrumentLoader::find(const std::string& id) const {
     int fallback = -1;
     for (int i = 0; i < count(); i++) {

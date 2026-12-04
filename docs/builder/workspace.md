@@ -26,9 +26,11 @@ Open a demo from Projects to use its instruments. Built-in and installed demos u
 
 **Original** marks a bundled instrument. **unsaved** marks an open instrument with edits. Select a row and choose **Open** in the Inspector. To give a saved instrument a new ID, choose **Actions**, then **Rename**. **Remove** asks for confirmation. Undo can restore a removed instrument or its previous ID.
 
-**Open as Copy** asks for an unused ID and opens the copy in the same workspace. **Duplicate** makes a copy and keeps the current instrument open. Both actions copy the saved files. An original permits both copy actions. Its Inspector explains why Rename and Remove require a copy.
+**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Grand Tour Copy gets the workspace ID `grand_tour_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
 
-In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused ID to save the current edits and open the copy. If you leave a modified original, the save prompt also offers **Save as Copy** before your next action.
+An original permits both copy actions. Its Inspector explains why Rename and Remove require a copy.
+
+In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused ID to save the current edits and open the copy. Home keeps the draft open. If you replace the modified original or quit the app, the save prompt offers **Save as Copy**.
 
 ## Blueprint Page
 

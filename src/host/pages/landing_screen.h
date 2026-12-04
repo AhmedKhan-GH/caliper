@@ -96,6 +96,7 @@ public:
 
     struct SavedRow {
         std::string id;
+        std::string title;
         bool original = false;
         bool read_only = false;
         bool dirty = false;
@@ -108,6 +109,8 @@ public:
     struct Context {
         caliper_host::InstrumentLoader* loader = nullptr;
         const SavedRows* saved = nullptr;
+        bool saved_loading = false;
+        std::string saved_error;
         std::function<void(FileAction, const std::string&)> file_action;
         const char* renderer_name = "";          // "metal" / "vulkan"
         std::function<void(int)> launch;         // launch instrument by loader index
@@ -237,7 +240,7 @@ private:
     bool attached(const caliper_live::SessionEntry& e) const;
     void draw_instruments(const Context& ctx);
     void draw_inspector(const Context& ctx);
-    void draw_row_status(const caliper_host::InstrumentEntry& entry, const SavedRow* saved, bool selected);
+    void draw_row_status(const caliper_host::InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx);
     void remember_item(const std::string& name);
     void draw_file_actions(const SavedRow& row, const Context& ctx);
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);

@@ -114,6 +114,7 @@
 //                        wait until the landing's command line holds that
 //                        text, or nothing
 //   landing status <workspace id> <status text>   wait for the marks on a saved row
+//   landing actions none|available   wait for the Inspector to hide or show the file actions
 //   landing selected <instrument id>
 //                        wait until the landing's selected row is the instrument
 //                        with that manifest id
@@ -732,13 +733,18 @@ public:
                 if (page_ != "landing" || status != expected)
                     return patience(want + " shows " + shown(status));
                 next(want + " shows " + status);
+            } else if (what == "actions") {
+                float rect[4];
+                const bool visible = landing_ && landing_->item_rect("instrument-actions", rect);
+                if (page_ != "landing" || visible != (want == "available")) return patience("waiting for landing actions " + want);
+                next("landing actions " + want);
             } else if (what == "projects") {
                 std::string listed;
                 for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
                 if (shown(listed) != want) return patience("Projects lists " + shown(listed));
                 next("Projects lists " + want);
             } else {
-                error_ = "landing takes selected, projects or status";
+                error_ = "landing takes selected, projects, actions or status";
             }
             return;
         }

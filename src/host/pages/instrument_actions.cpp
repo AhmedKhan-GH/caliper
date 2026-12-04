@@ -6,7 +6,11 @@
 #include "instrument_loader.h"
 #include "ui/sternbild_theme.h"
 
-#include <algorithm>
+#include <caliper_builder/commands/schema.h>
+#include <caliper_builder/loaders/loader.h>
+
+#include <chrono>
+#include <cstdio>
 #include <imgui.h>
 
 namespace caliper_host {
@@ -35,18 +39,36 @@ const char* label(Action action) {
 
 }  // namespace
 
-void InstrumentActions::refresh(AppSession& app) {
-    if (!app.session() || app.worker_busy() || journal_ == app.journaled()) return;
-    const auto list = command(app, "instrument.list", nlohmann::json::object());
-    rows_.clear();
-    if (list.ok) {
-        for (const auto& item : list.result.at("instruments")) {
-            const auto id = item.at("id").get<std::string>();
-            rows_.emplace(id, LandingScreen::SavedRow{id, item.at("origin") == "bundled",
-                                                     item.at("read_only").get<bool>(), item.at("dirty").get<bool>()});
+bool InstrumentActions::refresh(AppSession& app) {
+    if (!app.session()) return false;
+    const auto version = app.journaled();
+    if (scan_) {
+        if (scan_->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        auto list = scan_->get();
+        scan_.reset();
+        if (version == scan_version_) {
+            rows_.clear();
+            occupied_.clear();
+            scan_error_ = list.ok ? "" : list.error.message;
+            if (list.ok) {
+                for (const auto& item : list.result.at("instruments")) {
+                    const auto id = item.at("id").get<std::string>();
+                    rows_.emplace(id, LandingScreen::SavedRow{id, item.at("title").get<std::string>(),
+                        item.at("origin") == "bundled", item.at("read_only").get<bool>(), item.at("dirty").get<bool>()});
+                }
+                occupied_ = list.result.at("occupied_ids").get<std::set<std::string>>();
+            }
+            journal_ = version;
         }
     }
-    journal_ = app.journaled();
+    if (journal_ == version) return true;
+    caliper_builder::CommandInvocation inv;
+    inv.name = "instrument.list";
+    inv.args = {{"include_occupied", true}};
+    inv.origin = caliper_builder::CommandOrigin::ui;
+    scan_version_ = version;
+    scan_ = app.session()->queue().submit(std::move(inv));
+    return false;
 }
 
 void InstrumentActions::bind(LandingScreen::Context& ctx, AppSession& app, SavePrompt& prompt) {
@@ -58,38 +80,47 @@ void InstrumentActions::bind(LandingScreen::Context& ctx, AppSession& app, SaveP
             }
         }
     }
-    refresh(app);
-    ctx.saved = &rows_;
-    ctx.file_action = [this, &app, &prompt](Action action, const std::string& id) {
+    ctx.saved_loading = !refresh(app);
+    if (!ctx.saved_loading) {
+        ctx.saved_error = scan_error_;
+        if (scan_error_.empty()) ctx.saved = &rows_;
+    }
+    ctx.file_action = [this, &prompt](Action action, const std::string& id) {
         if (action == Action::open_copy) {
-            prompt.ask("open a copy of " + id, [this, &app, id] {
-                refresh(app);
-                begin(Action::open_copy, id);
-            });
+            prompt.ask("open a copy of " + id, [this, id] { open_copy_ = id; });
         } else {
             begin(action, id);
         }
     };
 }
 
-bool InstrumentActions::original(AppSession& app, const std::string& id) {
+std::optional<bool> InstrumentActions::original(AppSession& app, const std::string& id) {
     if (id.empty()) return false;
-    refresh(app);
+    if (!refresh(app)) return std::nullopt;
     const auto it = rows_.find(id);
-    return it != rows_.end() && it->second.read_only;
+    // A failed scan cannot authorize an overwrite. The copy dialog displays its reason.
+    return !scan_error_.empty() || (it != rows_.end() && it->second.read_only);
 }
 
-bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::function<void(bool)> done) {
-    if (!original(app, id)) return false;
+bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::function<void()> save) {
+    const auto state = original(app, id);
+    if (!state) {
+        source_ = id;
+        writable_save_ = std::move(save);
+        return true;
+    }
+    if (*state) save_original(id);
+    return *state;
+}
+
+void InstrumentActions::save_original(const std::string& id, std::function<void(bool)> done) {
     begin(Action::save_copy, id);
     done_ = std::move(done);
-    return true;
 }
 
-bool InstrumentActions::name_in_use(const std::string& id) const {
-    if (rows_.count(id)) return true;
-    if (!loader_) return false;
-    // A rename frees the workspace ID but preserves the local manifest ID.
+bool InstrumentActions::name_in_use(const std::string& id, bool new_manifest) const {
+    if (occupied_.count(id)) return true;
+    if (!new_manifest || !loader_) return false;
     const auto manifest = caliper_builder::session_detail::manifest_id_for(id);
     for (int i = 0; i < loader_->count(); ++i)
         if (loader_->in_workspace(i) && loader_->at(i).manifest.id == manifest) return true;
@@ -99,20 +130,43 @@ bool InstrumentActions::name_in_use(const std::string& id) const {
 void InstrumentActions::begin(Action action, const std::string& id) {
     action_ = action;
     source_ = id;
-    published_ = false;
+    published_ = custom_id_ = false;
     error_.clear();
     done_ = {};
-    std::string name = id;
+    std::string target = id;
     if (action != Action::rename && action != Action::remove) {
-        unsigned n = 1;
-        do {
-            const std::string suffix = n == 1 ? "-copy" : "-copy-" + std::to_string(n);
-            name = id.substr(0, target_.size() - 1 - suffix.size()) + suffix;
-            ++n;
-        } while (name_in_use(name));
+        const auto source = rows_.find(id);
+        const auto& base = source == rows_.end() ? id : source->second.title;
+        for (unsigned n = 1;; ++n) {
+            const auto suffix = n == 1 ? std::string(" Copy") : " Copy " + std::to_string(n);
+            auto remaining = caliper_builder::blueprint::limits::kTitleChars - suffix.size();
+            std::size_t bytes = 0;
+            for (; bytes < base.size(); ++bytes) {
+                if ((static_cast<unsigned char>(base[bytes]) & 0xc0) == 0x80) continue;
+                if (!remaining) break;
+                --remaining;
+            }
+            const auto title = base.substr(0, bytes) + suffix;
+            target = caliper_builder::make_id(title);
+            if (name_in_use(target, true)) continue;
+            std::snprintf(title_.data(), title_.size(), "%s", title.c_str());
+            break;
+        }
     }
-    target_.fill(0);
-    std::copy(name.begin(), name.end(), target_.begin());
+    std::snprintf(target_.data(), target_.size(), "%s", target.c_str());
+}
+
+std::string InstrumentActions::validation() const {
+    if (published_ || *action_ == Action::remove) return {};
+    if (*action_ == Action::duplicate || *action_ == Action::open_copy) {
+        if (std::string_view(title_.data()).find_first_not_of(" \t") == std::string_view::npos) return "Enter a name.";
+        if (caliper_builder::command_code_points(title_.data()) > caliper_builder::blueprint::limits::kTitleChars)
+            return "The name exceeds the title limit.";
+    }
+    if (!caliper_builder::valid_id(target_.data()))
+        return "Start the ID with a lowercase letter. Use lowercase letters, digits, underscores, or hyphens.";
+    if (name_in_use(target_.data(), *action_ != Action::rename)) return "The destination ID is already in use.";
+    return {};
 }
 
 bool InstrumentActions::apply(AppSession& app) {
@@ -128,7 +182,7 @@ bool InstrumentActions::apply(AppSession& app) {
         case Action::remove: return run("instrument.remove", {{"id", source_}});
         case Action::duplicate:
         case Action::open_copy:
-            if (!run("instrument.copy", {{"from", source_}, {"id", target}})) return false;
+            if (!run("instrument.copy", {{"from", source_}, {"id", target}, {"title", title_.data()}})) return false;
             break;
         case Action::save_copy: {
             const auto open = app.session()->open_blueprint();
@@ -147,23 +201,47 @@ bool InstrumentActions::apply(AppSession& app) {
 }
 
 void InstrumentActions::draw(AppSession& app) {
+    if (!open_copy_.empty() && refresh(app)) {
+        begin(Action::open_copy, open_copy_);
+        open_copy_.clear();
+    }
+    if (writable_save_) {
+        const auto state = original(app, source_);
+        if (!state || app.worker_busy()) return;
+        auto save = std::move(writable_save_);
+        if (*state) save_original(source_);
+        else save();
+    }
     if (!action_) return;
     const char* title = label(*action_);
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted(source_.c_str());
-    bool enter = false;
     if (published_) {
         ImGui::Text("Saved as %s", target_.data());
     } else if (*action_ != Action::remove) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        enter = ImGui::InputText("New ID", target_.data(), target_.size(),
-                                 ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+        if (*action_ == Action::open_copy || *action_ == Action::duplicate) {
+            if (ImGui::InputText("Name", title_.data(), title_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
+                error_.clear();
+                if (!custom_id_) {
+                    const auto id = caliper_builder::make_id(title_.data());
+                    std::snprintf(target_.data(), target_.size(), "%s", id.c_str());
+                }
+            }
+        }
+        if (ImGui::InputText("New ID", target_.data(), target_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
+            error_.clear();
+            custom_id_ = true;
+        }
     }
+    const bool scanned = refresh(app);
+    const auto why = !scanned ? std::string{} : !scan_error_.empty() ? scan_error_ : validation();
     if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
-    const bool ready = app.session() && !app.worker_busy();
+    else if (!why.empty()) ImGui::TextWrapped("%s", why.c_str());
+    const bool ready = scanned && why.empty() && !app.worker_busy();
     ImGui::BeginDisabled(!ready);
-    const bool submit = sternbild::primary_button(published_ ? "Open" : title) || enter ||
+    const bool submit = sternbild::primary_button(published_ ? "Open" : title) ||
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
     ImGui::SameLine();

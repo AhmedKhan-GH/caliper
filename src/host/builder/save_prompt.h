@@ -179,7 +179,9 @@ public:
                 return;
             }
 #if CALIPER_WITH_BUILDER
-            original_id_ = instruments.original(app, id) ? id : "";
+            const auto original = instruments.original(app, id);
+            if (!original) return;
+            original_id_ = *original ? id : "";
 #endif
             state_ = State::asking;
             say("save changes", "Save changes to " + name_ + "? waiting for Save, Don't Save or Cancel (" + what_ + ")");
@@ -195,9 +197,8 @@ public:
                 say("don't save", "Don't Save: " + name_ + " is left unsaved");
                 finish();
 #if CALIPER_WITH_BUILDER
-            } else if (!original_id_.empty() && instruments.offer_save(app, original_id_, [this](bool saved) {
-                           state_ = saved ? State::copied : State::asking;
-                       })) {
+            } else if (!original_id_.empty()) {
+                instruments.save_original(original_id_, [this](bool saved) { state_ = saved ? State::copied : State::asking; });
                 state_ = State::copying;
 #endif
             } else if (!submit_save(app)) {

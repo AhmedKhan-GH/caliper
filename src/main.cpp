@@ -1234,7 +1234,7 @@ public:
         af.revoke = [this](const std::string& file) { api_.revoke_agent_file(file); };
         blueprint_page_->set_api_files(std::move(af));
 #if CALIPER_WITH_BUILDER
-        blueprint_page_->set_save_copy([this](const std::string& id) { return save_prompt_.instruments.offer_save(*session_, id); });
+        blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.instruments.offer_save(*session_, id, std::move(save)); });
         blueprint_page_->set_agent_settings(&agent_settings_);
 #endif
         if (api_.running()) api_.set_command_gateway(session_->command_gateway());
@@ -1413,7 +1413,7 @@ private:
     // rescans instruments for the new workspace, and opens the new session.
     void switch_workspace(const std::string& new_workspace, const std::string& from) {
 #if CALIPER_WITH_BUILDER
-        save_prompt_.instruments = {};
+        save_prompt_.instruments.reset();
         pending_demo_run_.clear();
         pending_history_run_.clear();
         if (from != "demo") {
@@ -1867,12 +1867,7 @@ private:
     // instruments/ folder (its folder's name, which instrument.open takes), or
     // "" for one found elsewhere.
     std::string workspace_instrument_id(const caliper_host::InstrumentEntry& a) const {
-        if (workspace_dir_.empty() || a.folder.empty()) return {};
-        const std::filesystem::path folder(a.folder);
-        std::error_code ec;
-        if (!std::filesystem::equivalent(folder.parent_path(), std::filesystem::path(workspace_dir_) / "instruments", ec))
-            return {};
-        return folder.filename().string();
+        return loader_->saved_id(a);
     }
 
     // A launch of a blueprint-based instrument (a row, Enter, CALIPER_AUTOLAUNCH,
