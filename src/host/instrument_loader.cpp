@@ -695,6 +695,7 @@ InstrumentLoader::InstrumentLoader(HostCaps caps, std::string data_root)
 
 void InstrumentLoader::set_workspace(const std::string& workspace_dir) {
     workspace_dir_ = workspace_dir;
+    workspace_prepared_ = workspace_dir.empty() || !caliper_workspace::clean_instrument_staging(workspace_dir);
     workspace_key_ = workspace_dir.empty()
                          ? std::string()
                          : folder_key(absolute_folder(workspace_instruments_dir(workspace_dir))).string();
@@ -754,13 +755,17 @@ int InstrumentLoader::scan(const std::string& dir) {
     const int rank = next_rank_++;
     if (is_workspace_folder(dir)) {
         workspace_rank_ = rank;
-        if (caliper_workspace::clean_instrument_staging(workspace_dir_)) return 0;
+        if (!workspace_prepared_) return 0;
     }
     return scan_at(dir, rank);
 }
 
 int InstrumentLoader::rescan_workspace(int* library_index) {
     if (workspace_key_.empty()) return 0;
+    if (!workspace_prepared_) {
+        workspace_prepared_ = !caliper_workspace::clean_instrument_staging(workspace_dir_);
+        if (!workspace_prepared_) return -1;
+    }
     const InstrumentEntry* library = nullptr;
     if (library_index && *library_index >= 0 && *library_index < count() && !in_workspace(*library_index))
         library = &at(*library_index);
@@ -1183,6 +1188,7 @@ void InstrumentLoader::teardown(int idx) {
         return;
     }
     a.status = InstrumentStatus::Ready;
+    resolve_duplicates();
 }
 
 bool InstrumentLoader::restartable(int idx) const {

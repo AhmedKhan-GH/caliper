@@ -295,6 +295,7 @@ private:
     std::string data_root_;
     std::string workspace_dir_;           // set_workspace(); "" for none
     std::string workspace_key_;           // its instruments/ folder, made comparable
+    bool workspace_prepared_ = true;  // startup cleaned staging before the first scan
     std::vector<std::unique_ptr<InstrumentEntry>> entries_;
     int next_rank_ = 0;                      // search position of the next scan
     int workspace_rank_ = -1;                // the workspace folder's position, once scanned
