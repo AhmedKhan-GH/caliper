@@ -201,15 +201,15 @@ Runs the command `{name}`, such as `blueprint.new` or `panel.patch`. The body ho
 | Header | Meaning |
 |---|---|
 | `X-Caliper-Origin` | Ignored. Origin comes from the token ([Command Origin](#command-origin)). With the viewer token it must be `viewer` if present. |
-| `X-Caliper-Group` | Optional. Commands that share a group undo as one step. |
+| `X-Caliper-Group` | Optional. Consecutive edits with the same group on one MCP connection undo as one step. |
 | `X-Caliper-Turn` | Optional turn ID within one MCP connection. The shared token in `api.json` cannot select a turn. |
 | `X-Caliper-Preview` | Optional. Id of a stacked preview from `preview.begin`. Open blueprint edits apply to the preview, and `blueprint.get` reads it. |
 
-A command with the shared token makes its own undo step unless it specifies a group. An explicit group takes precedence.
+Each command with the shared MCP token makes its own undo step. On a private MCP connection, an explicit group takes precedence over the turn ID.
 
 When `api.json` sets `mcp_connection` to true, an outside client can open `GET /v0/mcp/connection` with its bearer token. The response body holds a private bearer token for subsequent calls. Keep the first socket open until the client disconnects. Socket closure revokes the private token. Each edit approved after closure gets a separate undo step.
 
-The app starts a new step before another undo record would exceed the history byte limit. The history discards older steps when it needs space. If the workspace changes before the command body arrives, the app refuses the command.
+An automatic agent turn starts a new step before another edit would exceed the history byte limit. The history discards older steps when it needs space. A preview checks its argument budget before it accepts each edit. One Undo reverses the whole accepted preview. If the workspace changes before the command body arrives, the app refuses the command.
 
 Caliper MCP sends a private token for each connection and a turn hint when the client supplies one. Without a turn signal, consecutive edits can share one step across prompts. A command from the person, including Undo or Redo, or an explicit group ends the run. The side chat uses its own token and ACP turn boundaries. Each command keeps its approval rule.
 

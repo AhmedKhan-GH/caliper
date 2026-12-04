@@ -87,9 +87,9 @@ For question-only briefs, `staged: true` drafts, and UI lint rules, read `calipe
 
 Caliper groups consecutive edits from one connection into an undo step. Codex CLI supplies the turn ID in `_meta["x-codex-turn-metadata"].turn_id`. A different ID starts a new step. Each connection has a private credential, so two clients can use the same turn ID independently.
 
-Without a turn ID, two uninterrupted turns can share one step. A command from you, including Undo or Redo, ends the group. An explicit group from the agent or the end of the connection also ends it. There is no time limit. Each edit that needs approval gets its own card.
+Without a turn ID, two uninterrupted turns can share one step. A command from you, including Undo or Redo, ends the group. An explicit group from the agent or the end of the connection also ends it. Each explicit group belongs to its connection. There is no time limit. Each edit that needs approval gets its own card.
 
-An edit you approve after the connection closes gets a separate undo step. A large turn can take more than one step when another undo record would exceed the history byte limit. The history discards older steps when it needs space.
+An edit you approve after the connection closes gets a separate undo step. An automatic turn can take more than one step when another edit would exceed the history byte limit. Consecutive edits to one blueprint share the first and last snapshots. The history discards older steps when it needs space.
 
 `caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
 

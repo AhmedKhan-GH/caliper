@@ -72,7 +72,7 @@ The conversation holds your messages, the agent text, its thoughts as one line, 
 
 **Turn Undo.** When you send a prompt, the app opens an undo group for the token of that chat. The group ends when ACP reports that the turn ended. Undo appears below the prompt while its step is the newest step. Click Undo to reverse all edits in that step, including edits you approved on separate cards. If you edit the instrument during a turn, subsequent agent edits form a new step. An explicit command group takes precedence over the turn group.
 
-An edit you approve after the turn ends gets its own step. A large turn can take more than one step when another undo record would exceed the history byte limit. The history discards older steps when it needs space.
+An edit you approve after the turn ends gets its own step. An automatic turn can take more than one step when another edit would exceed the history byte limit. One Undo reverses an accepted preview. The history discards older steps when it needs space.
 
 **Groups.** Consecutive calls of the same command fold into one row with the count, the approval outcome, and the status, such as "source.add ×9 · approved · done". A click opens the row. A group with a failed call, or with an approval that was denied, timed out, or failed, uses bronze text and starts open. A single call without an approval stays a plain row.
 
