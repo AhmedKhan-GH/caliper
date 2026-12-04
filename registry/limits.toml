@@ -5131,7 +5131,7 @@ status = "active"
 class = "tuning"
 value = 268435456
 copies = [
-    { file = "src/builder/session/session_state_files.cpp", pattern = 'kStateBytes = std::size_t\(256\) << 20;' },
+    { file = "src/builder/session/session_state_files.h", pattern = 'kSessionStateBytes = std::size_t\(256\) << 20;' },
 ]
 
 [limit.undo_history_max_bytes]

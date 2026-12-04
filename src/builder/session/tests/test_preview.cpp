@@ -118,6 +118,9 @@ TEST_CASE("three edits that build on each other stack on a preview and commit as
     CHECK(placed["applied"] == true);
     CHECK(placed["diff"].get<std::string>().find("heat") != std::string::npos);
 
+    f.s.reset();
+    f.s = open_session(f.ws);
+
     // Nothing reached the open blueprint, the history or the journal.
     CHECK(f.text() == before);
     CHECK(f.journal_lines() == lines);

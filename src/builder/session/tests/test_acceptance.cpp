@@ -20,6 +20,9 @@
 #include "parquet_writer.h"
 
 #ifndef _WIN32
+#include <csignal>
+#include <future>
+#include <set>
 #include <sys/stat.h>
 #endif
 
@@ -155,7 +158,8 @@ TEST_CASE("acceptance in process: import, build the dashboard, undo, resolve, sa
     // A new session over the same workspace finds the instrument and its data.
     {
         auto s = open_session(ws);
-        CHECK(!s->open_blueprint());
+        REQUIRE(s->open_blueprint());
+        CHECK(s->open_blueprint()->blueprint == dashboard);
         CHECK(ok(*s, "instrument.list")["instruments"][0]["id"] == "run42-dashboard");
         const json opened = ok(*s, "instrument.open", {{"id", "run42-dashboard"}});
         CHECK(opened["title"] == "Run 42");
@@ -256,6 +260,50 @@ struct Host {
 };
 
 }  // namespace
+
+TEST_CASE("a host killed during a checkpoint restores the last complete document and step") {
+    const std::string root = fresh_dir("checkpoint-kill");
+    const std::string ws = root + "/workspace";
+    const std::string manifest = ws + "/session/state.json";
+    {
+        Host host(ws, root + "/api");
+        host.ok_call("blueprint.new", {{"title", "Checkpoint"}});
+        auto wait_for = [](auto ready) {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);  // hang guard
+            while (!ready()) {
+                if (std::chrono::steady_clock::now() >= end) return false;
+                std::this_thread::yield();
+            }
+            return true;
+        };
+        REQUIRE(wait_for([&] { return fs::exists(manifest); }));
+        const fs::path blobs = fs::path(ws) / "session" / "blobs";
+        std::set<fs::path> before;
+        for (const auto& item : fs::directory_iterator(blobs)) before.insert(item.path());
+        // A new blob or its temporary file marks the start of the next publication.
+        auto request = std::async(std::launch::async, [&] {
+            http(host.port, "POST", "/v0/commands/source.add", host.token,
+                 json{{"id", "rows"}, {"sql", "SELECT 1"}}.dump());
+        });
+        REQUIRE(wait_for([&] {
+            for (const auto& item : fs::directory_iterator(blobs))
+                if (!before.count(item.path())) return true;
+            return false;
+        }));
+        REQUIRE(::kill(static_cast<pid_t>(host.process->pid()), SIGKILL) == 0);
+        acp::ExitStatus status;
+        REQUIRE(host.process->wait_for(20000, &status));
+        CHECK(status.signal == SIGKILL);
+        request.get();
+    }
+    const auto complete = json::parse(read_text(manifest)).at("undo").size();
+    REQUIRE((complete == 1 || complete == 2));  // SIGKILL can race the manifest rename.
+    Host reopened(ws, root + "/new-api");
+    const auto document = reopened.ok_call("blueprint.get", json::object());
+    CHECK(document.at("open") == true);
+    CHECK((document.at("text").get<std::string>().find("SELECT 1") != std::string::npos) == (complete == 2));
+    CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == complete);
+}
 
 TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host from the mcp origin") {
     const std::string root = fresh_dir("acceptance-http");

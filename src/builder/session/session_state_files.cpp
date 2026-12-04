@@ -16,9 +16,6 @@ namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-// Estimate for the manifest plus expanded texts: history, preview edits, and blueprint snapshots.
-constexpr std::size_t kStateBytes = std::size_t(256) << 20;
-
 void regular_path(const fs::path& path) {
     if (fs::is_symlink(fs::symlink_status(path)) || touches_protected_file(path.u8string()))
         throw std::runtime_error("Unsafe session path: " + path.filename().u8string());
@@ -66,7 +63,7 @@ void publish_state(const fs::path& folder, json manifest) {
     regular_path(blobs);
     fs::create_directories(blobs);
     std::set<std::string> used;
-    std::size_t left = kStateBytes;
+    std::size_t left = kSessionStateBytes;
     visit_text(manifest, [&](std::string& s) {
         // A reference holds '@' and a SHA-256 digest. It must be smaller than its text.
         if (s.size() > 65) {
@@ -99,7 +96,7 @@ json load_state(const fs::path& folder) {
     const fs::path path = folder / "state.json";
     regular_path(path);
     if (!fs::exists(path)) return nullptr;
-    std::size_t left = kStateBytes;
+    std::size_t left = kSessionStateBytes;
     const std::string text = read(path, left);
     consume(left, text.size());
     // Allow the state and record envelopes around a command argument.
@@ -109,7 +106,8 @@ json load_state(const fs::path& folder) {
         return true;
     };
     json manifest = json::parse(text, depth_check);
-    if (!manifest.is_object() || manifest.at("version") != caliper_versions::kSessionState)
+    if (!manifest.is_object() || !manifest.at("version").is_number_unsigned() ||
+        manifest.at("version") != caliper_versions::kSessionState)
         throw std::runtime_error("Unsupported session state version.");
     const fs::path blobs = folder / "blobs";
     regular_path(blobs);
@@ -124,6 +122,8 @@ json load_state(const fs::path& folder) {
         if (!digest_name(hash)) throw std::runtime_error("Invalid session blob reference.");
         auto [it, fresh] = cache.try_emplace(hash);
         if (fresh) {
+            if (!fs::is_regular_file(fs::symlink_status(blobs / hash)))
+                throw std::runtime_error("Missing or invalid session blob: " + hash);
             it->second = read(blobs / hash, left);
             if (command_sha256_hex(it->second) != hash) throw std::runtime_error("Incorrect blob digest: " + hash);
         }

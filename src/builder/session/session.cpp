@@ -696,7 +696,15 @@ CommandResult Session::invoke(CommandInvocation invocation) {
 void Session::set_run_control(RunControl* control) { impl_->run_control.store(control); }
 void Session::set_model_runner(ModelRunner* runner) { impl_->model_runner.store(runner); }
 ModelRunner* Session::model_runner() const { return impl_->model_runner.load(); }
-void Session::set_program_host(ProgramHost* host) { impl_->program_host.store(host); }
+void Session::set_program_host(ProgramHost* host) {
+    impl_->program_host.store(host);
+    if (!host) return;
+    {
+        std::lock_guard<std::mutex> lock(impl_->doc_mutex);
+        if (!impl_->doc) return;
+    }
+    impl_->reconcile_hosts();
+}
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
 DrawStatusHost* Session::draw_host() const { return impl_->draw_host.load(); }

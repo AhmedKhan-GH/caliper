@@ -2,9 +2,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <filesystem>
 
 namespace caliper_builder::session_detail {
+
+// Estimate for the manifest plus expanded texts: history, preview edits, and blueprint snapshots.
+constexpr std::size_t kSessionStateBytes = std::size_t(256) << 20;
 
 // The manifest is the commit point. All referenced blobs exist before its rename.
 void publish_state(const std::filesystem::path& folder, nlohmann::json manifest);

@@ -31,7 +31,7 @@ json stack_json(const std::vector<HistoryStep>& steps) {
         for (const auto& r : step.records) {
             records.push_back({{"invocation", command_invocation_to_json(r.invocation)}, {"source_panel", r.invocation.source_panel},
                                {"undo", r.undo.to_json()}, {"seqs", r.seqs}, {"merged", r.merged},
-                               {"destructive", r.destructive}});
+                               {"destructive", r.destructive}, {"reserved_bytes", r.cost}});
         }
         out.push_back({{"id", step.id}, {"group", step.group}, {"origin", command_origin_name(step.origin)},
                        {"at", step.at}, {"records", std::move(records)}});
@@ -61,8 +61,12 @@ HistoryStep read_step(const json& v, const CommandRegistry& registry, const Hist
         require(d && d->mutates, "Unknown command in history.");
         r.destructive = item.at("destructive").get<bool>() || d->destructive;
         r.merged = positive(item.at("merged"));
+        // Undo can capture a later save for redo. Keep the reservation made at record time.
+        const auto reserved = positive(item.at("reserved_bytes"));
+        require(reserved <= session_detail::kSessionStateBytes, "Invalid history byte reservation.");
+        r.cost = static_cast<std::size_t>(reserved);
         const auto& seqs = item.at("seqs");
-        require(r.merged <= limits.max_merged && seqs.is_array() && seqs.size() <= r.merged,
+        require(r.merged <= std::max<std::size_t>(limits.max_merged, 1) && seqs.is_array() && seqs.size() <= r.merged,
                 "Invalid merged history record.");
         for (const auto& seq : seqs) r.seqs.push_back(positive(seq));
         std::string why;
@@ -246,7 +250,10 @@ bool Session::Impl::restore_state() {
         registry->restore_history(std::move(undo), std::move(redo));
         next_doc = doc_counter;
         next_preview = preview_counter;
-        if (doc) refuse_unresolved_pins(doc->blueprint);
+        if (doc) {
+            reset_instruments();
+            refuse_unresolved_pins(doc->blueprint);
+        }
         return repaired;
     } catch (const std::exception& e) {
         doc.reset();

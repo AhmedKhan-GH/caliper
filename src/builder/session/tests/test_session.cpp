@@ -499,7 +499,6 @@ TEST_CASE("a document replacement reserves redo space before undo and restores a
     auto opened = Session::open(ws, options);
     REQUIRE(opened.error.ok());
     Session& s = *opened.session;
-    open_pair(s);
     REQUIRE(s.registry().history_state().undo.size() == 2);
     ok(s, "instrument.save", {{"id", "saved_later"}});
     ok(s, "history.undo");
@@ -512,6 +511,11 @@ TEST_CASE("a document replacement reserves redo space before undo and restores a
     CHECK(restored["id"] == "saved_later");
     CHECK(restored["dirty"] == false);
     CHECK(s.registry().history_state().bytes == options.registry.history.max_bytes);
+    opened.session.reset();
+    auto again = Session::open(ws, options);
+    REQUIRE(again.session);
+    CHECK(again.session->registry().history_state().undo.size() == 2);
+    CHECK(again.session->registry().history_state().bytes == options.registry.history.max_bytes);
 }
 
 TEST_CASE("instruments are saved atomically, listed, opened, and overwritten only with approval for an agent") {
@@ -1092,22 +1096,58 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     Fixture f("undo-record-text");
     const std::string recipe =
         "caliper_loader = 0\n[loader]\nid = \"m\"\n[input]\npath = \"data/metrics.csv\"\n[[output]]\nname = \"m\"\n";
+    auto visible = [&] {
+        const auto loader = invoke(*f.s, "loader.describe", {{"id", "m"}});
+        return json{ok(*f.s, "blueprint.get"), loader.ok ? loader.result.at("text") : json(nullptr),
+                    fs::exists(f.ws + "/instruments/copy"), fs::exists(f.ws + "/instruments/moved")};
+    };
+    std::vector<json> checkpoints{visible()};
+    auto restart = [&] {
+        const json stacks = ok(*f.s, "history.list");
+        checkpoints.push_back(visible());
+        f.reopen();
+        CHECK(visible() == checkpoints.back());
+        CHECK(ok(*f.s, "history.list") == stacks);
+    };
     ok(*f.s, "loader.create", {{"text", recipe}});
+    restart();
     ok(*f.s, "loader.update", {{"id", "m"}, {"text", recipe + "sql = \"SELECT step FROM input\"\n"}});
+    restart();
     ok(*f.s, "loader.delete", {{"id", "m"}});
+    restart();
     ok(*f.s, "blueprint.new");
     ok(*f.s, "instrument.save", {{"id", "source"}});
+    restart();
     ok(*f.s, "instrument.copy", {{"from", "source"}, {"id", "copy"}});
+    restart();
     ok(*f.s, "instrument.rename", {{"id", "copy"}, {"to", "moved"}});
+    restart();
     ok(*f.s, "instrument.remove", {{"id", "moved"}});
+    restart();
     for (const std::string title : {"First", "Second"}) {
         const std::string text = "caliper_blueprint = " + std::to_string(blueprint::kFormatVersion) +
                                  "\n[instrument]\ntitle = '" + title + "'";
         REQUIRE(invoke(*f.s, "blueprint.set_text", {{"text", text}}, kUi, {}, "title").ok);
     }
+    restart();
     ok(*f.s, "blueprint.new");
+    restart();
     ok(*f.s, "history.undo");  // The redo snapshot now holds the document that was open.
 
+    const auto split = ok(*f.s, "history.list");
+    f.reopen();
+    CHECK(ok(*f.s, "history.list") == split);
+    for (std::size_t i = checkpoints.size() - 2; i > 0; --i) {
+        ok(*f.s, "history.undo");
+        CHECK(visible() == checkpoints[i - 1]);
+    }
+    CHECK_FALSE(ok(*f.s, "history.list")["can_undo"].get<bool>());
+    for (std::size_t i = 1; i < checkpoints.size(); ++i) {
+        ok(*f.s, "history.redo");
+        CHECK(visible() == checkpoints[i]);
+    }
+    CHECK_FALSE(ok(*f.s, "history.list")["can_redo"].get<bool>());
+    ok(*f.s, "history.undo");
     const auto history = f.s->registry().history_snapshot();
     std::set<std::string> seen;
     for (const auto* stack : {&history.undo_stack(), &history.redo_stack()}) {
@@ -1187,5 +1227,64 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
             ok(*f.s, "history.redo");
             ok(*f.s, "history.undo");
         }
+    }
+}
+
+TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
+    Fixture f("session-recovery");
+    ok(*f.s, "blueprint.new", {{"title", "Original"}});
+    ok(*f.s, "instrument.save", {{"id", "original"}});
+    const auto path = f.s->open_blueprint()->path.value();
+    const auto original = f.s->open_blueprint()->text;
+    ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+    ok(*f.s, "history.undo");
+    f.s.reset();
+    const std::string manifest = f.ws + "/session/state.json";
+    json state = json::parse(read_text(manifest));
+    std::vector<Error> problems;
+    SessionOptions options;
+    options.on_state_problem = [&](const Error& e) { problems.push_back(e); };
+    std::string expected_code = caliper_codes::kSessionStateInvalid;
+    SUBCASE("cut JSON") { write_text(manifest, "{"); }
+    SUBCASE("missing blob") {
+        const auto blob = fs::directory_iterator(f.ws + "/session/blobs")->path();
+        REQUIRE(fs::remove(blob));
+    }
+    SUBCASE("unsupported version") {
+        state["version"] = caliper_versions::kSessionState + 1;
+        write_text(manifest, state.dump());
+    }
+    SUBCASE("unknown record kind") {
+        state["undo"].back()["records"][0]["undo"]["kind"] = "unknown";
+        write_text(manifest, state.dump());
+        expected_code = caliper_codes::kSessionStateHistory;
+    }
+    SUBCASE("saved file changed") {
+        write_text(f.ws + "/" + path, blueprint::to_toml(parse_fixture("minimal.blueprint.toml")));
+        expected_code.clear();
+    }
+    auto opened = Session::open(f.ws, options);
+    REQUIRE(opened.session);
+    if (!expected_code.empty()) {
+        REQUIRE(!problems.empty());
+        CHECK(problems.front().code == expected_code);
+    } else {
+        CHECK(problems.empty());
+    }
+    if (expected_code == caliper_codes::kSessionStateInvalid) {
+        CHECK_FALSE(opened.session->open_blueprint());
+        CHECK_FALSE(ok(*opened.session, "history.list")["can_undo"].get<bool>());
+        CHECK(fs::exists(manifest + ".bad"));
+    } else {
+        REQUIRE(opened.session->open_blueprint());
+        CHECK(opened.session->open_blueprint()->text == original);
+        if (expected_code.empty()) {
+            CHECK(opened.session->open_blueprint()->dirty);
+            CHECK(ok(*opened.session, "blueprint.get")["dirty"] == true);
+        } else {
+            CHECK_FALSE(ok(*opened.session, "history.list")["can_undo"].get<bool>());
+        }
+        ok(*opened.session, "history.redo");
+        CHECK(opened.session->open_blueprint()->blueprint.find_source("rows") != nullptr);
     }
 }
