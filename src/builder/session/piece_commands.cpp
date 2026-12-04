@@ -632,13 +632,14 @@ CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint
         return (!from || *from == f) && (match.empty() || name.find(match) != std::string::npos);
     };
     json list = json::array();
+    Error usage_warning;
     for (const blueprint::Piece& p : library.pieces())
         if (wanted(blueprint::PieceFrom::library, p.name)) list.push_back(summary(p, blueprint::PieceFrom::library, blueprint));
     fs::path root;
     if (!from || *from == blueprint::PieceFrom::workspace) {
         if (!pieces_root(workspace, false, &root)) {
             PieceUsage usage;
-            if (Error e = saved_piece_usage(workspace, usage)) return CommandOutput::fail(e);
+            usage_warning = saved_piece_usage(workspace, usage);
             for (const std::string& name : workspace_names(root)) {
                 if (!wanted(blueprint::PieceFrom::workspace, name)) continue;
                 for (std::uint32_t v : workspace_versions(root, name)) {
@@ -659,7 +660,9 @@ CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint
     }
     json modules = json::array();
     for (std::string_view m : cp::lib_modules()) modules.push_back(std::string(m));
-    return CommandOutput::ok({{"pieces", std::move(list)}, {"modules", std::move(modules)}});
+    json result = {{"pieces", std::move(list)}, {"modules", std::move(modules)}};
+    if (usage_warning) result["usage_warning"] = usage_warning.message;
+    return CommandOutput::ok(std::move(result));
 }
 
 CommandOutput piece_show(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,

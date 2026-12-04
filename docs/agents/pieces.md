@@ -439,6 +439,10 @@ Each command maps to one Caliper MCP tool, with the first dot of its name replac
 `piece.check` composes each pass with the prelude and the generated header, and it compiles it as the script and the viewer compile it. The messages of the compiler name the file and the line in that file. `piece.update` and `piece.save` run the same checks first. `piece.update` returns `name`, `version`, `hash`, `path` and `messages`, and `piece.save` also returns the programs that now pin the piece.
 
 Each workspace row in `piece.list` has two usage fields. The `instruments` array lists each saved instrument ID once, in alphabetical order.
+If Caliper cannot read an instrument, `piece.list` keeps the readable rows and returns a `usage_warning`.
+The `instruments` arrays then contain only the known pins. Remove refuses until Caliper can check all saved instruments.
+Undo and Redo also protect the workspace versions they can restore.
+
 The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
 
 For example, open a copy of Grand Tour and request `mnist_class_axes` version 1 with `piece.show`.
@@ -447,7 +451,7 @@ The command checks the new piece and its program bindings before it writes the v
 All matching programs in the open copy take the new version and hash in one undo step.
 Undo restores their previous pins. The new version stays in the workspace.
 
-`piece.remove` is destructive and asks for the card of the person when an agent sends it. A pin in the open blueprint or a saved instrument gives `piece.in_use`. The refusal names the saved instruments that pin the version. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
+`piece.remove` is destructive and asks for the card of the person when an agent sends it. A pin in the open blueprint, a saved instrument, or undo history gives `piece.in_use`. The refusal names the saved instruments that pin the version. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
 
 `program.create` takes the keys of Program Instances. With `inline`, it adds a whole piece to the inline pieces of the blueprint in the same undo step. `program.patch` changes `piece`, `bind`, `params`, `panel` and `title`. `program.remove` removes an instance as it removes any program.
 
@@ -601,7 +605,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `piece.hash_mismatch` | A pinned or given hash differs from the hash of the piece |
 | `piece.exists` | That name and version exist in the workspace |
 | `piece.read_only` | A command would change a library piece |
-| `piece.in_use` | The open blueprint or a saved instrument pins that workspace version |
+| `piece.in_use` | The open blueprint, a saved instrument, or undo history needs that workspace version |
 | `piece.bad_binding` | An input that is unbound and not optional, or bound to another dtype, rank or layout |
 | `piece.cycle` | A piece depends on itself, or a program binds a resource of its own |
 | `program.form_mixed` | A program has keys of the one-pass form and a pin |

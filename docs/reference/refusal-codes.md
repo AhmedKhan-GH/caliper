@@ -629,7 +629,7 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece dependencies or program buffer-input links form a cycle. |
 | `piece.exists` | `src/builder/include/caliper_builder/programs/pieces.h` | The workspace already stores a piece with that name and version. |
 | `piece.hash_mismatch` | `src/builder/include/caliper_builder/programs/pieces.h` | The pinned SHA-256 hash disagrees with the resolved piece manifest and WGSL files. |
-| `piece.in_use` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses piece removal because the open blueprint or a saved instrument pins that version. |
+| `piece.in_use` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses piece removal because the open blueprint, a saved instrument, or undo history needs that version. |
 | `piece.internal` | `src/builder/session/piece_commands.cpp` | The piece command dispatcher catches an unexpected C++ exception. |
 | `piece.missing` | `src/builder/include/caliper_builder/programs/pieces.h` | A blueprint program pins a piece name and version absent from the library and workspace. |
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |

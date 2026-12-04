@@ -18549,7 +18549,7 @@
           "from": "library"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": false,
       "name": "piece.list",
       "result": {
@@ -18652,6 +18652,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "usage_warning": {
+            "description": "Why saved instrument usage is incomplete. Absent after a complete scan.",
+            "type": "string"
           }
         },
         "required": [
@@ -18660,7 +18664,7 @@
         ],
         "type": "object"
       },
-      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. Workspace rows also list the saved instruments that pin that version."
+      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. Workspace rows list readable saved instruments. An incomplete scan returns usage_warning."
     },
     {
       "agents": true,
@@ -20825,7 +20829,7 @@
         ],
         "type": "object"
       },
-      "summary": "Removes one version of a workspace piece and its folder. A version that the open blueprint or a saved instrument pins is piece.in_use, and a library piece is piece.read_only."
+      "summary": "Removes one version of a workspace piece and its folder. A version needed by the open blueprint, a saved instrument, or undo history is piece.in_use, and a library piece is piece.read_only."
     },
     {
       "agents": true,

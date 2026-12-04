@@ -68,6 +68,8 @@ One Undo restores all its previous pins. Save the instrument to keep its new pin
 **Remove** deletes one workspace version. If a saved instrument pins that version, the refusal names the instrument.
 The `instruments` field in `piece.list` lists the saved instrument IDs for each workspace version.
 The `pinned_by` field lists programs in the open blueprint.
+If Caliper cannot read a saved instrument, the palette shows a warning and lists the pieces it can read.
+Caliper refuses removal until it can check all instruments. It also protects versions that Undo or Redo can restore.
 
 ## Primitives
 

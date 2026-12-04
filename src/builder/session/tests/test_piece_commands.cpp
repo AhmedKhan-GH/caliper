@@ -523,6 +523,14 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     CHECK(listed["pieces"][1]["instruments"] == json::array({"field_view"}));
     CHECK(listed["pieces"][1]["pinned_by"].empty());
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
+    const auto broken = fs::path(ws) / "instruments" / "broken";
+    fs::create_directories(broken);
+    write_text((broken / "broken.caliper.toml").string(), "[instrument");
+    const json partial = ok(*s, "piece.list", {{"from", "workspace"}, {"match", "uv_field"}});
+    CHECK(partial["pieces"] == listed["pieces"]);
+    CHECK(partial.at("usage_warning").get<std::string>().find("broken") != std::string::npos);
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "instrument.not_blueprint");
+    fs::remove_all(broken);
     ok(*s, "instrument.open", {{"id", "field_view"}});
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "piece.in_use");
     // A reopened session no longer holds the old blueprint in undo history.
