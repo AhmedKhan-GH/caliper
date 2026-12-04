@@ -760,6 +760,7 @@ struct AppSession::Impl {
                 if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
                 blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             };
+            so.on_state_problem = [this](const cb::Error& e) { queue_activity_log("session", e.code, e.message); };
             so.permissions_file = opt.permissions_file;
             so.protected_files = opt.protected_files;
             cb::Session::Open o = cb::Session::open(opt.workspace, std::move(so));

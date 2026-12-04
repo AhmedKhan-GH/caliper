@@ -77,6 +77,14 @@ copies = [
     { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
 ]
 
+[entries.session_state]
+title = "Workspace Session State"
+value = 1
+summary = "Version of the saved document, history stacks, and previews."
+source = "SPC-41 requires workspace history and stacked previews to survive a restart."
+status = "active"
+copies = []
+
 [entries.undo_record]
 title = "Undo Record Format"
 value = 1

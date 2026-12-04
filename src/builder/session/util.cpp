@@ -121,14 +121,8 @@ Error write_file_atomic(const std::string& path, const std::string& text) {
     }
     fs::rename(temp, target, ec);
     if (ec) {
-        // Windows refuses to rename over an existing file in some cases.
-        std::error_code ec2;
-        fs::remove(target, ec2);
-        fs::rename(temp, target, ec2);
-        if (ec2) {
-            fs::remove(temp, ec2);
-            return Error(caliper_codes::kSessionIo, "The file could not be put in place.", path);
-        }
+        fs::remove(temp, ec);
+        return Error(caliper_codes::kSessionIo, "The file could not be put in place.", path);
     }
     return {};
 }

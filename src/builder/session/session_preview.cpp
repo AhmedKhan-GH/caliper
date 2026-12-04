@@ -116,6 +116,7 @@ void Session::Impl::sweep_previews() {
             expired.push_back(it->first);
             while (expired.size() > 64) expired.pop_front();
             it = previews.erase(it);
+            state_changed();
         } else {
             ++it;
         }
@@ -164,6 +165,7 @@ Error Session::Impl::refresh_preview(Preview& p) {
     }
     p.base = doc->blueprint;
     p.shadow = std::move(s);
+    state_changed();
     return {};
 }
 
@@ -268,6 +270,7 @@ CommandOutput Session::Impl::preview_edit(const CommandContext& ctx, bool dry) {
     }
     p->bytes += bytes;
     p->shadow = std::move(e.blueprint);
+    state_changed();
     return CommandOutput::unchanged(std::move(result));
 }
 
@@ -308,6 +311,7 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     p.source = source;
     p.used = preview_now();
     previews.emplace(id, std::move(p));
+    state_changed();
     return CommandOutput::ok({{"id", id}, {"panel", scope_json(panel)}, {"source", scope_json(source)}});
 }
 
@@ -347,6 +351,7 @@ CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     std::vector<CommandInvocation> edits = std::move(p->stack);
     const std::string group = p->id;
     previews.erase(group);
+    state_changed();
     if (edits.empty()) return CommandOutput::unchanged(std::move(result));
     for (CommandInvocation& inv : edits) {
         inv.id.clear();
@@ -366,6 +371,7 @@ CommandOutput Session::Impl::preview_discard(const CommandContext& ctx) {
     const std::string id = p->id;
     json result{{"id", id}, {"edits", p->stack.size()}};
     previews.erase(id);
+    state_changed();
     return CommandOutput::ok(std::move(result));
 }
 

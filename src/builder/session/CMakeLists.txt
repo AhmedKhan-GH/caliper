@@ -41,6 +41,8 @@ add_library(caliper_builder_session STATIC
     run_commands.cpp
     runner_commands.cpp
     session.cpp
+    session_state.cpp
+    session_state_files.cpp
     session_undo.cpp
     session_catalog.cpp
     session_blueprint.cpp

@@ -5124,6 +5124,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/commands/history.h", pattern = 'std::size_t max_steps = (?P<value>\d+);' },
 ]
 
+[limit.session_state_max_bytes]
+summary = "Maximum size of the session manifest and all expanded blob references."
+source = "256 MiB estimate for both history stacks, all preview arguments, and document and preview snapshots."
+status = "active"
+class = "tuning"
+value = 268435456
+copies = [
+    { file = "src/builder/session/session_state_files.cpp", pattern = 'kStateBytes = std::size_t\(256\) << 20;' },
+]
+
 [limit.undo_history_max_bytes]
 summary = "Maximum estimated bytes for undo and redo records, including snapshots, invocation arguments, and metadata. The history always keeps the newest step."
 source = "64 MiB undo stack byte cap in src/builder/include/caliper_builder/commands/history.h."

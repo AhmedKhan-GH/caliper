@@ -663,6 +663,10 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
                                 CommandOrigin::api})
             im.review_on[static_cast<std::size_t>(o)].store(im.options.review.on(o));
         im.bind_all();
+        const bool repaired = im.restore_state();
+        im.state_writer = std::make_unique<SessionStateWriter>([raw] { raw->write_state(); });
+        im.registry->set_history_observer([raw] { raw->state_changed(); });
+        if (repaired) im.state_changed();
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
         out.session = std::move(s);
     } catch (const std::exception& e) {
@@ -830,7 +834,7 @@ PreviewState Session::preview(std::string_view id) const {
     }
     const Document& d = *impl_->doc;
     const std::string text = blueprint::to_toml(p->shadow);
-    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, !d.path || text != d.saved_text, text};
+    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;
@@ -846,6 +850,8 @@ void Session::close() {
         impl_->closed = true;
     }
     if (impl_->queue) impl_->queue->shutdown();
+    if (impl_->registry) impl_->registry->set_history_observer({});
+    if (impl_->state_writer) impl_->state_writer->close();
     impl_->events->close();  // wakes a caller held in wait_for_events()
     if (impl_->registry) impl_->registry->set_journal(nullptr);
     if (impl_->journal) impl_->journal->close();

@@ -52,6 +52,8 @@ void display_working_document(Document& d) {
     d.displayed_saved_text = d.saved_text;
 }
 
+}  // namespace
+
 json document_fields(const Document& d) {
     return {{"id", d.id}, {"blueprint", blueprint::to_snapshot_text(d.blueprint)},
             {"instrument_id", optional_text(d.instrument_id)}, {"path", optional_text(d.path)},
@@ -77,6 +79,8 @@ std::optional<Document> read_document(const json& value) {
     read_stage(d, value.at("stage"));
     return d;
 }
+
+namespace {
 
 bool valid_document_replace(const json& fields) {
     const auto id = read_document_id(fields.at("current_id"));
@@ -154,6 +158,7 @@ void Session::Impl::bind_document_undo() {
             if (!same || fields.at("redo").is_null()) return session_internal::conflict("opening the blueprint again");
             doc = read_document(fields.at("redo"));
         }
+        if (doc) check_saved_file(*doc);
         return {};
     });
 

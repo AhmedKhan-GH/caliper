@@ -42,6 +42,7 @@
 #include "caliper_codes.gen.h"
 #include "instrument_files.h"
 #include "util.h"
+#include "session_state.h"
 
 namespace caliper_builder {
 
@@ -129,8 +130,12 @@ struct Document {
     std::optional<std::string> displayed_path;
     std::string displayed_saved_text;
 
-    bool dirty() const { return !path || blueprint::to_toml(blueprint) != saved_text; }
+    bool saved_file_changed = false;
+    bool dirty() const { return saved_file_changed || !path || blueprint::to_toml(blueprint) != saved_text; }
 };
+
+nlohmann::json document_fields(const Document& d);
+std::optional<Document> read_document(const nlohmann::json& value);
 
 struct LoadedBlueprint {
     Error error;
@@ -196,6 +201,13 @@ struct Session::Impl {
     std::map<std::string, Preview> previews;
     std::deque<std::string> expired;
     std::uint64_t next_preview = 1;
+    std::unique_ptr<SessionStateWriter> state_writer;
+    void state_changed() { if (state_writer) state_writer->schedule(); }
+    void write_state();
+    bool restore_state();
+    void restore_preview(const nlohmann::json& item);
+    void check_saved_file(Document& document) const;
+    void state_problem(const char* code, const std::string& message) const;
     std::map<std::string, double> last_elapsed;  // by loader id; touched only by handlers
     // Invocations from agent, mcp and api that the policy asked about because
     // they run a Python loader, keyed by their id, name and arguments; a

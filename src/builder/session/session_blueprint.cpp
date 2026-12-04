@@ -275,7 +275,7 @@ CommandOutput Session::Impl::blueprint_get(const CommandContext& ctx) {
     return CommandOutput::ok({{"open", true},
                               {"id", doc->instrument_id ? json(*doc->instrument_id) : json(nullptr)},
                               {"path", doc->path ? json(*doc->path) : json(nullptr)},
-                              {"dirty", !doc->path || text != doc->saved_text},
+                              {"dirty", doc->saved_file_changed || !doc->path || text != doc->saved_text},
                               {"text", text},
                               {"json", blueprint::to_json(*s)}});
 }
@@ -632,6 +632,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             doc->displayed_path = doc->path;
             doc->displayed_saved_text = doc->saved_text;
             revealed = true;
+            state_changed();
             if (doc->staged_origin == CommandOrigin::agent || doc->staged_origin == CommandOrigin::mcp) {
                 reveal_origin = doc->staged_origin;
             }
@@ -875,6 +876,8 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
+        doc->saved_file_changed = false;
+        state_changed();
         if (!doc->staged) {
             doc->displayed_instrument_id = doc->instrument_id;
             doc->displayed_path = doc->path;
