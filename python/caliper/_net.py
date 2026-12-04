@@ -745,7 +745,7 @@ class _Producer:
             g = v.groups.get(key)
             if g is None:
                 g = v.groups[key] = Group(s.view, s.resolved, key)
-            g.subs[(link, s.sub)] = s.max_rate
+            g.subs[(link, s.sub)] = s
             g.update_rate()
             s.group = g
         self.ring.changed()

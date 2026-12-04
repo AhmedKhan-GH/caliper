@@ -294,45 +294,95 @@ def _run_programs(due, step, now, immediate, changed):
     return ran, published
 
 
-def service_paused(step, subscriptions):
-    """Run programs once at the paused step and replay their output to new subscribers."""
-    from . import _programs as _mod, _routes
+class PausedPrograms:
+    """Program runs and deliveries for one entry into the paused checkpoint."""
 
-    try:
+    def __init__(self, step):
+        self.step = step
+        self.ran = set()
+        self.subscriptions = set()
+        self.delivered = {}
+
+    def service(self, controls):
+        from . import _programs as _mod
+
+        try:
+            self._service(controls)
+        except Exception as e:
+            _mod._warn_once(("paused",), f"caliper: GPU programs failed at paused step {self.step}: {e!r}")
+
+    def _service(self, controls):
+        from . import _programs as _mod, _routes
+
         _mod._pump()
         rings = [r.ring for r in _routes if hasattr(r.ring, "immediate_publish")]
-        changed = []
         with _mod._LOCK:
+            if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
+                return
             live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
-            due = [p for p in live if p.last_step != step and (p.state != "waiting" or _inference_work(p, ()))]
-            published = []
-            if due:
-                _mod._torch_adapter().framework_done()
-                _, published = _run_programs(due, step, _mod._clock(), True, changed)
-            # A program first advertises its output. A subscription can arrive on a later
-            # poll of this same checkpoint. Reuse its output buffer without another GPU pass.
-            views = {f"program.{p.id}": p for p in live
-                     if p.kind in ("tensor", "pixels") and p.state == "running" and p.last_step == step}
-            current = set()
-            for ring in rings:
-                current.update(ring.snapshot_subscriptions(views))
-            joined = current - subscriptions
-            replay = {views[name] for _, name, _, _ in joined}
-            for p in replay.difference(p for p, _ in published):
-                published.append((p, _mod._outputs(_mod._STATE["rt"], p)))
-            items = [p.item() for p in dict.fromkeys(changed)]
-        offered_at = perf_counter()
-        if published:
+            due = {p for p in live if p not in self.ran and (p.state != "waiting" or _inference_work(p, ()))}
+        self.ran.intersection_update(live)
+        self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
+        if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):
+            return
+
+        views = {f"program.{p.id}": p for p in live if p.kind in ("pixels", "tensor")}
+        current = set()
+        for ring in rings:
+            current.update(ring.snapshot_subscriptions(views))
+        self.subscriptions.intersection_update(current)
+        joined = current - self.subscriptions
+        replay = {views[name] for _, name, _, _ in joined}
+        for p in live:
+            if not controls.can_run_paused():
+                break
+            changed = []
+            with _mod._LOCK:
+                # Reserve the ordered output drain before dispatch. When another thread owns
+                # it, keep the result in the runtime buffer and try again on the next poll.
+                if (_mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS or _mod._PROGS.get(p.id) is not p
+                        or p.state in ("stopped", "refused")):
+                    continue
+                if p in due:
+                    ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
+                    self.ran.update(ran)
+                elif p in self.ran and (p in replay or self._piece_needs_output(p)):
+                    outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
+                else:
+                    continue
+                items = [program.item() for program in dict.fromkeys(changed)]
+                if outputs:
+                    _mod._OUTPUT_DRAINING = True
+            if outputs:
+                offered_at = perf_counter()
+                _mod._drain_outputs((self._stage, (p, outputs[0][1], rings)))
+                self.subscriptions.update(sub for sub in joined if views[sub[1]] is p and sub[2].last >= offered_at)
+            _mod._notify(items)
+
+    def _piece_needs_output(self, p):
+        from . import _programs as _mod
+
+        if p.kind != "piece":
+            return False
+        delivered = self.delivered[p]
+        links = [(ctl, ln) for ctl in _mod._controls_ports() for ln in _mod._resource_links(ctl)]
+        delivered.intersection_update(ln for _, ln in links)
+        with _mod._OUTBOX_LOCK:
+            return any(ln not in delivered and id(ln) not in _mod._OUTBOX
+                       and _mod._backlog(ctl, ln) < _mod.RESOURCE_BACKLOG_BYTES for ctl, ln in links)
+
+    def _stage(self, p, outs, rings):
+        from . import _programs as _mod
+
+        if p.kind == "piece":
+            # Unsent resources stay in the program's bounded runtime buffers. Only the
+            # existing resource outbox retains encoded chunks after an offer succeeds.
+            _mod._send_resources(p, outs, self.delivered.setdefault(p, set()))
+        else:
             with ExitStack() as stack:
                 for ring in rings:
-                    stack.enter_context(ring.immediate_publish())
-                _mod._publish_pass(published)
-        _mod._notify(items)
-        # A full ring can defer the first copy. Retry subscribers whose group took no snapshot.
-        return (current & subscriptions) | {sub for sub in joined if sub[2].last >= offered_at}
-    except Exception as e:
-        _mod._warn_once(("paused",), f"caliper: GPU programs failed at paused step {step}: {e!r}")
-        return subscriptions
+                    stack.enter_context(ring.immediate_publish(step=self.step))
+                _mod._publish_output(p, outs)
 
 
 def _refresh(p: _Program) -> None:

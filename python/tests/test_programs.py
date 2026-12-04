@@ -491,6 +491,29 @@ def test_capture_publishes_every_step_without_warmup_or_cadence_gaps(sim, monkey
     assert item["step_ms"] is None and item["overhead_share"] is None
 
 
+def test_new_pause_at_the_same_step_publishes_a_new_result(sim, monkeypatch):
+    from types import SimpleNamespace
+
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    adapter = SimpleNamespace(framework_fence=lambda: None)
+    controls = SimpleNamespace(wait_paused_fence=lambda event: True, can_run_paused=lambda: True)
+    monkeypatch.setattr(P, "_torch_adapter", lambda: adapter)
+    seen = []
+    monkeypatch.setattr(P, "_publish_output", lambda p, outs: seen.append(loop.ran))
+    first = P.PausedPrograms(7)
+    first.service(controls)
+    first.service(controls)
+    assert seen == [1]
+
+    second = P.PausedPrograms(7)
+    with monkeypatch.context() as busy:
+        busy.setattr(P, "_OUTPUT_DRAINING", True)
+        second.service(controls)
+        assert seen == [1] and not P._OUTPUT_EVENTS
+    second.service(controls)
+    assert seen == [1, 2]
+
+
 def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     s = sim(cpu=0.30e-3, gpu=0.42e-3, pass_s=0.10e-3)
     s.train(1000)

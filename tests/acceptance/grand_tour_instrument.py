@@ -389,8 +389,9 @@ def drive(args) -> dict:
         CALIPER_RUN_PYTHON: args.python,
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
+        # The first marker follows the history checks. Use the acceptance driver's own --limit-s hang guard.
         CALIPER_TEST_BLUEPRINT_UI: (
-            f"setup dismiss; patience 120; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
+            f"setup dismiss; patience {args.limit_s:g}; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
             f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
             f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
@@ -610,6 +611,12 @@ def drive(args) -> dict:
                 s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23)
         for panel in ("probe_stage", "probe_scores"):
             check_ui_panel_ready(s, panel)
+        sources = s.call("panel_data", {"panel": "probe_stage"})["data"]["bound_sources"]
+        stamps = {src["slot"]: src["step"] for src in sources if src["slot"] == "labels" or src["slot"].startswith("images_")}
+        # The probe binds one label program and eight pages of MNIST images.
+        expected = {name: paused_step for name in ["labels", *(f"images_{n}" for n in range(8))]}
+        if stamps != expected:
+            raise Fail(f"expected probe snapshots at paused step {paused_step}, got {stamps}")
         (work / "scan-complete").touch()
         s.until("visible probe slider responds to a click", lambda:
                 s.call("state_get", {"ids": ["probe_digit"]})["states"][0]["value"] > 0)

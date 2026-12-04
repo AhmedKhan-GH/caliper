@@ -666,6 +666,32 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
 
 
 @needs_device
+def test_paused_piece_delivers_when_the_viewer_has_room(attached, monkeypatch):
+    from types import SimpleNamespace
+    from caliper import _controls
+
+    model, opt, ctl = attached
+    _install()
+    _train(model, opt, 1)
+    controls = _controls.Controls()
+    controls.state = _controls.RUN_PAUSED
+    controls.routes.append(SimpleNamespace(_controllers=lambda: 1))
+    paused = P.PausedPrograms(17)
+    monkeypatch.setattr(ctl.link, "backlog", lambda: P.RESOURCE_BACKLOG_BYTES, raising=False)
+    ctl.posts.clear()
+    paused.service(controls)
+    runs = P._PROGS["tower_arcs"].runs
+    assert runs > 0 and not any(frame.type == P.RESOURCE_TYPE for _, frame, _ in ctl.posts)
+    monkeypatch.setattr(ctl.link, "backlog", lambda: 0)
+    paused.service(controls)
+    received = [frame for _, frame, _ in ctl.posts if frame.type == P.RESOURCE_TYPE]
+    assert received and all(frame.meta["step"] == 17 for frame in received)
+    ctl.posts.clear()
+    paused.service(controls)
+    assert not ctl.posts and P._PROGS["tower_arcs"].runs == runs
+
+
+@needs_device
 def test_two_pieces_share_the_pass_steps_and_a_new_viewer_gets_the_draw_half_first(attached):
     model, opt, ctl = attached
     sums = {"name": "row_sums", "version": 1, "inputs": [{"name": "t", "kind": "tensor"}],

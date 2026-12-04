@@ -490,7 +490,7 @@ def _relay_removal(p: _Program) -> None:
         _mod._warn_once(("relay", p.id), f"caliper: relaying the removal of {p.id} failed: {e!r}")
 
 
-def _send_resources(p: _Program, frames: list) -> None:
+def _send_resources(p: _Program, frames: list, delivered=None) -> None:
     """Give the RESOURCE frames of a pass to the viewers."""
     from . import _programs as _mod
 
@@ -503,6 +503,8 @@ def _send_resources(p: _Program, frames: list) -> None:
         needs_written = any(r["publish"] and r["id"] in p.written for r in p.resources)
         for ctl in _mod._controls_ports():
             links = _mod._resource_links(ctl)
+            if delivered is not None:
+                links = [link for link in links if link not in delivered]
             if not links:
                 continue
             _relay_to(p, ctl, links)
@@ -512,14 +514,14 @@ def _send_resources(p: _Program, frames: list) -> None:
                 if needs_written and not written:
                     continue
                 pending = written if ln in p.static_relayed else retry
-                if not pending:
-                    continue
-                if not _offer(p, ctl, ln, pending):
+                if pending and not _offer(p, ctl, ln, pending):
                     p.skipped += 1
                     p.behind.add(ln)
                     continue
                 if statics:
                     p.static_relayed.add(ln)
                 p.behind.discard(ln)
+                if delivered is not None:
+                    delivered.add(ln)
     except Exception as e:  # the publish path never stops the step
         _mod._warn_once(("publish", p.id), f"caliper: sending the resources of {p.id} failed: {e!r}")
