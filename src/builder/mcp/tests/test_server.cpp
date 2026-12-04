@@ -194,6 +194,9 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     CHECK(instr.find("piece.ui_lint_baked_data") != std::string::npos);
     CHECK(instr.find("max_pending = 8") != std::string::npos);
     CHECK(instr.find("[instrument].description") != std::string::npos);
+    CHECK(instr.find("see, compare, or explore something in a model or run, build a native instrument") != std::string::npos);
+    CHECK(instr.find("Answer quick factual questions directly") != std::string::npos);
+    CHECK(instr.find("Keep any temporary analysis you write to answer a question as an instrument") != std::string::npos);
     CHECK_FALSE(init["result"].contains("resultType"));
     h.send({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
 

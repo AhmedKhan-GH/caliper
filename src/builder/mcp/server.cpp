@@ -72,8 +72,12 @@ const std::string& instructions_text() {
         "saved data waits until the person approves it in the app, for up to two minutes. The resources hold the "
         "Caliper documentation, " +
         std::string(caliper_names::kProductSdkTitle) +
-        " headers, the JSON Schema of the blueprint format and the command table. "
-        "When given a question about a model or run without a widget list, read docs/agents/instrument-design.md "
+        " headers, the JSON Schema of the blueprint format and the command table.\n\n"
+        "If a question asks to see, compare, or explore something in a model or run, build a native instrument that "
+        "answers it. Check it and leave it in the blueprint. Answer quick factual questions directly. You can offer "
+        "to build an instrument to watch the value over time. Keep any temporary analysis you write to answer a "
+        "question as an instrument.\n\n"
+        "For an exploratory question without a widget list, read docs/agents/instrument-design.md "
         "(caliper://docs/agents/instrument-design.md) via MCP resources first, inspect live sources (catalog_list, "
         "catalog_describe, run_state), and choose one primary geometric visual (at most 4 panels) and at least one "
         "continuous direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) "
