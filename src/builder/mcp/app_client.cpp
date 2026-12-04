@@ -330,7 +330,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         }
     }
 
-    if ((route == Route::command || route == Route::launch) && options_.origin == "mcp")
+    if (!turn_id.empty() && options_.origin == "mcp" && (route == Route::command || route == Route::launch))
         req.headers.push_back({"X-Caliper-Turn", command_sha256_hex(turn_id)});
     Sent s = send(req, limits, cancel);
     if (s.file_error) return tool_error_result(s.file_error);

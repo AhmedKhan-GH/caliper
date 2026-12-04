@@ -211,7 +211,7 @@ When `api.json` sets `mcp_connection` to true, an outside client can open `GET /
 
 The app starts a new step before another undo record would exceed the history byte limit. The history discards older steps when it needs space. If the workspace changes before the command body arrives, the app refuses the command.
 
-Caliper MCP changes the turn header for each connection and each known turn. Without a turn signal, consecutive edits can share one step across prompts. A command from the person, including Undo or Redo, or an explicit group ends the run. The side chat uses its own token and ACP turn boundaries. Each command keeps its approval rule.
+Caliper MCP sends a private token for each connection and a turn hint when the client supplies one. Without a turn signal, consecutive edits can share one step across prompts. A command from the person, including Undo or Redo, or an explicit group ends the run. The side chat uses its own token and ACP turn boundaries. Each command keeps its approval rule.
 
 The response carries the command layer result envelope with HTTP 200 whether the command succeeded or failed. The server assigns each invocation an id, `api-<n>`.
 

@@ -235,10 +235,10 @@ public:
     std::string viewer_url() const;    // http://127.0.0.1:<port>/?token=<token>
     std::string stream_url() const;    // ws://127.0.0.1:<port><stream_path> (no token)
 
-    // Any thread: answers a request that on_request took, with a plain HTTP
-    // response after which the connection closes. Ignored once run() ended.
     // On the hub thread, reply and keep the socket until its peer closes it.
     bool hold(ConnId c, const std::string& body);
+    // Any thread: answers a request that on_request took, with a plain HTTP
+    // response after which the connection closes. Ignored once run() ended.
     void respond(ConnId c, int status, std::string content_type, std::string body,
                  std::vector<std::pair<std::string, std::string>> headers = {});
 
