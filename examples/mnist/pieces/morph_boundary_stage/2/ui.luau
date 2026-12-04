@@ -592,6 +592,7 @@ return {
         local slot_b = state_typed.int("digit_b", 72, 0, 79)
         local mode = state_typed.str("morph_mode", "linear")
         local rescan = state_typed.int("rescan_seq", 0)
+        -- Gestures write the next frame. This frame uses one blend for its image and scores.
         local cur_alpha = state_typed.number("morph_alpha", 0.48, 0.0, 1.0)
         local plot_mode = state_typed.int("plot_mode", 1, 1, 3)
         local zoom_flip = state_typed.bool("zoom_flip", false)
@@ -804,10 +805,7 @@ return {
         local next_alpha, alpha_changed = ui.slider("Morph alpha", cur_alpha, 0.0, 1.0, { format = "%.4f" })
         if alpha_changed then
             playing = false
-            cur_alpha = math.clamp(next_alpha, 0.0, 1.0)
-            write_morphed(cur_alpha, mode, img_cur, 0, false)
-            last_cur_alpha = cur_alpha
-            state.set("morph_alpha", cur_alpha)
+            state.set("morph_alpha", math.clamp(next_alpha, 0.0, 1.0))
         end
 
         -- ROW 2: Hero Digit Comparison Canvas + Class-Domain Progress Rail
@@ -994,10 +992,9 @@ return {
             radius = rail_h, axis = "x", min_x = rail_x0, max_x = rail_x0 + rail_w,
         })
         if rail.started then rail_start_alpha = cur_alpha end
-        if rail.active or rail.changed then
+        if rail.active or rail.changed or rail.cancelled then
             playing = false
-            cur_alpha = if rail.cancelled then rail_start_alpha else (rx - rail_x0) / rail_w
-            state.set("morph_alpha", cur_alpha)
+            state.set("morph_alpha", if rail.cancelled then rail_start_alpha else (rx - rail_x0) / rail_w)
         end
 
         canvas.finish()
@@ -1288,15 +1285,13 @@ return {
             local drag_a, dragged = plot.drag_line_x(1, cur_alpha, { color = theme.text, thickness = 2.0 })
             if dragged then
                 playing = false
-                cur_alpha = math.clamp(drag_a, 0.0, 1.0)
-                state.set("morph_alpha", cur_alpha)
+                state.set("morph_alpha", math.clamp(drag_a, 0.0, 1.0))
             end
 
             local clicked, click_x, _click_y = plot.clicked(0)
             if clicked and not dragged then
                 playing = false
-                cur_alpha = math.clamp(click_x, 0.0, 1.0)
-                state.set("morph_alpha", cur_alpha)
+                state.set("morph_alpha", math.clamp(click_x, 0.0, 1.0))
             end
 
             plot.finish()
