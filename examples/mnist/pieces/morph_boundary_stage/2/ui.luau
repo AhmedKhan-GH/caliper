@@ -271,6 +271,10 @@ local function accept_scores(result: TensorData): ()
     end
     for c = 1, 10 do
         local p = result.values[785 + c]
+        if p ~= p or p < 0 or p > 1 then return end
+    end
+    for c = 1, 10 do
+        local p = result.values[785 + c]
         live_probs[c] = p
         -- For a softmax, log probability differences equal logit differences.
         live_logits[c] = math.log(p)
@@ -875,7 +879,7 @@ return {
             canvas.text(x_met, my + 38.0, string.format("Margin  +%.1f%%", (pred_p - sec_p) * 100.0), theme.secondary, {
                 mono = true, size = 11, align_x = 0.0, align_y = 0.0,
             })
-            canvas.text(x_met, my + 53.0, string.format("Logit dZ +%.2f", logit_margin), theme.secondary, {
+            canvas.text(x_met, my + 53.0, if sec_p > 0 then string.format("Logit dZ +%.2f", logit_margin) else "Logit dZ unavailable", theme.secondary, {
                 mono = true, size = 11, align_x = 0.0, align_y = 0.0,
             })
             canvas.text(x_met, my + 68.0, string.format("Entropy  %.2f nats", ent), theme.faint, {
@@ -1271,10 +1275,12 @@ return {
                     elseif plot_mode == 2 then
                         local c_from = if active_flip then active_flip.from_c else ta
                         local c_to = if active_flip then active_flip.to_c else tb
-                        local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
-                        local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
-                        canvas.circle_filled(lx, ly, 4.5, theme.accent)
-                        canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        if live_probs[c_from + 1] > 0 and live_probs[c_to + 1] > 0 then
+                            local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
+                            local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
+                            canvas.circle_filled(lx, ly, 4.5, theme.accent)
+                            canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        end
                     end
                 end
             end

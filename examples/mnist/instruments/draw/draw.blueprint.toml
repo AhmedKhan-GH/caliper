@@ -111,7 +111,7 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:6f2fdb638e476d4ecd609ca511063c3b0bbd556786a2a14025f2b65df4b822dd", name = "digit_draw_pad", version = 2 }
+piece = { from = "workspace", hash = "sha256:d0ff33b93b218d2522d985de44ccffb986b17638f6ed1c25355149df625c7350", name = "digit_draw_pad", version = 2 }
 panel = "draw_pad"
 
 [[program]]

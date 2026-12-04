@@ -196,6 +196,13 @@ local function compute_sig(vals: { number }): string
     )
 end
 
+local function is_submitted_input(vals: { number }): boolean
+    for i = 1, 784 do
+        if vals[i] ~= buffer.readf32(normalized, (i - 1) * 4) then return false end
+    end
+    return true
+end
+
 local function adopt_input(vals: { number }): ()
     if #vals < 784 then
         return
@@ -287,7 +294,7 @@ return {
                 last_seen_sig = sig
                 if awaiting_own_eval then
                     awaiting_own_eval = false
-                elseif not is_stroke and idle_time > 0.45 then
+                elseif not is_stroke and idle_time > 0.45 and not is_submitted_input(ev_in.values) then
                     adopt_input(ev_in.values)
                 end
             end
