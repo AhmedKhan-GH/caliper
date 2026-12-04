@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cmath>
+#include <cstdio>
 #include <thread>
 
 using namespace caliper_host;
@@ -73,7 +74,7 @@ bool reply(const Reply& message) {
 [[noreturn]] void fault(const std::string& reason) {
     Reply message{ReplyKind::fault};
     std::snprintf(message.text, sizeof(message.text), "%s", reason.c_str());
-    reply(message);
+    if (!reply(message)) std::fprintf(stderr, "[instrument] %s\n", reason.c_str());
     // Instrument state can be corrupt. Do not run destructors in this image.
     _exit(EXIT_FAILURE);
 }
@@ -87,8 +88,9 @@ bool approve_service(const char* name) {
 
 int serve(char** argv) {
     int one = 1;
-    if (setsockopt(STDIN_FILENO, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) return 1;
-    if (!watch_parent(atoi(argv[1]))) return 1;
+    if (setsockopt(STDIN_FILENO, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)))
+        fault("Could not configure the instrument frame socket.");
+    if (!watch_parent(atoi(argv[1]))) fault("Could not watch the app process.");
     mach_port_t receiver = MACH_PORT_NULL;
     if (bootstrap_look_up(bootstrap_port, argv[2], &receiver) != KERN_SUCCESS) return 2;
     core_create_ui_context();
@@ -101,7 +103,8 @@ int serve(char** argv) {
     auto device = (__bridge id<MTLDevice>)renderer->native_device();
     auto queue = (__bridge id<MTLCommandQueue>)renderer->native_queue();
     services_set_renderer(renderer.get());
-    if (!service::start_client(STDIN_FILENO)) return 1;
+    std::string service_error;
+    if (!service::start_client(STDIN_FILENO, &service_error)) fault(service_error);
     struct ClientScope { ~ClientScope() { service::stop_client(); } } client_scope;
 
     DockLayout layout;

@@ -79,12 +79,15 @@ int pass_fd(int frame_fd, int to_send) {
 }
 } // namespace
 
-int open_lane(int frame_fd) {
+int open_lane(int frame_fd, int& peer_fd) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return -1;
     const bool ok = setup(pair[0]) && setup(pair[1]) && pass_fd(frame_fd, pair[1]) >= 0;
+    if (ok) {
+        peer_fd = pair[1];
+        return pair[0];
+    }
     close(pair[1]);
-    if (ok) return pair[0];
     close(pair[0]);
     return -1;
 }

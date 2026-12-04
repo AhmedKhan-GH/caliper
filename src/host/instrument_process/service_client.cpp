@@ -117,27 +117,36 @@ void enqueue_log(Message message) {
     client.wake.notify_all();
 }
 
-bool start_client(int frame_fd) {
+bool start_client(int frame_fd, std::string* error) {
+    auto fail = [error](const char* reason) {
+        if (error) *error = reason;
+        return false;
+    };
     client.stores = accept_lane(frame_fd);
-    if (client.stores < 0) return false;
+    if (client.stores < 0) return fail("Could not receive the app store socket.");
     client.status = accept_lane(frame_fd);
-    if (client.status < 0) { close_lane(client.stores); return false; }
+    if (client.status < 0) {
+        close_lane(client.stores);
+        return fail("Could not receive the app status socket.");
+    }
     client.shutdown_at.store(Deadline::max().time_since_epoch().count());
     client.connected.store(true);
     refresh_feed(); // on_init may query capabilities before the first instrument frame
     frame_thread = true;
     client.stopping = false;
-    try {
-        if (client.connected.load()) {
-            client.log_worker = std::thread(deliver_logs);
-            client.status_worker = std::thread(refresh_status);
-            return true;
-        }
-    } catch (const std::system_error&) {
-        disconnect_client();
+    if (!client.connected.load()) {
+        stop_client();
+        return fail("Could not synchronize the app feed before instrument startup.");
     }
-    stop_client();
-    return false;
+    try {
+        client.log_worker = std::thread(deliver_logs);
+        client.status_worker = std::thread(refresh_status);
+        return true;
+    } catch (const std::system_error& e) {
+        disconnect_client();
+        stop_client();
+        return fail(e.what());
+    }
 }
 
 bool client_connected() { return client.connected.load(); }

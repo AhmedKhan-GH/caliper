@@ -17,7 +17,7 @@ private:
 };
 
 // Install before instrument initialization and stop after all instrument calls.
-bool start_client(int frame_fd);
+bool start_client(int frame_fd, std::string* error = nullptr);
 void stop_client();
 bool client_connected();
 const void* proxy_table(const char* id);

@@ -40,7 +40,8 @@ bool send_message(int fd, const Message& message, Deadline until);
 bool read_message(int fd, Message& message, Deadline until);
 
 // Transfer a service endpoint over the inherited frame socket before negotiation.
-int open_lane(int frame_fd);
+// The sender keeps peer_fd until the receiver uses its copy.
+int open_lane(int frame_fd, int& peer_fd);
 int accept_lane(int frame_fd);
 int wait_for_request(int fd, int timeout_ms); // Positive on input, zero on timeout, negative on error.
 void disconnect(int fd);

@@ -114,11 +114,12 @@ struct Server::QueryState {
 };
 
 struct Server::State {
-    State(int fd, bool status, QueryState& query)
-        : fd(fd), status(status), query(query), worker([this] { serve(); finished.store(true); }) {}
+    State(int fd, int peer_fd, bool status, QueryState& query)
+        : fd(fd), peer_fd(peer_fd), status(status), query(query), worker([this] { serve(); finished.store(true); }) {}
     ~State() {
         disconnect(fd);
         worker.join();
+        if (peer_fd >= 0) close_lane(peer_fd);
         close_lane(fd);
     }
     void serve() {
@@ -136,6 +137,12 @@ struct Server::State {
                 const auto timeout = std::chrono::milliseconds(kCallTimeoutMs);
                 Message q;
                 if (!read_message(fd, q, std::chrono::steady_clock::now() + timeout)) break;
+                if (peer_fd >= 0) {
+                    // Darwin can collect a socket held only by an unread SCM_RIGHTS
+                    // message. The first request proves the child now owns its copy.
+                    close_lane(peer_fd);
+                    peer_fd = -1;
+                }
                 if (status != (q.op == Op::job || q.op == Op::feed_info || q.op == Op::feed_read)) break;
                 if (!status) query.deadline.store((std::chrono::steady_clock::now() + timeout).time_since_epoch().count());
                 auto r = q.op == Op::job ? jobs.job_update(q) : dispatch(q, query.cancellation, data);
@@ -153,6 +160,7 @@ struct Server::State {
         for (auto run : open_runs) local<CaliperMetricsV1_1>(CALIPER_METRICS_V1_1).end_run(run);
     }
     int fd;
+    int peer_fd;
     bool status;
     QueryState& query;
     std::atomic<bool> finished{false};
@@ -164,10 +172,11 @@ Server::Server() : query_(std::make_unique<QueryState>()) {}
 std::unique_ptr<Server> Server::start(int frame_fd) {
     std::unique_ptr<Server> server(new Server);
     auto open = [&](bool status) -> std::unique_ptr<State> {
-        int fd = open_lane(frame_fd);
+        int peer_fd = -1;
+        int fd = open_lane(frame_fd, peer_fd);
         if (fd < 0) return {};
-        try { return std::make_unique<State>(fd, status, *server->query_); }
-        catch (...) { close_lane(fd); return {}; }
+        try { return std::make_unique<State>(fd, peer_fd, status, *server->query_); }
+        catch (...) { close_lane(fd); close_lane(peer_fd); return {}; }
     };
     server->stores_ = open(false);
     if (!server->stores_) return {};

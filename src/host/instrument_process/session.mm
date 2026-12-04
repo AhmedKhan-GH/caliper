@@ -110,7 +110,10 @@ public:
             return;
         }
         if (entry.status != InstrumentStatus::Active) return;
-        // Consume a final refusal or fault message before reaping the process.
+        // Check for exit before the read. If the child exits during the read,
+        // the next poll drains its final refusal or fault before reporting exit.
+        int64_t status;
+        const bool exited = child_->poll(&status);
         for (size_t i = 0; i < kFrameInputLimit; ++i) {
             auto* bytes = reinterpret_cast<char*>(&reply_);
             const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, 0);
@@ -124,8 +127,7 @@ public:
             on_reply(entry);
             if (entry.status != InstrumentStatus::Active) return;
         }
-        int64_t status;
-        if (child_->poll(&status))
+        if (exited)
             fail(entry, "Instrument process exited (" + std::to_string(status) + ").");
     }
 
