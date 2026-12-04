@@ -1,9 +1,14 @@
 #include "session_internal.h"
+#include "../workspace_files.h"
 
 namespace caliper_builder {
 
 using namespace session_detail;
 using namespace session_internal;
+
+std::string session_detail::instrument_digest(const SavedInstrument& files) {
+    return command_sha256_hex(files.manifest + std::string(1, '\0') + files.blueprint);
+}
 
 namespace {
 
@@ -43,10 +48,15 @@ CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) 
     const bool remove = inv.name == "instrument.remove";
     const auto source = str_arg(inv.args, copy ? "from" : "id");
     const auto target = str_arg(inv.args, copy ? "id" : "to");
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock workspace_lock(ws(), ec);
+    if (ec) return fail(caliper_codes::kSessionIo, "The workspace could not be locked: " + ec.message());
     if (!copy)
         if (Error e = writable_instrument(ws(), source)) return CommandOutput::fail(e);
     SavedInstrument saved;
     if (Error e = read_instrument_files(ws(), source, saved)) return CommandOutput::fail(e);
+    if (!user_origin(inv.origin) && (!ctx.approved_digest || *ctx.approved_digest != instrument_digest(saved)))
+        return fail(caliper_codes::kHistoryConflict, "The saved instrument differs from the approved files.");
     auto change = std::make_shared<InstrumentChange>();
     if (!remove) {
         change->after = saved;
@@ -70,6 +80,9 @@ CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) 
     if (Error e = apply(false, false)) return CommandOutput::fail(e);
     auto replay = [this, apply](bool reverse) {
         std::lock_guard<std::mutex> lock(doc_mutex);
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock workspace_lock(ws(), ec);
+        if (ec) return Error(caliper_codes::kSessionIo, "The workspace could not be locked: " + ec.message());
         return apply(reverse, true);
     };
     std::size_t bytes = sizeof(InstrumentChange);

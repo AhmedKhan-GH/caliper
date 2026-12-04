@@ -2,7 +2,8 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <random>
+#include <cstdio>
+#include <functional>
 #include <system_error>
 #include <utility>
 #include <string>
@@ -13,11 +14,12 @@ inline constexpr char kBundledFiles[] = ".caliper-bundled-files.json";
 // Estimate for the compact path/digest map of a demo with thousands of files.
 inline constexpr std::size_t kBundledFilesBytes = 2 * 1024 * 1024;
 
-// Serializes file publication and recovery across processes. The system releases
+// Serializes workspace file changes across processes. The system releases
 // the lock when the process closes the handle or exits.
 class WorkspaceLock {
 public:
-    WorkspaceLock(const std::filesystem::path& workspace, std::error_code& ec);
+    WorkspaceLock(const std::filesystem::path& workspace, std::error_code& ec,
+                  const std::filesystem::path& relative = {});
     ~WorkspaceLock();
     WorkspaceLock(const WorkspaceLock&) = delete;
     WorkspaceLock& operator=(const WorkspaceLock&) = delete;
@@ -29,7 +31,16 @@ private:
 #endif
 };
 
-void rename_exclusive(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+std::error_code ensure_directory(const std::filesystem::path& root, const std::filesystem::path& relative);
+using StreamCopy = std::function<bool(std::FILE*, std::FILE*, std::uintmax_t)>;
+std::error_code copy_regular(const std::filesystem::path& source_root, const std::filesystem::path& from,
+                             const std::filesystem::path& dest_root, const std::filesystem::path& to,
+                             const StreamCopy& copy);
+std::error_code move_directory(const std::filesystem::path& root, const std::filesystem::path& from,
+                               const std::filesystem::path& to);
+std::error_code make_stage(const std::filesystem::path& root, std::filesystem::path& stage, bool create);
+std::error_code discard_stage(const std::filesystem::path& root, const std::filesystem::path& stage);
+std::error_code clean_instrument_staging(const std::filesystem::path& root);
 
 // Opens only regular files under root. Each directory stays pinned while its child opens.
 std::error_code read_regular(const std::filesystem::path& root, const std::filesystem::path& relative,
@@ -37,31 +48,5 @@ std::error_code read_regular(const std::filesystem::path& root, const std::files
 
 std::error_code write_regular(const std::filesystem::path& root, const std::filesystem::path& relative,
                               const std::string& text);
-
-inline constexpr char kDemoRefresh[] = ".caliper-demo-refresh";
-void recover_demo_refresh(const std::filesystem::path& workspace, std::error_code& ec);
-
-// Keep incomplete files private until a rename publishes them on the same volume.
-class StagingDirectory {
-public:
-    explicit StagingDirectory(const std::filesystem::path& parent, std::error_code& ec) {
-        std::random_device random;
-        do {
-            auto candidate = parent / (".caliper-tmp-" + std::to_string(random()));
-            if (std::filesystem::create_directory(candidate, ec)) {
-                path = std::move(candidate);
-                return;
-            }
-        } while (!ec);
-    }
-    StagingDirectory(const StagingDirectory&) = delete;
-    StagingDirectory& operator=(const StagingDirectory&) = delete;
-    ~StagingDirectory() {
-        std::error_code ignored;
-        if (!path.empty()) std::filesystem::remove_all(path, ignored);
-    }
-
-    std::filesystem::path path;
-};
 
 }  // namespace caliper_workspace

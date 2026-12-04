@@ -252,12 +252,6 @@ Error check_manifest_id(const fs::path& root, const std::string& manifest_id,
     return {};
 }
 
-static Error write_pair(const fs::path& folder, const SavedInstrument& files) {
-    if (Error e = write_file_atomic((folder / (files.id + ".caliper.toml")).u8string(), files.manifest)) return e;
-    return write_file_atomic((folder / fs::u8path(files.blueprint_name)).u8string(), files.blueprint);
-}
-
-// Check the folder after its rename into staging. Only the two recorded files may be discarded.
 static Error check_previous(const fs::path& workspace, const fs::path& dir, const SavedInstrument& expected, bool history) {
     const Error conflict(caliper_codes::kHistoryConflict, "The saved instrument changed after this step.");
     SavedInstrument current;
@@ -273,152 +267,50 @@ static Error check_previous(const fs::path& workspace, const fs::path& dir, cons
     return {};
 }
 
-namespace {
-
-constexpr char kInstrumentChange[] = ".caliper-instrument-change";
-
-Error transaction_error(const std::error_code& ec) {
+static Error file_error(const std::error_code& ec) {
     return Error(caliper_codes::kInstrumentWriteFailed, "The saved instrument change could not finish: " + ec.message());
 }
 
-// Remove the commit marker last. A process that finds it must only finish cleanup.
-Error finish_change(const fs::path& txn) {
-    std::error_code ec;
-    fs::remove_all(txn / "old", ec);
-    if (!ec) fs::remove_all(txn / "new", ec);
-    if (!ec) fs::remove(txn / "record", ec);
-    if (!ec) fs::remove(txn / "committed", ec);
-    if (!ec) fs::remove(txn, ec);
-    return ec ? transaction_error(ec) : Error{};
+static Error publish_instrument(const fs::path& workspace, const SavedInstrument& files, bool history) {
+    fs::path stage;
+    if (auto ec = caliper_workspace::make_stage(workspace, stage, true)) return file_error(ec);
+    auto ec = caliper_workspace::write_regular(workspace, stage / (files.id + ".caliper.toml"), files.manifest);
+    if (!ec) ec = caliper_workspace::write_regular(workspace, stage / fs::u8path(files.blueprint_name), files.blueprint);
+    if (!ec) ec = caliper_workspace::move_directory(workspace, stage, fs::path("instruments") / files.id);
+    if (!ec) return {};
+    caliper_workspace::discard_stage(workspace, stage);
+    if (ec == std::errc::file_exists)
+        return Error(history ? caliper_codes::kHistoryConflict : caliper_codes::kInstrumentExists, "The destination ID is already in use.", files.id);
+    return file_error(ec);
 }
 
-Error commit_change(const fs::path& txn) {
-    std::error_code ec;
-    caliper_workspace::rename_exclusive(txn / "intent.json", txn / "committed", ec);
-    return ec ? transaction_error(ec) : finish_change(txn);
-}
-
-}  // namespace
-
-Error recover_instrument_change(const fs::path& workspace) {
-    const auto root = workspace / "instruments";
-    const auto txn = root / kInstrumentChange;
-    std::error_code ec;
-    const auto status = fs::symlink_status(txn, ec);
-    if (status.type() == fs::file_type::not_found) return {};
-    if (ec || !fs::is_directory(status)) return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction.");
-    const auto committed = fs::symlink_status(txn / "committed", ec);
-    if (fs::is_regular_file(committed)) return finish_change(txn);
-    if (committed.type() != fs::file_type::not_found)
-        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument commit marker.");
-    const auto recorded = fs::symlink_status(txn / "intent.json", ec);
-    if (recorded.type() == fs::file_type::not_found) {
-        // Only staging writes can precede the closed intent file. A missing intent
-        // with an original present is ambiguous. Preserve it for recovery.
-        const auto old = fs::symlink_status(txn / "old", ec);
-        if (old.type() != fs::file_type::not_found)
-            return Error(caliper_codes::kInstrumentWriteFailed, "The original has no instrument transaction record.");
-        return finish_change(txn);
-    }
-    std::string text;
-    if (Error e = read_workspace_file(workspace, txn / "intent.json", kMaxManifestBytes, text, caliper_codes::kSessionTooLarge)) return e;
-    const auto intent = nlohmann::json::parse(text, nullptr, false);
-    if (!intent.is_object() || !intent.contains("source") || !intent["source"].is_string() ||
-        !intent.contains("target") || !intent["target"].is_string())
-        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction record.");
-    const auto source = intent["source"].get<std::string>();
-    const auto target = intent["target"].get<std::string>();
-    if ((!source.empty() && !valid_id(source)) || (!target.empty() && !valid_id(target)) ||
-        (source.empty() && target.empty()))
-        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction ID.");
-    const auto old = fs::symlink_status(txn / "old", ec);
-    if (ec && old.type() != fs::file_type::not_found) return transaction_error(ec);
-    const auto next = fs::symlink_status(txn / "new", ec);
-    if (ec && next.type() != fs::file_type::not_found) return transaction_error(ec);
-    ec.clear();
-    if (fs::exists(old)) {
-        if (source.empty() || !fs::is_directory(old)) return Error(caliper_codes::kInstrumentWriteFailed, "Invalid original instrument folder.");
-        // Publication consumes new. A remove commits only when its transaction retires.
-        bool restore = target.empty() || fs::exists(next);
-        if (!restore) {
-            const auto published = fs::symlink_status(root / target, ec);
-            restore = published.type() == fs::file_type::not_found;
-            if (!restore && (ec || !fs::is_directory(published)))
-                return Error(caliper_codes::kInstrumentWriteFailed, "The published destination cannot be verified.", target);
-        }
-        if (restore) {
-            caliper_workspace::rename_exclusive(txn / "old", root / source, ec);
-            if (ec) return transaction_error(ec);
-        }
-    }
-    return commit_change(txn);
-}
-
+// The caller holds the workspace lock from its first source read through publication.
 Error change_instrument_files(const fs::path& workspace, const SavedInstrument* before,
                               const SavedInstrument* after, bool history) {
     const fs::path root = workspace / "instruments";
     const Error conflict(caliper_codes::kHistoryConflict, "The saved instrument changed after this step.");
-    std::error_code ec;
-    caliper_workspace::WorkspaceLock workspace_lock(workspace, ec);
-    if (!ec) caliper_workspace::recover_demo_refresh(workspace, ec);
-    if (ec) return transaction_error(ec);
     if (Error e = check_instrument_folder(workspace, "")) return e;
-    if (Error e = recover_instrument_change(workspace)) return e;
-    if (after) {
-        if (Error e = writable_instrument(workspace, after->id)) return e;
-        const auto status = fs::symlink_status(root / after->id, ec);
-        if (status.type() != fs::file_type::not_found)
-            return history ? conflict : Error(caliper_codes::kInstrumentExists, "The destination id is already in use.", after->id);
-        if (Error e = check_manifest_id(root, after->manifest_id, before ? before->id : "", "args.id"))
-            return history ? conflict : e;
-    }
     if (before) {
         if (Error e = writable_instrument(workspace, before->id)) return e;
+        if (Error e = check_previous(workspace, root / before->id, *before, history)) return e;
     }
-
-    const auto txn = root / kInstrumentChange;
-    if (!fs::create_directory(txn, ec))
-        return transaction_error(ec ? ec : std::make_error_code(std::errc::file_exists));
     if (after) {
-        if (Error e = write_pair(txn / "new", *after)) return e;
+        if (Error e = writable_instrument(workspace, after->id)) return e;
+        std::error_code ec;
+        if (fs::symlink_status(root / after->id, ec).type() != fs::file_type::not_found)
+            return history ? conflict : Error(caliper_codes::kInstrumentExists, "The destination ID is already in use.", after->id);
+        if (Error e = check_manifest_id(root, after->manifest_id, before ? before->id : "", "args.id"))
+            return history ? conflict : e;
+        if (Error e = publish_instrument(workspace, *after, history)) return e;
     }
-    const nlohmann::json intent = {{"source", before ? before->id : ""}, {"target", after ? after->id : ""}};
-    // No live path moves until a complete intent is visible. Recovery can discard its
-    // temporary file if the process exits during preparation.
-    const auto record = txn / "record";
-    {
-        std::ofstream output(record, std::ios::binary);
-        output << intent.dump();
-        output.close();
-        if (!output) return Error(caliper_codes::kInstrumentWriteFailed, "The instrument transaction could not be recorded.");
-    }
-    caliper_workspace::rename_exclusive(record, txn / "intent.json", ec);
-    if (ec) return transaction_error(ec);
-    Error error;
     if (before) {
-        caliper_workspace::rename_exclusive(root / before->id, txn / "old", ec);
-        if (ec) error = history ? conflict : transaction_error(ec);
-        else error = check_previous(workspace, txn / "old", *before, history);
+        fs::path retired;
+        if (auto ec = caliper_workspace::make_stage(workspace, retired, false)) return file_error(ec);
+        if (auto ec = caliper_workspace::move_directory(workspace, fs::path("instruments") / before->id, retired))
+            return file_error(ec);
+        // The live operation is complete. Startup can finish cleanup after a process exit.
+        caliper_workspace::discard_stage(workspace, retired);
     }
-    if (!error && after) {
-        caliper_workspace::rename_exclusive(txn / "new", root / after->id, ec);
-        if (ec == std::errc::file_exists)
-            error = history ? conflict : Error(caliper_codes::kInstrumentExists, "The destination ID is already in use.", after->id);
-        else if (ec) error = transaction_error(ec);
-    }
-    if (error) {
-        if (Error recovery = recover_instrument_change(workspace)) return recovery;
-        return error;
-    }
-    // Publication commits a copy or rename. A remove commits at the marker.
-    // Once committed, a cleanup failure leaves a journal for the next open.
-    caliper_workspace::rename_exclusive(txn / "intent.json", txn / "committed", ec);
-    if (ec && !after) {
-        const Error mark_error = transaction_error(ec);
-        if (Error recovery = recover_instrument_change(workspace)) return recovery;
-        return mark_error;
-    }
-    if (!ec) finish_change(txn);
     return {};
 }
 

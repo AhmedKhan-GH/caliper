@@ -547,16 +547,11 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.workspace = im.store->workspace();
         protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
         std::error_code ec;
-        {
-            caliper_workspace::WorkspaceLock lock(im.ws(), ec);
-            if (!ec) caliper_workspace::recover_demo_refresh(im.ws(), ec);
-            if (!ec) fs::create_directories(im.ws() / "instruments", ec);
-            if (ec) {
-                out.error = Error(caliper_codes::kSessionIo, "The instruments folder could not be opened: " + ec.message());
-                return out;
-            }
-            if ((out.error = check_instrument_folder(im.ws(), "")) ||
-                (out.error = recover_instrument_change(im.ws()))) return out;
+        ec = caliper_workspace::ensure_directory(im.ws(), "instruments");
+        if (!ec) ec = caliper_workspace::clean_instrument_staging(im.ws());
+        if (ec) {
+            out.error = Error(caliper_codes::kSessionIo, "The instruments folder could not be opened: " + ec.message());
+            return out;
         }
         im.provider = std::make_shared<LoaderCatalogProvider>(*im.store);
         im.catalog = std::make_unique<Catalog>();

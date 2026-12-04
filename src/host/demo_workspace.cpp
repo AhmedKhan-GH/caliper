@@ -80,39 +80,6 @@ bool parse_toml_file(const fs::path& path, toml::table* out) {
     }
 }
 
-bool ensure_dir_no_symlinks(const fs::path& base, const fs::path& rel_dir, std::string* err) {
-    fs::path cur = base;
-    for (const fs::path& part : rel_dir) {
-        const std::string s = part.string();
-        if (s.empty() || s == ".") continue;
-        if (s == "..") {
-            if (err) *err = "refusing unsafe relative path component: " + rel_dir.string();
-            return false;
-        }
-        cur /= part;
-        std::error_code ec;
-        const fs::file_status st = fs::symlink_status(cur, ec);
-        if (st.type() == fs::file_type::not_found) {
-            ec.clear();
-            fs::create_directory(cur, ec);
-            if (ec) {
-                if (err) *err = "cannot create folder " + cur.string() + ": " + ec.message();
-                return false;
-            }
-        } else if (ec) {
-            if (err) *err = "cannot inspect folder " + cur.string() + ": " + ec.message();
-            return false;
-        } else if (fs::is_symlink(st)) {
-            if (err) *err = "refusing to traverse symbolic link: " + cur.string();
-            return false;
-        } else if (!fs::is_directory(st)) {
-            if (err) *err = "expected folder but found non-directory: " + cur.string();
-            return false;
-        }
-    }
-    return true;
-}
-
 bool verify_source_file_no_symlinks(const fs::path& src_root,
                                     const fs::path& rel_file,
                                     std::uintmax_t max_bytes,
@@ -266,50 +233,13 @@ std::vector<std::string> discover_part_names(const fs::path& demo_dir,
     return out;
 }
 
-bool copy_regular_file(const fs::path& src,
-                       const fs::path& dst_root,
-                       const fs::path& rel_dst,
-                       std::string* err) {
+bool collect_tree_files(const fs::path& source, const fs::path& tree, std::set<fs::path>& files,
+                        std::set<fs::path>& folders, std::size_t& copied_count, std::string* err) {
+    const auto src_root = source / tree;
     std::error_code ec;
-    const fs::file_status src_st = fs::symlink_status(src, ec);
-    if (ec) {
-        if (err) *err = "cannot inspect " + src.string() + ": " + ec.message();
-        return false;
-    }
-    if (fs::is_symlink(src_st)) return true;  // never follow or copy symlinks
-    if (!fs::is_regular_file(src_st)) return true;
-
-    if (rel_dst.has_parent_path()) {
-        if (!ensure_dir_no_symlinks(dst_root, rel_dst.parent_path(), err)) return false;
-    }
-
-    const fs::path dst = dst_root / rel_dst;
-    // All destinations here belong to this materialization's private staging folder.
-    // A run script can also appear in the list of sibling Python files.
-    if (fs::is_regular_file(dst, ec)) return true;
-    ec.clear();
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        if (err) *err = "cannot copy " + src.filename().string() + ": " + ec.message();
-        return false;
-    }
-    std::error_code perm_ec;
-    fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, perm_ec);
-    return true;
-}
-
-bool copy_tree_regular(const fs::path& src_root,
-                       const fs::path& dst_base,
-                       const fs::path& rel_tree,
-                       std::size_t* copied_count,
-                       std::string* err) {
-    std::error_code ec;
-    const fs::file_status root_st = fs::symlink_status(src_root, ec);
-    if (ec || fs::is_symlink(root_st) || !fs::is_directory(root_st)) return true;
-
-    if (!ensure_dir_no_symlinks(dst_base, rel_tree, err)) return false;
-    const fs::path dst_root = dst_base / rel_tree;
-
+    const auto status = fs::symlink_status(src_root, ec);
+    if (ec || !fs::is_directory(status)) return true;
+    folders.insert(tree);
     std::vector<fs::path> stack{src_root};
     while (!stack.empty()) {
         const fs::path cur = stack.back();
@@ -331,21 +261,21 @@ bool copy_tree_regular(const fs::path& src_root,
             std::error_code st_ec;
             const fs::file_status st = fs::symlink_status(p, st_ec);
             if (st_ec || fs::is_symlink(st)) continue;
-            const fs::path rel = p.lexically_relative(src_root);
+            const fs::path rel = p.lexically_relative(source);
             if (rel.empty() || !is_safe_relative_path(rel.generic_string())) continue;
             if (fs::is_directory(st)) {
-                if (!ensure_dir_no_symlinks(dst_root, rel, err)) return false;
+                folders.insert(rel);
                 stack.push_back(p);
             } else if (fs::is_regular_file(st)) {
-                if (*copied_count >= kMaxWalkEntries) {
+                if (copied_count >= kMaxWalkEntries) {
                     if (err) {
                         *err = "demo workspace exceeds maximum file count (" +
                                std::to_string(kMaxWalkEntries) + ")";
                     }
                     return false;
                 }
-                ++(*copied_count);
-                if (!copy_regular_file(p, dst_root, rel, err)) return false;
+                ++(copied_count);
+                files.insert(rel);
             }
         }
     }
@@ -672,25 +602,16 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
         }
     }
 
-    if (!ensure_dir_no_symlinks(demos_root_path, fs::path(demo.id) / "workspace", err)) return false;
-    const fs::path workspace = (demos_root_path / demo.id / "workspace").lexically_normal();
-
-    std::error_code ec;
-    caliper_workspace::StagingDirectory stage(workspace, ec);
-    if (ec) {
-        if (err) *err = "cannot create demo staging folder: " + ec.message();
-        return false;
-    }
-    const fs::path& target = stage.path;
-
+    const fs::path workspace = fs::path(demo.id) / "workspace";
+    std::set<fs::path> files, folders;
     if (demo.demo_dir.empty()) {
         if (!verify_source_file_no_symlinks(src_dir, fs::path("demo.toml"), kMaxManifestBytes, err)) return false;
-        if (!copy_regular_file(src_dir / "demo.toml", target, fs::path("demo.toml"), err)) return false;
+        files.insert("demo.toml");
     }
 
     for (const auto& run : demo.runs) {
         if (!is_safe_relative_path(run.script) || !verify_source_file_no_symlinks(src_dir, run.script, 0, err)) return false;
-        if (!copy_regular_file(src_dir / run.script, target, run.script, err)) return false;
+        files.insert(run.script);
     }
 
     if (!demo.run_script.empty()) {
@@ -700,7 +621,7 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
         }
         const fs::path rel_script(demo.run_script);
         if (!verify_source_file_no_symlinks(src_dir, rel_script, 0, err)) return false;
-        if (!copy_regular_file(src_dir / rel_script, target, rel_script, err)) return false;
+        files.insert(rel_script);
     }
 
     // Copy any sibling top-level .py helpers and .ipynb notebooks if present as regular non-symlink files.
@@ -717,18 +638,18 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
             if (should_skip_name(fname)) continue;
             if (ends_with(fname, ".ipynb") || ends_with(fname, ".py")) {
                 if (is_regular_non_symlink(p)) {
-                    if (!copy_regular_file(p, target, fs::path(fname), err)) return false;
+                    files.insert(fname);
                 }
             }
         }
     }
 
     std::size_t copied = 0;
-    if (!copy_tree_regular(src_dir / "instruments", target, fs::path("instruments"), &copied, err)) return false;
-    if (!copy_tree_regular(src_dir / "pieces", target, fs::path("pieces"), &copied, err)) return false;
+    if (!collect_tree_files(src_dir, "instruments", files, folders, copied, err)) return false;
+    if (!collect_tree_files(src_dir, "pieces", files, folders, copied, err)) return false;
 
-    if (!publish_demo_files(target, workspace, err)) return false;
-    if (workspace_out) *workspace_out = workspace.string();
+    if (!publish_demo_files(src_dir, demos_root_path, workspace, files, folders, err)) return false;
+    if (workspace_out) *workspace_out = (demos_root_path / workspace).lexically_normal().string();
     return true;
 }
 

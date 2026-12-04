@@ -2,7 +2,7 @@
 
 #include <array>
 #include <cstring>
-#include <fstream>
+
 
 namespace caliper_host {
 namespace {
@@ -86,23 +86,20 @@ std::string sha256_hex(const void* data, size_t len) {
     return finish(h, p, len);
 }
 
-std::string sha256_file(const std::filesystem::path& path) {
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(path, ec);
-    std::ifstream in(path, std::ios::binary);
-    if (ec || !in) return {};
+std::string copy_and_hash_file(std::FILE* in, std::FILE* out, std::uintmax_t size) {
     Hash h = initial;
-    // A buffer holds complete SHA-256 blocks except at the end of the file.
     std::array<uint8_t, 8192> buffer;
     auto remaining = size;
     while (remaining >= buffer.size()) {
-        if (!in.read(reinterpret_cast<char*>(buffer.data()), buffer.size())) return {};
+        if (std::fread(buffer.data(), 1, buffer.size(), in) != buffer.size() ||
+            std::fwrite(buffer.data(), 1, buffer.size(), out) != buffer.size()) return {};
         for (size_t i = 0; i < buffer.size(); i += 64) compress(h.data(), buffer.data() + i);
         remaining -= buffer.size();
     }
-    if (!in.read(reinterpret_cast<char*>(buffer.data()), remaining) || in.peek() != std::ifstream::traits_type::eof())
-        return {};
-    const auto full = remaining / 64;
+    const auto n = static_cast<size_t>(remaining);
+    if (std::fread(buffer.data(), 1, n, in) != n || std::fgetc(in) != EOF || std::ferror(in) ||
+        std::fwrite(buffer.data(), 1, n, out) != n) return {};
+    const auto full = n / 64;
     for (size_t i = 0; i < full; ++i) compress(h.data(), buffer.data() + i * 64);
     return finish(h, buffer.data() + full * 64, size);
 }

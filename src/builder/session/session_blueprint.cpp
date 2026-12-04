@@ -821,10 +821,8 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
 
     std::error_code lock_error;
     caliper_workspace::WorkspaceLock workspace_lock(ws(), lock_error);
-    if (!lock_error) caliper_workspace::recover_demo_refresh(ws(), lock_error);
     if (lock_error) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + lock_error.message());
     if (Error e = check_instrument_folder(ws(), id)) return CommandOutput::fail(e);
-    if (Error e = recover_instrument_change(ws())) return CommandOutput::fail(e);
     if (Error e = writable_instrument(ws(), id)) return CommandOutput::fail(e);
     if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
@@ -884,10 +882,8 @@ CommandOutput Session::Impl::instrument_list(const CommandContext&) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     std::error_code ec;
     caliper_workspace::WorkspaceLock workspace_lock(ws(), ec);
-    if (!ec) caliper_workspace::recover_demo_refresh(ws(), ec);
     if (ec) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + ec.message());
     if (Error e = check_instrument_folder(ws(), "")) return CommandOutput::fail(e);
-    if (Error e = recover_instrument_change(ws())) return CommandOutput::fail(e);
     std::set<std::string> originals;
     if (Error e = bundled_instruments(ws(), originals)) return CommandOutput::fail(e);
     const auto dirty = doc && doc->dirty() ? doc->instrument_id : std::nullopt;

@@ -4,7 +4,7 @@
 // dependency, no license encumbrance. Host-internal.
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
+#include <cstdio>
 #include <string>
 
 namespace caliper_host {
@@ -13,6 +13,6 @@ namespace caliper_host {
 std::string sha256_hex(const void* data, size_t len);
 
 // An empty result means the file changed size or could not be read.
-std::string sha256_file(const std::filesystem::path& path);
+std::string copy_and_hash_file(std::FILE* in, std::FILE* out, std::uintmax_t size);
 
 }  // namespace caliper_host

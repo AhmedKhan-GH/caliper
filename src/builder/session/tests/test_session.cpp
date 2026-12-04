@@ -17,6 +17,10 @@
 #include "../../../caliper_versions.gen.h"
 #include "helpers.h"
 
+#ifdef __APPLE__
+#include <sys/stat.h>
+#endif
+
 using namespace caliper_builder;
 using namespace session_test;
 using nlohmann::json;
@@ -667,41 +671,32 @@ TEST_CASE("rename and remove restore both saved files and preserve the open draf
     CHECK(f.s->open_blueprint()->text == draft);
 }
 
-TEST_CASE("session open recovers an interrupted instrument change without replacing another folder") {
-    Fixture f("instrument-recovery");
+TEST_CASE("restart after rename publication preserves both readable instruments") {
+    Fixture f("instrument-published");
     ok(*f.s, "blueprint.new", {{"title", "Original"}});
     ok(*f.s, "instrument.save", {{"id", "first"}});
     const fs::path root = fs::path(f.ws) / "instruments";
-    const fs::path transaction = root / ".caliper-instrument-change";
-    const auto original = read_text((root / "first/first.caliper.toml").string());
-    f.s.reset();
-    fs::create_directory(transaction);
-    fs::rename(root / "first", transaction / "old");
-    SUBCASE("an unfinished remove restores the original") {
-        write_text((transaction / "intent.json").string(), R"({"source":"first","target":""})");
-        f.reopen();
-        CHECK(read_text((root / "first/first.caliper.toml").string()) == original);
+    const auto manifest = read_text((root / "first/first.caliper.toml").string());
+    const auto blueprint = read_text((root / "first/first.blueprint.toml").string());
+#ifdef __APPLE__
+    // An immutable source stops the real rename at its second directory move.
+    REQUIRE(::chflags((root / "first").c_str(), UF_IMMUTABLE) == 0);
+    const auto result = invoke(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}});
+    REQUIRE(::chflags((root / "first").c_str(), 0) == 0);
+    REQUIRE(result.error.code == "instrument.write_failed");
+#else
+    // Recreate the same on-disk state using the actual published destination.
+    ok(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}});
+    write_text((root / "first/first.caliper.toml").string(), manifest);
+    write_text((root / "first/first.blueprint.toml").string(), blueprint);
+#endif
+    write_text((root / ".staging/other/note").string(), "user file");
+    f.reopen();
+    for (const std::string id : {"first", "second"}) {
+        ok(*f.s, "instrument.open", {{"id", id}});
+        CHECK(f.s->open_blueprint()->text == blueprint);
     }
-    SUBCASE("rollback of a rename preserves a folder that took the old name") {
-        write_text((transaction / "intent.json").string(), R"({"source":"first","target":"second"})");
-        fs::create_directory(transaction / "new");
-        fs::create_directory(root / "first");
-        CHECK(Session::open(f.ws).error);
-        CHECK(fs::is_empty(root / "first"));
-        REQUIRE(read_text((transaction / "old/first.caliper.toml").string()) == original);
-        fs::remove(root / "first");
-        f.reopen();
-        CHECK(read_text((root / "first/first.caliper.toml").string()) == original);
-        CHECK_FALSE(fs::exists(root / "second"));
-    }
-    SUBCASE("a rename with a published destination stays committed") {
-        write_text((transaction / "intent.json").string(), R"({"source":"first","target":"second"})");
-        write_text((root / "second/second.caliper.toml").string(), original);
-        f.reopen();
-        CHECK(read_text((root / "second/second.caliper.toml").string()) == original);
-        CHECK_FALSE(fs::exists(root / "first"));
-    }
-    CHECK_FALSE(fs::exists(transaction));
+    CHECK(read_text((root / ".staging/other/note").string()) == "user file");
 }
 
 #ifndef _WIN32
@@ -720,6 +715,11 @@ TEST_CASE("saved instrument operations refuse a linked folder or manifest") {
     fs::remove(folder / "local.caliper.toml");
     fs::create_directory_symlink(f.outside, folder.parent_path() / "linked");
     CHECK(err(*f.s, "instrument.save", {{"id", "another"}}) == "instrument.write_failed");
+    fs::remove(folder.parent_path() / "linked");
+    write_text((folder / "local.caliper.toml").string(), text);
+    fs::create_directory_symlink(f.outside, folder.parent_path() / ".staging");
+    CHECK(err(*f.s, "instrument.copy", {{"from", "local"}, {"id", "another"}}) == "instrument.write_failed");
+    CHECK_FALSE(fs::exists(folder.parent_path() / "another"));
     CHECK(read_text(external.string()) == text);
 }
 #endif

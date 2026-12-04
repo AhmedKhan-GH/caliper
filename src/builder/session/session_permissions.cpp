@@ -43,6 +43,7 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         if (read_instrument_files(ws(), source, files)) return out;
         const auto folder = "instruments/" + source + "/";
         const auto label = folder + source + ".caliper.toml";
+        out.digest = instrument_digest(files);
         const auto manifest = files.manifest;
         std::string diff;
         if (inv.name == "instrument.remove") {
@@ -53,7 +54,6 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
             if (retarget_instrument(files, dest, copy)) return out;
             diff = unified_line_diff(manifest, files.manifest, label, "instruments/" + dest + "/" + dest + ".caliper.toml");
         }
-        out.digest = command_sha256_hex(manifest + std::string(1, '\0') + files.blueprint);
         out.review["diff"] = std::move(diff);
         return out;
     }
@@ -113,10 +113,11 @@ json Session::Impl::bind_content(const CommandInvocation& inv) {
     if (!c.applies) return nullptr;
     const std::string key = invocation_key(inv);
     std::lock_guard<std::mutex> lock(review_mutex);
-    last_review = {key, ApprovalContent(c.review, [this, inv, doc_id = c.doc, digest = std::move(c.digest)] {
+    last_review = {key, ApprovalContent(c.review, [this, inv, doc_id = c.doc, digest = c.digest] {
         const Content current = content_of(inv);
         return current.applies && current.doc == doc_id && current.digest == digest;
     })};
+    if (manages_instrument(inv.name)) last_review.second.digest = std::move(c.digest);
     return c.review;
 }
 

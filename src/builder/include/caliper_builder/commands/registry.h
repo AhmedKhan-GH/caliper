@@ -58,6 +58,7 @@ struct CommandContext {
     const CommandInvocation& invocation;
     const CommandDescriptor& descriptor;
     bool redo = false;  // the handler runs again to redo its command
+    const std::string* approved_digest = nullptr;  // reviewed file content, when the card binds it
 };
 
 // What a handler returns: a result object or an error, and for a mutating
@@ -196,14 +197,14 @@ private:
     };
 
     CommandResult run(const CommandInvocation& inv, const Entry& entry, const std::vector<std::uint64_t>& steps,
-                      const std::string& allowed_by = {});
+                      const std::string& allowed_by = {}, const std::string* approved_digest = nullptr);
     ApprovalNote ask_notes(const CommandDescriptor& d, const CommandInvocation& inv);
     CommandResult run_follow_ups(const CommandInvocation& inv, const Entry& entry, CommandOutput& out);
     CommandResult run_history_move(const CommandInvocation& inv, bool undo, const std::vector<std::uint64_t>& steps);
     CommandResult run_history_list(const CommandInvocation& inv);
     std::pair<ApprovalDecision, std::vector<std::uint64_t>> history_decision(const CommandInvocation& inv, bool undo);
     ApprovalDecision ask_policy(const CommandDescriptor& d, const CommandInvocation& inv);
-    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo);
+    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest = nullptr);
     Error apply_record(HistoryRecord& record, bool undo);
     Error undo_step(HistoryStep& step);
     Error redo_step(HistoryStep& step);

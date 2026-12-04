@@ -15,6 +15,7 @@
 #include <future>
 
 #include "helpers.h"
+#include "../../workspace_files.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -116,6 +117,22 @@ TEST_CASE("an overwrite approved after the open blueprint changed writes nothing
     REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
     CHECK(held.get().ok);
     CHECK(f.saved_file().find("title = \"Second\"") != std::string::npos);
+}
+
+TEST_CASE("an approved copy compares its source under the workspace lock") {
+    Fixture f("content-review-locked-source");
+    const auto asked = invoke(*f.s, "instrument.copy", {{"from", "dash"}, {"id", "copy"}}, kAgent);
+    REQUIRE(asked.error.code == "command.needs_approval");
+    // A second writer commits after the registry validates the card and before the handler runs.
+    f.s->registry().set_approval_check([&](const CommandDescriptor&, const CommandInvocation&) {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock lock(f.ws, ec);
+        REQUIRE_FALSE(ec);
+        write_text(f.ws + "/instruments/dash/dash.blueprint.toml", f.saved_file() + "\n# later edit\n");
+        return true;
+    });
+    CHECK(f.s->registry().approve(asked.approval).error.code == "history.conflict");
+    CHECK_FALSE(std::filesystem::exists(f.ws + "/instruments/copy"));
 }
 
 TEST_CASE("each pending approval keeps the content of its own card") {

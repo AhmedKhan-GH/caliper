@@ -18,6 +18,7 @@
 #include <caliper_builder/commands/command.h>
 
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace caliper_builder {
@@ -31,6 +32,7 @@ ApprovalDecision default_approval_policy(const CommandDescriptor& descriptor, co
 struct ApprovalContent {
     nlohmann::json review;
     std::function<bool()> validate;
+    std::optional<std::string> digest;
 
     ApprovalContent(nlohmann::json value = nullptr, std::function<bool()> check = {})
         : review(std::move(value)), validate(std::move(check)) {}

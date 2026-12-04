@@ -437,8 +437,8 @@ void CommandRegistry::journal_history(const CommandInvocation& inv, bool undo, c
     if (appended.error) journal_error_ = appended.error;
 }
 
-CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo) {
-    CommandContext ctx{inv, entry.descriptor, redo};
+CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest) {
+    CommandContext ctx{inv, entry.descriptor, redo, approved_digest};
     HandlerScope scope;
     try {
         CommandOutput out = entry.handler(ctx);
@@ -607,7 +607,8 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
     }
-    return run(parked.invocation, cmd->second, parked.steps);
+    return run(parked.invocation, cmd->second, parked.steps, {},
+               parked.content.digest ? &*parked.content.digest : nullptr);
 }
 
 CommandResult CommandRegistry::deny(const std::string& approval_id) { return decide(approval_id, caliper_codes::kCommandDenied); }
@@ -651,14 +652,15 @@ std::size_t CommandRegistry::cancel_pending() {
 }
 
 CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& entry,
-                                   const std::vector<std::uint64_t>& steps, const std::string& allowed_by) {
+                                   const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
+                                   const std::string* approved_digest) {
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
-        CommandOutput out = call(entry, inv, false);
+        CommandOutput out = call(entry, inv, false, approved_digest);
         if (!out.error && !out.follow_ups.empty()) return run_follow_ups(inv, entry, out);
         // What the journal and the redo record keep: the arguments as the
         // handler completed them, when it did. When out-of-band binary buffers
