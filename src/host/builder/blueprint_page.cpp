@@ -219,8 +219,6 @@ std::string folder_name(const std::string& path) {
 struct BlueprintPage::Impl {
     std::unique_ptr<BlueprintTextures> textures = std::make_unique<BlueprintTextures>();
     std::unique_ptr<BlueprintRuntime> runtime = std::make_unique<BlueprintRuntime>(*textures);
-    std::map<std::string, std::unique_ptr<BlueprintRuntime>> retained_runtimes;
-    std::function<CaliperCore*()> live_core;
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
@@ -683,7 +681,6 @@ struct BlueprintPage::Impl {
             runtime->clear_blueprint();
             has_blueprint = false;
         }
-        retained_runtimes.clear();
         bound = s;
         source = s ? std::make_unique<PageSource>(*s, app) : nullptr;
         runtime->set_source(source.get());
@@ -735,7 +732,6 @@ struct BlueprintPage::Impl {
         const std::optional<cb::OpenBlueprint> open = bound->displayed_open_blueprint();
         if (!open) {
             runtime->clear_blueprint();
-            retained_runtimes.clear();
             has_blueprint = false;
             layout_locked = false;
             instrument_id.clear();
@@ -780,24 +776,10 @@ struct BlueprintPage::Impl {
         return dirty && !saved_id.empty() && browser_given == saved_id ? kBrowserNote : std::string();
     }
 
-    void select_runtime(const std::string& id) {
-        retained_runtimes[instrument_id] = std::move(runtime);
-        auto retained = retained_runtimes.find(id);
-        if (retained != retained_runtimes.end()) {
-            runtime = std::move(retained->second);
-            retained_runtimes.erase(retained);
-        } else {
-            runtime = std::make_unique<BlueprintRuntime>(*textures);
-        }
-        runtime->set_source(source.get());
-        if (live_core) runtime->set_live_core(live_core);
-        install_overlay();
-    }
-
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
         caliper_load::Span span{"viewer.show", open_id ? std::string_view(*open_id) : std::string_view{}};
         if (!has_blueprint || open_id.value_or("") != instrument_id) {
-            if (has_blueprint) select_runtime(open_id.value_or(""));
+            if (has_blueprint) runtime->clear_blueprint();
             load.select(app ? app->workspace() : "", open_id.value_or(""));
         }
         live_sources = std::any_of(blueprint.sources.begin(), blueprint.sources.end(), [](const auto& source) {
@@ -805,6 +787,9 @@ struct BlueprintPage::Impl {
         });
         if (!open_id || *open_id != instrument_id) group_panel_loading = false;
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
+            // Instruments can use identical panel IDs for different data and GPU resources.
+            // Drop the old view before a new panel can reuse its last complete frame.
+            runtime->clear_blueprint();
             if (widget) widget->surface().close();
             if (builder) builder->set_build_mode(false);
             focused.clear();
@@ -1452,10 +1437,7 @@ void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const s
     impl_->dim_names = std::move(names);
 }
 
-void BlueprintPage::set_live_core(std::function<CaliperCore*()> core) {
-    impl_->live_core = core;
-    impl_->runtime->set_live_core(std::move(core));
-}
+void BlueprintPage::set_live_core(std::function<CaliperCore*()> core) { impl_->runtime->set_live_core(std::move(core)); }
 
 bool BlueprintPage::pick_scene(const std::string& panel_id, float u, float v) {
     return impl_->runtime->pick_scene(panel_id, u, v);
@@ -1616,7 +1598,6 @@ void BlueprintPage::leave() {
     if (impl_->builder) impl_->builder->set_build_mode(false);
     impl_->focused.clear();
     impl_->runtime->clear_blueprint();
-    impl_->retained_runtimes.clear();
     impl_->journal_read.reset();
     impl_->opens_read.reset();
     impl_->has_blueprint = false;
@@ -1673,7 +1654,6 @@ void BlueprintPage::shutdown() {
     impl_->settings = nullptr;
     impl_->builder.reset();
     impl_->runtime.reset();
-    impl_->retained_runtimes.clear();
     impl_->source.reset();
     impl_->bound = nullptr;
     impl_->textures.reset();
