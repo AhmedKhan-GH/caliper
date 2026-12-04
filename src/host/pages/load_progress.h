@@ -46,12 +46,11 @@ public:
         if (fraction) {
             fractions_[id] = std::max(fractions_[id], *fraction);
             const double total = std::accumulate(weights_.begin(), weights_.end(), 0.0);
-            if (total > 0) {
-                fill_ = std::inner_product(weights_.begin(), weights_.end(), fractions_.begin(), 0.0) / total;
-            } else {
-                // A cold load has no measured weights. Any stage with real units can advance the bar.
-                fill_ = std::max(fill_, *fraction);
-            }
+            // A stage absent from the last load has only its own measured fraction.
+            const double measured = weights_[id] > 0
+                ? std::inner_product(weights_.begin(), weights_.end(), fractions_.begin(), 0.0) / total
+                : *fraction;
+            fill_ = std::max(fill_, measured);
         }
         return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
                 !fraction || *fraction == 0};

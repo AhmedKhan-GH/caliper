@@ -476,7 +476,7 @@ A scan piece calls `ui.scan_progress(completed, total)` until it has a complete 
 
 The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. Time alone adds no fill.
 
-For each saved instrument, the app uses the stage durations from its last complete load on this machine. On the first load, the bar keeps the highest fraction that a stage reports. The app stores durations in its local data folder. A canceled load keeps the previous record.
+For each saved instrument, the app uses the stage durations from its last complete load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app stores durations in its local data folder. A canceled load keeps the previous record.
 
 A paused run shows how to resume. A finished run offers its final data for inspection, and an ended run shows how to start again. Caliper App can show this state in a strip above a complete view. An unavailable source keeps its recovery instructions.
 

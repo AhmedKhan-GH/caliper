@@ -1440,8 +1440,8 @@ void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, f
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           const caliper::LoadStage* scan) {
-    if (scan) caliper_host::ViewLoading::observe(*scan);
+                           const caliper::LoadStage* work) {
+    if (work) caliper_host::ViewLoading::observe(*work);
     caliper_host::ViewLoading::observe(gate);
     if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
     if (!caliper_host::ViewLoading::project()) {
@@ -1462,7 +1462,7 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const auto since_id = ImGui::GetID("##loading-since");
     const auto fill_id = ImGui::GetID("##loading-fill");
     const int frame = ImGui::GetFrameCount();
-    const auto stage = scan ? *scan : caliper::source_load_stage(gate);
+    const auto stage = work ? *work : caliper::source_load_stage(gate);
     const int previous = store->GetInt(frame_id, -1);
     const bool fresh = previous < frame - 1;
     if (fresh || store->GetInt(stage_id, -1) != static_cast<int>(stage.id))

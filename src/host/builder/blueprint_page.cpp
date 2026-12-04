@@ -77,8 +77,6 @@ class PageSource final : public BlueprintPanelSource {
 public:
     PageSource(cb::Session& session, const AppSession& app) : session_(session), inner_(session), app_(app) {}
 
-    bool waiting_for_loader() const { return missed_ && app_.worker_busy(); }
-
     cb::PanelData resolve(const cb::blueprint::Blueprint& blueprint, std::string_view panel_id) override {
         if (app_.worker_busy()) {
             missed_ = true;
@@ -239,6 +237,7 @@ struct BlueprintPage::Impl {
     bool restore_loading = false;
     bool live_sources = false;
     ProjectLoading load;
+    std::optional<LoadSurface> run_status;
     bool opening_instrument = false;
     std::optional<LoadProgress> opening_progress;
     bool layout_locked = false;
@@ -677,6 +676,7 @@ struct BlueprintPage::Impl {
             install_overlay();
         }
         load = ProjectLoading{};
+        run_status.reset();
         if (has_blueprint) {
             runtime->clear_blueprint();
             has_blueprint = false;
@@ -973,7 +973,9 @@ struct BlueprintPage::Impl {
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
             cb::Session* session = ses && !app->worker_busy() ? ses : nullptr;
-            const auto status = session && live_sources && !building() ? load.run_status(*session) : std::nullopt;
+            if (!live_sources || building() || !ses) run_status.reset();
+            else if (session) run_status = load.run_status(*session);
+            const auto& status = run_status;
             const auto full_area = area;
             if (status) load.strip(area, *status);
             ViewLoading loading(!building(), true);
@@ -995,8 +997,6 @@ struct BlueprintPage::Impl {
                 focus_and_frame();
             }
             ImGui::EndDisabled();
-            if (source && source->waiting_for_loader())
-                ViewLoading::observe(caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the loader"});
             if (recovering && app->worker_busy())
                 ViewLoading::observe(caliper::LoadStage{caliper::LoadStageId::open, "Opening the project"});
             if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status(), ImGui::GetFrameCount());
@@ -1135,11 +1135,12 @@ void BlueprintPage::draw_opening(bool project, bool instrument) {
     if (!impl_->opening_progress) impl_->opening_progress.emplace();
     const auto surface = impl_->opening_progress->report({caliper::LoadStageId::open,
         project ? "Opening the project" : "Opening the instrument"});
-    const ImRect area = work_area();
+    ImRect area = work_area();
     ImGui::SetNextWindowPos(area.Min);
     ImGui::SetNextWindowSize(area.GetSize());
     ImGui::Begin("##opening-document", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+    if (!project && impl_->run_status) impl_->load.strip(area, *impl_->run_status);
     caliper_ui::draw_load_surface(area.Min, area.Max, surface, caliper_ui::sternbild_ui_look());
     ImGui::End();
 }

@@ -89,6 +89,11 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     CHECK(waiting.activity);
     CHECK(waiting.elapsed == 2);
     CHECK(waiting.fill == before.fill);
+    const auto now = start + std::chrono::seconds(2);
+    const auto scan = load.report({LoadStageId::scan, "Scanning", LoadUnits{3, 4}}, now);
+    CHECK(scan.fill == 0.75);
+    const auto resumed = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 5}}, now);
+    CHECK(resumed.fill == scan.fill);
     LoadProgress cold;
     cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
     const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);

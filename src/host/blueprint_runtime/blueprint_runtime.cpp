@@ -1585,6 +1585,11 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
 
+    if (view.data.state.kind == PanelStateKind::waiting) {
+        const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
+        caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
+        return f;
+    }
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
         if (ViewLoading::project() && !view.source_gate.unavailable && view.progress && !view.progress->error)
