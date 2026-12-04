@@ -252,6 +252,7 @@ TEST_CASE("a pass whose instance count is zero is skipped, and its target is sti
     REQUIRE(rt.set_resource(arcs).ok());
     const auto restored = frame(h, rt);
     REQUIRE(restored.size() == 1);
+    REQUIRE(list_of(restored[0], 0).records().size == 1);
     CHECK(list_of(restored[0], 0).records()[0].instance_count == res->arcs.size());
 }
 
@@ -1102,9 +1103,11 @@ TEST_CASE("an index version with no elements is an empty draw, and the next vers
     CHECK(rt.status().frames == 1);
     CHECK(rt.status().draws == 1);
     CHECK(rt.status().instances == recorded(drawn).second);
-    // Empty again in a running program, then elements again; the empty encode draws nothing.
+    // Empty again in a running program, then elements again; the empty encode draws nothing, and
+    // the status names the empty version's step as the shown one.
     REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{}, 3)).ok());
     CHECK(frame(h, rt).empty());
+    CHECK(rt.status().resource_step == 3);
     CHECK(rt.status().state == cd::DrawState::running);
     CHECK(rt.status().frames == 1);
     CHECK(rt.status().draws == 0);

@@ -1870,12 +1870,10 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
         if (host) m.color_passes.push_back(list);
         frame_for(int(k)).render(std::move(list));
     }
-    if (frames->size() == first_frame) return false;
-    m.params_shown = std::move(params);
-
     // What the frame shows, for the item map, the text table and the reset rules: a new copy for
     // each new version, also one at the same step, and the copy a pick of an earlier frame holds
-    // stays as it was.
+    // stays as it was. An encode whose passes were all skipped shows its versions too: an empty
+    // version at a new step is what the panel shows, thus the status names that step.
     for (Impl::Slot& s : m.slots) {
         if (s.drawn_serial == s.serial && s.shown) continue;
         s.drawn_serial = s.serial;
@@ -1887,6 +1885,8 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
         s.shown = std::move(shown);
     }
     m.status.resource_step = resource_step;
+    if (frames->size() == first_frame) return false;
+    m.params_shown = std::move(params);
     ++m.frame_no;
     if (measuring) {
         m.measure = false;
