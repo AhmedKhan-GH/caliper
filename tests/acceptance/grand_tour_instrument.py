@@ -527,9 +527,10 @@ def drive(args) -> dict:
             cur_now = cg.get("cursor") or {}
             if cur_now.get("live") is not False:
                 raise Fail(f"cursor_set({target_step}) did not leave live mode: {cg}")
-            landed = int(cur_now.get("step") or -1)
-            set_landed = int((res_set.get("cursor") or {}).get("step") or -1)
-            if landed != set_landed or landed < first_step or landed > latest_step:
+            landed = int(cur_now["step"])
+            set_cursor = res_set["cursor"]
+            # The last paused snapshot can reach history after the initial cursor_get.
+            if landed != set_cursor["step"] or not set_cursor["first"] <= landed <= set_cursor["latest"]:
                 raise Fail(f"cursor_set({target_step}) landed on unexpected step: {cg} vs {res_set}")
             scrubbed.append(landed)
             for pid in ("class_projection", "digit_inspector"):
