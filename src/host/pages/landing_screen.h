@@ -245,7 +245,7 @@ private:
     void draw_activity();
     void draw_status_bar(const Context& ctx);
     // Filters the loader by command_ and sorts by the table's sort spec.
-    void rebuild_rows(const caliper_host::InstrumentLoader& loader);
+    void rebuild_rows(const Context& ctx);
     void rebuild_demo_rows(const Context& ctx);
     const DemoEntry* find_selected_demo(const Context& ctx) const;
     void apply_selection_step(int step);

@@ -2,6 +2,7 @@
 
 #if CALIPER_WITH_BUILDER
 #include "builder/save_prompt.h"
+#include "builder/session/instrument_files.h"
 #include "instrument_loader.h"
 #include "ui/sternbild_theme.h"
 
@@ -85,6 +86,16 @@ bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::
     return true;
 }
 
+bool InstrumentActions::name_in_use(const std::string& id) const {
+    if (rows_.count(id)) return true;
+    if (!loader_) return false;
+    // A rename frees the workspace ID but preserves the local manifest ID.
+    const auto manifest = caliper_builder::session_detail::manifest_id_for(id);
+    for (int i = 0; i < loader_->count(); ++i)
+        if (loader_->in_workspace(i) && loader_->at(i).manifest.id == manifest) return true;
+    return false;
+}
+
 void InstrumentActions::begin(Action action, const std::string& id) {
     action_ = action;
     source_ = id;
@@ -98,7 +109,7 @@ void InstrumentActions::begin(Action action, const std::string& id) {
             const std::string suffix = n == 1 ? "-copy" : "-copy-" + std::to_string(n);
             name = id.substr(0, target_.size() - 1 - suffix.size()) + suffix;
             ++n;
-        } while (rows_.count(name));
+        } while (name_in_use(name));
     }
     target_.fill(0);
     std::copy(name.begin(), name.end(), target_.begin());

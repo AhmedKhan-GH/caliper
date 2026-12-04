@@ -261,6 +261,10 @@ const LandingScreen::SavedRow* saved_row(const LandingScreen::Context& ctx, int 
     return it == ctx.saved->end() ? nullptr : &it->second;
 }
 
+const std::string& row_id(const InstrumentEntry& entry, const LandingScreen::SavedRow* saved) {
+    return saved ? saved->id : entry.manifest.id;
+}
+
 bool any_popup_open() {
     return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
                                            ImGuiPopupFlags_AnyPopupLevel);
@@ -531,7 +535,7 @@ void LandingScreen::draw(const Context& ctx) {
     // instruments are listed); when typing hides the selected row, the top
     // match takes it, as in the VS Code palette, so the bronze row is always
     // what Enter will launch.
-    if (ctx.loader) rebuild_rows(*ctx.loader);
+    if (ctx.loader) rebuild_rows(ctx);
     else {
         rows_.clear();
         project_rows_.clear();
@@ -937,7 +941,8 @@ void LandingScreen::draw_command_bar() {
 // Rows
 // ============================================================================
 
-void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
+void LandingScreen::rebuild_rows(const Context& ctx) {
+    const InstrumentLoader& loader = *ctx.loader;
     // Space-separated terms, all of which must appear (case-insensitive) in
     // the name, id or tag: "embed train" narrows the way a terminal filter
     // does; a single term is a plain substring match.
@@ -950,7 +955,7 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
         if (!terms.empty()) {
             const std::string hay =
                 lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag) + '\n' +
-                (loader.in_workspace(i) ? folder_id(loader.at(i)) : std::string());
+                lower(row_id(loader.at(i), saved_row(ctx, i)));
             bool all = true;
             for (const auto& t : terms) all = all && hay.find(t) != std::string::npos;
             if (!all) continue;
@@ -962,10 +967,12 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     // rows keep the loader's order and nothing reshuffles between frames.
     const int column = sort_column_;
     const bool descending = sort_descending_;
-    auto key_compare = [&](const InstrumentEntry& a, const InstrumentEntry& b) {
+    auto key_compare = [&](int ia, int ib) {
+        const auto& a = loader.at(ia);
+        const auto& b = loader.at(ib);
         switch (column) {
             case kName:    return natural_compare(a.manifest.name, b.manifest.name);
-            case kId:      return natural_compare(a.manifest.id, b.manifest.id);
+            case kId:      return natural_compare(row_id(a, saved_row(ctx, ia)), row_id(b, saved_row(ctx, ib)));
             case kVersion:
                 return natural_compare(a.manifest.version, b.manifest.version);
             case kStatus:  return status_rank(a.status) - status_rank(b.status);
@@ -975,7 +982,7 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     std::stable_sort(rows_.begin(), rows_.end(), [&](int ia, int ib) {
         const InstrumentEntry& a = loader.at(ia);
         const InstrumentEntry& b = loader.at(ib);
-        if (int c = key_compare(a, b)) return descending ? c > 0 : c < 0;
+        if (int c = key_compare(ia, ib)) return descending ? c > 0 : c < 0;
         if (int c = natural_compare(a.manifest.tag, b.manifest.tag)) return c < 0;
         return natural_compare(a.manifest.name, b.manifest.name) < 0;
     });
@@ -1338,7 +1345,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
         ImGui::SetCursorPosX(cell_x);
         cell_text(e.manifest.name.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
         ImGui::TableNextColumn();
-        cell_text(saved ? saved->id.c_str() : e.manifest.id.c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
+        cell_text(row_id(e, saved).c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
         ImGui::TableNextColumn();
         draw_row_status(e, saved, selected);
         ImGui::PopID();
@@ -1662,7 +1669,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                 if (column != sort_column_ || descending != sort_descending_) {
                     sort_column_ = column;
                     sort_descending_ = descending;
-                    rebuild_rows(*loader);
+                    rebuild_rows(ctx);
                 }
             }
             specs->SpecsDirty = false;
@@ -1705,7 +1712,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.name.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::parchment));
             ImGui::TableNextColumn();
-            cell_text(saved ? saved->id.c_str() : e.manifest.id.c_str(), mono, font_size::mono,
+            cell_text(row_id(e, saved).c_str(), mono, font_size::mono,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
             cell_text(e.manifest.version.c_str(), mono, font_size::mono,

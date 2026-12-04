@@ -1391,6 +1391,7 @@ public:
 private:
     void scan_instruments() {
 #if CALIPER_WITH_BUILDER
+        save_prompt_.instruments.set_catalog(*loader_);
         refresh_external_demos();
 #endif
         loader_->set_workspace(workspace_dir_);
