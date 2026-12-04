@@ -1714,7 +1714,8 @@ TEST_CASE("live/net: the native source announces controls and selection, and a s
           std::vector<std::string>{CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION, CALIPER_NET_CAP_SCENES,
                                    CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS,
                                    CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
-                                   CALIPER_NET_CAP_TIMELINES, CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_SCENE_PIECES});
+                                   CALIPER_NET_CAP_TIMELINES, CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_SCENE_PIECES,
+                                   CALIPER_NET_CAP_FINISHED_RUNS});
     CHECK(rc->access().allowed);
     CHECK(rc->why_not(CALIPER_NET_OP_PAUSE).empty());
     REQUIRE(rc->state().params.size() == 1);
@@ -2813,6 +2814,15 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
     src.controls_now(CALIPER_NET_RUN_RUNNING, 0.001);
     rc.update(&src, 4);
     for (const char* op : {"pause", "resume", "step", "set", "run"}) CHECK(rc.why_not(op).empty());
+    src.controls_now(CALIPER_NET_RUN_FINISHED, 0.001);
+    rc.update(&src, 5);
+    const std::string finished = "The run finished. Start a new run or fork this run.";
+    for (const char* op : {"pause", "resume", "step", "set", "intervene", "interpret"}) {
+        CHECK(rc.why_not(op) == finished);
+    }
+    CHECK(rc.why_not(CALIPER_NET_OP_RUN, "save") == finished);
+    CHECK(rc.why_not(CALIPER_NET_OP_RUN, "caliper.checkpoint").empty());
+    CHECK(rc.why_not(CALIPER_NET_OP_RUN, "caliper.stop").empty());
     const auto log = rc.take_log();
     CHECK(std::find(log.begin(), log.end(), "controls off: the session has ended") != log.end());
     CHECK(std::find(log.begin(), log.end(), "controls on") != log.end());
@@ -2822,9 +2832,9 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
 // The run object's `step` is the script's step where the state last changed
 // (wire protocol 3.1, controls), not its current step: a loop that calls
 // caliper.step(step) up to 1,999 sends {"state": "running", "step": 0} once
-// and no CONTROLS after it. The bar and the log name a step only for a run
-// that is paused, which stands at that step.
-TEST_CASE("live/controls: the run state names a step only where the paused run stands") {
+// and no CONTROLS after it. The bar and the log name a step for a paused or
+// finished run, which stands at that step.
+TEST_CASE("live/controls: the run state names a step where a paused or finished run stands") {
     caliper_live::Controls c;
     c.run_state = CALIPER_NET_RUN_RUNNING;
     c.has_step = true;
@@ -2839,6 +2849,9 @@ TEST_CASE("live/controls: the run state names a step only where the paused run s
     CHECK(caliper_live::run_state_text(c) == "paused at step 1999");
     c.has_step = false;
     CHECK(caliper_live::run_state_text(c) == "paused");
+    c.run_state = CALIPER_NET_RUN_FINISHED;
+    c.has_step = true;
+    CHECK(caliper_live::run_state_text(c) == "finished at step 1999");
     c.run_state = CALIPER_NET_RUN_STEPPING;
     c.has_step = true;
     c.steps_left = 3;

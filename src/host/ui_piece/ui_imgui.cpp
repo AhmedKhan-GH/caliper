@@ -1431,7 +1431,8 @@ UiLookColors sternbild_ui_look() {
 }
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
-                           const caliper::SourceGate& gate, const UiLookColors& look) {
+                           const caliper::SourceGate& gate, const UiLookColors& look,
+                           bool include_run_state) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (!dl) return;
     caliper_host::ViewLoading::observe(gate);
@@ -1445,15 +1446,19 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const std::string_view state = caliper_host::LoadingRun::state();
+    const std::string_view state = include_run_state ? caliper_host::LoadingRun::state() : "";
     const bool paused = state == "paused", finished = state == "finished";
-    const char* title = paused ? "Run Paused" : finished ? "Run Finished" : caliper::source_gate_title(gate);
+    const bool held = !gate.unavailable && (paused || finished);
+    const char* state_title = paused ? "Run Paused" : "Run Finished";
+    const char* title = held ? state_title : caliper::source_gate_title(gate);
     dl->AddText(font, size, ImVec2(x, y), text, title);
-    const std::string detail = paused ? "Resume the run for more steps." :
-                               finished ? "Scrub the retained steps, start a new run, or fork this run." :
+    if (gate.unavailable && (paused || finished))
+        dl->AddText(font, look.small_size, ImVec2(x, y + 30), secondary, state_title);
+    const std::string detail = paused && held ? "Resume the run for more steps." :
+                               finished && held ? "Scrub the retained steps, start a new run, or fork this run." :
                                gate.complete() && gate.total == 0 ? "Waiting for the first frame." :
                                caliper::source_gate_detail(gate);
-    if (!paused && !finished && !gate.unavailable) {
+    if (!held && !gate.unavailable) {
         const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
         dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
                           look.rule ? look.rule : sternbild::col::rule);

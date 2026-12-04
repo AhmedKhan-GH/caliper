@@ -322,12 +322,18 @@ class PausedPrograms:
     def _service(self, controls):
         from . import _programs as _mod, _routes
 
+
         _mod._pump()
         rings = [r.ring for r in _routes if hasattr(r.ring, "immediate_publish")]
         with _mod._LOCK:
             if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
                 return
             live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
+            if self.preserve_published:
+                for p in live:
+                    if p.last_step == self.step:
+                        self.ran.add(p)
+                        self.delivered.setdefault(p, set())
             due = {p for p in live if p not in self.ran and
                    (not self.preserve_published or p.last_step != self.step) and
                    (p.state != "waiting" or _inference_work(p, ()))}
@@ -389,6 +395,7 @@ class PausedPrograms:
             # existing resource outbox retains encoded chunks after an offer succeeds.
             _mod._send_resources(p, outs, self.delivered.setdefault(p, set()))
         else:
+
             with ExitStack() as stack:
                 for ring in rings:
                     stack.enter_context(ring.immediate_publish(step=self.step))

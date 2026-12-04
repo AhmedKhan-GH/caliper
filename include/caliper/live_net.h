@@ -301,8 +301,9 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_CAP_ARROW_IPC "arrow_ipc"  /* reserved                                  */
 #define CALIPER_NET_CAP_CONTROLS  "controls"   /* 3.1: run state, parameters and actions    */
 #define CALIPER_NET_CAP_SELECTION "selection"  /* 3.1: item spaces and linked selection     */
+#define CALIPER_NET_CAP_FINISHED_RUNS "finished_runs" /* 3.2: CONTROLS run state "finished" */
 
-/* 3.1: CONTROLS "run.state" */
+/* 3.1: CONTROLS "run.state"; "finished" requires finished_runs in 3.2 */
 #define CALIPER_NET_RUN_NONE      "none"       /* the script has called no checkpoint yet   */
 #define CALIPER_NET_RUN_RUNNING   "running"
 #define CALIPER_NET_RUN_PAUSING   "pausing"    /* a pause waits for the next checkpoint     */

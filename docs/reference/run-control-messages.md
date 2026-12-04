@@ -28,7 +28,7 @@ A waiting checkpoint stays interruptible, so the person who runs the script can 
 | `running` | The loop runs |
 | `pausing` | A pause was requested and the training thread has not reached a checkpoint yet |
 | `paused` | The training thread waits in a checkpoint |
-| `finished` | The managed run holds the final model for evaluations and forks |
+| `finished` | The managed run holds the final model for evaluations and forks. This state requires the `finished_runs` capability; other peers receive `paused` |
 | `stepping` | The loop runs `steps_left` more steps and then pauses |
 
 `pause` makes a running or stepping run `pausing`, and `paused` at its next checkpoint. `resume` makes the run `running` and releases a waiting checkpoint. `step` with `count` n lets the loop run n steps. The loop pauses at the n-th checkpoint after the one it waits in, or, from `running`, after n more checkpoints. A `pause` of a run that is already pausing or paused changes nothing, and neither does a `resume` of a running one. The producer answers all three `ok` at once, and the new state reaches every viewer in CONTROLS.

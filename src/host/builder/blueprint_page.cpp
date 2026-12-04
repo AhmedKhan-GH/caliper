@@ -932,7 +932,7 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar(3);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
             const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
-            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), false);
             ImGui::End();
             return;
         }

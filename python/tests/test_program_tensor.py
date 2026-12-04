@@ -69,6 +69,46 @@ def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_p
     assert shown[-1] == ("removed", "program.t")
 
 
+def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch):
+    import threading
+    import types
+
+    net, opt, _, shown = run
+    P.install("t", DECL, AFFINE, sha256="ab")
+    _train(net, opt, 1)
+    name, before = shown[-1]
+    assert name == "program.t"
+    before = before.clone()
+    P.set_params("t", {"scale": -1.0})
+
+    called = threading.Event()
+    service = P.service_paused
+    def serviced(*args, **kwargs):
+        try:
+            return service(*args, **kwargs)
+        finally:
+            called.set()
+    monkeypatch.setattr(P, "service_paused", serviced)
+    finished = types.SimpleNamespace(stopping=False)
+    ctl = caliper._CTL
+    ctl.n = 0
+    monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
+    monkeypatch.setattr(ctl, "wait_paused_fence", lambda fence: True)
+    thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished})
+    try:
+        thread.start()
+        assert called.wait(10)                    # hang guard
+        assert P.status()[0]["runs"] == 1
+        assert len(shown) == 1
+        torch.testing.assert_close(shown[-1][1], before)
+    finally:
+        finished.stopping = True
+        with ctl.lock:
+            ctl.cond.notify_all()
+        thread.join(10)                           # hang guard
+    assert not thread.is_alive()
+
+
 def test_a_tensor_program_supports_more_than_four_axes(run):
     net, opt, _, shown = run
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],

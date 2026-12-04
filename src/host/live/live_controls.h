@@ -68,8 +68,8 @@ public:
     bool have() const { return have_; }
     const Controls& state() const { return controls_; }
     const ControlAccess& access() const { return access_; }
-    // Why `op` (pause, resume, step, set, run) cannot be sent now; "" when it can.
-    std::string why_not(const char* op) const;
+    // Why `op` and an optional action name cannot be sent now; "" when they can.
+    std::string why_not(const char* op, const char* action = "") const;
 
     // The requests. False (and the notice says why) when it was not sent.
     bool pause();
@@ -230,9 +230,9 @@ struct ControlsLook {
 void draw_run_bar(RunControls& rc, const ControlsLook& look, float width);
 
 // The run state as the bar writes it: "no checkpoint yet", "running",
-// "pausing", "paused at step N" or "stepping, N left". The step in CONTROLS
-// is the one of the latest checkpoint, reported at most once a second while
-// the run runs, so only a paused run, which stands at it, names it.
+// "pausing", "paused at step N", "finished at step N" or "stepping, N left".
+// The step in CONTROLS is the one of the latest checkpoint, reported at most
+// once a second while the run runs. Paused and finished runs stand at it.
 std::string run_state_text(const Controls& c);
 
 // The selection's details as a table, one row per item with the script's

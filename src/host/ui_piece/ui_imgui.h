@@ -40,7 +40,8 @@ struct UiLookColors {
 UiLookColors sternbild_ui_look();
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
-                           const caliper::SourceGate& gate, const UiLookColors& look);
+                           const caliper::SourceGate& gate, const UiLookColors& look,
+                           bool include_run_state = true);
 
 void draw_ui_error_card(
     ImVec2 rect_min,

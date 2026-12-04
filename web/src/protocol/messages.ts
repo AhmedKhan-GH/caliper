@@ -96,7 +96,7 @@ export const LIMITS = {
 /** Capabilities in HELLO and WELCOME. */
 export const CAP = {
   events: 'events', controls: 'controls', selection: 'selection', textParams: 'text_params',
-  interventions: 'interventions', interpretation: 'interpretation',
+  interventions: 'interventions', interpretation: 'interpretation', finishedRuns: 'finished_runs',
 } as const;
 
 /** 3.1 limits of controls and linked selection. */

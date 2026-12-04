@@ -240,7 +240,8 @@ wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
     w.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_SELECTION,
                       CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                       CALIPER_NET_CAP_RESOURCES,       // 3.2 draft: forwarded
-                      CALIPER_NET_CAP_SCENE_PIECES};   // 3.2 draft: bundled per entity part
+                      CALIPER_NET_CAP_SCENE_PIECES,    // 3.2 draft: bundled per entity part
+                      CALIPER_NET_CAP_FINISHED_RUNS};
     Json sw = Json::object();
     sw.set("name", "caliper-hub");
     sw.set("version", opt.software_version);
@@ -265,6 +266,7 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     }
     p.role = Peer::Role::Viewer;
     p.cap_controls = has_cap(h.capabilities, CALIPER_NET_CAP_CONTROLS);
+    p.cap_finished_runs = p.cap_controls && has_cap(h.capabilities, CALIPER_NET_CAP_FINISHED_RUNS);
     p.cap_selection = has_cap(h.capabilities, CALIPER_NET_CAP_SELECTION);
     p.cap_scenes = has_cap(h.capabilities, CALIPER_NET_CAP_SCENES);
     p.cap_programs = has_cap(h.capabilities, CALIPER_NET_CAP_PROGRAMS);

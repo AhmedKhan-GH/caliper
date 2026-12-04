@@ -10,7 +10,7 @@
 // /steps, /history for stamped snapshots).
 //
 // The handshake: HELLO as a viewer with the capabilities controls,
-// interventions, interpretation, text_params and timelines; the script's
+// interventions, interpretation, text_params, finished_runs and timelines; the script's
 // server answers WELCOME, SESSIONS and VIEWS, attaches the connection to its
 // one session and sends CONTROLS. The connection answers each PING.
 //

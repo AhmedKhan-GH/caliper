@@ -253,19 +253,23 @@ void Hub::Impl::drop_held_controls(Peer& p) {
     p.held_since_us = 0;
 }
 
-// The session's latest CONTROLS as one viewer may see it: without the key
-// "interventions" unless the viewer announced that capability (3.2 draft).
+// The session's latest CONTROLS as one viewer may see it, limited to its capabilities.
 SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s) {
     const auto frame = (!p.cap_interventions && s.controls_plain) ? s.controls_plain : s.controls;
-    if (p.cap_text_params || !frame) return frame;
+    if ((p.cap_text_params && p.cap_finished_runs) || !frame) return frame;
     wire::Message message;
     if (wire::decode(frame->data(), frame->size(), &message).status != wire::DecodeResult::Status::Ok) return {};
     auto* controls = std::get_if<wire::Controls>(&message);
     if (!controls) return {};
-    Json params = Json::array();
-    for (const auto& param : controls->params.items())
-        if (param.find("type")->as_string() != CALIPER_NET_PARAM_TEXT) params.push(param);
-    controls->params = std::move(params);
+    const Json* state = controls->run.find("state");
+    if (!p.cap_finished_runs && state && state->is_string() && state->as_string() == CALIPER_NET_RUN_FINISHED)
+        controls->run.set("state", CALIPER_NET_RUN_PAUSED);
+    if (!p.cap_text_params) {
+        Json params = Json::array();
+        for (const auto& param : controls->params.items())
+            if (param.find("type")->as_string() != CALIPER_NET_PARAM_TEXT) params.push(param);
+        controls->params = std::move(params);
+    }
     Bytes bytes;
     if (!wire::encode(message, &bytes)) return {};
     return std::make_shared<const Bytes>(std::move(bytes));

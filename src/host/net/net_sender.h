@@ -220,6 +220,7 @@ private:
         std::deque<QueuedFrame> control;
         bool views_pending = false;
         bool cap_controls = false;
+        bool cap_finished_runs = false;
         bool cap_selection = false;
         bool cap_scenes = false;
         bool cap_timelines = false;

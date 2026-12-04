@@ -701,3 +701,18 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
         assert sent == ["queued", "ok"]
     finally:
         unregister_service(service, controls=ctl)
+
+
+def test_finished_state_is_paused_for_a_peer_without_finished_runs():
+    import types
+    from caliper import _net_controls
+
+    meta = {"run": {"state": C.RUN_FINISHED, "step": 7}, "params": [], "actions": []}
+    old = types.SimpleNamespace(caps=frozenset(CAPS))
+    new = types.SimpleNamespace(caps=frozenset(CAPS + [w.CAP_FINISHED_RUNS]))
+
+    assert _net_controls._for_peer(meta, old)["run"] == {"state": C.RUN_PAUSED, "step": 7}
+    assert _net_controls._for_peer(meta, new)["run"]["state"] == C.RUN_FINISHED
+    assert meta["run"]["state"] == C.RUN_FINISHED
+    assert w.CAP_FINISHED_RUNS in _net_controls.peer_caps([w.CAP_FINISHED_RUNS])
+    assert w.CAP_FINISHED_RUNS in _net_controls.capabilities(True)
