@@ -59,6 +59,7 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
     progress_.reset();
     wait_step_.reset();
     record_selection_ = true;
+    scan_pending_ = false;
     file_ = instrument.empty() ? std::filesystem::path{} : std::filesystem::path("load-durations") /
             (cb::command_sha256_hex(workspace + '\0' + instrument) + ".json");
 }
@@ -128,7 +129,15 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
         progress_->suspend();
         return *status;
     }
+    if (stage.id == Id::scan) scan_pending_ = true;
     return progress_->report(stage);
+}
+
+std::optional<LoadSurface> ProjectLoading::settle_scan() {
+    if (!scan_pending_) return {};
+    scan_pending_ = false;
+    // Panels before the scan producer read its final state writes on the next frame.
+    return progress_->report({caliper::LoadStageId::frame, "Updating linked panels"});
 }
 
 void ProjectLoading::cover(const ImRect& area, const LoadSurface& surface) {

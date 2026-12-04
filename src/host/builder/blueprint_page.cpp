@@ -1033,6 +1033,11 @@ struct BlueprintPage::Impl {
                 ImGui::End();
                 return;
             }
+            if (const auto surface = load.settle_scan()) {
+                load.cover(area, *surface);
+                ImGui::End();
+                return;
+            }
             restore_loading = false;
             load.finish(!loading.has_status() && !building());
             for (const auto& lp : runtime->layout().panels) {

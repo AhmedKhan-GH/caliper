@@ -16,6 +16,7 @@ class ProjectLoading {
 public:
     void select(const std::string& workspace, const std::string& instrument);
     void finish(bool complete);
+    std::optional<LoadSurface> settle_scan();
     LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {});
@@ -29,6 +30,7 @@ private:
     bool record_selection_ = false;
     bool had_attachment_ = false;
     bool starting_ = false;
+    bool scan_pending_ = false;
     std::optional<std::int64_t> wait_step_;
 };
 
