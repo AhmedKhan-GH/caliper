@@ -114,7 +114,8 @@ class CommandHistory {
 public:
     explicit CommandHistory(HistoryLimits limits = {});
 
-    void assign_turn_group(CommandInvocation& invocation, bool mutates);
+    void begin_command(const CommandInvocation& invocation);
+    void group_edit(CommandInvocation& invocation);
     void record(HistoryRecord record, std::string at);
     void pass_by();
     void seal();

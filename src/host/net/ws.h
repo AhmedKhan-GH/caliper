@@ -116,7 +116,7 @@ struct Options {
     size_t max_connections = 1024;     // server: TCP connections beyond are closed at once
     // Server: the most body bytes to read for a request head (see REQUEST
     // BODIES above); null or 0 reads no body. Called on the polling thread.
-    std::function<size_t(const HttpRequest&)> body_limit;
+    std::function<size_t(HttpRequest&)> body_limit;
     int body_timeout_ms = 10000;       // a body allowed by body_limit must arrive in this time
 };
 
@@ -134,6 +134,8 @@ struct HttpRequest {
                               // a 16-byte Sec-WebSocket-Key)
     std::vector<std::pair<std::string, std::string>> headers;   // names lower-cased
     std::string body;      // the body, only when Options::body_limit let the server read it
+
+    std::string context;   // local context the owner saved when it accepted the request head
 
     // The first header of that (lower-case) name, "" when absent.
     std::string header(const std::string& lower_name) const;

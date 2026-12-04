@@ -111,24 +111,33 @@ TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
     const auto panel = [](const std::string& id) {
         return json{{"id", id}, {"primitive", "text"}, {"options", {{"text", id}}}};
     };
-    REQUIRE(sv.post("panel.create", panel("first")).json_body()["ok"] == true);
-    REQUIRE(sv.post("panel.create", panel("second")).json_body()["ok"] == true);
+    const std::vector<std::string> turn{"X-Caliper-Turn: connection-one"};
+    REQUIRE(sv.post("panel.create", panel("first"), turn).json_body()["ok"] == true);
+    REQUIRE(sv.post("panel.create", panel("second"), turn).json_body()["ok"] == true);
     SUBCASE("three edits make one step") {
-        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
         CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 3);
         CHECK(sv.s->open_blueprint()->blueprint.panels.empty());
     }
     SUBCASE("a person's edit splits the turn") {
         ok(*sv.s, "panel.create", panel("person"));
-        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
         CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 1);
         CHECK(sv.s->open_blueprint()->blueprint.panels.size() == 3);
         CHECK(ok(*sv.s, "history.undo")["steps"][0]["origin"] == "ui");
         CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 2);
     }
+    SUBCASE("raw HTTP requests with a shared token have separate steps") {
+        REQUIRE(sv.post("panel.create", panel("raw-one")).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("raw-two")).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        CHECK(steps[0]["count"] == 1);
+        CHECK(steps[1]["count"] == 1);
+        CHECK(steps[2]["count"] == 2);
+    }
     SUBCASE("an explicit group ends the outside run") {
         REQUIRE(sv.post("panel.create", panel("explicit"), {"X-Caliper-Group: named"}).json_body()["ok"] == true);
-        REQUIRE(sv.post("panel.create", panel("third")).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
         const auto steps = ok(*sv.s, "history.list")["undo"];
         CHECK(steps[0]["count"] == 1);
         CHECK(steps[1]["group"] == "named");

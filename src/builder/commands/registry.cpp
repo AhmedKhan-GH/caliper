@@ -530,10 +530,13 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
         return CommandResult::failure(
             inv.id, Error(caliper_codes::kCommandWrongThread, inv.name + " runs only on the app's frame thread.", "name"));
 
+    history_.begin_command(inv);
     ApprovalDecision decision;
     std::vector<std::uint64_t> steps;
     ApprovalNote note;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
+        // The approval covers the step as it stands when the person asks.
+        history_.seal();
         std::tie(decision, steps) = history_decision(inv, inv.name == "history.undo");
     } else {
         decision = ask_policy(entry.descriptor, inv);
@@ -677,7 +680,6 @@ std::size_t CommandRegistry::cancel_pending() {
 CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
                                    const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
                                    const std::string* approved_digest) {
-    history_.assign_turn_group(inv, entry.descriptor.mutates);
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
@@ -686,6 +688,8 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
         result = run_history_list(inv);
     } else {
         CommandOutput out = call(entry, inv, false, approved_digest);
+        const bool changed = entry.descriptor.mutates && !out.no_effect;
+        if (changed && !out.error) history_.group_edit(inv);
         if (!out.error && !out.follow_ups.empty()) {
             result = run_follow_ups(inv, entry, out);
             if (history_observer_) history_observer_(true);
@@ -715,8 +719,6 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
             use_recorded = true;
         }
         const CommandInvocation& kept = use_recorded ? recorded_inv : inv;
-        // An outcome that changed nothing is a read, even of a mutating command.
-        const bool changed = entry.descriptor.mutates && !out.no_effect;
         const bool journal_this = changed || (journal_ && journal_->options().include_read_only);
         if (out.error) {
             if (journal_this) journal_do(kept, false, out.error.code, allowed_by);

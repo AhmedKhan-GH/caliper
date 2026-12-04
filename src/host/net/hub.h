@@ -170,7 +170,7 @@ struct HubOptions {
     // API's command endpoint): the most body bytes to read for a request head,
     // 0 for none, as net/ws.h's Options::body_limit. A body must arrive within
     // handshake_timeout_ms. Called on the hub's thread, before the Host check.
-    std::function<size_t(const HttpRequest&)> body_limit;
+    std::function<size_t(HttpRequest&)> body_limit;
 };
 
 // Counters and sizes, as of the end of the hub's last loop round.

@@ -571,7 +571,7 @@ struct AppSession::Impl {
             return cb::CommandOutput::ok({{"stopped", true}});
         }
         cb::CommandOutput app_instruments() override { return im->app_instruments(); }
-        // The session always says who asked (app_launch(id, origin) below);
+        // The session always says who asked (app_launch(id, inv) below);
         // a launch with no origin is refused rather than taken as the person's.
         cb::CommandOutput app_launch(const std::string&) override {
             return failed(caliper_codes::kCommandNotAvailable, "app.launch needs the origin of whoever asked.");

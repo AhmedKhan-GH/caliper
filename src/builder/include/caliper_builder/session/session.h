@@ -192,11 +192,12 @@ public:
     // The same with the origin of the app.launch that asked, so that what the
     // launch does in the workspace (an instrument's instrument.open) is sent from
     // that origin and reviewed as that origin's own command would be. The
-    // session calls this one; the default ignores the origin.
+    // default ignores the origin.
     virtual CommandOutput app_launch(const std::string& id, CommandOrigin origin) {
         (void)origin;
         return app_launch(id);
     }
+    // The session passes the full invocation so a deferred open keeps its turn and client.
     virtual CommandOutput app_launch(const std::string& id, const CommandInvocation& invocation) {
         return app_launch(id, invocation.origin);
     }

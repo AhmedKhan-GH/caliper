@@ -541,7 +541,8 @@ struct CommandServer::Impl {
             return error_response(400, std::string("This server's token is for the origin ") +
                                            command_origin_name(options.origin) +
                                            "; X-Caliper-Origin cannot name another.");
-        if (inv.origin == CommandOrigin::mcp) inv.agent_turn = outside_scope + "/" + header(req, "x-caliper-turn");
+        const std::string turn = header(req, "x-caliper-turn");
+        if (inv.origin == CommandOrigin::mcp && !turn.empty()) inv.agent_turn = outside_scope + "/" + turn;
         inv.group = header(req, "x-caliper-group");
         inv.preview = header(req, "x-caliper-preview");
 

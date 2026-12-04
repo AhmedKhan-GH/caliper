@@ -385,7 +385,10 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     // The token decides who asks, on every route: the command table an
     // agent's token is shown, and a command's origin and client below.
     v.origin = token_origin;
-    if (token_origin == "mcp") v.agent_turn += "/" + r.header("x-caliper-turn");
+    if (token_origin == "mcp") {
+        const std::string turn = r.header("x-caliper-turn");
+        v.agent_turn = turn.empty() ? "" : v.agent_turn + "/" + turn;
+    }
     v.client = token_client;
     const std::string length = trim(r.header("content-length"));
     if (rt == Route::Command) {
@@ -575,10 +578,12 @@ struct Server::Impl {
     // that came with the token and an acceptable length (Verdict::body_ok), and
     // none of any other request, so that nothing is buffered for a request
     // without the token or the right Host and Origin.
-    size_t body_limit(const HttpRequest& r) {
+    size_t body_limit(HttpRequest& r) {
         if (!caliper_net::wire::host_allowed(r.host, hub->port())) return 0;
         const Verdict v = check(r, server->tokens(), current_gateway() != nullptr);
-        return v.routed.route == Route::Command && v.body_ok ? kMaxCommandBody : 0;
+        if (v.routed.route != Route::Command || !v.body_ok) return 0;
+        r.context = v.agent_turn;
+        return kMaxCommandBody;
     }
 
     // The hub's thread: a request on any path but the stream's.
@@ -673,7 +678,8 @@ struct Server::Impl {
                 layer.request.args = r.body;
                 layer.request.origin = v.origin;
                 layer.request.client = v.client;
-                layer.request.agent_turn = v.agent_turn;
+                // The head fixes the turn. The check above still rejects a revoked token.
+                layer.request.agent_turn = r.context;
                 layer.request.group = r.header("x-caliper-group");
                 layer.request.preview = r.header("x-caliper-preview");
                 layer.request.approval_wait_ms =
@@ -952,7 +958,7 @@ bool Server::start(std::string* err) {
     h.on_request = [p](ConnId c, const HttpRequest& r) { p->on_request(c, r); };
     h.on_tick = [p] { p->on_tick(); };
     h.tick_ms = 50;
-    h.body_limit = [p](const HttpRequest& r) { return p->body_limit(r); };
+    h.body_limit = [p](HttpRequest& r) { return p->body_limit(r); };
     // The stream: the person's token may control a run (with allow_control);
     // the API file's token and the agents' watch it and may not. The viewer
     // token never opens it.

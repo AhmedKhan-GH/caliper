@@ -358,9 +358,13 @@ bool SideChat::mode_skips_permission() const {
 
 ChatItem& SideChat::add(ChatItem::Kind kind) {
     if (items_.size() >= kMaxItems) {
-        items_.erase(items_.begin(), items_.begin() + (long)(kMaxItems / 10));
-        // The drawn text of the items that went goes with them.
-        markdown_.erase(markdown_.begin(), markdown_.lower_bound(items_.front().serial));
+        const auto end = items_.begin() + kMaxItems / 10;
+        markdown_.erase(markdown_.begin(), markdown_.lower_bound(end->serial));
+        const int newest = undoable_turn();
+        const auto remove = std::remove_if(items_.begin(), end, [&](const ChatItem& item) {
+            return item.kind != ChatItem::Kind::person || (item.turn != turn_ && item.turn != newest);
+        });
+        items_.erase(remove, end);
     }
     items_.emplace_back();
     items_.back().serial = ++next_serial_;
@@ -627,7 +631,7 @@ bool SideChat::undo_applied(std::uint64_t serial) {
     for (const auto& item : items_)
         if (item.serial == serial && item.kind == ChatItem::Kind::applied &&
             std::find(top.seqs.begin(), top.seqs.end(), item.seq) != top.seqs.end())
-            return undo_turn(item.turn);
+            return undo_turn(undoable_turn());
     return false;
 }
 

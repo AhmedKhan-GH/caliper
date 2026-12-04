@@ -66,15 +66,18 @@ void CommandHistory::edit_stacks() {
     if (stacks_.use_count() != 1) stacks_ = std::make_shared<Stacks>(*stacks_);
 }
 
-void CommandHistory::assign_turn_group(CommandInvocation& inv, bool mutates) {
+void CommandHistory::begin_command(const CommandInvocation& inv) {
+    if (active_turn_.empty()) return;
     const bool person = inv.origin == CommandOrigin::api || inv.origin == CommandOrigin::ui ||
                         inv.origin == CommandOrigin::builder;
-    if (!inv.group.empty() || (person && !inv.view_refresh && (mutates || turn_origin_ == CommandOrigin::mcp))) {
+    if (!inv.group.empty() || (person && !inv.view_refresh && turn_origin_ == CommandOrigin::mcp)) seal();
+}
+
+void CommandHistory::group_edit(CommandInvocation& inv) {
+    if (!inv.group.empty() || inv.agent_turn.empty()) {
         if (!active_turn_.empty()) seal();
-        active_turn_.clear();
         return;
     }
-    if (inv.agent_turn.empty() || !mutates) return;
     if (inv.agent_turn != active_turn_) {
         seal();  // An explicit group can have the same public label.
         active_turn_ = inv.agent_turn;
@@ -93,7 +96,8 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
         if (!inv.merge_key.empty() && top.id == open_step_ && top.group == inv.group) {
             HistoryRecord& last = top.records.edit().back();
             const bool same = last.invocation.merge_key == inv.merge_key && last.invocation.name == inv.name &&
-                              last.invocation.origin == inv.origin && last.undo.kind == rec.undo.kind;
+                              last.invocation.origin == inv.origin && last.invocation.agent_turn == inv.agent_turn &&
+                              last.undo.kind == rec.undo.kind;
             const bool soon = rec.last >= last.last && rec.last - last.last <= limits_.merge_window;
             if (same && soon && last.merged < limits_.max_merged) {
                 // Keep the first undo; take the newest redo and invocation.
@@ -148,6 +152,7 @@ void CommandHistory::pass_by() {
 }
 
 void CommandHistory::seal() {
+    active_turn_.clear();
     sealed_ = true;
     open_step_ = 0;
 }
@@ -224,9 +229,12 @@ HistoryStepSummary CommandHistory::summarize(const HistoryStep& step) {
     s.count = step.count();
     s.group = step.group;
     s.origin = step.origin;
-    if (!step.records.empty()) s.agent_turn = step.records.back().invocation.agent_turn;
+    if (!step.records.empty()) s.agent_turn = step.records.front().invocation.agent_turn;
     s.at = step.at;
-    for (const auto& r : step.records) s.seqs.insert(s.seqs.end(), r.seqs.begin(), r.seqs.end());
+    for (const auto& r : step.records) {
+        if (r.invocation.agent_turn != s.agent_turn) s.agent_turn.clear();
+        s.seqs.insert(s.seqs.end(), r.seqs.begin(), r.seqs.end());
+    }
     return s;
 }
 

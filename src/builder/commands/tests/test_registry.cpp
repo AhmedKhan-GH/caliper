@@ -589,6 +589,14 @@ TEST_CASE("a program cannot redo or undo a destructive step without approval") {
     CHECK(r.approve(redo.approval).error.code == "history.changed");
     REQUIRE(r.invoke(inv("history.undo", {}, CommandOrigin::ui)).ok);
     CHECK(s.values.empty());
+
+    // An edit with the same group cannot enlarge the step after the request.
+    REQUIRE(r.invoke(inv("toy.set", {{"key", "a"}, {"value", 1}}, CommandOrigin::ui, "edits")).ok);
+    const auto waiting = r.invoke(inv("history.undo", {}, CommandOrigin::api));
+    REQUIRE(waiting.error.code == "command.needs_approval");
+    REQUIRE(r.invoke(inv("toy.set", {{"key", "b"}, {"value", 2}}, CommandOrigin::ui, "edits")).ok);
+    CHECK(r.approve(waiting.approval).error.code == "history.changed");
+    CHECK(s.values.size() == 2);
 }
 
 TEST_CASE("mutating commands, failures, denials and history moves are journaled") {

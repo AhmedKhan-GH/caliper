@@ -2173,7 +2173,9 @@ private:
             // reads the state now, so it claims no more than that.
             const caliper_host::BlueprintPage::OpenReview review =
                 workspace_instrument_id(a).empty() ? caliper_host::BlueprintPage::OpenReview::opens
-                                                   : caliper_host::BlueprintPage::open_review(*session_, source.origin);
+                                                   : caliper_host::BlueprintPage::open_review(*session_, source);
+            if (review == caliper_host::BlueprintPage::OpenReview::denied)
+                return {409, "Read only mode prevents this agent from opening an instrument.", caliper_codes::kCommandDenied};
             std::string why;
             if (!launch_blueprint_instrument(i, &why, source))
                 return {409, id + " failed to launch: " + why, caliper_codes::kAppLaunchFailed};
