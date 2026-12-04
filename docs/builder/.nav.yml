@@ -1,5 +1,6 @@
 nav:
   - index.md
+  - saved-instruments.md
   - Reference:
       - builder-pane.md
       - workspace.md

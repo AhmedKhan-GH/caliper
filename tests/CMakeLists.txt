@@ -1083,6 +1083,16 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-work" --early-finish --ctest)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # The M17 demo script (docs/builder/saved-instruments.md): a copy of Grand Tour with a hand
+    # edit and an agent turn, undo history across a SIGTERM restart, save, rename and remove, and
+    # the C++ MNIST instrument in its own host process ended from outside.
+    add_test(NAME caliper_m17_demo_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/m17_demo.py"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/m17-demo-work" --instruments "${CMAKE_BINARY_DIR}/instruments")
+    set_tests_properties(caliper_m17_demo_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 if(TARGET mnist_train)
