@@ -2129,11 +2129,19 @@ copies = [
 # --- instrument.* ---
 
 [entries."instrument.exists"]
-summary = "A workspace instrument with that ID already exists and `overwrite` is false."
+summary = "The workspace ID or manifest ID is already in use. Copy and rename require an unused destination."
 source = "src/builder/session/session_blueprint.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kInstrumentExists\b' },
+]
+
+[entries."instrument.invalid_utf8"]
+summary = "The saved manifest or blueprint contains invalid UTF-8."
+source = "src/builder/session/instrument_files.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/instrument_files.cpp", pattern = '\bcaliper_codes::kInstrumentInvalidUtf8\b' },
 ]
 
 [entries."instrument.not_blueprint"]
@@ -2151,6 +2159,14 @@ status = "active"
 copies = [
     { file = "src/builder/session/instrument_files.cpp", pattern = '\bcaliper_codes::kInstrumentNotFound\b' },
     { file = "web/src/blueprint/page.ts", pattern = '\bINSTRUMENT_NOT_FOUND\b' },
+]
+
+[entries."instrument.read_only"]
+summary = "This instrument is a bundled original. Copy it to a new ID to change it."
+source = "src/builder/session/instrument_files.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/instrument_files.cpp", pattern = '\bcaliper_codes::kInstrumentReadOnly\b' },
 ]
 
 [entries."instrument.write_failed"]

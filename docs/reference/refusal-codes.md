@@ -421,9 +421,11 @@ Codes under `instrument.*` originate from `src/builder/session/session_blueprint
 
 | Code | Source | Summary |
 |---|---|---|
-| `instrument.exists` | `src/builder/session/session_blueprint.cpp` | A workspace instrument with that ID already exists and `overwrite` is false. |
+| `instrument.exists` | `src/builder/session/session_blueprint.cpp` | The workspace ID or manifest ID is already in use. Copy and rename require an unused destination. |
+| `instrument.invalid_utf8` | `src/builder/session/instrument_files.cpp` | The saved manifest or blueprint contains invalid UTF-8. |
 | `instrument.not_blueprint` | `src/builder/session/instrument_files.cpp` | The workspace instrument is malformed or does not declare `kind = "blueprint"`. |
 | `instrument.not_found` | `src/builder/session/instrument_files.cpp` | No saved blueprint instrument with the requested ID exists in the workspace. |
+| `instrument.read_only` | `src/builder/session/instrument_files.cpp` | This instrument is a bundled original. Copy it to a new ID to change it. |
 | `instrument.write_failed` | `src/builder/session/session_blueprint.cpp` | The session layer fails to write the instrument manifest or blueprint file to disk. |
 
 ### Interpretability Service

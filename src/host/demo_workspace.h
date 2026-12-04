@@ -54,7 +54,8 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
 // instruments/, pieces/) while skipping source symlinks, refusing symlinked
 // destinations or traversal, and ignoring build/cache artifacts.
 // Overwrites bundled files so updates propagate cleanly while preserving any
-// extra user-created files in the workspace.
+// extra user-created files in the workspace. The bundled file list holds
+// the relative paths and SHA-256 digests of the files this call supplies.
 bool materialize_demo_workspace(const BuiltInDemo& demo,
                                 const std::string& demos_root,
                                 std::string* workspace_out,

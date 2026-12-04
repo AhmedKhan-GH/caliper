@@ -1589,7 +1589,7 @@ const Row kRows[] = {
      "id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The "
      "manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a "
      "new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set "
-     "to true. It writes files, so an agent's call needs the person's approval, and it cannot be undone.",
+     "to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled)."},
@@ -1602,6 +1602,25 @@ const Row kRows[] = {
         "manifest": {"type": "string", "description": "The manifest's path, relative to the workspace."},
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
+    {"instrument.copy", true, true, true,
+     "Copies a saved blueprint instrument to a new workspace id. The copy shares the workspace pieces. "
+     "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
+     R"json({"type":"object","additionalProperties":false,"required":["from","id"],
+       "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."}}})json",
+     R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
+     R"json({"from":"dashboard","id":"my_tour"})json"},
+    {"instrument.rename", true, true, true,
+     "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. "
+     "An agent needs approval. Undo restores the old folder and files.",
+     R"json({"type":"object","additionalProperties":false,"required":["id","to"],
+       "properties":{"id":{"$use":"id","description":"The saved source id."},"to":{"$use":"id","description":"The new workspace id."}}})json",
+     R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
+     R"json({"id":"my_tour","to":"digit_view"})json"},
+    {"instrument.remove", true, true, true,
+     "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files.",
+     R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
+     R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
+     R"json({"id":"digit_view"})json"},
     {"instrument.open", true, false, true,
      "Opens a saved instrument of the workspace by its id, from instrument.list, as the open blueprint, so that it can be "
      "edited. Undo returns to the blueprint that was open before.",
@@ -1615,15 +1634,18 @@ const Row kRows[] = {
      R"json({"id": "attention-entropy"})json"},
     {"instrument.list", false, false, false,
      "Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last "
-     "saved. The id is what instrument.open takes. It changes nothing.",
+     "saved. Each row gives the origin, read-only status and whether the open document has unsaved edits.",
      kNoArgs,
      R"json({"type": "object", "additionalProperties": false, "required": ["instruments"],
       "properties": {"instruments": {"type": "array", "description": "The saved instruments, sorted by id.",
-        "items": {"type": "object", "additionalProperties": false, "required": ["id", "title", "path", "updated_at"],
+        "items": {"type": "object", "additionalProperties": false, "required": ["id", "title", "path", "updated_at", "origin", "read_only", "dirty"],
           "properties": {
             "id": {"type": "string", "description": "The instrument's id."},
             "title": {"type": "string", "description": "The instrument's title."},
             "path": {"type": "string", "description": "Its folder, relative to the workspace."},
+            "origin": {"type": "string", "enum": ["bundled", "user"], "description": "Who supplied the files."},
+            "read_only": {"type": "boolean", "description": "Whether the workspace protects the original."},
+            "dirty": {"type": "boolean", "description": "Whether this open instrument has unsaved changes."},
             "updated_at": {"type": ["string", "null"], "description": "When it was last saved, in UTC ISO 8601."}}}}}})json",
      "{}"},
 
@@ -2477,6 +2499,9 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"preview.commit", E::edit},
     {"preview.discard", E::read},
     {"instrument.save", E::change},
+    {"instrument.copy", E::change},
+    {"instrument.rename", E::change},
+    {"instrument.remove", E::change},
     {"instrument.open", E::change},
     {"instrument.list", E::read},
     {"review.status", E::read},

@@ -215,16 +215,7 @@ struct Session::Impl {
     std::array<std::atomic<bool>, 6> review_on{};  // by CommandOrigin
     std::mutex review_mutex;
     std::deque<Reviewed> reviewed;
-    std::pair<std::string, nlohmann::json> last_review;
-    // Approvals bound to content (an overwrite of a saved instrument, or the
-    // replacement of an open blueprint with unsaved changes): the document and the
-    // digest of what the card showed, by invocation key, oldest first out.
-    struct Bound {
-        std::string key;
-        std::uint64_t doc = 0;
-        std::string digest;
-    };
-    std::deque<Bound> bound;  // under review_mutex
+    std::pair<std::string, ApprovalContent> last_review;
     // Agent permissions (permissions.h), under perm_mutex: the saved modes
     // and rules, the chat's agent id, the rules of this session by principal,
     // and the note of the invocation the policy decided last, which the
@@ -280,6 +271,7 @@ struct Session::Impl {
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
     void bind_document_undo();
     void bind_loader_undo();
+    void bind_instrument_undo();
     UndoRecord replace_document(Document next);
     UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes = 0,
                                 std::optional<bool> set_staged = std::nullopt,
@@ -340,6 +332,7 @@ struct Session::Impl {
     CommandOutput blueprint_edit(const CommandContext& ctx);
     CommandOutput provenance_approve(const CommandContext& ctx);
     CommandOutput instrument_save(const CommandContext& ctx);
+    CommandOutput instrument_file_command(const CommandContext& ctx);
     CommandOutput instrument_list(const CommandContext& ctx);
     CommandOutput panel_data(const CommandContext& ctx);
 
@@ -347,7 +340,7 @@ struct Session::Impl {
     bool review_for(CommandOrigin o) const;
     static std::string change_lines(const std::string& before, const std::string& after);
     nlohmann::json review_of(const CommandInvocation& inv);
-    nlohmann::json parked_review(const CommandInvocation& inv);
+    ApprovalContent parked_review(const CommandInvocation& inv);
     std::optional<Reviewed> take_reviewed(const CommandInvocation& inv);
     CommandOutput review_status(const CommandContext& ctx);
     std::chrono::steady_clock::time_point preview_now() const;
@@ -367,7 +360,6 @@ struct Session::Impl {
     static bool replaces_document(const std::string& name);
     Content content_of(const CommandInvocation& inv);
     nlohmann::json bind_content(const CommandInvocation& inv);
-    bool approval_holds(const CommandInvocation& inv);
     static std::string invocation_key(const CommandInvocation& inv);
     static bool is_python(const Loader& l);
     static bool starts_run(const std::string& name);

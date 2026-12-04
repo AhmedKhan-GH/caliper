@@ -541,7 +541,7 @@ struct AppSession::Impl {
         std::string name, origin, error, allowed_by;
         bool ok = true;
     };
-    struct PressureLog {
+    struct ActivityLog {
         std::string event, object, detail;
     };
 
@@ -613,12 +613,12 @@ struct AppSession::Impl {
 
     std::mutex lines_m;
     std::vector<Line> lines;   // from the journal, any thread
-    std::vector<PressureLog> pressure_logs;   // from memory-pressure callbacks, flushed on frame thread
+    std::vector<ActivityLog> activity_logs;   // from worker callbacks, flushed on the frame thread
     std::vector<AppSession::Applied> applied;   // under lines_m: what a mode or a rule let run, the newest 64
     std::atomic<uint64_t> journaled{0};        // every journaled command
     std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
     std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
-    std::atomic<uint64_t> instruments_saved{0};  // every instrument.save that succeeded
+    std::atomic<uint64_t> instruments_saved{0};  // saved file changes, including history
 
     // Caliper API's gateway (command_gateway()), and the pending approvals as
     // the last frame without a worker read them, for its approval lookups.
@@ -658,9 +658,9 @@ struct AppSession::Impl {
         mon.reset();
     }
 
-    void queue_pressure_log(std::string event, std::string object, std::string detail) {
+    void queue_activity_log(std::string event, std::string object, std::string detail) {
         std::lock_guard<std::mutex> lock(lines_m);
-        pressure_logs.push_back({std::move(event), std::move(object), std::move(detail)});
+        activity_logs.push_back({std::move(event), std::move(object), std::move(detail)});
     }
 
     void on_memory_pressure(MemoryPressureLevel level) {
@@ -687,14 +687,14 @@ struct AppSession::Impl {
 #endif
         if (level == MemoryPressureLevel::kWarning) {
             say("system memory pressure warning: shrank step history and shader caches");
-            queue_pressure_log("memory pressure", "caches", "warning: shrank caches");
+            queue_activity_log("memory pressure", "caches", "warning: shrank caches");
             return;
         }
 
         // kCritical: shrink caches (done above), refuse/stop active managed runs,
         // and emit a clear diagnostic.
         say("critical system memory pressure: shrank caches and refusing active managed runs");
-        queue_pressure_log("memory pressure", "system", "refused: critical system memory pressure");
+        queue_activity_log("memory pressure", "system", "refused: critical system memory pressure");
         std::lock_guard<std::mutex> rl(runner_m);
         if (cb::ModelRunner* r = runner.load(std::memory_order_acquire)) {
             const std::vector<cb::RunEntry> runs = r->list();
@@ -705,7 +705,7 @@ struct AppSession::Impl {
                 const cb::Error err = r->stop(entry.id, 2.0, &stopped);
                 if (err.ok()) {
                     say("critical system memory pressure: refused managed run " + entry.id + "; stopping it");
-                    queue_pressure_log("memory pressure", entry.id,
+                    queue_activity_log("memory pressure", entry.id,
                                        "refused: stopped due to critical system memory pressure");
                 } else {
                     say("critical system memory pressure: failed to stop managed run " + entry.id + ": " +
@@ -742,6 +742,10 @@ struct AppSession::Impl {
         run("workspace", [this] {
             const auto t0 = Clock::now();
             cb::SessionOptions so;
+            so.on_instruments_changed = [this] { instruments_saved.fetch_add(1, std::memory_order_acq_rel); };
+            so.on_instrument_warning = [this](const std::string& detail) {
+                queue_activity_log("instrument warning", "workspace", detail);
+            };
             so.journal.on_append = [this](const cb::JournalEvent& e) { note(e); };
             so.on_blueprint_revealed = [this](cb::CommandOrigin origin) {
                 const bool agent = origin == cb::CommandOrigin::agent || origin == cb::CommandOrigin::mcp;
@@ -841,7 +845,6 @@ struct AppSession::Impl {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
         }
-        if (e.ok && e.name == "instrument.save") instruments_saved.fetch_add(1, std::memory_order_acq_rel);
         journaled.fetch_add(1, std::memory_order_acq_rel);
         Line l;
         l.name = e.name;
@@ -859,11 +862,11 @@ struct AppSession::Impl {
 
     void flush_lines() {
         std::vector<Line> ls;
-        std::vector<PressureLog> pls;
+        std::vector<ActivityLog> activity;
         {
             std::lock_guard<std::mutex> lock(lines_m);
             ls.swap(lines);
-            pls.swap(pressure_logs);
+            activity.swap(activity_logs);
         }
         for (const Line& l : ls) {
             // The origin leads, so it stays in view when a long path widens
@@ -873,7 +876,7 @@ struct AppSession::Impl {
             log(l.origin + " command", l.name, detail);
             say("command " + l.name + " (" + l.origin + ")" + (detail.empty() ? std::string() : ": " + detail));
         }
-        for (const PressureLog& p : pls) {
+        for (const ActivityLog& p : activity) {
             log(p.event, p.object, p.detail);
         }
     }

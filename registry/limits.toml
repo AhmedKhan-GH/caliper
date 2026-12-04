@@ -3246,6 +3246,16 @@ copies = [
     { file = "src/builder/session/instrument_files.h", pattern = 'kMaxManifestBytes = 64 \* 1024;' },
 ]
 
+[limit.demo_bundled_files_max_bytes]
+summary = "Maximum size of the bundled file list in a demo workspace."
+source = "Estimate of 512 bytes per path and digest for the demo limit of 4,096 copied files."
+status = "active"
+class = "input_safety"
+value = 2097152
+copies = [
+    { file = "src/builder/workspace_files.h", pattern = 'kBundledFilesBytes = 2 \* 1024 \* 1024;' },
+]
+
 [limit.instrument_subfolders_max]
 summary = "Maximum workspace or search subfolders scanned for blueprint instruments."
 source = "4,096-folder directory scan guard shared by instrument_loader.h and session_internal.h."

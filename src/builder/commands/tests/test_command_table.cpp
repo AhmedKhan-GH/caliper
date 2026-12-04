@@ -33,7 +33,7 @@ const char* const kV0[] = {
     "blueprint.validate", "blueprint.check", "source.add",      "source.patch",   "source.remove", "panel.create",     "panel.patch",
     "panel.remove",    "panel.render",    "panel.data",     "layout.place",  "layout.set",       "layout.lock",
     "preview.begin",
-    "preview.diff",    "preview.commit",  "preview.discard", "instrument.save", "instrument.open", "instrument.list",
+    "preview.diff",    "preview.commit",  "preview.discard", "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "instrument.open", "instrument.list",
     "review.status",   "capture.frame",   "control.create", "control.patch", "control.remove",
     // The eighteen commands of design/instrument-interface.md, Commands.
     "state.create",    "state.patch",     "state.remove",   "state.set",     "state.get",        "control.set",
@@ -139,12 +139,12 @@ TEST_CASE("no command takes or returns a value named like a secret") {
 
 TEST_CASE("the flags follow the design page") {
     CHECK(names_where([](const CommandDescriptor& d) { return d.destructive; }) ==
-          std::set<std::string>{"loader.update", "loader.run", "loader.delete", "instrument.save", "piece.remove"});
+          std::set<std::string>{"loader.update", "loader.run", "loader.delete", "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "piece.remove"});
     CHECK(names_where([](const CommandDescriptor& d) { return d.mutates; }) ==
           std::set<std::string>{"data.import", "loader.create", "loader.update", "loader.run", "loader.delete",
                                 "blueprint.new", "blueprint.open", "blueprint.set_text", "source.add", "source.patch",
                                 "source.remove", "panel.create", "panel.patch", "panel.remove", "layout.place",
-                                "layout.set", "layout.lock", "preview.commit", "instrument.save", "instrument.open", "control.create",
+                                "layout.set", "layout.lock", "preview.commit", "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "instrument.open", "control.create",
                                 "control.patch", "control.remove", "program.create",
                                 "program.patch", "program.remove", "history.undo", "history.redo", "state.create",
                                 "state.patch", "state.remove", "entity.set", "entity.remove", "annotation.set",
@@ -155,7 +155,7 @@ TEST_CASE("the flags follow the design page") {
                                 "blueprint.validate", "blueprint.check", "source.add", "source.patch", "source.remove", "panel.create",
                                 "panel.patch", "panel.remove", "panel.render", "panel.data", "layout.place", "layout.set", "layout.lock",
                                 "preview.begin", "preview.diff", "preview.commit", "preview.discard",
-                                "instrument.save", "instrument.open", "capture.frame", "control.create", "control.patch",
+                                "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "instrument.open", "capture.frame", "control.create", "control.patch",
                                 "control.remove", "state.create", "state.patch", "state.remove", "state.set",
                                 "state.get", "control.set", "selection.set", "selection.get", "entity.set",
                                 "entity.remove", "annotation.set", "annotation.remove", "cursor.get", "cursor.set",

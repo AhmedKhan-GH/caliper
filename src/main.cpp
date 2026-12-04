@@ -1969,12 +1969,12 @@ private:
             new_pending_ = false;
             drop_new_asked_ = false;   // the drop's new blueprint is made: it goes into it, wherever the person is now
         }
-        if (session_->instruments_saved() != instruments_saved_ && page_ != AppPage::Instrument) {
+        if (session_->instruments_saved() != instruments_saved_) {
             instruments_saved_ = session_->instruments_saved();
             const int sel = landing_.selected_index();
             const std::string selected = sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : "";
             const std::string shown = blueprint_entry_;
-            const int listed = loader_->rescan_workspace();
+            const int listed = loader_->rescan_workspace(&active_instrument_);
             if (listed >= 0) {
                 if (!selected.empty()) landing_.select(loader_->find(selected));
                 // The blueprint the page shows is ACTIVE and the landing's

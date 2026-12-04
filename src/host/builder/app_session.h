@@ -363,7 +363,7 @@ public:
     // Of those, the ones an agent sent (the origins agent and mcp): an
     // instrument.open, a blueprint.new or a blueprint.open.
     uint64_t agent_blueprints_opened() const;
-    // Every instrument.save that succeeded: the app lists the workspace's
+    // Each change to saved instrument files: the app lists the workspace's
     // instruments again for each.
     uint64_t instruments_saved() const;
 

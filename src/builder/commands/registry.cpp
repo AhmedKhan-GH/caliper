@@ -298,7 +298,7 @@ void CommandRegistry::observe(const Parked& parked, std::string_view state) {
     try {
         observer_(PendingApproval{parked.approval, parked.invocation,
                                   it != commands_.end() ? it->second.descriptor.summary : std::string(),
-                                  parked.requested_at, parked.review},
+                                  parked.requested_at, parked.content.review},
                   state);
     } catch (...) {
         // An observer that throws loses its own news only.
@@ -327,7 +327,7 @@ std::vector<PendingApproval> CommandRegistry::pending_approvals() const {
         const auto it = commands_.find(p.invocation.name);
         out.push_back(PendingApproval{p.approval, p.invocation,
                                       it != commands_.end() ? it->second.descriptor.summary : std::string(),
-                                      p.requested_at, p.review});
+                                      p.requested_at, p.content.review});
     }
     return out;
 }
@@ -437,8 +437,8 @@ void CommandRegistry::journal_history(const CommandInvocation& inv, bool undo, c
     if (appended.error) journal_error_ = appended.error;
 }
 
-CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo) {
-    CommandContext ctx{inv, entry.descriptor, redo};
+CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest) {
+    CommandContext ctx{inv, entry.descriptor, redo, approved_digest};
     HandlerScope scope;
     try {
         CommandOutput out = entry.handler(ctx);
@@ -468,6 +468,10 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
     if (it == commands_.end())
         return CommandResult::failure(inv.id, Error(caliper_codes::kCommandUnknown, "No command is named " + inv.name + ".", "name"));
     const Entry& entry = it->second;
+    // Each saved file operation owns its snapshot, even when a caller reuses a merge key.
+    if (inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
+        inv.name == "instrument.remove" || inv.name == "instrument.save")
+        inv.merge_key.clear();
     // A null or blank string on an optional argument whose schema excludes it
     // is the argument left out, so the policy, the review, the journal and the
     // handler see the call as it is understood.
@@ -536,13 +540,13 @@ CommandResult CommandRegistry::park(const CommandInvocation& inv, const Entry& e
     parked.steps = std::move(steps);
     if (review_) {
         try {
-            parked.review = review_(entry.descriptor, inv);
+            parked.content = review_(entry.descriptor, inv);
         } catch (...) {
-            parked.review = nullptr;  // the card shows no review rather than nothing at all
+            parked.content = ApprovalContent(nullptr, [] { return false; });
         }
     }
     const std::string why =
-        parked.review.is_null()
+        parked.content.review.is_null()
             ? " needs the person's approval in Caliper, because it deletes or overwrites saved data or runs a Python "
               "loader. It runs once they approve it."
         : inv.name == "instrument.save"
@@ -586,9 +590,10 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
     pending_.erase(it);
     observe(parked, "approved");
     bool holds = true;
-    if (check_) {
+    if (parked.content.validate || check_) {
         try {
-            holds = check_(cmd->second.descriptor, parked.invocation);
+            holds = (!parked.content.validate || parked.content.validate()) &&
+                    (!check_ || check_(cmd->second.descriptor, parked.invocation));
         } catch (...) {
             holds = false;
         }
@@ -606,7 +611,8 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
     }
-    return run(parked.invocation, cmd->second, parked.steps);
+    return run(parked.invocation, cmd->second, parked.steps, {},
+               parked.content.digest ? &*parked.content.digest : nullptr);
 }
 
 CommandResult CommandRegistry::deny(const std::string& approval_id) { return decide(approval_id, caliper_codes::kCommandDenied); }
@@ -650,14 +656,15 @@ std::size_t CommandRegistry::cancel_pending() {
 }
 
 CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& entry,
-                                   const std::vector<std::uint64_t>& steps, const std::string& allowed_by) {
+                                   const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
+                                   const std::string* approved_digest) {
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
-        CommandOutput out = call(entry, inv, false);
+        CommandOutput out = call(entry, inv, false, approved_digest);
         if (!out.error && !out.follow_ups.empty()) return run_follow_ups(inv, entry, out);
         // What the journal and the redo record keep: the arguments as the
         // handler completed them, when it did. When out-of-band binary buffers

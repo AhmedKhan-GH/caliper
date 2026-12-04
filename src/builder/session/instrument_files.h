@@ -5,6 +5,9 @@
 #include <caliper_builder/error.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <set>
 #include <optional>
 #include <string>
 
@@ -22,7 +25,40 @@ struct ManifestInfo {
 };
 
 // Reads the [instrument] table of a manifest. Other tables are not checked here.
-ManifestInfo read_manifest(const std::string& path);
+ManifestInfo read_manifest(const std::filesystem::path& workspace, const std::filesystem::path& path);
+Error read_workspace_file(const std::filesystem::path& workspace, const std::filesystem::path& path,
+                          std::size_t limit, std::string& text, const char* size_code);
+Error check_instrument_folder(const std::filesystem::path& workspace, const std::string& id);
+
+// The two files kept for undo. The blueprint filename comes from the manifest.
+struct SavedInstrument {
+    std::string id;
+    std::string manifest_id;
+    std::string manifest;
+    std::string blueprint_name;
+    std::string blueprint;
+};
+
+// The canonical files that save replaces can exist independently.
+struct SaveTarget {
+    std::optional<std::string> manifest;
+    std::optional<std::string> blueprint;
+
+    std::string digest(const std::string& id, std::uint64_t doc, const std::string& draft) const;
+};
+Error read_save_target(const std::filesystem::path& workspace, const std::string& id, SaveTarget& target);
+ManifestInfo manifest_info(const std::string& text, const std::string& path);
+
+Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids);
+Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);
+Error read_instrument_files(const std::filesystem::path& workspace, const std::string& id, SavedInstrument& out);
+Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy);
+Error check_manifest_id(const std::filesystem::path& root, const std::string& manifest_id,
+                        const std::string& except_id, const char* argument);
+Error parse_saved_manifest(SavedInstrument& files, const std::string& path);
+std::string instrument_digest(const SavedInstrument& files);
+Error change_instrument_files(const std::filesystem::path& workspace, const SavedInstrument* before,
+                              const SavedInstrument* after, bool history, bool& published);
 
 // The manifest of an instrument written as a blueprint, in the key order of the blueprint format page.
 std::string manifest_text(const std::string& manifest_id, const std::string& name, const std::string& version,

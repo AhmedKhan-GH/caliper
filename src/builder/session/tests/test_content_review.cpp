@@ -15,6 +15,7 @@
 #include <future>
 
 #include "helpers.h"
+#include "../../workspace_files.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -30,10 +31,13 @@ struct Fixture {
     std::string ws;
     std::unique_ptr<Session> s;
 
-    explicit Fixture(const std::string& name) {
+    explicit Fixture(const std::string& name, SessionOptions options = {}) {
         ws = fresh_dir(name) + "/workspace";
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
-        s = open_session(ws);
+        options.registry.check_results = true;
+        auto opened = Session::open(ws, std::move(options));
+        REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+        s = std::move(opened.session);
         ok(*s, "data.import", {{"paths", {"data/metrics.csv"}}});
         ok(*s, "blueprint.new", {{"title", "Dash"}});
         ok(*s, "source.add", {{"id", "m"}, {"catalog", "table:metrics"}});
@@ -113,6 +117,61 @@ TEST_CASE("an overwrite approved after the open blueprint changed writes nothing
     REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
     CHECK(held.get().ok);
     CHECK(f.saved_file().find("title = \"Second\"") != std::string::npos);
+}
+
+TEST_CASE("approved file commands compare the saved content under the workspace lock") {
+    Fixture f("content-review-locked-source");
+    f.retitle("Draft");
+    const auto folder = f.ws + "/instruments/dash/";
+    std::string file = folder + "dash.blueprint.toml";
+    CommandResult asked;
+    SUBCASE("copy checks the source blueprint") {
+        asked = invoke(*f.s, "instrument.copy", {{"from", "dash"}, {"id", "copy"}}, kAgent);
+    }
+    SUBCASE("save checks the original blueprint") {
+        asked = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
+    }
+    SUBCASE("save checks the original manifest") {
+        file = folder + "dash.caliper.toml";
+        asked = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
+    }
+    REQUIRE(asked.error.code == "command.needs_approval");
+    const auto before = f.saved_file();
+    const auto edit = read_text(file) + "\n# later edit\n";
+    // A second writer commits after the registry validates the card and before the handler runs.
+    f.s->registry().set_approval_check([&](const CommandDescriptor&, const CommandInvocation&) {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock lock(f.ws, ec);
+        REQUIRE_FALSE(ec);
+        write_text(file, edit);
+        return true;
+    });
+    CHECK(f.s->registry().approve(asked.approval).error.code == "history.conflict");
+    CHECK(read_text(file) == edit);
+    CHECK(f.saved_file() == (file == folder + "dash.blueprint.toml" ? edit : before));
+    CHECK_FALSE(std::filesystem::exists(f.ws + "/instruments/copy"));
+}
+
+TEST_CASE("each pending approval keeps the content of its own card") {
+    SessionOptions options;
+    options.registry.max_pending = 2;  // Two cards fill the queue in this case.
+    Fixture f("content-review-cards", options);
+    CommandInvocation save;
+    save.name = "instrument.save";
+    save.origin = kAgent;
+    save.args = {{"overwrite", true}};
+    save.id = "save";
+
+    f.retitle("First");
+    const auto first = f.s->invoke(save);
+    f.retitle("Second");
+    const auto second = f.s->invoke(save);
+    REQUIRE(first.error.code == "command.needs_approval");
+    REQUIRE(second.error.code == "command.needs_approval");
+    CHECK(f.s->invoke(save).error.code == "command.too_many_pending");
+    REQUIRE(f.s->registry().approve(second.approval).ok);
+    CHECK(f.s->registry().approve(first.approval).error.code == "history.conflict");
+    CHECK(f.saved_file() == f.open_text());
 }
 
 TEST_CASE("an agent's blueprint.new or instrument.open over a blueprint with unsaved changes waits for review") {

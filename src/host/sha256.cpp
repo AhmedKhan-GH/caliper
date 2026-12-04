@@ -1,6 +1,8 @@
 #include "sha256.h"
 
+#include <array>
 #include <cstring>
+
 
 namespace caliper_host {
 namespace {
@@ -48,29 +50,21 @@ void compress(uint32_t h[8], const uint8_t block[64]) {
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
 
-}  // namespace
+using Hash = std::array<uint32_t, 8>;
+constexpr Hash initial = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                          0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 
-std::string sha256_hex(const void* data, size_t len) {
-    // Initial hash: first 32 bits of the fractional parts of the square
-    // roots of the first 8 primes.
-    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-
-    const uint8_t* p = static_cast<const uint8_t*>(data);
-    size_t full = len / 64;
-    for (size_t i = 0; i < full; i++) compress(h, p + 64 * i);
-
-    // Final block(s): remaining bytes + 0x80 pad + 64-bit big-endian bit length.
+std::string finish(Hash h, const uint8_t* remainder, uint64_t len) {
     uint8_t tail[128] = {};
-    size_t rem = len - 64 * full;
-    if (rem) std::memcpy(tail, p + 64 * full, rem);
+    const size_t rem = len % 64;
+    if (rem) std::memcpy(tail, remainder, rem);
     tail[rem] = 0x80;
     size_t tail_len = (rem + 1 + 8 <= 64) ? 64 : 128;
     uint64_t bits = uint64_t(len) * 8;
     for (int i = 0; i < 8; i++)
         tail[tail_len - 1 - i] = uint8_t(bits >> (8 * i));
-    compress(h, tail);
-    if (tail_len == 128) compress(h, tail + 64);
+    compress(h.data(), tail);
+    if (tail_len == 128) compress(h.data(), tail + 64);
 
     static const char* hex = "0123456789abcdef";
     std::string out(64, '0');
@@ -81,6 +75,33 @@ std::string sha256_hex(const void* data, size_t len) {
             out[8 * i + 2 * j + 1] = hex[byte & 0xf];
         }
     return out;
+}
+
+}  // namespace
+
+std::string sha256_hex(const void* data, size_t len) {
+    Hash h = initial;
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < len / 64; ++i, p += 64) compress(h.data(), p);
+    return finish(h, p, len);
+}
+
+std::string copy_and_hash_file(std::FILE* in, std::FILE* out, std::uintmax_t size) {
+    Hash h = initial;
+    std::array<uint8_t, 8192> buffer;
+    auto remaining = size;
+    while (remaining >= buffer.size()) {
+        if (std::fread(buffer.data(), 1, buffer.size(), in) != buffer.size() ||
+            std::fwrite(buffer.data(), 1, buffer.size(), out) != buffer.size()) return {};
+        for (size_t i = 0; i < buffer.size(); i += 64) compress(h.data(), buffer.data() + i);
+        remaining -= buffer.size();
+    }
+    const auto n = static_cast<size_t>(remaining);
+    if (std::fread(buffer.data(), 1, n, in) != n || std::fgetc(in) != EOF || std::ferror(in) ||
+        std::fwrite(buffer.data(), 1, n, out) != n) return {};
+    const auto full = n / 64;
+    for (size_t i = 0; i < full; ++i) compress(h.data(), buffer.data() + i * 64);
+    return finish(h, buffer.data() + full * 64, size);
 }
 
 }  // namespace caliper_host

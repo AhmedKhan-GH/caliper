@@ -94,6 +94,24 @@ A workspace names its instruments with workspace ids, `[a-z][a-z0-9_-]{0,63}`, w
 
 A caller can name another manifest id with the `manifest_id` argument of `instrument.save`, for example `ai.caliperapp.circuit-trace`. The argument follows the rules of [Instrument IDs](#instrument-ids), and `instrument.save` refuses a manifest id that another instrument of the workspace has. An overwrite without `manifest_id` keeps the manifest id that the saved instrument has.
 
+### Saved Instrument Commands
+
+Use `instrument.copy {"from":"grand_tour","id":"my_tour"}` to copy the saved blueprint and manifest in the same workspace. The copy gets the manifest ID `local.my-tour` and uses the same pieces and run. The open document keeps its ID and its unsaved edits. Use `instrument.open {"id":"my_tour"}` to open the copy.
+
+Use `instrument.rename {"id":"my_tour","to":"digit_view"}` to change the workspace ID. The manifest ID stays the same. An open document follows the new path and keeps its edits. Copy and rename require an unused destination ID.
+
+Use `instrument.remove {"id":"digit_view"}` to remove both saved files. If that instrument is open, the document stays open as an unsaved draft. Undo restores both file texts and attaches the draft to its folder again. Rename and remove refuse a folder that contains extra files.
+
+Each of these three commands requires approval when an agent requests it. Each command supports undo and redo. Each command keeps its own undo record when the caller reuses a merge key. If the saved files change after a step, history refuses to replace the changed files.
+
+Copy, rename, remove, and save require valid UTF-8 in both saved files. An agent’s overwrite approval covers the saved manifest, the saved blueprint, and the open draft. If any of them changes before the overwrite, the agent needs a new approval.
+
+### Bundled Originals
+
+When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
+
+Each row of `instrument.list` has an `origin` of `bundled` or `user`. The `read_only` field is true for a bundled original. The `dirty` field is true when that instrument is open and has unsaved edits. A workspace without the bundled file list treats its instruments as user files. An unreadable or invalid list prevents the session from listing or changing saved instruments.
+
 ### Blueprint Search Order
 
 The loader looks for blueprint-based instruments in the folders of the [search order](../reference/cli.md#search-order), in two places:

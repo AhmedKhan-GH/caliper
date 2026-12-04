@@ -282,6 +282,10 @@ struct SessionOptions {
     // Called when blueprint.check promotes a staged blueprint onto the live
     // display, with the origin that staged or revealed it.
     std::function<void(CommandOrigin)> on_blueprint_revealed;
+    // Signals a change to the catalog, including a partially completed rename.
+    std::function<void()> on_instruments_changed;
+    // Reports a saved instrument warning to the activity log. Headless sessions use stderr.
+    std::function<void(const std::string&)> on_instrument_warning;
 };
 
 // A rule's reach when the person answers a card: this session, or saved.

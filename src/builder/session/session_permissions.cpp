@@ -18,6 +18,10 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
+bool manages_instrument(const std::string& name) {
+    return name == "instrument.copy" || name == "instrument.rename" || name == "instrument.remove";
+}
+
 }  // namespace
 
 // ---- approvals bound to content --------------------------------------------
@@ -29,6 +33,30 @@ bool Session::Impl::replaces_document(const std::string& name) {
 Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
     Content out;
     std::lock_guard<std::mutex> lock(doc_mutex);
+    if (manages_instrument(inv.name)) {
+        const bool copy = inv.name == "instrument.copy";
+        const auto source = str_arg(inv.args, copy ? "from" : "id");
+        // Bind an unavailable source too. A file that appears while its card waits needs a new approval.
+        out.applies = true;
+        out.review = {{"diff", ""}, {"warnings", json::array()}};
+        SavedInstrument files;
+        if (read_instrument_files(ws(), source, files)) return out;
+        const auto folder = "instruments/" + source + "/";
+        const auto label = folder + source + ".caliper.toml";
+        out.digest = instrument_digest(files);
+        const auto manifest = files.manifest;
+        std::string diff;
+        if (inv.name == "instrument.remove") {
+            diff = unified_line_diff(manifest, "", label, "/dev/null") +
+                   unified_line_diff(files.blueprint, "", folder + files.blueprint_name, "/dev/null");
+        } else {
+            const auto dest = str_arg(inv.args, copy ? "id" : "to");
+            if (retarget_instrument(files, dest, copy)) return out;
+            diff = unified_line_diff(manifest, files.manifest, label, "instruments/" + dest + "/" + dest + ".caliper.toml");
+        }
+        out.review["diff"] = std::move(diff);
+        return out;
+    }
     if (!doc) return out;
     std::string before;
     std::string after;
@@ -40,10 +68,13 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         const std::string id = str_arg(inv.args, "id", default_save_id(*doc));
         if (!valid_id(id)) return out;
         after = blueprint::to_toml(doc->blueprint);
-        const fs::path file = ws() / "instruments" / fs::u8path(id) / fs::u8path(id + ".blueprint.toml");
-        if (read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &before,
-                              caliper_codes::kBlueprintTooLarge))
-            before.clear();
+        SaveTarget target;
+        out.applies = true;
+        out.doc = doc->id;
+        out.review = {{"diff", ""}, {"warnings", json::array()}};
+        if (read_save_target(ws(), id, target)) return out;
+        out.digest = target.digest(id, doc->id, after);
+        if (target.blueprint) before = std::move(*target.blueprint);
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
     } else if (replaces_document(inv.name)) {
@@ -67,12 +98,12 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         after = blueprint::to_toml(next);
         before_label = blueprint_label();
         after_label = next_label;
+        out.digest = command_sha256_hex(before + std::string(1, '\0') + after);
     } else {
         return out;
     }
     out.applies = true;
     out.doc = doc->id;
-    out.digest = command_sha256_hex(before + std::string(1, '\0') + after);
     out.review = {{"diff", unified_line_diff(before, after, "a/" + before_label, "b/" + after_label)},
                   {"warnings", warnings_json(diagnostics)}};
     return out;
@@ -85,26 +116,12 @@ json Session::Impl::bind_content(const CommandInvocation& inv) {
     if (!c.applies) return nullptr;
     const std::string key = invocation_key(inv);
     std::lock_guard<std::mutex> lock(review_mutex);
-    bound.push_back(Bound{key, c.doc, c.digest});
-    while (bound.size() > 256) bound.pop_front();
-    last_review = {key, c.review};
+    last_review = {key, ApprovalContent(c.review, [this, inv, doc_id = c.doc, digest = c.digest] {
+        const Content current = content_of(inv);
+        return current.applies && current.doc == doc_id && current.digest == digest;
+    })};
+    if (manages_instrument(inv.name) || inv.name == "instrument.save") last_review.second.digest = std::move(c.digest);
     return c.review;
-}
-
-// The approval check: an approval bound to content holds only while the
-// document and what it would write or open are what the card showed.
-bool Session::Impl::approval_holds(const CommandInvocation& inv) {
-    const std::string key = invocation_key(inv);
-    std::optional<Bound> b;
-    {
-        std::lock_guard<std::mutex> lock(review_mutex);
-        const auto it = std::find_if(bound.begin(), bound.end(), [&](const Bound& x) { return x.key == key; });
-        if (it == bound.end()) return true;
-        b = *it;
-        bound.erase(it);
-    }
-    const Content now = content_of(inv);
-    return now.applies && now.doc == b->doc && now.digest == b->digest;
 }
 
 // ---- Python and managed-run approval tracking ------------------------------
@@ -164,7 +181,7 @@ bool Session::Impl::run_approved(const CommandInvocation& inv) {
 
 bool Session::Impl::is_bound(const std::string& key) {
     std::lock_guard<std::mutex> lock(review_mutex);
-    return std::any_of(bound.begin(), bound.end(), [&](const Bound& b) { return b.key == key; });
+    return last_review.first == key && static_cast<bool>(last_review.second.validate);
 }
 
 bool Session::Impl::python_pending(const std::string& key) {
@@ -297,6 +314,10 @@ Error Session::Impl::save_perms() {
 // The session's policy with the agent's mode and rules applied, and the
 // note the registry asks for next.
 ApprovalDecision Session::Impl::policy(const CommandDescriptor& d, const CommandInvocation& inv) {
+    {
+        std::lock_guard<std::mutex> lock(review_mutex);
+        last_review = {};
+    }
     const ApprovalDecision base = base_policy(d, inv);
     const AgentPrincipal who = agent_principal(inv);
     if (who == AgentPrincipal::none) return base;
@@ -347,6 +368,10 @@ ApprovalDecision Session::Impl::base_policy(const CommandDescriptor& d, const Co
         std::lock_guard<std::mutex> lock(python_mutex);
         python_asked.push_back(invocation_key(inv));
         while (python_asked.size() > 256) python_asked.pop_front();
+        return ApprovalDecision::ask;
+    }
+    if (manages_instrument(inv.name) && !user_origin(inv.origin)) {
+        bind_content(inv);
         return ApprovalDecision::ask;
     }
     if (inv.name == "instrument.save" && !user_origin(inv.origin)) {
@@ -446,7 +471,8 @@ bool Session::approval_offers_rules(const CommandInvocation& parked) const {
     const AgentPrincipal who = agent_principal(parked);
     if (who == AgentPrincipal::none || !rule_command_allowed(permission_rule_key(parked))) return false;
     const std::string key = Impl::invocation_key(parked);
-    if (impl_->is_bound(key) || impl_->python_pending(key) || Impl::starts_run(parked.name)) return false;
+    if (manages_instrument(parked.name) || parked.name == "instrument.save" || Impl::replaces_document(parked.name) ||
+        impl_->python_pending(key) || Impl::starts_run(parked.name)) return false;
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     return who == AgentPrincipal::mcp || !impl_->rule_agent(who).empty();
 }

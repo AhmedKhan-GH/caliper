@@ -246,12 +246,15 @@ install(FILES
 # tomlplusplus::tomlplusplus is declared and fetched in cmake/Dependencies.cmake.
 caliper_fetch_tomlplusplus()
 
+add_library(caliper_workspace_files STATIC src/builder/workspace_files.cpp)
+
 add_library(caliper_host_lib STATIC
     src/host/instrument_manifest.cpp
     src/host/negotiation.cpp
     src/host/crash_guard.cpp
     src/host/instrument_loader.cpp
     src/host/demo_workspace.cpp
+    src/host/builder/demo_files.cpp
     src/host/job_system.cpp
     src/host/metrics_store.cpp
     src/host/feed_store.cpp
@@ -264,6 +267,7 @@ target_include_directories(caliper_host_lib PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 # MetricsStore but no DuckDB type crosses metrics_store.h (pimpl). Link PRIVATE
 # so the ABI seam stays clean; <duckdb.hpp> flows via duckdb_static's INTERFACE.
 target_link_libraries(caliper_host_lib
+    PRIVATE caliper_workspace_files
     PUBLIC caliper::sdk
            sternbild::tokens   # src/host/ui/sternbild_theme.h reads the design tokens
     PRIVATE tomlplusplus::tomlplusplus

@@ -92,6 +92,9 @@ OFF_ON_WINDOWS = (
 
 
 def off_on_windows(rel: str) -> bool:
+    # The host also uses these workspace file operations when the builder is off.
+    if rel in {"src/builder/workspace_files.cpp", "src/host/builder/demo_files.cpp"}:
+        return False
     return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in OFF_ON_WINDOWS)
 
 
