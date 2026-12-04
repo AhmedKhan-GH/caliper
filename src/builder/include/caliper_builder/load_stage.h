@@ -15,7 +15,7 @@ enum class LoadStageId { open, ui_compile, shaders, python, model, data, cadence
 // report several completed units within one interval.
 inline constexpr std::array<const char*, static_cast<std::size_t>(LoadStageId::count)> load_stage_keys{
     "instrument.open", "luau.compile", "run.compile", "starting", "weights", "data",
-    "run.warmup", "source.transfer", "gpu.upload", "scan", "first.frame"
+    "run.wait", "source.transfer", "gpu.upload", "scan", "first.frame"
 };
 
 struct LoadUnits {
