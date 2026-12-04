@@ -20,6 +20,15 @@ catalog = "live:loss"
 [[source]]
 id = "accuracy"
 catalog = "live:accuracy"
+# Accuracy publishes each training step. Keep the full blueprint_max_history_steps
+# allowance from registry/limits.toml for the less frequent projection snapshots.
+history = 65536
+
+[[source]]
+id = "accuracy_history"
+from = "accuracy"
+  [[source.transform]]
+  op = "window"
 
 [[source]]
 id = "digit_trajectory"
@@ -83,7 +92,7 @@ bind = { labels = "probe_labels", logits = "probe_logits", trajectory = "digit_t
 id = "digit_inspector"
 primitive = "ui"
 title = "Test Digit Inspector"
-bind = { accuracy = "accuracy", image_bot = "selected_img_bot", image_top = "selected_img_top", labels = "probe_labels", logits = "probe_logits", loss = "loss", trajectory = "digit_trajectory" }
+bind = { accuracy = "accuracy_history", image_bot = "selected_img_bot", image_top = "selected_img_top", labels = "probe_labels", logits = "probe_logits", loss = "loss", trajectory = "digit_trajectory" }
 
 [[control]]
 id = "step_transport"
@@ -149,7 +158,7 @@ panel = "class_projection"
 [[program]]
 id = "digit_inspector_ui"
 title = "Test Digit Inspector UI"
-piece = { from = "workspace", hash = "sha256:11fc37dfe953ccb5580e83229a773624780918ce889c5da4a62500a01bbf1540", name = "mnist_digit_inspector", version = 1 }
+piece = { from = "workspace", hash = "sha256:9c97de879930ebe10d8a10687d3753a08ee7ae97ec1d0b8b72326a59e62fe499", name = "mnist_digit_inspector", version = 2 }
 panel = "digit_inspector"
 
 [[program]]

@@ -9,6 +9,10 @@ id = "eval_input"
 catalog = "live:eval.input"
 
 [[source]]
+id = "eval_result"
+catalog = "live:eval.classification"
+
+[[source]]
 id = "eval_conv1"
 catalog = "live:eval.conv1.act"
 
@@ -88,7 +92,7 @@ max = 9.0
 id = "draw_pad"
 primitive = "ui"
 title = "Digit Canvas"
-bind = { eval_input = "eval_input", eval_probs = "eval_probs" }
+bind = { eval_input = "eval_input", eval_probs = "eval_probs", eval_result = "eval_result" }
 
 [[panel]]
 id = "conv_layers"
@@ -111,7 +115,7 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:1a974a386a09ed3b65bde20111193da89177b7e37697a108f2c2b31310dc2d47", name = "digit_draw_pad", version = 1 }
+piece = { from = "workspace", hash = "sha256:677655e9c66ce5cbf24bd9e0044e86940d6f9f6faa98c0655ed973983ed244f4", name = "digit_draw_pad", version = 2 }
 panel = "draw_pad"
 
 [[program]]

@@ -75,6 +75,9 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         if (std::string(spec.name) == "grand_tour") {
             seed_grand_tour_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
+        } else if (std::string(spec.panel) == "probe_stage") {
+            // The gallery classifier evaluates the model at checkpoint 40.
+            s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
         }
         auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
         s.set_host(host);

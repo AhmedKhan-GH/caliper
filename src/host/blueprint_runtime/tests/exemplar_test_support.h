@@ -428,6 +428,7 @@ inline void seed_grand_tour_history(caliper_builder::StepHistory& history, const
     for (const auto& [step, alpha] : steps) {
         const std::vector<float> logits = make_probe_logits_for_alpha(alpha);
         history.append("live:program.probe_logits", step, make_f32_tensor({512, 10}, logits));
+        history.append_series("live:accuracy", step, alpha);
     }
     caliper_builder::CursorState cur = history.cursor();
     cur.step = 40;
