@@ -1442,6 +1442,12 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look) {
     caliper_host::ViewLoading::observe(gate);
     if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
+    if (!caliper_host::ViewLoading::project()) {
+        if (const auto action = caliper_host::run_action(caliper_host::LoadingRun::state())) {
+            draw_load_surface(rect_min, rect_max, *action, look);
+            return;
+        }
+    }
     if (gate.unavailable) {
         draw_load_surface(rect_min, rect_max,
                           {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);

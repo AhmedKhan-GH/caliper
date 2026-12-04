@@ -25,6 +25,7 @@
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
+#include "pages/loading_run.h"
 #include "pages/load_frame.h"
 #include "pages/loading_run.h"
 #include "pages/view_loading.h"
@@ -969,7 +970,7 @@ struct BlueprintPage::Impl {
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
-            cb::Session* session = app && !app->worker_busy() ? app->session() : nullptr;
+            cb::Session* session = ses && !app->worker_busy() ? ses : nullptr;
             const auto status = session && live_sources && !building() ? load.run_status(*session) : std::nullopt;
             const auto full_area = area;
             if (status) load.strip(area, *status);

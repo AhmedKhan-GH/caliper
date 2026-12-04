@@ -1,5 +1,6 @@
 #if CALIPER_WITH_BUILDER
 #include "pages/project_loading.h"
+#include "pages/loading_run.h"
 #include "app_paths.h"
 #include "builder/workspace_files.h"
 #include "ui_piece/ui_imgui.h"
@@ -38,10 +39,11 @@ LoadProgress::Durations last_durations(const std::filesystem::path& file) {
 }
 
 std::optional<caliper::LoadStage> compiler_stage(cb::Session& session, const cb::blueprint::Blueprint& blueprint) {
-    if (!session.program_host()) return {};
+    const auto* live = LoadingRun::snapshot();
+    if (!live || !live->attached || !session.program_host()) return {};
     std::int64_t compiled = 0, total = 0;
     for (const auto& program : session.program_host()->status()) {
-        if (program.host != "script" || !blueprint.find_program(program.id)) continue;
+        if (!blueprint.find_program(program.id)) continue;
         if (program.state == "waiting" || program.state == "compiled" || program.state == "running") {
             ++total;
             if (program.state != "waiting") ++compiled;
@@ -78,10 +80,9 @@ void ProjectLoading::finish(bool complete) {
 std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     std::string state;
     bool attached = false;
-    if (auto* control = session.run_control()) {
-        const auto live = control->state();
-        state = live.state;
-        attached = live.attached;
+    if (const auto* live = LoadingRun::snapshot()) {
+        state = live->state;
+        attached = live->attached;
         had_attachment_ |= attached;
     }
     if ((state.empty() || state == "none") && session.model_runner()) {
@@ -94,10 +95,7 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
             }
     }
     starting_ = state == "starting";
-    if (state == "paused") return LoadSurface{"Run Paused", "Resume the run to advance to another step.", 0, 0, false, true};
-    if (state == "finished") return LoadSurface{"Run Finished", "Inspect the final step, or start another run.", 0, 0, false, true};
-    if (state == "exited" || state == "failed")
-        return LoadSurface{"Run Ended", "Open a retained step, or start the run again.", 0, 0, false, true};
+    if (auto action = run_action(state)) return action;
     if (!attached && had_attachment_ && (state.empty() || state == "none"))
         return LoadSurface{"Run Disconnected", "Reconnect the run, or start a new run.", 0, 0, false, true};
     return {};
@@ -110,15 +108,14 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
     if (stage.id == Id::sources && session && blueprint) {
         if (starting_) stage = {Id::python, "Starting Python"};
         else if (auto shaders = compiler_stage(*session, *blueprint)) stage = *shaders;
-        else if (session->run_control()) {
-            const auto state = session->run_control()->state();
-            if (state.state == "stepping" && state.step && *state.step >= 0 && state.steps_left &&
-                *state.steps_left > 0 && *state.steps_left <= std::numeric_limits<std::int64_t>::max() - *state.step) {
-                if (!wait_step_) wait_step_ = state.step;
-                stage = caliper::waiting_for_step(*wait_step_, *state.step, *state.step + *state.steps_left);
-            } else if (state.step && stage.units && stage.units->done == 0) {
+        else if (const auto* state = LoadingRun::snapshot()) {
+            if (state->state == "stepping" && state->step && *state->step >= 0 && state->steps_left &&
+                *state->steps_left > 0 && *state->steps_left <= std::numeric_limits<std::int64_t>::max() - *state->step) {
+                if (!wait_step_) wait_step_ = state->step;
+                stage = caliper::waiting_for_step(*wait_step_, *state->step, *state->step + *state->steps_left);
+            } else if (state->step && stage.units && stage.units->done == 0) {
                 // The producer can change its cadence. An observed step alone does not supply a target.
-                stage.detail = stage.description() + ", now at step " + std::to_string(*state.step);
+                stage.detail = stage.description() + ", now at step " + std::to_string(*state->step);
                 wait_step_.reset();
             }
         }
