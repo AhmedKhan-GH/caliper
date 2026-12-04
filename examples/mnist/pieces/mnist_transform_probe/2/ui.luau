@@ -18,7 +18,6 @@ local pending_ids: { number } = {}
 -- Retry transport loss after one second, with backoff to limit slow-run traffic.
 local pending_age, retry_delay = 0.0, 1.0
 local result_version = 0
-local model_step: number? = nil
 local next_case, completed = 1, 0
 local last_scores: { number } = {}
 local last_case = -1
@@ -57,17 +56,16 @@ local function coordinates(id: number, digit: number, side: number, shift: boole
     return d, cell % side + offset, math.floor(cell / side) + offset
 end
 
-local function receive(): ()
+local function receive(model_step: number): ()
     local request = pending
     if not request then return end
     local result = sources.tensor("eval_result")
     if not result or (result.generation or 0) <= result_version or result.truncated then return end
     if #result.shape ~= 2 or result.shape[1] ~= #pending_ids or result.shape[2] ~= 795 then return end
     if #result.values ~= #pending_ids * 795 then return end
-    local step = result.values[1]
     for row = 1, #pending_ids do
         local base = (row - 1) * 795
-        if result.values[base + 1] ~= step then return end
+        if result.values[base + 1] ~= model_step then return end
         for i = 1, 784 do
             if result.values[base + i + 1] ~= buffer.readf32(request, ((row - 1) * 784 + i - 1) * 4) then return end
         end
@@ -76,7 +74,6 @@ local function receive(): ()
             if v ~= v or v < 0 or v > 1 then return end
         end
     end
-    if model_step ~= step then scores, next_case, completed, model_step = {}, 1, 0, step end
     for row, id in pending_ids do
         local p = table.create(10, 0.0)
         for c = 1, 10 do p[c] = result.values[(row - 1) * 795 + 785 + c] end
@@ -149,8 +146,9 @@ end
 return {
     draw = function(ctx: UiContext): ()
         local shift = state_typed.str("probe_method", "occlusion") == "shift"
-        local loss = sources.tensor("loss")
-        local update = if loss then loss.generation or 0 else ctx.step or 0
+        -- MNIST publishes loss before it enters the next optimizer checkpoint.
+        local loss = sources.series_bounds("loss")
+        local model_step = math.max(ctx.step or -1, cursor.get().latest, if loss and loss.x_max then loss.x_max + 1 else -1)
         if not labels then labels = sources.tensor("labels") end
         local truth = labels
         local ready = truth ~= nil and not truth.truncated
@@ -192,12 +190,12 @@ return {
         local lo, hi = if shift then -1 else 0, if shift then 1 else 28 - cover
         local x = state_typed.int("probe_x", if shift then 0 else 11, lo, hi)
         local y = state_typed.int("probe_y", if shift then 0 else 11, lo, hi)
-        local key = string.format("%s:%d:%d:%d", if shift then "shift" else "occlusion", update, if shift then count else digit, cover)
+        local key = string.format("%s:%d:%d:%d", if shift then "shift" else "occlusion", model_step, if shift then count else digit, cover)
         if key ~= epoch then
             epoch, scores, pending, next_case, completed = key, {}, nil, 1, 0
         end
-        receive()
-        state.set("scan_step", model_step or -1)
+        receive(model_step)
+        state.set("scan_step", model_step)
         local label = truth.values[digit + 1]
         if label ~= label or label < 0 or label > 9 or label % 1 ~= 0 then ui.text("Invalid probe label.") return end
         state.set("true_class", label)
