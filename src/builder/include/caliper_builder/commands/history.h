@@ -11,8 +11,9 @@
 //     same group and is still open (no undo or redo since), the last command
 //     ran within the merge window and fewer than max_merged commands merged;
 //     a merged record keeps its first undo and takes the newest redo;
-//   - a merge or group append must fit within the step's byte limit;
-//   - with a group equal to the top step's group, it joins that step;
+//   - an automatic agent turn splits before a merge or append exceeds its byte limit;
+//   - a group joins the top step only within the same connection; consecutive
+//     blueprint changes to one document keep the first and last snapshots;
 //   - otherwise it begins a new step.
 // Every record() and pass_by() clears the redo stack; pass_by() is for a
 // mutating command that cannot be undone, and also closes merging. seal()
@@ -36,6 +37,7 @@
 namespace caliper_builder {
 
 struct UndoRecord {
+    static constexpr char kBlueprintChange[] = "blueprint_change";
     std::string kind;  // empty for a command without an undo
     nlohmann::json fields = nlohmann::json::object();
     // A merge keeps the first command's undo and the last command's redo.
@@ -53,7 +55,7 @@ struct HistoryLimits {
 };
 
 struct HistoryRecord {
-    CommandInvocation invocation;  // the newest invocation merged into the record
+    CommandInvocation invocation;  // blueprint changes keep the first command as the step label
     UndoRecord undo;
     std::vector<std::uint64_t> seqs;  // the journal's seq of each do event (none when there is no journal)
     std::size_t merged = 1;

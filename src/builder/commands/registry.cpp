@@ -887,6 +887,9 @@ Error CommandRegistry::undo_step(HistoryStep& step) {
                                      " to roll it back failed too (" + again.message +
                                      "). The history was cleared; the workspace may be partly changed.",
                                  step.records[k].invocation.name);
+            if (err.code == caliper_codes::kHistoryConflict && step.records[k].undo.kind == UndoRecord::kBlueprintChange &&
+                step.records[k].merged > 1)
+                return err;
             return Error(caliper_codes::kHistoryUndoFailed,
                          "The undo of " + step.records[k].invocation.name + " failed: " + err.message,
                          step.records[k].invocation.name);

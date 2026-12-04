@@ -7,7 +7,6 @@ namespace {
 
 using nlohmann::json;
 
-constexpr char kBlueprintChange[] = "blueprint_change";
 constexpr char kDocumentReplace[] = "document_replace";
 
 json optional_text(const std::optional<std::string>& value) { return value ? json(*value) : json(nullptr); }
@@ -114,7 +113,7 @@ bool Session::Impl::history_pins_piece(const std::string& name, std::uint32_t ve
     };
     auto snapshot_pins = [&](const json& text) { return !text.is_null() && pins(read_blueprint(text)); };
     auto endpoint_pins = [&](const std::string& kind, const json& fields, bool undo) {
-        if (kind == kBlueprintChange)
+        if (kind == UndoRecord::kBlueprintChange)
             return snapshot_pins(fields.at(undo ? "before" : "after")) ||
                    snapshot_pins(fields.at(undo ? "before_stage" : "after_stage").at("displayed_blueprint"));
         if (kind == kDocumentReplace) {
@@ -162,7 +161,7 @@ void Session::Impl::bind_document_undo() {
         return {};
     });
 
-    registry->bind_undo(kBlueprintChange, valid_blueprint_change, [this](json& fields, bool undo) -> Error {
+    registry->bind_undo(UndoRecord::kBlueprintChange, valid_blueprint_change, [this](json& fields, bool undo) -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (!doc || doc->id != fields.at("document_id") ||
             (!fields.at("merging").get<bool>() &&
@@ -202,7 +201,7 @@ UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merg
     doc->blueprint = std::move(after);
     if (!doc->staged) display_working_document(*doc);
     fields["after_stage"] = stage_fields(*doc);
-    return {kBlueprintChange, std::move(fields)};
+    return {UndoRecord::kBlueprintChange, std::move(fields)};
 }
 
 }  // namespace caliper_builder

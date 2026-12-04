@@ -109,6 +109,7 @@ TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
     Served sv("server-turn");
     sv.s->set_review(CommandOrigin::mcp, false);
     ok(*sv.s, "blueprint.new", {{"title", "Turn"}});
+    const auto before = sv.s->open_blueprint()->text;
     const auto panel = [](const std::string& id) {
         return json{{"id", id}, {"primitive", "text"}, {"options", {{"text", id}}}};
     };
@@ -128,8 +129,17 @@ TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
     REQUIRE(sv.post("panel.create", panel("second"), turn).json_body()["ok"] == true);
     SUBCASE("three edits make one step") {
         REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
+        const auto after = sv.s->open_blueprint()->text;
+        const auto history = sv.s->registry().history_snapshot();
+        const auto& step = history.undo_stack().back();
+        REQUIRE(step.records.size() == 1);
+        CHECK(step.records.front().undo.kind == UndoRecord::kBlueprintChange);
+        CHECK(step.records.front().undo.merged_redo.is_null());
+        CHECK(step.seqs().size() == 3);
         CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 3);
-        CHECK(sv.s->open_blueprint()->blueprint.panels.empty());
+        CHECK(sv.s->open_blueprint()->text == before);
+        CHECK(ok(*sv.s, "history.redo")["steps"][0]["count"] == 3);
+        CHECK(sv.s->open_blueprint()->text == after);
     }
     SUBCASE("a person's edit splits the turn") {
         ok(*sv.s, "panel.create", panel("person"));
@@ -150,10 +160,25 @@ TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
         sv.token = shared;
         REQUIRE(sv.post("panel.create", panel("raw-one"), turn).json_body()["ok"] == true);
         REQUIRE(sv.post("panel.create", panel("raw-two"), turn).json_body()["ok"] == true);
+        const std::vector<std::string> group{"X-Caliper-Group: raw"};
+        REQUIRE(sv.post("panel.create", panel("raw-three"), group).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("raw-four"), group).json_body()["ok"] == true);
         const auto steps = ok(*sv.s, "history.list")["undo"];
+        for (unsigned i = 0; i < 4; ++i) CHECK(steps[i]["count"] == 1);
+        CHECK(steps[4]["count"] == 2);
+    }
+    SUBCASE("an explicit label is local to one connection") {
+        const std::vector<std::string> group{"X-Caliper-Group: named"};
+        REQUIRE(sv.post("panel.create", panel("a"), group).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("b"), {"X-Caliper-Group: named", "X-Caliper-Turn: next"}).json_body()["ok"] == true);
+        mcp::HttpConnection other;
+        sv.token = connect(other);
+        REQUIRE(sv.post("panel.create", panel("c"), group).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        CHECK(steps[0]["group"] == "named");
         CHECK(steps[0]["count"] == 1);
-        CHECK(steps[1]["count"] == 1);
-        CHECK(steps[2]["count"] == 2);
+        CHECK(steps[1]["group"] == "named");
+        CHECK(steps[1]["count"] == 2);
     }
     SUBCASE("an explicit group ends the outside run") {
         REQUIRE(sv.post("panel.create", panel("explicit"), {"X-Caliper-Group: named"}).json_body()["ok"] == true);

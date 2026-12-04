@@ -24,6 +24,21 @@ std::size_t retained_bytes(const CommandInvocation& inv, const UndoRecord& undo,
     return std::max<std::size_t>(256, bytes);
 }
 
+UndoRecord compact_blueprints(const HistoryRecord& last, const HistoryRecord& next) {
+    if (last.undo.kind != UndoRecord::kBlueprintChange || next.undo.kind != UndoRecord::kBlueprintChange ||
+        last.destructive || next.destructive)
+        return {};  // Destructive calls keep their individual replay approval checks.
+    const auto& first = last.undo.fields;
+    const auto& previous = last.undo.merged_redo.is_null() ? first : last.undo.merged_redo;
+    const auto& newest = next.undo.merged_redo.is_null() ? next.undo.fields : next.undo.merged_redo;
+    if (first.at("document_id") != newest.at("document_id") || previous.at("after") != next.undo.fields.at("before"))
+        return {};
+    return {UndoRecord::kBlueprintChange,
+            {{"document_id", first.at("document_id")}, {"merging", false},
+             {"before", first.at("before")}, {"before_stage", first.at("before_stage")},
+             {"after", newest.at("after")}, {"after_stage", newest.at("after_stage")}}};
+}
+
 }  // namespace
 
 json UndoRecord::to_json() const {
@@ -82,6 +97,9 @@ void CommandHistory::group_edit(CommandInvocation& inv) {
         seal();
         return;
     }
+    // An explicit label on the shared MCP token identifies only this request.
+    if (!inv.group.empty() && inv.origin == CommandOrigin::mcp && !inv.turn_open)
+        inv.turn_open = std::make_shared<std::atomic<bool>>(true);
     if (!inv.group.empty() || inv.agent_turn.empty()) {
         if (!active_turn_.empty()) seal();
         return;
@@ -103,34 +121,45 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
     const CommandInvocation& inv = rec.invocation;
     if (!stacks_->undo.empty() && !sealed_) {
         HistoryStep& top = stacks_->undo.back();
+        const HistoryRecord& last = top.records.back();
+        const bool same_group = top.group == inv.group && last.invocation.turn_open == inv.turn_open;
+        const bool grouped = same_group && !inv.group.empty();
+        const bool turn = !active_turn_.empty() && active_turn_ == inv.agent_turn;
         const auto fits = [&](std::size_t retained, std::size_t added) {
-            return added <= limits_.max_bytes && retained <= limits_.max_bytes - added;
+            return !turn || (added <= limits_.max_bytes && retained <= limits_.max_bytes - added);
         };
-        if (!inv.merge_key.empty() && top.id == open_step_ && top.group == inv.group) {
-            HistoryRecord& last = top.records.edit().back();
-            const bool same = last.invocation.merge_key == inv.merge_key && last.invocation.name == inv.name &&
-                              last.invocation.origin == inv.origin && last.invocation.agent_turn == inv.agent_turn &&
-                              last.undo.kind == rec.undo.kind;
-            const bool soon = rec.last >= last.last && rec.last - last.last <= limits_.merge_window;
-            if (same && soon && last.merged < limits_.max_merged) {
-                const auto merged_cost = retained_bytes(inv, last.undo, rec.undo.fields, last.seqs.size() + rec.seqs.size());
-                if (fits(top.cost - last.cost, merged_cost)) {
-                    // Keep the first undo fields and take the newest redo and invocation.
-                    last.undo.merged_redo = std::move(rec.undo.fields);
-                    last.invocation = std::move(rec.invocation);
-                    last.seqs.insert(last.seqs.end(), rec.seqs.begin(), rec.seqs.end());
-                    last.merged += 1;
-                    last.last = rec.last;
-                    last.destructive = last.destructive || rec.destructive;
-                    top.cost = top.cost - last.cost + merged_cost;
-                    last.cost = merged_cost;
-                    top.at = std::move(at);
-                    enforce();
-                    return;
+        const bool keyed = same_group && !inv.merge_key.empty() && top.id == open_step_ &&
+                           last.invocation.merge_key == inv.merge_key && last.invocation.name == inv.name &&
+                           last.invocation.origin == inv.origin && last.invocation.agent_turn == inv.agent_turn &&
+                           last.undo.kind == rec.undo.kind && rec.last >= last.last &&
+                           rec.last - last.last <= limits_.merge_window && last.merged < limits_.max_merged;
+        UndoRecord compact;
+        if (grouped || keyed) compact = compact_blueprints(last, rec);
+        const bool blueprint = !compact.kind.empty();
+        if (blueprint || (keyed && rec.undo.kind != UndoRecord::kBlueprintChange)) {
+            const auto seqs = last.seqs.size() + rec.seqs.size();
+            const auto cost = blueprint ? retained_bytes(last.invocation, compact, compact.merged_redo, seqs)
+                                        : retained_bytes(inv, last.undo, rec.undo.fields, seqs);
+            if (fits(top.cost - last.cost, cost)) {
+                HistoryRecord& merged = top.records.edit().back();
+                if (blueprint) {
+                    merged.undo = std::move(compact);
+                } else {
+                    merged.undo.merged_redo = std::move(rec.undo.fields);
+                    merged.invocation = std::move(rec.invocation);
                 }
+                merged.seqs.insert(merged.seqs.end(), rec.seqs.begin(), rec.seqs.end());
+                merged.merged += rec.merged;
+                merged.last = rec.last;
+                merged.destructive = merged.destructive || rec.destructive;
+                top.cost = top.cost - merged.cost + cost;
+                merged.cost = cost;
+                top.at = std::move(at);
+                enforce();
+                return;
             }
         }
-        if (!inv.group.empty() && top.group == inv.group && fits(top.cost, rec.cost)) {
+        if (grouped && fits(top.cost, rec.cost)) {
             top.cost += rec.cost;
             top.records.push_back(std::move(rec));
             top.at = std::move(at);

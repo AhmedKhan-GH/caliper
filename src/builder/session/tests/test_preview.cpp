@@ -67,13 +67,14 @@ struct Fixture {
     std::shared_ptr<Clock> clock = std::make_shared<Clock>();
     std::unique_ptr<Session> s;
 
-    explicit Fixture(const std::string& name, PreviewLimits limits = {}) {
+    explicit Fixture(const std::string& name, PreviewLimits limits = {}, HistoryLimits history = {}) {
         ws = fresh_dir(name) + "/workspace";
         write_text(ws + "/data/metrics.csv", "step,loss\n0,1.0\n1,0.5\n2,0.25\n");
         write_safetensors_f32(ws + "/data/heat.safetensors", "w", {2, 3}, {1, 2, 3, 4, 5, 6});
         SessionOptions options;
         options.registry.check_results = true;
         options.preview = limits;
+        options.registry.history = history;
         auto c = clock;
         options.preview.now = [c] { return c->now; };
         auto opened = Session::open(ws, options);
@@ -199,6 +200,26 @@ TEST_CASE("three edits that build on each other stack on a preview and commit as
     CHECK(f.text() == before);
     ok(*f.s, "history.redo");
     CHECK(f.s->open_blueprint()->blueprint == after);
+}
+
+TEST_CASE("the preview checks its argument budget before a commit and keeps one undo step") {
+    const json patch{{"id", "loss"}, {"patch", {{"title", "New"}}}};
+    PreviewLimits limits;
+    limits.max_bytes = 2 * (patch.dump().size() + std::string("panel.patch").size());
+    HistoryLimits history;
+    history.max_bytes = 1;  // Even one snapshot exceeds this test budget.
+    Fixture f("preview-budget", limits, history);
+    const auto before = f.text();
+    ok(*f.s, "preview.begin", {{"id", "budget"}});
+    ok_in(*f.s, "budget", "panel.patch", patch);
+    json second = patch;
+    second["patch"]["title"] = "Two";
+    ok_in(*f.s, "budget", "panel.patch", second);
+    CHECK(err_in(*f.s, "budget", "panel.patch", patch) == "preview.too_large");
+    CHECK(f.text() == before);
+    CHECK(ok(*f.s, "preview.commit", {{"id", "budget"}})["edits"] == 2);
+    CHECK(ok(*f.s, "history.undo")["steps"][0]["count"] == 2);
+    CHECK(f.text() == before);
 }
 
 TEST_CASE("only the person commits a preview, and a discard leaves no trace") {
