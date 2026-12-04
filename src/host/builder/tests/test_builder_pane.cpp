@@ -41,6 +41,12 @@ struct BusyPort : SessionBuilderPort {
     using SessionBuilderPort::SessionBuilderPort;
     bool busy = false;
     bool ready() const override { return !busy; }
+    std::future<cb::CommandResult> submit(cb::CommandInvocation inv) override {
+        if (inv.name != "piece.list" && inv.name != "piece.remove") return SessionBuilderPort::submit(std::move(inv));
+        auto future = SessionBuilderPort::submit(std::move(inv));
+        session().queue().drain();
+        return future;
+    }
 };
 
 struct Rig {

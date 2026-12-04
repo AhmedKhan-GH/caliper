@@ -235,6 +235,7 @@ void BuilderPane::update() {
             if (!fresh_.empty()) select(fresh_.front());
         }
     }
+    finish_piece_removal();
     const uint64_t rev = port_->catalog_revision();
     if (rev != seen_catalog_) {
         seen_catalog_ = rev;
@@ -244,13 +245,10 @@ void BuilderPane::update() {
     if (v != seen_version_) {
         seen_version_ = v;
         // A piece written or removed moves the version, as does any command.
-        const bool pieces = list_pieces();
+        pieces_dirty_ = true;
         reread();
-        if (pieces) {
-            rebuild_rows();
-            invalidate_caches();
-        }
     }
+    update_piece_list();
 }
 
 std::string BuilderPane::fresh_loader(const std::string& catalog) const {
@@ -274,7 +272,6 @@ void BuilderPane::refresh_catalog() {
     // and tensors out of one list cut at its limit.
     catalog_ = json::array();
     for (const char* kind : {"table", "tensor", "live", "feed", "metric", "run"}) list_kind(kind, "", 0);
-    list_pieces();
     rebuild_rows();
     invalidate_caches();
 }
@@ -296,12 +293,27 @@ void BuilderPane::list_kind(const std::string& kind, const std::string& prefix, 
     for (auto& e : r.result.value("entries", json::array())) catalog_.push_back(std::move(e));
 }
 
-bool BuilderPane::list_pieces() {
-    const CommandResult r = port_->run(invocation("piece.list", json::object()));
-    json next = r.ok ? r.result : json();
-    if (next == pieces_) return false;
-    pieces_ = std::move(next);
-    return true;
+void BuilderPane::update_piece_list() {
+    if (piece_list_ && pieces_dirty_) {
+        if (piece_list_->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        // A newer workspace revision needs another scan before these rows can be shown.
+        piece_list_.reset();
+    }
+    if (!piece_list_ && pieces_dirty_) {
+        pieces_dirty_ = false;
+        piece_list_ = port_->submit(invocation("piece.list", json::object()));
+    }
+    if (!piece_list_ || piece_list_->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    auto reply = piece_list_->get();
+    piece_list_.reset();
+    if (!reply.ok) {
+        error_ = std::move(reply.error);
+        return;
+    }
+    if (pieces_ == reply.result) return;
+    pieces_ = std::move(reply.result);
+    rebuild_rows();
+    invalidate_caches();
 }
 
 void BuilderPane::reread() {
@@ -546,12 +558,16 @@ bool BuilderPane::blocked() {
     return false;
 }
 
+void BuilderPane::record_sent(const CommandInvocation& inv) {
+    sent_.push_back(inv);
+    if (sent_.size() > 256) sent_.erase(sent_.begin());
+}
+
 CommandResult BuilderPane::send(CommandInvocation inv, const std::string& group, const std::string& merge) {
     inv.origin = origin_;
     inv.group = group;
     inv.merge_key = merge;
-    sent_.push_back(inv);
-    if (sent_.size() > 256) sent_.erase(sent_.begin());
+    record_sent(inv);
     return port_->run(std::move(inv));
 }
 
@@ -1465,7 +1481,7 @@ bool BuilderPane::drop_files(const std::vector<std::string>& paths, CommandOrigi
     inv.origin = origin;
     inv.group = next_group();
     refused_.clear();
-    sent_.push_back(inv);
+    record_sent(inv);
     import_ = port_->submit(std::move(inv));
     error_ = {};
     return true;

@@ -10,6 +10,8 @@
 
 #include <caliper_builder/session/blueprint_edit.h>
 
+#include "ui_piece/ui_imgui.h"
+
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -137,6 +139,10 @@ BuilderPane::BuilderPane(std::unique_ptr<BuilderPort> port, Options options)
 }
 
 BuilderPane::~BuilderPane() = default;
+
+void BuilderPane::piece_item(const std::string& name) {
+    draw_->item(name, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
+}
 
 bool BuilderPane::item_rect(const std::string& name, BlueprintRect* out) const {
     if (!draw_) return false;
@@ -507,6 +513,12 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         else it = d.items.erase(it);
     }
     update();
+    if (build_ && (piece_list_ || piece_removal_)) {
+        const auto gate = caliper::source_gate({{"Workspace pieces", "", caliper::SourceState::pending, {}}});
+        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+        draw_piece_actions();
+        return;
+    }
     if (open_ && open_->text != d.plans_text) {
         d.plans.clear();
         d.plans_text = open_->text;
@@ -830,6 +842,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
             bool want_add = false;   // run after the rows: an add rebuilds them
             std::string want_toggle;  // a run opened or closed, after the rows
             bool want_more = false;   // Show all or Show fewer, after the rows
+            if (pieces_.contains("usage_warning"))
+                ImGui::TextWrapped("%s", pieces_.at("usage_warning").get_ref<const std::string&>().c_str());
             // The files the last drop refused: the file's name and the loader
             // store's code, its reason in the tooltip, until the next drop.
             if (!refused_.empty()) {

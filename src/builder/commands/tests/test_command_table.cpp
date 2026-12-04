@@ -163,7 +163,7 @@ TEST_CASE("the flags follow the design page") {
                                 "run.list", "run.start", "run.fork", "run.stop", "run.logs", "run.eval",
                                 "program.create", "program.patch", "program.remove", "program.status",
                                 "feature.dictionary", "feature.show", "feature.examples", "trace.run", "trace.status", "trace.read", "patch.sweep", "trace.validate",
-                                "piece.list", "piece.show", "piece.save", "program.read", "intervene.points", "intervene.set", "intervene.clear", "intervene.list",
+                                "piece.show", "piece.save", "program.read", "intervene.points", "intervene.set", "intervene.clear", "intervene.list",
                                 "history.undo", "history.redo", "history.list"});
     // Every destructive command mutates.
     for (const auto& d : cb::command_table())
