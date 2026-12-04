@@ -468,7 +468,17 @@ Caliper presents each view as one complete frame. The C++ host checks every pane
 
 An absent evaluation result returns nil. A scalar history snapshot supplies one series sample at its recorded step.
 
-Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
+When you open a project or an instrument, Caliper App identifies the selection in the next frame. The loading surface covers the work area until the visible panels have a complete frame. The surface uses the same colors, type, and activity mark as the panel controls.
+
+Each stage has a name. A stage can also report a completed count and a total. For example, the interface stage counts pieces, and the transfer stage counts distinct sources. Two panels that use the same source count it once. A step wait shows the current step. Caliper App shows a target only when the run supplies one.
+
+The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. Time alone adds no fill.
+
+For each saved instrument, the app uses the stage durations from its last complete load on this machine. On the first load, the first stage with a count supplies the scale. The app stores durations in its local data folder. A canceled load keeps the previous record.
+
+A paused run shows how to resume. A finished run offers its final data for inspection, and an ended run shows how to start again. Caliper App can show this state in a strip above a complete view. An unavailable source keeps its recovery instructions.
+
+Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the surface.
 
 During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes. Scene previews use private values and cursor history until the complete frame appears.
 
