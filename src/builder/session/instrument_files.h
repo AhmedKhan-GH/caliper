@@ -5,6 +5,7 @@
 #include <caliper_builder/error.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <set>
 #include <optional>
@@ -37,6 +38,16 @@ struct SavedInstrument {
     std::string blueprint_name;
     std::string blueprint;
 };
+
+// The canonical files that save replaces can exist independently.
+struct SaveTarget {
+    std::optional<std::string> manifest;
+    std::optional<std::string> blueprint;
+
+    std::string digest(const std::string& id, std::uint64_t doc, const std::string& draft) const;
+};
+Error read_save_target(const std::filesystem::path& workspace, const std::string& id, SaveTarget& target);
+ManifestInfo manifest_info(const std::string& text, const std::string& path);
 
 Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids);
 Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);

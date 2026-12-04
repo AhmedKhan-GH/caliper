@@ -2136,6 +2136,14 @@ copies = [
     { file = "src/builder/session/session_blueprint.cpp", pattern = '\bcaliper_codes::kInstrumentExists\b' },
 ]
 
+[entries."instrument.invalid_utf8"]
+summary = "The saved manifest or blueprint contains invalid UTF-8."
+source = "src/builder/session/instrument_files.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/instrument_files.cpp", pattern = '\bcaliper_codes::kInstrumentInvalidUtf8\b' },
+]
+
 [entries."instrument.not_blueprint"]
 summary = "The workspace instrument is malformed or does not declare `kind = \"blueprint\"`."
 source = "src/builder/session/instrument_files.cpp"

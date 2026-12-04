@@ -68,10 +68,13 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         const std::string id = str_arg(inv.args, "id", default_save_id(*doc));
         if (!valid_id(id)) return out;
         after = blueprint::to_toml(doc->blueprint);
-        const fs::path file = ws() / "instruments" / fs::u8path(id) / fs::u8path(id + ".blueprint.toml");
-        if (read_workspace_file(ws(), file, blueprint::limits::kTextBytes, before,
-                              caliper_codes::kBlueprintTooLarge))
-            before.clear();
+        SaveTarget target;
+        out.applies = true;
+        out.doc = doc->id;
+        out.review = {{"diff", ""}, {"warnings", json::array()}};
+        if (read_save_target(ws(), id, target)) return out;
+        out.digest = target.digest(id, doc->id, after);
+        if (target.blueprint) before = std::move(*target.blueprint);
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
     } else if (replaces_document(inv.name)) {
@@ -95,12 +98,12 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         after = blueprint::to_toml(next);
         before_label = blueprint_label();
         after_label = next_label;
+        out.digest = command_sha256_hex(before + std::string(1, '\0') + after);
     } else {
         return out;
     }
     out.applies = true;
     out.doc = doc->id;
-    out.digest = command_sha256_hex(before + std::string(1, '\0') + after);
     out.review = {{"diff", unified_line_diff(before, after, "a/" + before_label, "b/" + after_label)},
                   {"warnings", warnings_json(diagnostics)}};
     return out;
@@ -117,7 +120,7 @@ json Session::Impl::bind_content(const CommandInvocation& inv) {
         const Content current = content_of(inv);
         return current.applies && current.doc == doc_id && current.digest == digest;
     })};
-    if (manages_instrument(inv.name)) last_review.second.digest = std::move(c.digest);
+    if (manages_instrument(inv.name) || inv.name == "instrument.save") last_review.second.digest = std::move(c.digest);
     return c.review;
 }
 

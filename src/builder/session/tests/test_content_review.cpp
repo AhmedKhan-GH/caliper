@@ -119,19 +119,36 @@ TEST_CASE("an overwrite approved after the open blueprint changed writes nothing
     CHECK(f.saved_file().find("title = \"Second\"") != std::string::npos);
 }
 
-TEST_CASE("an approved copy compares its source under the workspace lock") {
+TEST_CASE("approved file commands compare the saved content under the workspace lock") {
     Fixture f("content-review-locked-source");
-    const auto asked = invoke(*f.s, "instrument.copy", {{"from", "dash"}, {"id", "copy"}}, kAgent);
+    f.retitle("Draft");
+    const auto folder = f.ws + "/instruments/dash/";
+    std::string file = folder + "dash.blueprint.toml";
+    CommandResult asked;
+    SUBCASE("copy checks the source blueprint") {
+        asked = invoke(*f.s, "instrument.copy", {{"from", "dash"}, {"id", "copy"}}, kAgent);
+    }
+    SUBCASE("save checks the original blueprint") {
+        asked = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
+    }
+    SUBCASE("save checks the original manifest") {
+        file = folder + "dash.caliper.toml";
+        asked = invoke(*f.s, "instrument.save", {{"overwrite", true}}, kAgent);
+    }
     REQUIRE(asked.error.code == "command.needs_approval");
+    const auto before = f.saved_file();
+    const auto edit = read_text(file) + "\n# later edit\n";
     // A second writer commits after the registry validates the card and before the handler runs.
     f.s->registry().set_approval_check([&](const CommandDescriptor&, const CommandInvocation&) {
         std::error_code ec;
         caliper_workspace::WorkspaceLock lock(f.ws, ec);
         REQUIRE_FALSE(ec);
-        write_text(f.ws + "/instruments/dash/dash.blueprint.toml", f.saved_file() + "\n# later edit\n");
+        write_text(file, edit);
         return true;
     });
     CHECK(f.s->registry().approve(asked.approval).error.code == "history.conflict");
+    CHECK(read_text(file) == edit);
+    CHECK(f.saved_file() == (file == folder + "dash.blueprint.toml" ? edit : before));
     CHECK_FALSE(std::filesystem::exists(f.ws + "/instruments/copy"));
 }
 

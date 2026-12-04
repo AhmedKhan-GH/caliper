@@ -671,6 +671,27 @@ TEST_CASE("rename and remove restore both saved files and preserve the open draf
     CHECK(f.s->open_blueprint()->text == draft);
 }
 
+TEST_CASE("file commands preserve both files when either contains invalid UTF-8") {
+    Fixture f("instrument-file-encoding");
+    ok(*f.s, "blueprint.new", {{"title", "First"}});
+    ok(*f.s, "instrument.save", {{"id", "first"}});
+    const auto root = f.ws + "/instruments/";
+    const auto manifest = root + "first/first.caliper.toml";
+    const auto blueprint = root + "first/first.blueprint.toml";
+    const std::string bad = "# invalid byte: \xff\n";
+    SUBCASE("invalid manifest") { write_text(manifest, read_text(manifest) + bad); }
+    SUBCASE("invalid blueprint") { write_text(blueprint, read_text(blueprint) + bad); }
+    const auto before_manifest = read_text(manifest);
+    const auto before_blueprint = read_text(blueprint);
+    CHECK(err(*f.s, "instrument.copy", {{"from", "first"}, {"id", "second"}}) == "instrument.invalid_utf8");
+    CHECK(err(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}}) == "instrument.invalid_utf8");
+    CHECK(err(*f.s, "instrument.remove", {{"id", "first"}}) == "instrument.invalid_utf8");
+    CHECK(err(*f.s, "instrument.save", {{"id", "first"}, {"overwrite", true}}) == "instrument.invalid_utf8");
+    CHECK(read_text(manifest) == before_manifest);
+    CHECK(read_text(blueprint) == before_blueprint);
+    CHECK_FALSE(fs::exists(root + "second"));
+}
+
 TEST_CASE("restart after rename publication preserves both readable instruments") {
     Fixture f("instrument-published");
     ok(*f.s, "blueprint.new", {{"title", "Original"}});

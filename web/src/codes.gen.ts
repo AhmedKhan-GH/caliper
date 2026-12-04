@@ -205,6 +205,7 @@ export const CODES = {
   "http.too_large": "http.too_large",
   "http.unsupported": "http.unsupported",
   "instrument.exists": "instrument.exists",
+  "instrument.invalid_utf8": "instrument.invalid_utf8",
   "instrument.not_blueprint": "instrument.not_blueprint",
   "instrument.not_found": "instrument.not_found",
   "instrument.read_only": "instrument.read_only",
@@ -765,6 +766,7 @@ export const HTTP_TIMEOUT = "http.timeout";
 export const HTTP_TOO_LARGE = "http.too_large";
 export const HTTP_UNSUPPORTED = "http.unsupported";
 export const INSTRUMENT_EXISTS = "instrument.exists";
+export const INSTRUMENT_INVALID_UTF8 = "instrument.invalid_utf8";
 export const INSTRUMENT_NOT_BLUEPRINT = "instrument.not_blueprint";
 export const INSTRUMENT_NOT_FOUND = "instrument.not_found";
 export const INSTRUMENT_READ_ONLY = "instrument.read_only";

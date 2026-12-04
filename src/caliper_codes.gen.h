@@ -258,6 +258,7 @@ inline constexpr char kHttpTimeout[] = "http.timeout";
 inline constexpr char kHttpTooLarge[] = "http.too_large";
 inline constexpr char kHttpUnsupported[] = "http.unsupported";
 inline constexpr char kInstrumentExists[] = "instrument.exists";
+inline constexpr char kInstrumentInvalidUtf8[] = "instrument.invalid_utf8";
 inline constexpr char kInstrumentNotBlueprint[] = "instrument.not_blueprint";
 inline constexpr char kInstrumentNotFound[] = "instrument.not_found";
 inline constexpr char kInstrumentReadOnly[] = "instrument.read_only";

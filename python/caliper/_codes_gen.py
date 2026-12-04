@@ -207,6 +207,7 @@ CODES: dict[str, str] = {
     "http.too_large": "http.too_large",
     "http.unsupported": "http.unsupported",
     "instrument.exists": "instrument.exists",
+    "instrument.invalid_utf8": "instrument.invalid_utf8",
     "instrument.not_blueprint": "instrument.not_blueprint",
     "instrument.not_found": "instrument.not_found",
     "instrument.read_only": "instrument.read_only",
@@ -767,6 +768,7 @@ HTTP_TIMEOUT = "http.timeout"
 HTTP_TOO_LARGE = "http.too_large"
 HTTP_UNSUPPORTED = "http.unsupported"
 INSTRUMENT_EXISTS = "instrument.exists"
+INSTRUMENT_INVALID_UTF8 = "instrument.invalid_utf8"
 INSTRUMENT_NOT_BLUEPRINT = "instrument.not_blueprint"
 INSTRUMENT_NOT_FOUND = "instrument.not_found"
 INSTRUMENT_READ_ONLY = "instrument.read_only"

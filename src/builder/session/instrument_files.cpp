@@ -1,12 +1,13 @@
 #include "caliper_codes.gen.h"
 #include "instrument_files.h"
 #include "../workspace_files.h"
+#include "../blueprint/internal.h"
 
 #include <cstdio>
 #include <fstream>
 #include <sstream>
 
-#include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/loaders/paths.h>
 #include <caliper_builder/loaders/loader.h>
 
@@ -35,7 +36,7 @@ static Error parse_manifest(const std::string& text, const std::string& path, to
     return {};
 }
 
-static ManifestInfo manifest_info(const std::string& text, const std::string& path) {
+ManifestInfo manifest_info(const std::string& text, const std::string& path) {
     ManifestInfo out;
     toml::table table;
     out.error = parse_manifest(text, path, table);
@@ -60,6 +61,36 @@ Error read_workspace_file(const fs::path& workspace, const fs::path& path, std::
     if (ec == std::errc::file_too_large) return Error(size_code, "The file exceeds its size limit.", path.u8string());
     if (ec) return Error(caliper_codes::kSessionIo, "The workspace file could not be read.", path.u8string());
     return {};
+}
+
+static Error read_instrument_text(const fs::path& workspace, const fs::path& path, std::size_t limit,
+                                  std::string& text, const char* size_code) {
+    if (Error e = read_workspace_file(workspace, path, limit, text, size_code)) return e;
+    if (!blueprint::detail::valid_utf8(text))
+        return Error(caliper_codes::kInstrumentInvalidUtf8, "The instrument file must contain valid UTF-8.", path.filename().u8string());
+    return {};
+}
+
+Error read_save_target(const fs::path& workspace, const std::string& id, SaveTarget& target) {
+    const auto folder = workspace / "instruments" / id;
+    auto read = [&](const char* suffix, std::size_t limit, const char* size_code, std::optional<std::string>& text) -> Error {
+        const auto path = folder / (id + suffix);
+        std::error_code ec;
+        if (fs::symlink_status(path, ec).type() == fs::file_type::not_found) {
+            text.reset();
+            return {};
+        }
+        return read_instrument_text(workspace, path, limit, text.emplace(), size_code);
+    };
+    if (Error e = read(".caliper.toml", kMaxManifestBytes, caliper_codes::kSessionTooLarge, target.manifest)) return e;
+    return read(".blueprint.toml", blueprint::limits::kTextBytes, caliper_codes::kBlueprintTooLarge, target.blueprint);
+}
+
+std::string SaveTarget::digest(const std::string& id, std::uint64_t doc, const std::string& draft) const {
+    // A missing file has no hash. Even an empty file has a full SHA-256 digest.
+    auto hash = [](const std::optional<std::string>& file) { return file ? command_sha256_hex(*file) : "-"; };
+    return command_sha256_hex(id + ":" + std::to_string(doc) + ":" + hash(manifest) + ":" +
+                              hash(blueprint) + ":" + command_sha256_hex(draft));
 }
 
 ManifestInfo read_manifest(const fs::path& workspace, const fs::path& file) {
@@ -199,12 +230,12 @@ static Error read_pair(const fs::path& workspace, const fs::path& folder, const 
     if (!fs::is_regular_file(fs::symlink_status(manifest, ec)))
         return Error(caliper_codes::kInstrumentNotFound, "The workspace has no regular instrument manifest for " + id + ".", id);
     out.id = id;
-    if (Error e = read_workspace_file(workspace, manifest, kMaxManifestBytes, out.manifest, caliper_codes::kSessionTooLarge)) return e;
+    if (Error e = read_instrument_text(workspace, manifest, kMaxManifestBytes, out.manifest, caliper_codes::kSessionTooLarge)) return e;
     if (Error e = parse_saved_manifest(out, manifest.u8string())) return e;
     const auto file = folder / fs::u8path(out.blueprint_name);
     if (!fs::is_regular_file(fs::symlink_status(file, ec)))
         return Error(caliper_codes::kBlueprintNotFound, "The instrument has no regular blueprint file.", id);
-    return read_workspace_file(workspace, file, blueprint::limits::kTextBytes, out.blueprint, caliper_codes::kBlueprintTooLarge);
+    return read_instrument_text(workspace, file, blueprint::limits::kTextBytes, out.blueprint, caliper_codes::kBlueprintTooLarge);
 }
 
 Error read_instrument_files(const fs::path& workspace, const std::string& id, SavedInstrument& out) {

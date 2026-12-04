@@ -828,26 +828,30 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     const fs::path blueprint_file = folder / fs::u8path(id + ".blueprint.toml");
-    const bool exists = instrument_saved(id);
+    SaveTarget target;
+    if (Error e = read_save_target(ws(), id, target)) return CommandOutput::fail(e);
+    const bool exists = target.manifest || target.blueprint;
     if (exists && !overwrite)
         return fail(caliper_codes::kInstrumentExists,
                     "An instrument " + id + " is saved already; set overwrite to replace it.", "args.id");
+    const std::string text = blueprint::to_toml(doc->blueprint);
+    if (!user_origin(ctx.invocation.origin) && (exists || ctx.approved_digest) &&
+        (!ctx.approved_digest || *ctx.approved_digest != target.digest(id, doc->id, text)))
+        return fail(caliper_codes::kHistoryConflict, "The save target or draft differs from the approved files.");
     // The manifest id is the one the caller names (the schema holds it to the
     // manifest's grammar). Without one, an overwrite keeps the saved manifest's
     // id and version, and a new instrument is local.<id>.
     const bool named = a.contains("manifest_id");
     std::string manifest_id = str_arg(a, "manifest_id");
     std::string version = "0.1.0";
-    if (exists) {
-        ManifestInfo old = read_manifest(ws(), manifest);
-        if (old.error.code == caliper_codes::kInstrumentNotFound && fs::exists(manifest)) return CommandOutput::fail(old.error);
+    if (target.manifest) {
+        ManifestInfo old = manifest_info(*target.manifest, manifest.u8string());
         if (!old.error && !old.version.empty()) version = old.version;
         if (!named && !old.error) manifest_id = old.id;
     }
     if (manifest_id.empty()) manifest_id = manifest_id_for(id);
     if (Error e = check_manifest_id(ws() / "instruments", manifest_id, id, named ? "args.manifest_id" : "args.id"))
         return CommandOutput::fail(e);
-    const std::string text = blueprint::to_toml(doc->blueprint);
     std::optional<std::string> summary;
     if (doc->blueprint.instrument.description &&
         doc->blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&

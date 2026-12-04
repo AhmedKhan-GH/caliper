@@ -104,6 +104,8 @@ Use `instrument.remove {"id":"digit_view"}` to remove both saved files. If that 
 
 Each of these three commands requires approval when an agent requests it. Each command supports undo and redo. If the saved files change after a step, history refuses to replace the changed files.
 
+Copy, rename, remove, and save require valid UTF-8 in both saved files. An agent’s overwrite approval covers the saved manifest, the saved blueprint, and the open draft. If any of them changes before the overwrite, the agent needs a new approval.
+
 ### Bundled Originals
 
 When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
