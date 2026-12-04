@@ -125,11 +125,13 @@ Digit Occlusion shows how a grey square changes the network output. Drag the squ
 
 The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
 
-Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. A new model step clears the map. The score panel marks prior results as retained while an evaluation is in flight.
+Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
 ## Spatial Invariance
 
 Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
+
+The progress bar counts positions across the probe set. The map appears after all nine shifts of every digit have scores for one model step.
 
 The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
 
