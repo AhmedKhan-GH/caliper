@@ -311,6 +311,13 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
             const std::string sql = "ATTACH '" + attached.string() + "' AS attached_db";
             REQUIRE(data.proxy->query(sql.c_str(), &attach.stream));
         }
+        struct Detach {
+            const ServiceTables<CaliperDataV1>& data;
+            ~Detach() {
+                StreamOutput detach;
+                data.proxy->query("DETACH DATABASE IF EXISTS attached_db", &detach.stream);
+            }
+        } detach_at_exit{data};
         const pid_t probe = fork();
         if (probe == 0) {
             const int fd = open(attached.c_str(), O_RDWR);
@@ -323,10 +330,6 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         int probe_status = 0;
         REQUIRE(waitpid(probe, &probe_status, 0) == probe);
         CHECK((WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0));
-        {
-            StreamOutput detach;
-            REQUIRE(data.proxy->query("DETACH attached_db", &detach.stream));
-        }
 
         const auto empty_sql = "SELECT * FROM points WHERE FALSE";
         const auto empty = read_table(data.direct->query, empty_sql);

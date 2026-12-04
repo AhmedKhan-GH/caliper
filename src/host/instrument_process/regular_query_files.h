@@ -37,7 +37,8 @@ public:
             // of the file drops it. A probe descriptor closed after DuckDB locks the file would
             // thus leave a database file unlocked. A locked open therefore uses the path, as
             // DuckDB does in process, and checks the opened file again. A path that changes to a
-            // pipe between the stat and a read-only open can still block that open.
+            // pipe between the stat and this open can still block the open. That needs a deliberate
+            // swap, and the host process contains faults, not a hostile instrument (trust-model.md).
             auto handle = LocalFileSystem::OpenFile(path, flags, opener);
             if (handle && GetFileType(*handle) != duckdb::FileType::FILE_TYPE_REGULAR)
                 throw duckdb::IOException("Instrument queries require a regular file.");
