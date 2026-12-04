@@ -282,6 +282,8 @@ struct SessionOptions {
     // Called when blueprint.check promotes a staged blueprint onto the live
     // display, with the origin that staged or revealed it.
     std::function<void(CommandOrigin)> on_blueprint_revealed;
+    // Signals a successful saved instrument change, including undo and redo.
+    std::function<void()> on_instruments_changed;
 };
 
 // A rule's reach when the person answers a card: this session, or saved.

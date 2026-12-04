@@ -618,7 +618,7 @@ struct AppSession::Impl {
     std::atomic<uint64_t> journaled{0};        // every journaled command
     std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
     std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
-    std::atomic<uint64_t> instruments_saved{0};  // every instrument.save that succeeded
+    std::atomic<uint64_t> instruments_saved{0};  // saved file changes, including history
 
     // Caliper API's gateway (command_gateway()), and the pending approvals as
     // the last frame without a worker read them, for its approval lookups.
@@ -742,6 +742,7 @@ struct AppSession::Impl {
         run("workspace", [this] {
             const auto t0 = Clock::now();
             cb::SessionOptions so;
+            so.on_instruments_changed = [this] { instruments_saved.fetch_add(1, std::memory_order_acq_rel); };
             so.journal.on_append = [this](const cb::JournalEvent& e) { note(e); };
             so.on_blueprint_revealed = [this](cb::CommandOrigin origin) {
                 const bool agent = origin == cb::CommandOrigin::agent || origin == cb::CommandOrigin::mcp;
@@ -841,7 +842,6 @@ struct AppSession::Impl {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
         }
-        if (e.ok && e.name == "instrument.save") instruments_saved.fetch_add(1, std::memory_order_acq_rel);
         journaled.fetch_add(1, std::memory_order_acq_rel);
         Line l;
         l.name = e.name;

@@ -868,6 +868,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
             doc->displayed_saved_text = doc->saved_text;
         }
     }
+    if (options.on_instruments_changed) options.on_instruments_changed();
     return CommandOutput::ok({{"id", id}, {"manifest", rel(manifest)}, {"blueprint", rel(blueprint_file)}});
 }
 

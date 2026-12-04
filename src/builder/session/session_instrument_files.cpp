@@ -59,6 +59,7 @@ CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) 
         const auto* old_files = from ? &*from : nullptr;
         const auto* new_files = to ? &*to : nullptr;
         if (Error e = change_instrument_files(ws(), old_files, new_files, history)) return e;
+        if (options.on_instruments_changed) options.on_instruments_changed();
         if (doc) {
             update_home(doc->instrument_id, doc->path, doc->id, change->detached_doc, old_files, new_files);
             update_home(doc->displayed_instrument_id, doc->displayed_path, doc->id,
