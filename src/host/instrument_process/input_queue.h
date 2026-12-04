@@ -36,10 +36,12 @@ public:
         reset_before_ = true;
     }
 
-    void append_to(std::vector<Request>& batch) {
+    void append_to(std::vector<Request>& batch, bool geometry_matches = true) {
         if (overflow_ || reset_before_) batch.push_back({Kind::reset_input});
-        batch.insert(batch.end(), events_.begin(), events_.end());
-        events_.clear();
+        if (geometry_matches) {
+            batch.insert(batch.end(), events_.begin(), events_.end());
+            events_.clear();
+        }
         overflow_ = false;
         reset_before_ = false;
     }

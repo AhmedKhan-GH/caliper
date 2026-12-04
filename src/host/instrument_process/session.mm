@@ -153,17 +153,11 @@ public:
         if (!waiting())
             ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)(__bridge void*)slots_[front_], area.Min, area.Max);
         const bool stalled = Clock::now() - last_frame_ >= kShowStopDelay;
-        if (!waiting() && !stalled) return;
+        const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings;
         if (waiting()) {
             ImGui::SetNextWindowPos(area.Min);
             ImGui::SetNextWindowSize(area.GetSize());
-        } else {
-            ImGui::SetNextWindowPos(area.Min);
-        }
-        ImGui::Begin("##instrument-process-state", nullptr, ImGuiWindowFlags_NoDecoration |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
-                     (stalled ? 0 : ImGuiWindowFlags_NoInputs));
-        if (waiting()) {
+            ImGui::Begin("##instrument-process-loading", nullptr, flags | ImGuiWindowFlags_NoInputs);
 #if CALIPER_WITH_BUILDER
             caliper::SourceGate first_frame;
             first_frame.total = 1;
@@ -171,13 +165,16 @@ public:
 #else
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, "Loading instrument");
 #endif
+            ImGui::End();
         }
         if (stalled) {
+            ImGui::SetNextWindowPos(area.Min);
+            ImGui::Begin("##instrument-process-stop", nullptr, flags | ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::TextUnformatted("Waiting for an instrument frame.");
             ImGui::SameLine();
             if (ImGui::Button("Stop")) stop_command_(entry.manifest.id);
+            ImGui::End();
         }
-        ImGui::End();
     }
 
 private:
@@ -249,7 +246,7 @@ private:
         r.scale_y = geometry_.scale_y;
         r.frame = frame;
         r.frame.delta_sec = elapsed_;
-        if (!waiting()) input_queue_.append_to(requests_);
+        input_queue_.append_to(requests_, !waiting());
         requests_.push_back(r);
         pending_geometry_ = geometry_;
         pending_ = r.code;

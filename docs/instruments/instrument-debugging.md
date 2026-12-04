@@ -13,13 +13,13 @@ Breakpoints in the instrument bind only after you open the instrument, because C
 
 ## Instrument Host Process
 
-On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open the instrument, then attach the debugger to `caliper-instrument-host`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page. The app keeps the last complete frame during a resize.
+On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open the instrument, then attach the debugger to `caliper-instrument-host`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page.
 
 The child supports the UI, log, jobs, and device services. If the manifest requires another service, Caliper App loads the library in the app process. Activity names that service. If only the library descriptor requires an unsupported service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
 
 If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child sends no frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
 
-During a resize, the app waits for a complete frame at the new size before it sends clicks. The app combines consecutive pointer moves. If input exceeds the queue limit, the app discards that batch and releases held keys and buttons.
+During a resize, the app shows the loading bar until it has a complete frame at the new size. It then sends clicks for that size. The app combines consecutive pointer moves. If input exceeds the queue limit, the app discards that batch and releases held keys and buttons.
 
 When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. If you switch workspaces during cleanup, the Inspector still lists the closing process. Select **Stop** there if cleanup stalls.
 
