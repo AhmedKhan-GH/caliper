@@ -1439,7 +1439,9 @@ void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, f
 }
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
-                           const caliper::SourceGate& gate, const UiLookColors& look) {
+                           const caliper::SourceGate& gate, const UiLookColors& look,
+                           const caliper::LoadStage* scan) {
+    if (scan) caliper_host::ViewLoading::observe(*scan);
     caliper_host::ViewLoading::observe(gate);
     if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
     if (!caliper_host::ViewLoading::project()) {
@@ -1460,7 +1462,7 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const auto since_id = ImGui::GetID("##loading-since");
     const auto fill_id = ImGui::GetID("##loading-fill");
     const int frame = ImGui::GetFrameCount();
-    const auto stage = caliper::source_load_stage(gate);
+    const auto stage = scan ? *scan : caliper::source_load_stage(gate);
     const int previous = store->GetInt(frame_id, -1);
     const bool fresh = previous < frame - 1;
     if (fresh || store->GetInt(stage_id, -1) != static_cast<int>(stage.id))
@@ -2477,7 +2479,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
-    auto hold_frame = [&]() {
+    auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
             replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max);
         out.loading = !out.source_gate.unavailable;
@@ -2492,8 +2494,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.commands.clear();
         out.commands_queued = 0;
         finish_child_scope();
-        if (!out.kept_last_good_frame)
-            draw_ui_loading_state(content_min, content_max, out.source_gate, look);
+        if (scan || !out.kept_last_good_frame)
+            draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
@@ -2721,7 +2723,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
-    out.plots3d = std::move(backend->plots3d);
     if (impl_->scene_provider) {
         auto sources = impl_->scene_provider->frame_sources();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
@@ -2746,6 +2747,18 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    if (res.scan) {
+        backend->finish_key_mask_frame(false);
+        unwind_attempt(*backend);
+        impl_->image_pool.end_frame(true, false);
+        hold_frame(&*res.scan);
+        // Evaluations supply the next batch. Hold all other output until the scan is complete.
+        for (auto& command : res.commands)
+            if (command.name == "run.eval") out.commands.push_back(std::move(command));
+        out.commands_queued = out.commands.size();
+        return out;
+    }
+    out.plots3d = std::move(backend->plots3d);
     backend->commit_key_mask_frame();
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);

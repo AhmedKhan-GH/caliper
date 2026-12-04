@@ -1572,6 +1572,7 @@ struct UiGuardEntry {
 };
 
 struct UiFrameResult {
+    std::optional<caliper::LoadStage> scan;
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;

@@ -7245,7 +7245,7 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
 
 TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/2/ui.luau";
     const std::string source = read_text_file(path);
     REQUIRE_FALSE(source.empty());
     const auto checked = caliper_ui::check_and_compile_ui_piece(source);
@@ -7280,6 +7280,9 @@ TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and meas
         auto submit = frame();
         REQUIRE(submit.commands.size() == 1);
         REQUIRE(submit.commands[0].name == "run.eval");
+        REQUIRE(submit.scan);
+        REQUIRE(submit.scan->units);
+        CHECK(submit.scan->units->done == 0);
         const auto& bytes = *submit.commands[0].buffers.at("values");
         const std::size_t n = bytes.size() / (784 * sizeof(float));
         REQUIRE(n == (shift ? 18 : 32));
@@ -7319,7 +7322,14 @@ TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and meas
         frame();
         CHECK(input.states["completed"] == 0); // Another control's input cannot become this probe's result.
         input.tensors["eval_result"].values = paired;
-        frame();
+        const auto reply = frame();
+        if (shift) {
+            CHECK_FALSE(reply.scan); // The batch includes every shift for both digits.
+        } else {
+            REQUIRE(reply.scan);
+            REQUIRE(reply.scan->units);
+            CHECK(reply.scan->units->done == n);
+        }
         CHECK(input.states["completed"] == n);
         CHECK(input.states["true_class"] == 7); // The baseline prediction is deliberately wrong.
         CHECK(input.states["score_7"].get<double>() == doctest::Approx(0.2));

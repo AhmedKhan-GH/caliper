@@ -77,6 +77,8 @@ class PageSource final : public BlueprintPanelSource {
 public:
     PageSource(cb::Session& session, const AppSession& app) : session_(session), inner_(session), app_(app) {}
 
+    bool waiting_for_loader() const { return missed_ && app_.worker_busy(); }
+
     cb::PanelData resolve(const cb::blueprint::Blueprint& blueprint, std::string_view panel_id) override {
         if (app_.worker_busy()) {
             missed_ = true;
@@ -993,6 +995,8 @@ struct BlueprintPage::Impl {
                 focus_and_frame();
             }
             ImGui::EndDisabled();
+            if (source && source->waiting_for_loader())
+                ViewLoading::observe(caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the loader"});
             if (recovering && app->worker_busy())
                 ViewLoading::observe(caliper::LoadStage{caliper::LoadStageId::open, "Opening the project"});
             if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status(), ImGui::GetFrameCount());

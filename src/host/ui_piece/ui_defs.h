@@ -648,6 +648,7 @@ declare ui: {
     segmented: (label: string, current: number, items: { string }) -> (number, boolean),
     selectable: (label: string, selected: boolean) -> boolean,
     progress_bar: (fraction: number, label: string?) -> (),
+    scan_progress: (() -> ()) & ((completed: number, total: number) -> ()),
     tooltip: (text: string) -> (),
     image: ((id: string, source: string | TensorData, opts: ImageOpts?) -> ImageInput)
         & ((id: string, values: { number }, width: number, height: number, opts: ImageOpts?) -> ImageInput),

@@ -120,7 +120,10 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
             }
         }
     }
-    if (status && (stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
+    if (stage.id == Id::scan && !status)
+        stage.detail = stage.description() + ". Pause the run to keep the current step.";
+    const bool scan_stopped = stage.id == Id::scan && status && !status->can_evaluate;
+    if (status && (scan_stopped || stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
         // A person's pause or an ended run supplies no duration for the next load.
         progress_->suspend();
         return *status;
