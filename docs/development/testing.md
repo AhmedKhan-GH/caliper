@@ -507,7 +507,7 @@ The item identifies an instrument, piece, panel, or source. Stages can overlap.
 | `run.inventory` | The installed program IDs after an installation or removal |
 | `run.step` | Producer checkpoint with the pass count of each active program |
 | `source.transfer` | From the local producer snapshot stamp to receipt in the viewer slot |
-| `gpu.upload`, `gpu.upload_wait` | Source texture preparation and upload submission, and the wait for a pending frame's uploads |
+| `gpu.upload`, `gpu.upload_wait` | Source texture preparation and upload submission, ImGui texture uploads, and the wait for a pending frame's uploads |
 | `gate.decision` | The panel checks its required sources at the cursor |
 | `view.loading`, `view.unavailable`, `view.ready`, `view.empty`, `view.error` | A change in the state of the visible panels |
 | `first.frame` | From runtime replacement to submission of the first complete frame |

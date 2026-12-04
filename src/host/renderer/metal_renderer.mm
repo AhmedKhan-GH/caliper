@@ -12,6 +12,7 @@
 // live as members / in an internal id table; the uint64 texture ids handed to
 // callers are sequential handles, never raw retained pointers (§5.4).
 #include "../pages/load_frame.h"
+#include "../pages/load_ui_textures.h"
 #include "host_renderer.h"
 #include "../env_gen.h"
 #include "gfx/gfx.h"
@@ -253,8 +254,10 @@ public:
             ImGui::Render();   // consume the frame regardless (matches render())
             if (!canvas_ready_) return;
             if (canvas_enc_ != nil) {
-                ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),
-                                               canvas_cmd_, canvas_enc_);
+                auto* draw_data = ImGui::GetDrawData();
+                caliper_host::draw_with_texture_timings(draw_data, ImGui_ImplMetal_UpdateTexture, [&] {
+                    ImGui_ImplMetal_RenderDrawData(draw_data, canvas_cmd_, canvas_enc_);
+                });
                 [canvas_enc_ endEncoding];
                 if (canvas_mode_ == CANVAS_WINDOW && canvas_drawable_ != nil)
                     [canvas_cmd_ presentDrawable:canvas_drawable_];
@@ -401,8 +404,10 @@ public:
         @autoreleasepool {
             ImGui::Render();                       // consume the frame regardless
             if (frame_enc_ && drawable_) {
-                ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(),
-                                               frame_cmd_, frame_enc_);
+                auto* draw_data = ImGui::GetDrawData();
+                caliper_host::draw_with_texture_timings(draw_data, ImGui_ImplMetal_UpdateTexture, [&] {
+                    ImGui_ImplMetal_RenderDrawData(draw_data, frame_cmd_, frame_enc_);
+                });
                 [frame_enc_ endEncoding];
                 copy_for_capture();                // before present, in the same command buffer
                 [frame_cmd_ presentDrawable:drawable_];

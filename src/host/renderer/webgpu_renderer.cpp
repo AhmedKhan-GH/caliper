@@ -18,6 +18,7 @@
 // The points and scene views draw through the scene core on the same backend
 // (src/host/live/live_points.h, live_scene.h).
 #include "../pages/load_frame.h"
+#include "../pages/load_ui_textures.h"
 #include "webgpu_renderer.h"
 #include "webgpu_programs.h"
 
@@ -173,7 +174,10 @@ void WebGpuRenderer::render(int fb_w, int fb_h) {
 
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device_, nullptr);
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(enc, &rp);
-    ImGui_ImplWGPU_RenderDrawData(ImGui::GetDrawData(), pass);
+    auto* draw_data = ImGui::GetDrawData();
+    caliper_host::draw_with_texture_timings(draw_data, ImGui_ImplWGPU_UpdateTexture, [&] {
+        ImGui_ImplWGPU_RenderDrawData(draw_data, pass);
+    });
     wgpuRenderPassEncoderEnd(pass);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     wgpuQueueSubmit(queue_, 1, &cmd);

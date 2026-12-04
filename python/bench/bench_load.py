@@ -34,9 +34,9 @@ from grand_tour_instrument import (  # noqa: E402
 )
 
 TABS = ("digit_occlusion", "draw", "morph", "spatial_invariance", "grand_tour")
-# The recommendation estimates 1.5 to 2 seconds for a live publication.
-# These windows cap observation and carry no readiness requirement.
-OBSERVE_S = {"launch": 3, "live": 3, "paused": 5, "ended": 2}
+# The first five live passes recorded publications up to 6.10 seconds after a switch.
+# Ten seconds is an observation window estimate and carries no readiness requirement.
+OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
 POLL_S = 0.05
 SETTLE_NS = 150_000_000  # Allow several frames after a logged state change.
 GUARD_S = 90  # Grand Tour startup guard. An expired guard fails the pass.
