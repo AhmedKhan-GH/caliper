@@ -1113,9 +1113,13 @@ bool ensure_targets(DrawRuntime::Impl& m, std::uint32_t width, std::uint32_t hei
     return true;
 }
 
+std::uint64_t buffer_capacity(std::uint64_t size) {
+    return std::max<std::uint64_t>(16, (size + 15) / 16 * 16);
+}
+
 gfx::Buffer make_buffer(gfx::Backend& g, std::uint64_t size, std::uint32_t usage, const char* label) {
     gfx::BufferDesc d;
-    d.size = std::max<std::uint64_t>(16, (size + 15) / 16 * 16);
+    d.size = buffer_capacity(size);
     d.usage = usage;
     d.label = label;
     return g.create_buffer(d);
@@ -1446,7 +1450,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
             s.tex_width = s.tex_height = 1;
             continue;
         }
-        s.capacity = std::max<std::uint64_t>(16, (s.layout.stride + 15) / 16 * 16);
+        s.capacity = buffer_capacity(s.layout.stride);
         if (!account(m, 0, s.capacity, "the resource " + s.id, where)) return m.status.error;
         s.buffer = make_buffer(g, s.capacity, gfx::kStorage | gfx::kCopyDst | (s.index ? gfx::kIndex : 0u), s.id.c_str());
         if (!s.buffer || !zero_buffer(g, s.buffer, s.capacity))
@@ -1619,7 +1623,9 @@ Verdict DrawRuntime::set_resource(const ResourceVersion& version) {
             if (version.size > s->capacity || !s->buffer) {
                 std::uint64_t cap = std::max<std::uint64_t>(16, s->capacity);
                 while (cap < version.size) cap *= 2;
-                cap = std::min(cap, std::max<std::uint64_t>(version.size, (s->declared_bytes + 15) / 16 * 16));
+                cap = std::min(cap, s->declared_bytes);
+                // A storage array needs room for one element even when this version has none.
+                cap = buffer_capacity(std::max<std::uint64_t>(cap, s->layout.stride));
                 if (!account(m, s->capacity, cap, "a version of " + s->id + " of " + std::to_string(version.size) + " bytes",
                              where))
                     return m.status.error;
