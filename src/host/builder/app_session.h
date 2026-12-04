@@ -22,8 +22,8 @@
 // of Caliper API. It drains the queue within a time budget (4 ms by default,
 // at least one command per frame), so a long queue cannot stall drawing. It
 // looks at the next command before running it (CommandQueue::peek()):
-// - data.import, data.query, loader.run, and loader.create or loader.update
-//   with `run`, and the approval of one of them, run on a worker (the host's
+// - data.import, data.query, instrument.list, piece.list, piece.remove, loader.run,
+//   and loader.create or loader.update with `run`, and their approvals, run on a worker (the host's
 //   job system in the app), whose result reaches its caller through the
 //   queue's future. While that worker runs, the frame thread does not call
 //   the queue, the registry, the store or the catalog at all: the registry
@@ -309,6 +309,9 @@ public:
     // A long command runs on the worker: the frame thread must leave the
     // session's queue, registry, store and catalog alone this frame.
     bool worker_busy() const;
+    // instrument.list and piece.list release the document lock before they
+    // scan files. Launch review can read the blueprint during either scan.
+    bool worker_blocks_open_review() const;
     bool script_running() const;
 
     // The blueprint runtime's seam for panel.render; null unbinds it.

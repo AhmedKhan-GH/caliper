@@ -1057,7 +1057,7 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
     cb::Session* s = session.session();
     if (!s) return OpenReview::opens;   // no session yet: no open blueprint to replace
     if (!s->review().on(cb::command_origin_from_name(origin).value_or(cb::CommandOrigin::api))) return OpenReview::opens;
-    if (session.worker_busy()) return OpenReview::unknown;
+    if (session.worker_blocks_open_review()) return OpenReview::unknown;
     const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
     return open && open->dirty ? OpenReview::waits : OpenReview::opens;
 }

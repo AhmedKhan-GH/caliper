@@ -148,7 +148,7 @@ For an [instrument written as a blueprint](../instruments/manifest.md#blueprint-
 {"already_open":false,"id":"local.attention-entropy","note":"Accepted, not open yet: opening it would replace the open blueprint's unsaved changes, so it waits for the person's approval in the app. blueprint.get names the open blueprint once it has opened; if the person denies it, the open blueprint stays as it is.","status":"PENDING_APPROVAL","version":"0.1.0"}
 ```
 
-If a long command blocks blueprint reads, the status is `PENDING`. The open then waits for that command and, if needed, for approval. Every other launch answers `ACTIVE`. A launch with your session token opens at once, and ⌘Z restores the unsaved blueprint.
+During an `instrument.list` or `piece.list` scan, the app can check the open blueprint for unsaved changes. If a long command blocks blueprint reads, the status is `PENDING`. The open then waits for that command and, if needed, for approval. Every other launch answers `ACTIVE`. A launch with your session token opens at once, and ⌘Z restores the unsaved blueprint.
 
 ```json
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}

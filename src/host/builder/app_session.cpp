@@ -100,18 +100,21 @@ cb::CommandOutput failed(const std::string& code, const std::string& message, co
     return cb::CommandOutput::fail(cb::Error(code, message, where));
 }
 
+enum class WorkerTask { none, workspace_scan, other_command };
+
 // The commands that may take long enough to hold a frame: they read files or
 // run queries. history.redo of an import runs its loaders again, but the
 // history commands must run on the frame thread (design/command-layer.md).
-bool runs_on_worker(const cb::CommandInvocation& inv) {
+WorkerTask worker_task(const cb::CommandInvocation& inv) {
     const std::string& n = inv.name;
-    if (n == "data.import" || n == "data.query" || n == "loader.run" ||
-        n == "instrument.list" || n == "piece.list" || n == "piece.remove") return true;
+    if (n == "instrument.list" || n == "piece.list") return WorkerTask::workspace_scan;
+    if (n == "data.import" || n == "data.query" || n == "loader.run" || n == "piece.remove")
+        return WorkerTask::other_command;
     if (n == "loader.create" || n == "loader.update") {
         const auto it = inv.args.find("run");
-        return it != inv.args.end() && it->is_boolean() && it->get<bool>();
+        if (it != inv.args.end() && it->is_boolean() && it->get<bool>()) return WorkerTask::other_command;
     }
-    return false;
+    return WorkerTask::none;
 }
 
 // The jobs tray's label of a command on the worker: its name and, when it
@@ -604,7 +607,7 @@ struct AppSession::Impl {
     double open_ms = 0.0;
     bool failure_reported = false;
     int in_flight = 0;   // worker jobs that make or use the session
-    std::atomic<bool> busy{false};
+    std::atomic<WorkerTask> worker{WorkerTask::none};
     std::shared_ptr<HostBinding> binding;
     AppRunControl run_ctl;   // the session's run control from its adoption until close()
     std::mutex runner_m;     // coordinates set_model_runner() with critical-pressure stops
@@ -888,23 +891,25 @@ struct AppSession::Impl {
         }
     }
 
-    bool on_worker(cb::Session& s, const cb::QueuedItem& item) {
-        if (item.kind == cb::QueuedItem::Kind::invoke) return runs_on_worker(item.invocation);
-        if (item.kind == cb::QueuedItem::Kind::deny) return false;
+    WorkerTask queued_worker_task(cb::Session& s, const cb::QueuedItem& item) {
+        if (item.kind == cb::QueuedItem::Kind::invoke) return worker_task(item.invocation);
+        if (item.kind == cb::QueuedItem::Kind::deny) return WorkerTask::none;
         for (const cb::PendingApproval& p : s.registry().pending_approvals())
-            if (p.approval == item.approval) return runs_on_worker(p.invocation);
-        return false;
+            if (p.approval == item.approval) return worker_task(p.invocation);
+        return WorkerTask::none;
     }
 
-    void start_worker(cb::CommandQueue& q, const std::string& label) {
+    bool worker_busy() const { return worker.load(std::memory_order_acquire) != WorkerTask::none; }
+
+    void start_worker(cb::CommandQueue& q, const std::string& label, WorkerTask task) {
         {
             std::lock_guard<std::mutex> lock(m);
             ++in_flight;
         }
-        busy.store(true, std::memory_order_release);
+        worker.store(task, std::memory_order_release);
         run(label, [this, &q] {
             q.drain(1);
-            busy.store(false, std::memory_order_release);
+            worker.store(WorkerTask::none, std::memory_order_release);
             std::lock_guard<std::mutex> lock(m);
             --in_flight;
             cv.notify_all();
@@ -926,9 +931,11 @@ struct AppSession::Impl {
         while (ran < opt.max_per_frame) {
             const std::optional<cb::QueuedItem> next = q.peek();
             if (!next) break;
-            if (on_worker(s, *next)) {
-                start_worker(q, next->kind == cb::QueuedItem::Kind::invoke ? job_label(next->invocation)
-                                                                           : std::string("approved command"));
+            const WorkerTask task = queued_worker_task(s, *next);
+            if (task != WorkerTask::none) {
+                const auto label = next->kind == cb::QueuedItem::Kind::invoke
+                                     ? job_label(next->invocation) : "approved command";
+                start_worker(q, label, task);
                 break;
             }
             if (next->kind == cb::QueuedItem::Kind::invoke && next->invocation.name == "capture.frame" &&
@@ -962,11 +969,11 @@ struct AppSession::Impl {
         // The run events of what the attached script changed; the ring is
         // safe while a worker holds the registry.
         if (s) run_ctl.feed(s->events());
-        if (!s || busy.load(std::memory_order_acquire)) return;
+        if (!s || worker_busy()) return;
         pump(*s);
         flush_lines();
         // The approvals Caliper API's lookups read, while the registry is free.
-        if (gateway && !busy.load(std::memory_order_acquire)) {
+        if (gateway && !worker_busy()) {
             std::vector<cb::PendingApproval> p = s->registry().pending_approvals();
             std::lock_guard<std::mutex> lock(pending_m);
             pending = std::move(p);
@@ -1353,7 +1360,11 @@ std::string AppSession::open_error() const {
 
 const std::string& AppSession::workspace() const { return impl_->opt.workspace; }
 
-bool AppSession::worker_busy() const { return impl_->busy.load(std::memory_order_acquire); }
+bool AppSession::worker_busy() const { return impl_->worker_busy(); }
+
+bool AppSession::worker_blocks_open_review() const {
+    return impl_->worker.load(std::memory_order_acquire) == WorkerTask::other_command;
+}
 
 bool AppSession::script_running() const { return impl_->script_on.load(); }
 
@@ -1516,6 +1527,7 @@ caliper_builder::Session* AppSession::session() { return nullptr; }
 std::string AppSession::open_error() const { return "the builder is not in this build"; }
 const std::string& AppSession::workspace() const { return impl_->opt.workspace; }
 bool AppSession::worker_busy() const { return false; }
+bool AppSession::worker_blocks_open_review() const { return false; }
 bool AppSession::script_running() const { return false; }
 void AppSession::set_panel_renderer(std::shared_ptr<PanelRenderSeam>) {}
 void AppSession::set_run_link(caliper_live::RunLink*) {}
