@@ -316,6 +316,23 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     CHECK(values_of(d.slots[0].tensor) == std::vector<double>{99, 100});
     CHECK(d.slots[0].live_only);
 
+    // A newer stamped publication cannot supply an earlier frame.
+    live->stamp = 40;
+    live->put(row(40));
+    CHECK(resolve_panel(s, "now", store, {}, &sources, &early).error.code == "resolve.unavailable");
+    // A retained raw view can supply that frame, including a derived source.
+    auto raw_only = s;
+    raw_only.sources.front().history = 0;
+    StepHistory raw_history;
+    raw_history.configure(raw_only);
+    raw_history.append_view("live:act", 4, row(4));
+    ChainContext raw_cursor{nullptr, &raw_history, 5, false};
+    d = resolve_panel(raw_only, "derived", store, {}, &sources, &raw_cursor);
+    REQUIRE(d.error.ok());
+    REQUIRE(d.slots.size() == 1);
+    CHECK(values_of(d.slots[0].tensor) == std::vector<double>{4});
+    CHECK(d.slots[0].snapshot_step == 4);
+
     // The generation follows a held cursor, and panel_generation() agrees.
     const std::uint64_t g25 = resolve_panel(s, "now", store, {}, &sources, &held).generation;
     ChainContext held2{nullptr, &history, 10, false};
@@ -378,7 +395,7 @@ TEST_CASE("a window stacks the kept steps up to the cursor with the step of each
     CHECK(resolve_panel(s, "trail", *opened.store, {}, &sources, &none).error.code == "resolve.unavailable");
 }
 
-TEST_CASE("the loading gate aligns a live history window with a slower snapshot") {
+TEST_CASE("the loading gate resolves a live history window and a slower snapshot at their own cadences") {
     StoreOpen opened = LoaderStore::open(fresh_dir("resolve-aligned-window"));
     REQUIRE(opened.error.ok());
     auto parsed = blueprint::parse_toml(kCursorBlueprint);
@@ -403,8 +420,11 @@ TEST_CASE("the loading gate aligns a live history window with a slower snapshot"
     REQUIRE(data.error.ok());
     REQUIRE(data.slots.size() == 2);
     CHECK(caliper::source_gate(data.sources).complete());
-    CHECK(caliper::source_gate(data.sources).step == 20);
-    CHECK(values_of(data.slots[1].steps) == std::vector<double>{10, 20});
+    CHECK(caliper::source_gate(data.sources).step == 30);
+    CHECK(values_of(data.slots[0].tensor) == std::vector<double>{20, 21});
+    CHECK(data.slots[0].snapshot_step == 20);
+    // `recent` uses a 2-step window over history {10, 20, 30} at live cursor 30.
+    CHECK(values_of(data.slots[1].steps) == std::vector<double>{20, 30});
     CHECK_FALSE(data.slots[0].step.has_value());
     CHECK_FALSE(data.slots[0].live_only);
     CHECK(data.generation == panel_generation(bp, "pair", sources, &at_live));
@@ -412,12 +432,21 @@ TEST_CASE("the loading gate aligns a live history window with a slower snapshot"
     CHECK(at_live.cursor_live);
 }
 
-TEST_CASE("the loading gate finds an older shared stamp and stops when history has none") {
+TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and skips on-demand eval sources") {
     class LivePair final : public CatalogDataSource {
     public:
         std::map<std::string, ServedData> values;
-        std::uint64_t generation(const std::string& id) override { return values.at(id).generation; }
-        ServedData read(const std::string& id, const ServedRequest&) override { return values.at(id); }
+        std::uint64_t generation(const std::string& id) override {
+            const auto it = values.find(id);
+            return it == values.end() ? 0 : it->second.generation;
+        }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            const auto it = values.find(id);
+            if (it != values.end()) return it->second;
+            ServedData missing;
+            missing.error = Error("resolve.unavailable", "missing " + id);
+            return missing;
+        }
     };
     StoreOpen opened = LoaderStore::open(fresh_dir("resolve-common-stamp"));
     REQUIRE(opened.error.ok());
@@ -434,35 +463,116 @@ TEST_CASE("the loading gate finds an older shared stamp and stops when history h
         value.generation = 1;
         live->values[*source.catalog] = value;
     }
+    blueprint::Source eval_src;
+    eval_src.id = "eval_probs";
+    eval_src.catalog = "live:eval.probs";
+    bp.sources.push_back(eval_src);
+
+    blueprint::Source prog_src;
+    prog_src.id = "probe_logits";
+    prog_src.catalog = "live:program.probe_logits";
+    prog_src.history = 16;
+    bp.sources.push_back(prog_src);
+
+    blueprint::Source prog_win;
+    prog_win.id = "probe_trail";
+    prog_win.from = "probe_logits";
+    blueprint::Transform win;
+    win.op = blueprint::TransformOp::window;
+    win.steps = 8;
+    prog_win.transforms.push_back(win);
+    bp.sources.push_back(prog_win);
+
+    blueprint::Source stray_prog;
+    stray_prog.id = "stray_prog";
+    stray_prog.catalog = "live:program.stray";
+    bp.sources.push_back(stray_prog);
+
+    blueprint::Program producer;
+    producer.id = "probe_logits";
+    bp.programs.push_back(producer);
+
     blueprint::Panel panel;
     panel.id = "pair";
     panel.primitive = blueprint::Primitive::ui;
     panel.bind["a"].bindings = {"a"};
     panel.bind["b"].bindings = {"b"};
     bp.panels.push_back(panel);
+
+    blueprint::Panel with_eval;
+    with_eval.id = "with_eval";
+    with_eval.primitive = blueprint::Primitive::ui;
+    with_eval.bind["a"].bindings = {"a"};
+    with_eval.bind["probs"].bindings = {"eval_probs"};
+    bp.panels.push_back(with_eval);
+
+    blueprint::Panel warmup;
+    warmup.id = "warmup";
+    warmup.primitive = blueprint::Primitive::ui;
+    warmup.bind["logits"].bindings = {"probe_logits"};
+    warmup.bind["trail"].bindings = {"probe_trail"};
+    bp.panels.push_back(warmup);
+
+    blueprint::Panel undeclared;
+    undeclared.id = "undeclared";
+    undeclared.primitive = blueprint::Primitive::ui;
+    undeclared.bind["stray"].bindings = {"stray_prog"};
+    bp.panels.push_back(undeclared);
+
     DataSources sources;
     sources.set(CatalogKind::live, live);
     StepHistory history;
     history.configure(bp);
-    history.append("live:a", 10, row(10));
-    history.append("live:a", 20, row(20));
-    history.append("live:b", 10, row(10));
-    history.append("live:b", 30, row(30));
     ChainContext current{nullptr, &history, 30, true};
-    const auto aligned = resolve_panel(bp, "pair", *opened.store, {}, &sources, &current);
-    REQUIRE(aligned.error.ok());
-    CHECK(caliper::source_gate(aligned.sources).complete());
-    CHECK(caliper::source_gate(aligned.sources).step == 10);
-    for (const auto& slot : aligned.slots) {
-        CHECK(values_of(slot.tensor) == std::vector<double>{10, 11});
-        CHECK_FALSE(slot.step.has_value());
-    }
-    history.clear();
-    history.append("live:a", 20, row(20));
-    history.append("live:b", 30, row(30));
+
+    // Mixed cadences (a@20, b@30) are complete at max step 30.
+    const auto mixed = resolve_panel(bp, "pair", *opened.store, {}, &sources, &current);
+    REQUIRE(mixed.error.ok());
+    const auto mixed_gate = caliper::source_gate(mixed.sources);
+    CHECK(mixed_gate.complete());
+    CHECK(mixed_gate.ready == 2);
+    CHECK(mixed_gate.total == 2);
+    CHECK(mixed_gate.step == 30);
+    REQUIRE(mixed.slots.size() == 2);
+    CHECK(values_of(mixed.slots[0].tensor) == std::vector<double>{20, 21});
+    CHECK(values_of(mixed.slots[1].tensor) == std::vector<double>{30, 31});
+
+    // An unpopulated live:eval.* source on a ui panel is on-demand and does not block.
+    const auto eval_panel = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &current);
+    REQUIRE(eval_panel.error.ok());
+    REQUIRE(eval_panel.sources.size() == 2);
+    CHECK(eval_panel.sources[1].on_demand);
+    const auto eval_gate = caliper::source_gate(eval_panel.sources);
+    CHECK(eval_gate.complete());
+    CHECK_FALSE(eval_gate.unavailable);
+
+    // A pending live source keeps complete() false without marking unavailable.
+    ServedData waiting_value;
+    waiting_value.error = Error("resolve.waiting", "waiting for first snapshot");
+    live->values["live:b"] = waiting_value;
     const auto waiting = resolve_panel(bp, "pair", *opened.store, {}, &sources, &current);
     REQUIRE(waiting.error.ok());
-    CHECK_FALSE(caliper::source_gate(waiting.sources).complete());
+    const auto waiting_gate = caliper::source_gate(waiting.sources);
+    CHECK_FALSE(waiting_gate.complete());
+    CHECK_FALSE(waiting_gate.unavailable);
+    CHECK(waiting_gate.ready == 1);
+    CHECK(waiting_gate.total == 2);
+
+    // A declared producer program and its window stay pending during warmup; an undeclared program is unavailable.
+    live->values["live:program.probe_logits"] = waiting_value;
+    live->values["live:program.stray"] = waiting_value;
+    const auto warm = resolve_panel(bp, "warmup", *opened.store, {}, &sources, &current);
+    REQUIRE(warm.error.ok());
+    const auto warm_gate = caliper::source_gate(warm.sources);
+    CHECK_FALSE(warm_gate.complete());
+    CHECK_FALSE(warm_gate.unavailable);
+    CHECK(warm_gate.ready == 0);
+    CHECK(warm_gate.total == 2);
+    const auto bad = resolve_panel(bp, "undeclared", *opened.store, {}, &sources, &current);
+    REQUIRE(bad.error.ok());
+    const auto bad_gate = caliper::source_gate(bad.sources);
+    CHECK_FALSE(bad_gate.complete());
+    CHECK(bad_gate.unavailable);
     CHECK(current.cursor_live);
 }
 

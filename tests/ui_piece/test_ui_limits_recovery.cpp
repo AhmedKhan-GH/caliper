@@ -1386,6 +1386,7 @@ end }
     CHECK(out.shown_step == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     input.bound_sources[0].step = 2;
+    input.bound_sources[1] = {"right", "right", caliper::SourceState::pending, {}};
     input.step = 2;
     out = draw();
     CHECK(out.loading);
@@ -1409,18 +1410,60 @@ end }
     CHECK(out.commands.front().name == "run.pause");
     CHECK(out.commands.front().args["op"] == "resume");
     CHECK(out.shown_step == 1);
-    input.bound_sources[1].step = 2;
+    // Own cadence: left@2 with right@1 swaps cleanly to shown_step 2.
+    input.bound_sources[1] = {"right", "right", caliper::SourceState::ready, 1};
     out = draw();
     CHECK_FALSE(out.loading);
     CHECK(out.shown_step == 2);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    input.bound_sources[1].step = 2;
+    out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK(out.shown_step == 2);
     input.bound_sources[1].state = caliper::SourceState::unavailable;
     out = draw();
     CHECK(out.empty_state);
     CHECK(out.source_gate.missing == "right");
     CHECK_FALSE(out.kept_last_good_frame);
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+TEST_CASE("ui_piece: on-demand bound source returns nil without empty state and emits run.eval") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("on_demand", "on_demand", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("eval_canvas", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    local probs = sources.tensor("eval_probs")
+    ui.text(if probs then "Evaluated" else "Pending Eval")
+    if probs == nil then
+        cmd.run("run.eval", { input = { 1.0, 0.0 } })
+    end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "draw";
+    input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::unavailable, {}, true}};
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(640, 480));
+    ImGui::Begin("On-Demand Gate");
+    const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+    ImGui::End();
+    ui.end_frame();
+    CHECK_FALSE(out.empty_state);
+    CHECK_FALSE(out.loading);
+    CHECK(out.source_gate.complete());
+    CHECK(out.missing_sources.empty());
+    CHECK(out.empty_sources == std::vector<std::string>{"eval_probs"});
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    REQUIRE(out.commands.size() == 1);
+    CHECK(out.commands.front().name == "run.eval");
 }
 
 TEST_CASE("ui_piece: dynamic missing source cannot expose candidate pixels") {

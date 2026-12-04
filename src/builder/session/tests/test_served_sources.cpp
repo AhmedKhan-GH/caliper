@@ -392,7 +392,7 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     f.s->data_sources().set(CatalogKind::live, f.live);
     f.s->data_sources().set(CatalogKind::feed, f.feed);
 
-    // Mixed ui panel: available slot is present, unavailable live slot is omitted, no error.
+    // Mixed ui panel: available slot is present, unavailable on-demand live:eval.* slot is omitted without blocking.
     const PanelData mixed = f.s->resolve("mixed_ui");
     REQUIRE_MESSAGE(mixed.error.ok(), mixed.error.message);
     REQUIRE(mixed.slots.size() == 1);
@@ -400,12 +400,16 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     CHECK(mixed.slots[0].kind == SlotData::Kind::tensor);
     CHECK(mixed.slots[0].tensor.shape() == std::vector<int64_t>{2, 2, 2, 3});
     CHECK(mixed.generation == panel_generation(bp, "mixed_ui", sources));
+    CHECK(caliper::source_gate(mixed.sources).complete());
+    CHECK_FALSE(caliper::source_gate(mixed.sources).unavailable);
 
-    // Cold ui panel with all live bindings unavailable: no error, empty slots, generation matches probe.
+    // Cold ui panel with all on-demand live:eval.* bindings unavailable: no error, gate stays complete.
     const PanelData cold = f.s->resolve("cold_ui");
     REQUIRE_MESSAGE(cold.error.ok(), cold.error.message);
     CHECK(cold.slots.empty());
     CHECK(cold.generation == panel_generation(bp, "cold_ui", sources));
+    CHECK(caliper::source_gate(cold.sources).complete());
+    CHECK_FALSE(caliper::source_gate(cold.sources).unavailable);
 
     // Publishing live:eval.probs bumps the generation probe and populates the slot on re-resolve.
     f.live->put_tensor("live:eval.probs", {10}, {0.1f, 0.2f, 0.3f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.1f});
@@ -436,6 +440,7 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     CHECK(mixed_evicted.slots[0].slot == "available");
     CHECK(mixed_evicted.generation == panel_generation(bp, "mixed_ui", sources));
     CHECK(mixed_evicted.generation != mixed_ready.generation);
+    CHECK(caliper::source_gate(mixed_evicted.sources).unavailable);
 
     const PanelData cold_evicted = f.s->resolve("cold_ui");
     REQUIRE_MESSAGE(cold_evicted.error.ok(), cold_evicted.error.message);

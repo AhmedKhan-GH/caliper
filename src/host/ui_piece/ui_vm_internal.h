@@ -181,7 +181,7 @@ struct UiVm::Impl {
     ~Impl();
     void close();
 
-    void record_missing_source(std::string label);
+    void record_missing_source(std::string slot, std::string label = {});
     void record_empty_source(std::string label);
     void record_nan_source(std::string label);
 

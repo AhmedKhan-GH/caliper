@@ -2484,8 +2484,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (const auto it = source_input->resources.find(std::string(slot)); it != source_input->resources.end()) {
             source.step = it->second.step;
         } else if (has_raw) source.step = raw.step;
-        if (source.step && adjusted_input->step && source.step != adjusted_input->step)
-            source.state = caliper::SourceState::pending;
         bound_sources.push_back(std::move(source));
     };
     impl_->image_pool.begin_frame();

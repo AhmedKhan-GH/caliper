@@ -1334,25 +1334,38 @@ TEST_CASE("programs: a drag in a panel of programs draws each frame with that fr
     CHECK(view->draw_runtimes()[0]->resource_step("arcs") == step);
 }
 
-TEST_CASE("programs: source gate holds program pixels until every resource reaches the new step") {
+TEST_CASE("programs: source gate lets resources advance at their own cadence and holds pixels while pending") {
     BlueprintOffscreen* c = canvas();
     if (!c || !c->native_device()) return;
     ArcsPanel p(c, arcs_blueprint(false), canvas_layer(c));
     auto* view = p.running();
     REQUIRE(view != nullptr);
+    auto arcs = p.res.arcs;
+    for (auto& arc : arcs) arc.weight *= 0.5f;
+    // Advancing arcs while heads and labels stay at step 0 updates arcs at its own cadence.
+    keep_version(p.history, "arcs", arcs, 1);
+    p.draw(2);
+    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 1);
+    CHECK(view->draw_runtimes()[0]->resource_step("heads") == 0);
+    CHECK(view->draw_runtimes()[0]->resource_step("labels") == 0);
+
+    // Removing a declared resource's publication makes it pending and holds the previous pixels.
     std::vector<std::uint8_t> before, held;
     std::string why;
     REQUIRE_MESSAGE(view->read_pixels(&before, &why), why);
-    auto arcs = p.res.arcs;
-    for (auto& arc : arcs) arc.weight *= 0.5f;
-    keep_version(p.history, "arcs", arcs, 1);
+    p.history.clear();
+    keep_version(p.history, "heads", p.res.heads, 2);
+    keep_version(p.history, "arcs", arcs, 2);
     p.draw(2);
     REQUIRE_MESSAGE(view->read_pixels(&held, &why), why);
     CHECK(held == before);
-    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 0);
-    p.publish_step(arcs, 1);
-    p.draw(2);
     CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 1);
+
+    // Publishing the pending resource lets the scene advance to step 2.
+    keep_version(p.history, "labels", p.res.labels, 2);
+    p.draw(2);
+    CHECK(view->draw_runtimes()[0]->resource_step("arcs") == 2);
+    CHECK(view->draw_runtimes()[0]->resource_step("labels") == 2);
 }
 
 // ---- A camera press in a scene panel (live/camera_drag.h) ----------------------------------------

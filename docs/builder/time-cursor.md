@@ -75,7 +75,7 @@ The cursor is live when a blueprint opens, and it moves to each new step. While 
 
 ## Latest at the Cursor
 
-Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. A source with no kept steps shows its newest value, and the info line of the panel says "Live only".
+Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable.
 
 | Panel | At the cursor |
 |---|---|

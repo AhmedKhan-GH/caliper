@@ -737,7 +737,7 @@ int l_plot_line(lua_State* state) {
         const std::string slot = luaL_checkstring(state, 2);
         const auto it = self->active_input->series.find(slot);
         if (it == self->active_input->series.end()) {
-            self->record_missing_source("plot.line(" + slot + ")");
+            self->record_missing_source(slot, "plot.line(" + slot + ")");
             return 0;
         }
         const UiSeriesData& series = it->second;

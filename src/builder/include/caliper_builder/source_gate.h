@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace caliper {
@@ -16,7 +17,12 @@ struct BoundSource {
     std::string slot;
     SourceState state = SourceState::ready;
     std::optional<std::int64_t> step;
+    bool on_demand = false;
 };
+
+inline bool is_on_demand_catalog(std::string_view catalog) {
+    return catalog.rfind("live:eval.", 0) == 0;
+}
 
 struct SourceGate {
     std::size_t ready = 0;
@@ -27,7 +33,7 @@ struct SourceGate {
     bool complete() const { return ready == total; }
 };
 
-// Static sources have no step. Stamped sources must agree before presentation.
+// A timed source is ready at its own cadence once it has a complete publication at or before the cursor.
 inline SourceGate source_gate(const std::vector<BoundSource>& sources) {
     SourceGate out;
     for (const auto& s : sources)
@@ -36,8 +42,10 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources) {
     for (const auto& s : sources) {
         const std::string key = s.source.empty() ? s.slot : s.source;
         auto [it, inserted] = states.try_emplace(key, true, false);
-        it->second.first &= s.state == SourceState::ready && (!s.step || s.step == out.step);
-        it->second.second |= s.state == SourceState::unavailable;
+        const bool ready = s.state == SourceState::ready || s.on_demand;
+        const bool unavail = !s.on_demand && s.state == SourceState::unavailable;
+        it->second.first &= ready;
+        it->second.second |= unavail;
     }
     out.total = states.size();
     for (const auto& [key, state] : states) {
