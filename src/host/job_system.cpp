@@ -1,5 +1,6 @@
 #include "job_system.h"
 #include "crash_guard.h"
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
@@ -21,6 +22,7 @@ std::string JobOwner::fault() const {
 
 namespace {
 thread_local const std::shared_ptr<JobOwner>* t_owner = nullptr;
+constexpr char kPressureStopped[] = "refused: stopped due to critical system memory pressure";
 } // namespace
 
 JobOwnerScope::JobOwnerScope(const std::shared_ptr<JobOwner>& owner)
@@ -41,7 +43,7 @@ struct ControlBlock {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> pressure_stopped{false};
     std::atomic<float> progress{0.0f};
-    std::mutex msg_mutex;
+    mutable std::mutex msg_mutex;
     std::string message;
 };
 static_assert(offsetof(ControlBlock, ctl) == 0);
@@ -95,6 +97,7 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
                           bool guarded, std::shared_ptr<JobOwner> owner) {
     if (!fn) return 0;
     std::lock_guard<std::mutex> lk(mutex_);
+    if (stopped_) return 0;
     reap_finished_locked();
     auto job = std::make_unique<Job>();
     job->id = next_id_++;
@@ -156,7 +159,7 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
         if (raw->block.pressure_stopped.load(std::memory_order_acquire)) {
             {
                 std::lock_guard<std::mutex> lk(raw->block.msg_mutex);
-                raw->block.message = "refused: stopped due to critical system memory pressure";
+                raw->block.message = kPressureStopped;
             }
             raw->failed.store(true);
         }
@@ -167,32 +170,109 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
 }
 
 JobSystem::Job* JobSystem::find(uint64_t id) const {
-    for (auto& j : jobs_)
-        if (j->id == id) return j.get();
-    return nullptr;
+    const auto it = std::lower_bound(jobs_.begin(), jobs_.end(), id,
+        [](const auto& job, uint64_t key) { return job->id < key; });
+    return it != jobs_.end() && (*it)->id == id ? it->get() : nullptr;
 }
 
 void JobSystem::request_cancel(uint64_t id) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (Job* j = find(id)) j->block.cancelled.store(true);
+    const auto remote = remote_jobs_.find(id);
+    if (remote != remote_jobs_.end() && remote->second.view.running)
+        remote->second.cancel_requested = true;
 }
 
 bool JobSystem::is_running(uint64_t id) const {
     std::lock_guard<std::mutex> lk(mutex_);
-    Job* j = find(id);
-    return j && j->running.load();
+    if (Job* j = find(id)) return j->running.load();
+    const auto remote = remote_jobs_.find(id);
+    return remote != remote_jobs_.end() && remote->second.view.running;
 }
 
 bool JobSystem::failed(uint64_t id) const {
     std::lock_guard<std::mutex> lk(mutex_);
-    Job* j = find(id);
-    return j && j->failed.load();
+    if (Job* j = find(id)) return j->failed.load();
+    const auto remote = remote_jobs_.find(id);
+    return remote != remote_jobs_.end() && remote->second.view.failed;
 }
 
 float JobSystem::progress_of(uint64_t id) const {
     std::lock_guard<std::mutex> lk(mutex_);
-    Job* j = find(id);
-    return j ? j->block.progress.load() : 0.0f;
+    if (Job* j = find(id)) return j->block.progress.load();
+    const auto remote = remote_jobs_.find(id);
+    return remote != remote_jobs_.end() ? remote->second.view.progress : 0.0f;
+}
+
+JobSystem::JobView JobSystem::view_of(const Job& job, std::size_t text_bytes) {
+    auto bounded_text = [text_bytes](const std::string& text) {
+        auto end = std::min(text.size(), text_bytes);
+        // If the cut lands inside a UTF-8 character, omit that character.
+        while (end < text.size() && end > 0 && (text[end] & 0xc0) == 0x80) --end;
+        return text.substr(0, end);
+    };
+    JobView view;
+    view.id = job.id;
+    // Read running first. A terminal view must include the worker's last
+    // progress and message, because the child sends that view only once.
+    view.running = job.running.load();
+    view.failed = job.failed.load();
+    view.label = bounded_text(job.label);
+    view.progress = job.block.progress.load();
+    {
+        std::lock_guard<std::mutex> lk(job.block.msg_mutex);
+        view.message = bounded_text(job.block.message);
+    }
+    return view;
+}
+
+std::optional<JobSystem::JobView> JobSystem::next_local_view(uint64_t after,
+                                                            std::size_t text_bytes) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto it = std::upper_bound(jobs_.begin(), jobs_.end(), after,
+        [](uint64_t key, const auto& job) { return key < job->id; });
+    if (it == jobs_.end()) return std::nullopt;
+    auto view = view_of(**it, text_bytes);
+    if (!view.running && (*it)->thread.joinable()) (*it)->thread.join();
+    return view;
+}
+
+uint64_t JobSystem::add_remote_view(JobView view) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const uint64_t id = next_id_++;
+    view.id = id;
+    RemoteJob remote{std::move(view)};
+    if (remote.view.running && critical_pressure_.load(std::memory_order_acquire)) {
+        remote.view.failed = true;
+        remote.view.message = kPressureStopped;
+        remote.cancel_requested = remote.pressure_stopped = true;
+    }
+    remote_jobs_.emplace(id, std::move(remote));
+    return id;
+}
+
+bool JobSystem::update_remote_view(uint64_t id, JobView view) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto it = remote_jobs_.find(id);
+    if (it == remote_jobs_.end() || !it->second.view.running) return false;
+    auto& remote = it->second;
+    view.id = id;
+    if (remote.pressure_stopped) {
+        view.failed = true;
+        view.message = kPressureStopped;
+    }
+    remote.view = std::move(view);
+    return remote.view.running && remote.cancel_requested;
+}
+
+void JobSystem::disconnect_remote_view(uint64_t id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto it = remote_jobs_.find(id);
+    if (it == remote_jobs_.end() || !it->second.view.running) return;
+    auto& view = it->second.view;
+    view.message = "failed: instrument process disconnected";
+    view.failed = true;
+    view.running = false;
 }
 
 std::vector<JobSystem::JobView> JobSystem::views() const {
@@ -201,20 +281,13 @@ std::vector<JobSystem::JobView> JobSystem::views() const {
     // is about the job list, not the thread handles.
     const_cast<JobSystem*>(this)->reap_finished_locked();
     std::vector<JobView> out;
-    out.reserve(jobs_.size());
-    for (auto& j : jobs_) {
-        JobView v;
-        v.id = j->id;
-        v.label = j->label;
-        v.progress = j->block.progress.load();
-        {
-            std::lock_guard<std::mutex> mk(j->block.msg_mutex);
-            v.message = j->block.message;
-        }
-        v.running = j->running.load();
-        v.failed = j->failed.load();
-        if (v.running) out.insert(out.begin(), v); else out.push_back(v);
-    }
+    out.reserve(jobs_.size() + remote_jobs_.size());
+    for (const auto& job : jobs_) out.push_back(view_of(*job));
+    for (const auto& entry : remote_jobs_) out.push_back(entry.second.view);
+    std::sort(out.begin(), out.end(), [](const JobView& a, const JobView& b) {
+        if (a.running != b.running) return a.running;
+        return a.running ? a.id > b.id : a.id < b.id;
+    });
     return out;
 }
 
@@ -239,6 +312,11 @@ void JobSystem::clear_finished() {
     std::vector<std::unique_ptr<Job>> done;
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        auto remote = remote_jobs_.begin();
+        while (remote != remote_jobs_.end()) {
+            if (remote->second.view.running) ++remote;
+            else remote = remote_jobs_.erase(remote);
+        }
         auto it = jobs_.begin();
         while (it != jobs_.end()) {
             if (!(*it)->running.load()) {
@@ -254,11 +332,14 @@ void JobSystem::clear_finished() {
         if (j->thread.joinable()) j->thread.join();
 }
 
-void JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline) {
+bool JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline, bool keep_finished) {
     std::vector<std::unique_ptr<Job>> taken;
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        if (keep_finished) stopped_ = true;
         for (auto& j : jobs_) j->block.cancelled.store(true);
+        for (auto& entry : remote_jobs_)
+            if (entry.second.view.running) entry.second.cancel_requested = true;
         taken.swap(jobs_);
     }
     // Poll the running flags, joining each worker the moment it exits. A
@@ -272,9 +353,9 @@ void JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline) {
             if (!j) continue;
             if (j->running.load()) { any_running = true; continue; }
             if (j->thread.joinable()) j->thread.join();
-            j.reset();
+            if (!keep_finished) j.reset();
         }
-        if (!any_running) return;
+        if (!any_running) break;
         if (std::chrono::steady_clock::now() >= until) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -285,16 +366,27 @@ void JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline) {
     int n = 0;
     std::string names;
     for (auto& j : taken) {
-        if (!j) continue;
+        if (!j || !j->thread.joinable()) continue;
+        if (!j->running.load()) {
+            j->thread.join();
+            continue;
+        }
         if (n++) names += ", ";
         names += "\"" + j->label + "\" (#" + std::to_string(j->id) + ")";
-        if (j->thread.joinable()) j->thread.detach();
+        j->thread.detach();
         (void)j.release();
     }
-    std::fprintf(stderr,
-                 "[jobs] %d job(s) still running %lld ms after cancel; "
-                 "detaching: %s\n",
-                 n, static_cast<long long>(deadline.count()), names.c_str());
+    if (n)
+        std::fprintf(stderr,
+                     "[jobs] %d job(s) still running %lld ms after cancel; "
+                     "detaching: %s\n",
+                     n, static_cast<long long>(deadline.count()), names.c_str());
+    if (keep_finished) {
+        taken.erase(std::remove(taken.begin(), taken.end(), nullptr), taken.end());
+        std::lock_guard<std::mutex> lk(mutex_);
+        jobs_.swap(taken);
+    }
+    return n == 0;
 }
 
 void JobSystem::on_memory_pressure(MemoryPressureLevel level) {
@@ -310,12 +402,19 @@ void JobSystem::on_memory_pressure(MemoryPressureLevel level) {
         j->block.cancelled.store(true);
         {
             std::lock_guard<std::mutex> mk(j->block.msg_mutex);
-            j->block.message = "refused: stopped due to critical system memory pressure";
+            j->block.message = kPressureStopped;
         }
         j->failed.store(true);
         std::fprintf(stderr,
                      "[jobs] job #%" PRIu64 " \"%s\" refused: stopped due to critical system memory pressure\n",
                      j->id, j->label.c_str());
+    }
+    for (auto& entry : remote_jobs_) {
+        auto& remote = entry.second;
+        if (!remote.view.running) continue;
+        remote.view.message = kPressureStopped;
+        remote.view.failed = true;
+        remote.cancel_requested = remote.pressure_stopped = true;
     }
 }
 
