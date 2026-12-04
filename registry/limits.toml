@@ -7409,3 +7409,53 @@ value = 256
 copies = [
     { file = "src/host/instrument_process/input_queue.h", pattern = 'kFrameInputLimit = (?P<value>\d+);' },
 ]
+
+[limit.instrument_service_message_bytes]
+summary = "Maximum combined bytes of text and data in a service message."
+source = "Estimate for a bounded Arrow table, checkpoint, image, or histogram."
+status = "active"
+class = "input_safety"
+value = 67108864
+copies = [
+    { file = "src/host/instrument_process/service_channel.h", pattern = 'kMessageBytes = (?P<value>\d+);' },
+]
+
+[limit.instrument_service_string_bytes]
+summary = "Maximum bytes in a service name, SQL statement, or log line."
+source = "Estimate for diagnostic text and SQL in a local service request."
+status = "active"
+class = "input_safety"
+value = 65536
+copies = [
+    { file = "src/host/instrument_process/service_channel.h", pattern = 'kStringBytes = (?P<value>\d+);' },
+]
+
+[limit.instrument_service_call_timeout_ms]
+summary = "Maximum milliseconds to wait for one instrument service call."
+source = "Estimate for a worker that waits for the app store or the service socket."
+status = "active"
+class = "wait"
+value = 10000
+copies = [
+    { file = "src/host/instrument_process/service_channel.h", pattern = 'kCallTimeoutMs = (?P<value>\d+);' },
+]
+
+[limit.instrument_service_refresh_ms]
+summary = "Interval in milliseconds between telemetry and job updates."
+source = "The Mac telemetry provider samples at 10 Hz."
+status = "active"
+class = "tuning"
+value = 100
+copies = [
+    { file = "src/host/instrument_process/service_channel.h", pattern = 'kRefreshMs = (?P<value>\d+);' },
+]
+
+[limit.instrument_service_log_entries]
+summary = "Maximum log lines in the instrument host queue."
+source = "Estimate for a burst while the worker waits for the app."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "src/host/instrument_process/service_channel.h", pattern = 'kLogEntries = (?P<value>\d+);' },
+]
