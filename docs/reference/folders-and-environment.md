@@ -47,7 +47,9 @@ Caliper writes an ownership marker in each staging folder it creates. Before the
 
 The builder writes the open document, undo and redo stacks, and stacked previews to `session/state.json` under the workspace. The document includes its ID, path, saved text, and working text. The files in `session/blobs/` hold large texts. Each filename is the SHA-256 digest of its contents. Steps that use the same text share one file.
 
-After a change, a background writer stores the blobs and replaces the state file with an atomic rename. Then it removes blobs that the new state no longer needs. If the process stops during a write, the next session reads the last complete state. The journal remains a separate record of commands.
+One session owns the workspace checkpoint. A second session receives `session.state_owned`. After a change, the command writes the blobs and replaces the state file with an atomic rename before it reports success. The frame can draw while the command writes. The builder removes unused blobs after the rename. If the write fails, Activity reports `session.state_write` and the history remains in memory.
+
+The hidden app and the development host handle `SIGTERM`. They cancel queued commands and finish checkpoints for commands that already ran. An unhandled `SIGTERM` or a `SIGKILL` can interrupt the current command. The next session reads the last complete checkpoint, including every change for which a command reported success. A loader file can reach disk before its checkpoint. If the file differs from the version that undo expects, undo reports `history.conflict` and keeps the file.
 
 If the state is corrupt, uses an unsupported version, or refers to a missing blob, the builder moves it to `session/state.json.bad`. It adds a numeric suffix if that name exists. The workspace opens with empty history, and Activity reports the cause. If one undo record is invalid, the builder keeps the steps above it and drops dependent steps in that stack.
 

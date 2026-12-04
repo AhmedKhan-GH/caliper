@@ -20,7 +20,9 @@ While a long command runs on the app's worker, such as an agent's query or impor
 
 ## Session Recovery
 
-Caliper App starts on the landing screen. When the builder opens a workspace, it restores the open blueprint, its unsaved edits, and both history stacks. Undo and Redo use the same groups as before. Each stacked preview keeps its edits and scope. The builder resolves its sources again and reports a preview it cannot restore in Activity.
+Caliper App starts on the landing screen. When the builder opens a workspace, it restores the open blueprint, its unsaved edits, and both history stacks. Undo and Redo use the same groups as before. Each stacked preview keeps its edits and scope. The builder resolves its sources again, including SQL queries. If a dependency is missing, Activity identifies the preview that the builder dropped.
+
+A successful edit survives a process stop. If the checkpoint write fails, Activity reports the error and the edit stays in memory.
 
 If another program changed the saved blueprint, the builder keeps the working copy and marks it unsaved. The next save uses the usual overwrite review. A restart ends open agent turns and clears live run values.
 
