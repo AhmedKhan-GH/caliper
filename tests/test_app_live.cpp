@@ -849,7 +849,11 @@ TEST_CASE("app restore: a landing row opens the recovered edits and both history
     SaveApp first;
     if (!first.start(env, t, "page landing", t.str(""))) return;
     ok(first.port, first.token, "blueprint.new", {{"title", "Board"}});
+    ok(first.port, first.token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
+    ok(first.port, first.token, "panel.create",
+       {{"id", "heads"}, {"primitive", "heatmap"}, {"bind", {{"values", "entropy"}}}});
     ok(first.port, first.token, "instrument.save");
+    const size_t saved_steps = ok(first.port, first.token, "history.list").at("undo").size();
     const json saved = first.blueprint();
     retitle(first, "Board", "First edit");
     const json edited = first.blueprint();
@@ -864,7 +868,8 @@ TEST_CASE("app restore: a landing row opens the recovered edits and both history
 
     SaveApp resumed;
     const std::string script = "page landing;setup dismiss;landing status board READY · unsaved;wait-file " +
-        t.str("open") + ";click instrument:board;key enter;page blueprint;touch " + t.str("opened");
+        t.str("open") + ";click instrument:board;key enter;page blueprint;click panel:heads;key cmd+b;touch " + t.str("opened") +
+        ";wait-file " + t.str("undo") + ";click bar:undo;touch " + t.str("undone");
     if (!resumed.start(env, t, script, t.str(""))) return;
     auto history = [&] { return ok(resumed.port, resumed.token, "history.list"); };
     REQUIRE(history() == stacks);
@@ -873,11 +878,12 @@ TEST_CASE("app restore: a landing row opens the recovered edits and both history
     REQUIRE(resumed.blueprint() == edited);
     REQUIRE(history() == stacks);
     auto step = [&](const char* direction) { ok(resumed.port, resumed.token, direction); };
-    step("history.undo");
+    go_on(t, "undo");
+    resumed.reach(t, "undone");
     CHECK(resumed.blueprint() == saved);
-    step("history.undo");   // The original blueprint.new.
+    for (size_t i = 0; i < saved_steps; ++i) step("history.undo");
     CHECK(history().at("undo").empty());
-    step("history.redo");
+    for (size_t i = 0; i < saved_steps; ++i) step("history.redo");
     step("history.redo");
     CHECK(resumed.blueprint() == edited);
     step("history.redo");

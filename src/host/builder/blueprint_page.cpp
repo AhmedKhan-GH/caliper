@@ -24,6 +24,7 @@
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
+#include "pages/view_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
 #include "pages/landing_screen.h"   // draw_host_status_items
 #include "ui/sternbild_fonts.h"
@@ -81,28 +82,8 @@ public:
             return d;
         }
         const auto displayed = session_.displayed_open_blueprint();
-        auto data = displayed && displayed->blueprint == blueprint ? session_.resolve_displayed(panel_id)
-                                                                  : inner_.resolve(blueprint, panel_id);
-        if (restore_gates) (*restore_gates)[std::string(panel_id)] = caliper::source_gate(data.sources);
-        return data;
-    }
-
-    // Keep the visible panels behind the host status bar until their first complete frame.
-    // Each panel aligns its own sources. Different panels can show different steps.
-    std::optional<std::map<std::string, caliper::SourceGate>> restore_gates;
-
-    std::optional<caliper::SourceGate> waiting_for_restore(BlueprintRuntime& runtime) {
-        if (!restore_gates) return {};
-        if (app_.worker_busy())
-            return caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
-        for (const auto& panel : runtime.layout().panels) {
-            if (auto ui = runtime.ui_panel_output(panel.id); ui && (ui->loading || ui->empty_state))
-                return ui->source_gate;
-            auto it = restore_gates->find(panel.id);
-            if (it != restore_gates->end() && !it->second.complete()) return it->second;
-        }
-        restore_gates.reset();
-        return {};
+        if (displayed && displayed->blueprint == blueprint) return session_.resolve_displayed(panel_id);
+        return inner_.resolve(blueprint, panel_id);
     }
 
     // A panel's served generation (live views, feed channels, metrics), the
@@ -248,6 +229,7 @@ struct BlueprintPage::Impl {
     size_t panels = 0, sources = 0;
     bool has_blueprint = false;
     bool dirty = false;
+    bool restore_loading = false;
     bool layout_locked = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
@@ -736,7 +718,7 @@ struct BlueprintPage::Impl {
             panels = sources = 0;
             return;
         }
-        if (app.activate_restored_document(open->blueprint)) source->restore_gates.emplace();
+        if (app.activate_restored_document(open->blueprint)) restore_loading = true;
         show(open->blueprint, open->id);
         dirty = open->dirty;
         saved_id = open->id.value_or("");
@@ -947,7 +929,8 @@ struct BlueprintPage::Impl {
             }
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
-            const bool recovering = source && source->restore_gates.has_value();
+            const bool recovering = restore_loading && !building();
+            ViewLoading loading(recovering);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
@@ -965,7 +948,9 @@ struct BlueprintPage::Impl {
             }
             ImGui::EndDisabled();
             if (recovering) {
-                if (const auto gate = source->waiting_for_restore(*runtime)) {
+                if (app->worker_busy())
+                    ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+                if (const auto* gate = loading.gate()) {
                     ImGui::SetCursorScreenPos(area.Min);
                     ImGui::BeginChild("##restore_status", area.GetSize(), ImGuiChildFlags_None,
                                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -974,6 +959,7 @@ struct BlueprintPage::Impl {
                     ImGui::End();
                     return;
                 }
+                restore_loading = false;
             }
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
@@ -1202,7 +1188,7 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     Impl& im = *impl_;
     im.bind(session);
     im.from_file = true;
-    if (im.source) im.source->restore_gates.reset();
+    im.restore_loading = false;
     im.dirty = false;
     im.show(file.blueprint, std::nullopt);
     return true;

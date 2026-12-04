@@ -1,4 +1,5 @@
 #include "ui_piece/ui_clock.h"
+#include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
@@ -1430,6 +1431,7 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (!dl) return;
+    caliper_host::ViewLoading::observe(gate);
     const float width = std::max(1.0f, std::min(360.0f, rect_max.x - rect_min.x - 32.0f));
     const float x = rect_min.x + (rect_max.x - rect_min.x - width) * 0.5f;
     const float y = rect_min.y + (rect_max.y - rect_min.y) * 0.5f - 36.0f;
