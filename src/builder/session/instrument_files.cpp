@@ -323,7 +323,8 @@ static Error publish_instrument(const fs::path& workspace, const SavedInstrument
 
 // The caller holds the workspace lock from its first source read through publication.
 Error change_instrument_files(const fs::path& workspace, const SavedInstrument* before,
-                              const SavedInstrument* after, bool history) {
+                              const SavedInstrument* after, bool history, bool& published) {
+    published = false;
     const fs::path root = workspace / "instruments";
     const Error conflict(caliper_codes::kHistoryConflict, "The saved instrument changed after this step.");
     if (Error e = check_instrument_folder(workspace, "")) return e;
@@ -339,13 +340,14 @@ Error change_instrument_files(const fs::path& workspace, const SavedInstrument* 
         if (Error e = check_manifest_id(root, after->manifest_id, before ? before->id : "", "args.id"))
             return history ? conflict : e;
         if (Error e = publish_instrument(workspace, *after, history)) return e;
+        published = true;
     }
     if (before) {
         fs::path retired;
         if (auto ec = caliper_workspace::make_stage(workspace, retired)) return file_error(ec);
         auto ec = caliper_workspace::move_directory(workspace, fs::path("instruments") / before->id,
                                                    retired / caliper_workspace::kStageFiles);
-        // The live operation is complete. Startup can finish cleanup after a process exit.
+        // Startup can finish cleanup after a process exit.
         caliper_workspace::discard_stage(workspace, retired);
         if (ec) return file_error(ec);
     }

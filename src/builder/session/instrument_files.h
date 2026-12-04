@@ -58,7 +58,7 @@ Error check_manifest_id(const std::filesystem::path& root, const std::string& ma
 Error parse_saved_manifest(SavedInstrument& files, const std::string& path);
 std::string instrument_digest(const SavedInstrument& files);
 Error change_instrument_files(const std::filesystem::path& workspace, const SavedInstrument* before,
-                              const SavedInstrument* after, bool history);
+                              const SavedInstrument* after, bool history, bool& published);
 
 // The manifest of an instrument written as a blueprint, in the key order of the blueprint format page.
 std::string manifest_text(const std::string& manifest_id, const std::string& name, const std::string& version,

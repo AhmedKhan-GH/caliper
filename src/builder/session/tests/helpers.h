@@ -83,8 +83,7 @@ inline void write_safetensors_f32(const std::string& path, const std::string& na
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
-inline std::unique_ptr<caliper_builder::Session> open_session(const std::string& ws) {
-    caliper_builder::SessionOptions options;
+inline std::unique_ptr<caliper_builder::Session> open_session(const std::string& ws, caliper_builder::SessionOptions options = {}) {
     options.registry.check_results = true;  // every result must pass its schema
     auto opened = caliper_builder::Session::open(ws, options);
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.code << ": " << opened.error.message);

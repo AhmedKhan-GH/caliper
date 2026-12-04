@@ -102,7 +102,7 @@ Use `instrument.rename {"id":"my_tour","to":"digit_view"}` to change the workspa
 
 Use `instrument.remove {"id":"digit_view"}` to remove both saved files. If that instrument is open, the document stays open as an unsaved draft. Undo restores both file texts and attaches the draft to its folder again. Rename and remove refuse a folder that contains extra files.
 
-Each of these three commands requires approval when an agent requests it. Each command supports undo and redo. A shared merge key keeps a separate undo record for each file operation. If the saved files change after a step, history refuses to replace the changed files.
+Each of these three commands requires approval when an agent requests it. Each command supports undo and redo. Each command keeps its own undo record when the caller reuses a merge key. If the saved files change after a step, history refuses to replace the changed files.
 
 Copy, rename, remove, and save require valid UTF-8 in both saved files. An agent’s overwrite approval covers the saved manifest, the saved blueprint, and the open draft. If any of them changes before the overwrite, the agent needs a new approval.
 

@@ -1,6 +1,7 @@
 #include "session_internal.h"
 #include "../workspace_files.h"
 
+#include <cstdio>
 #include <stdexcept>
 
 namespace caliper_builder {
@@ -73,17 +74,24 @@ bool valid_instrument_files(const json& fields) {
 }
 
 Error apply_change(const fs::path& workspace, std::optional<Document>& doc, InstrumentChange& change,
-                   bool reverse, bool history) {
+                   bool reverse, bool history, const SessionOptions& options) {
     const auto& from = reverse ? change.after : change.before;
     const auto& to = reverse ? change.before : change.after;
     const auto* old_files = from ? &*from : nullptr;
     const auto* new_files = to ? &*to : nullptr;
-    if (Error e = change_instrument_files(workspace, old_files, new_files, history)) return e;
-    if (doc) {
+    bool published = false;
+    Error e = change_instrument_files(workspace, old_files, new_files, history, published);
+    if (e && !published) return e;
+    if (e) {
+        e.message = "Caliper published " + new_files->id + " and could not remove " + old_files->id + ". " + e.message;
+        if (options.on_instrument_warning) options.on_instrument_warning(e.message);
+        else std::fprintf(stderr, "%s\n", e.message.c_str());
+    } else if (doc) {
         update_home(doc->instrument_id, doc->path, doc->id, change.detached_doc, old_files, new_files);
         update_home(doc->displayed_instrument_id, doc->displayed_path, doc->id, change.detached_display, old_files, new_files);
     }
-    return {};
+    if (options.on_instruments_changed) options.on_instruments_changed();
+    return e;
 }
 
 }  // namespace
@@ -96,10 +104,9 @@ void Session::Impl::bind_instrument_undo() {
         if (ec) return Error(caliper_codes::kSessionIo, "The workspace could not be locked: " + ec.message());
         InstrumentChange change{read_saved(fields.at("before")), read_saved(fields.at("after")),
                                 fields.at("detached_doc").get<std::uint64_t>(), fields.at("detached_display").get<std::uint64_t>()};
-        if (Error e = apply_change(ws(), doc, change, undo, true)) return e;
+        if (Error e = apply_change(ws(), doc, change, undo, true, options)) return e;
         fields["detached_doc"] = change.detached_doc;
         fields["detached_display"] = change.detached_display;
-        if (options.on_instruments_changed) options.on_instruments_changed();
         return {};
     });
 }
@@ -126,8 +133,7 @@ CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) 
         if (Error e = retarget_instrument(*change.after, target, copy)) return CommandOutput::fail(e);
     }
     if (!copy) change.before = std::move(saved);
-    if (Error e = apply_change(ws(), doc, change, false, false)) return CommandOutput::fail(e);
-    if (options.on_instruments_changed) options.on_instruments_changed();
+    if (Error e = apply_change(ws(), doc, change, false, false, options)) return CommandOutput::fail(e);
     UndoRecord record{kInstrumentFiles, {{"before", saved_fields(change.before)}, {"after", saved_fields(change.after)},
                                         {"detached_doc", change.detached_doc}, {"detached_display", change.detached_display}}};
     return CommandOutput::ok({{"id", remove ? source : target}}, std::move(record));

@@ -40,7 +40,7 @@ Launching an instrument written as a blueprint opens the same page. You launch i
 
 The instrument is `ACTIVE` in the list while its page shows, and `READY` again after Home, which returns to its row. The landing screen lists the workspace's blueprint-based instruments under Projects and the others under Instruments.
 
-The app refreshes its workspace catalog after each successful `instrument.save`, `instrument.copy`, `instrument.rename`, or `instrument.remove`. Undo and redo of a file change also refresh the catalog. The next frame shows the change in `app.instruments` and makes it available to `app.launch`, even while a library instrument runs.
+The app refreshes its workspace catalog after each successful `instrument.save`, `instrument.copy`, `instrument.rename`, or `instrument.remove`. Undo and redo of a file change also refresh the catalog. If a rename publishes the new folder but cannot remove the old one, the app refreshes the catalog and logs both IDs. The next frame shows the change in `app.instruments` and makes it available to `app.launch`, even while a library instrument runs.
 
 In place of a library instrument's epoch, services and binary, the Inspector shows a blueprint-based instrument's kind, the blueprint's format version, its numbers of panels and sources, and its blueprint file. The file is relative to the workspace for an instrument saved there, and otherwise has the home folder written `~`.
 

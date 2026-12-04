@@ -12,6 +12,7 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <set>
 
 #include "../../../caliper_versions.gen.h"
@@ -49,9 +50,9 @@ struct Fixture {
         s = open_session(ws);
     }
 
-    void reopen() {
+    void reopen(SessionOptions options = {}) {
         s.reset();
-        s = open_session(ws);
+        s = open_session(ws, std::move(options));
     }
 };
 
@@ -673,6 +674,9 @@ TEST_CASE("rename and remove restore both saved files and preserve the open draf
 
 TEST_CASE("two removes with the same merge key restore each instrument in its own undo step") {
     Fixture f("instrument-remove-merge");
+    SessionOptions options;
+    options.registry.steady_now = [] { return std::chrono::steady_clock::time_point{}; };
+    f.reopen(std::move(options));
     ok(*f.s, "blueprint.new", {{"title", "First"}});
     ok(*f.s, "instrument.save", {{"id", "first"}});
     ok(*f.s, "instrument.copy", {{"from", "first"}, {"id", "second"}});
@@ -718,11 +722,20 @@ TEST_CASE("restart after rename publication preserves both readable instruments"
     const auto manifest = read_text((root / "first/first.caliper.toml").string());
     const auto blueprint = read_text((root / "first/first.blueprint.toml").string());
 #ifdef __APPLE__
+    int changes = 0;
+    std::string warning;
+    SessionOptions options;
+    options.on_instruments_changed = [&] { ++changes; };
+    options.on_instrument_warning = [&](const std::string& message) { warning = message; };
+    f.reopen(std::move(options));
     // An immutable source stops the real rename at its second directory move.
     REQUIRE(::chflags((root / "first").c_str(), UF_IMMUTABLE) == 0);
     const auto result = invoke(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}});
     REQUIRE(::chflags((root / "first").c_str(), 0) == 0);
     REQUIRE(result.error.code == "instrument.write_failed");
+    CHECK(changes == 1);
+    CHECK(warning.find("published second") != std::string::npos);
+    CHECK(warning.find("could not remove first") != std::string::npos);
 #else
     // Recreate the same on-disk state using the actual published destination.
     ok(*f.s, "instrument.rename", {{"id", "first"}, {"to", "second"}});
