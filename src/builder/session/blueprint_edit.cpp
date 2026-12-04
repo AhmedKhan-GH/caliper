@@ -1,3 +1,4 @@
+#include "../load_log.h"
 #include "caliper_codes.gen.h"
 
 #include <caliper_builder/session/blueprint_edit.h>
@@ -742,12 +743,15 @@ blueprint::Blueprint new_blueprint_from_args(const json& args) {
 BlueprintTextCheck check_blueprint_text(std::string_view text, const blueprint::SourceResolver& resolver) {
     BlueprintTextCheck out;
     try {
+        caliper_load::Span parse{"instrument.parse", "blueprint"};
         blueprint::ParseResult parsed = blueprint::parse_toml(text);
+        parse.finish();
         if (!parsed.ok()) {
             out.diagnostics = std::move(parsed.diagnostics);
             out.error = first_blueprint_error(out.diagnostics);
             return out;
         }
+        caliper_load::Span validate{"instrument.validate", "blueprint"};
         blueprint::ValidationReport report = blueprint::validate(parsed.blueprint, resolver);
         blueprint::locate(report.diagnostics, parsed.positions);
         out.diagnostics = std::move(report.diagnostics);

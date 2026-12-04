@@ -1,6 +1,8 @@
 """Programmable graphics pieces: manifest checks, derive compilation, resource chunking, and relay."""
 from __future__ import annotations
 
+from . import _load_log
+
 from collections import deque
 import itertools
 import math
@@ -34,6 +36,7 @@ from ._programs_types import (
 _VERSIONS = itertools.count()   # the counter of versions in parts ("split" "version"), for every link
 
 
+@_load_log.timed("run.install")
 def install_piece(program_id: str, *, piece: dict, manifest: dict, bind: dict | None = None,
                   params: dict | None = None, panel: str | None = None, segments=None,
                   common: str = "", derive: str = "", draw: str = "") -> dict:
@@ -98,6 +101,8 @@ def install_piece(program_id: str, *, piece: dict, manifest: dict, bind: dict | 
         except _Refused as r:
             p.state = "refused"
             p.error = r.error
+        if _load_log.enabled:
+            _load_log.inventory(_mod._PROGS, _mod._DRAWN)
         _mod._set_active()
         item = p.item()
         if p.state != "refused":

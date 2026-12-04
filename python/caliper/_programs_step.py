@@ -150,6 +150,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         for p in live:
             if p.warm > 0:
                 p.warm -= 1
+                if _mod._load_log.enabled and p.warm == 0:
+                    _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
         work = ring.gate_cost if ring is not None and is_pass and ring.gate_open else 0.0
         done = [] if interp else _mod._mark(marks, step, now, is_pass)
         if work > 0.0 and done:

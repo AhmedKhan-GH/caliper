@@ -1,3 +1,4 @@
+#include "../../builder/load_log.h"
 #include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
 #include "ui_piece/ui_defs.h"
@@ -3471,7 +3472,8 @@ DecodedUiImage parse_and_rasterize_ui_image(
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
     double timeout_ms,
-    std::size_t max_source_bytes) {
+    std::size_t max_source_bytes,
+    std::string_view piece) {
     UiCheckResult out;
 
     static std::once_flag s_init_heap_limit;
@@ -3489,6 +3491,7 @@ UiCheckResult check_and_compile_ui_piece(
     }
 
     try {
+        caliper_load::Span check{"luau.check", piece};
         InMemoryFileResolver file_resolver;
         file_resolver.sources.emplace(kUiModuleName, std::string(source));
 
@@ -3622,6 +3625,7 @@ UiCheckResult check_and_compile_ui_piece(
         return out;
     }
 
+    caliper_load::Span compile{"luau.compile", piece};
     Luau::BytecodeBuilder bytecode_builder;
     Luau::CompileOptions compile_opts;
     compile_opts.optimizationLevel = 1;
@@ -4381,7 +4385,7 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
 UiVm::UiVm() : impl_(std::make_unique<Impl>()) {}
 UiVm::~UiVm() = default;
 
-bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
+bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_view piece) {
     impl_->close();
     impl_->diagnostic = UiDiagnostic{};
     impl_->limits = lim;
@@ -4395,7 +4399,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim) {
     const UiCheckResult checked = check_and_compile_ui_piece(
         source,
         limits::kTypeCheckMsMax,
-        lim.max_source_bytes);
+        lim.max_source_bytes, piece);
     if (!checked.ok()) {
         impl_->diagnostic = checked.diagnostic;
         return false;

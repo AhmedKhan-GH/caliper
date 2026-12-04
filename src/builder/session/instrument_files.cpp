@@ -1,3 +1,4 @@
+#include "../load_log.h"
 #include "caliper_codes.gen.h"
 #include "instrument_files.h"
 #include "../workspace_files.h"
@@ -40,6 +41,7 @@ static Error parse_manifest(const std::string& text, const std::string& path, to
 ManifestInfo manifest_info(const std::string& text, const std::string& path) {
     ManifestInfo out;
     toml::table table;
+    caliper_load::Span span{"instrument.parse", "manifest"};
     out.error = parse_manifest(text, path, table);
     if (out.error) return out;
     const toml::table* instrument = table["instrument"].as_table();
@@ -58,6 +60,7 @@ ManifestInfo manifest_info(const std::string& text, const std::string& path) {
 
 Error read_workspace_file(const fs::path& workspace, const fs::path& path, std::size_t limit,
                           std::string& text, const char* size_code) {
+    caliper_load::Span span{"instrument.read", "workspace file"};
     const auto ec = caliper_workspace::read_regular(workspace, path.lexically_relative(workspace), limit, text);
     if (ec == std::errc::file_too_large) return Error(size_code, "The file exceeds its size limit.", path.u8string());
     if (ec) return Error(caliper_codes::kSessionIo, "The workspace file could not be read.", path.u8string());

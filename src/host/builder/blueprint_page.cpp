@@ -25,6 +25,7 @@
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
+#include "pages/load_frame.h"
 #include "pages/view_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
 #include "pages/landing_screen.h"   // draw_host_status_items
@@ -711,6 +712,7 @@ struct BlueprintPage::Impl {
         const uint64_t j = app.journaled();
         const uint64_t o = app.blueprints_opened();
         if (journal_read && *journal_read == j && opens_read && *opens_read == o) return;
+        const bool new_open = !opens_read || *opens_read != o;
         journal_read = j;
         opens_read = o;
         const std::optional<cb::OpenBlueprint> open = bound->displayed_open_blueprint();
@@ -724,6 +726,8 @@ struct BlueprintPage::Impl {
             return;
         }
         if (app.activate_restored_document(open->blueprint)) restore_loading = true;
+        if (caliper_load::file && open->id && (new_open || !has_blueprint || *open->id != instrument_id))
+            load_frame().begin(*open->id);
         show(open->blueprint, open->id);
         dirty = open->dirty;
         saved_id = open->id.value_or("");
@@ -759,6 +763,7 @@ struct BlueprintPage::Impl {
     }
 
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
+        caliper_load::Span span{"viewer.show", open_id ? std::string_view(*open_id) : std::string_view{}};
         if (!open_id || *open_id != instrument_id) group_panel_loading = false;
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
@@ -945,7 +950,7 @@ struct BlueprintPage::Impl {
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
-            ViewLoading loading(recovering || (group_panel_loading && !building()));
+            ViewLoading loading(recovering || caliper_load::file || (group_panel_loading && !building()));
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
@@ -958,12 +963,15 @@ struct BlueprintPage::Impl {
                 builder->draw(area, *runtime, look, &focused);
             } else {
                 runtime->set_empty_hint({});
+                const auto draw_start = caliper_load::file ? load_frame().draw_start() : 0;
                 runtime->draw(area, look);
+                if (draw_start) load_frame().drew(draw_start);
                 focus_and_frame();
             }
             ImGui::EndDisabled();
             if (recovering && app->worker_busy())
                 ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+            if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status());
             if (recovering && !loading.gate()) restore_loading = false;
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
@@ -1025,7 +1033,7 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            if (const auto* gate = loading.gate()) {
+            if (const auto* gate = (recovering || (group_panel_loading && !building())) ? loading.gate() : nullptr) {
                 ImGui::SetCursorScreenPos(area.Min);
                 ImGui::BeginChild("##view_status", area.GetSize(), ImGuiChildFlags_None,
                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);

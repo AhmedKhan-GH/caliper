@@ -1,3 +1,4 @@
+#include "../../builder/load_log.h"
 #include "ui_piece/ui_clock.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
@@ -2146,6 +2147,7 @@ struct UiPanelHost::Impl {
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> shown_scene_sources;
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
+    std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
     std::uint64_t shown_revision = 0;
@@ -2203,7 +2205,7 @@ void UiPanelHost::set_piece(
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
-    impl_->vm.load(impl_->source, impl_->limits);
+    impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
 }
 
 void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
@@ -2406,7 +2408,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         has_external_sources = !sources.empty();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
     }
-    out.source_gate = caliper::source_gate(bound_sources, held_step);
+    auto check_sources = [&] {
+        caliper_load::Span span{"gate.decision", input.panel_id};
+        return caliper::source_gate(bound_sources, held_step);
+    };
+    out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
     auto hold_frame = [&]() {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
@@ -2439,6 +2445,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     if (impl_->pending_frame.valid) {
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready()) {
+            if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
             impl_->image_pool.promote_pending();
             impl_->last_good_frame = std::move(impl_->pending_frame);
             impl_->pending_frame.clear();
@@ -2477,7 +2484,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         adjusted_input->step = source_input->step;
         adjusted_input->source_revision = source_input->source_revision;
         bound_sources = source_input->bound_sources;
-        out.source_gate = caliper::source_gate(bound_sources, held_step);
+        out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
     if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
@@ -2656,7 +2663,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         auto sources = impl_->scene_provider->frame_sources();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
     }
-    out.source_gate = caliper::source_gate(bound_sources, held_step);
+    out.source_gate = check_sources();
     if (!out.source_gate.complete()) {
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
@@ -2704,6 +2711,7 @@ UiPanelDrawOutput UiPanelHost::draw(
                 impl_->pending_revision = active_input->source_revision;
                 impl_->pending_input = retain_input();
                 impl_->pending_scene_sources = scene_snapshot;
+                if (caliper_load::file) impl_->upload_start = caliper_load::now();
                 impl_->uploads_done = std::move(done);
                 out.state_writes = std::move(res.state_writes);
                 out.pick_write = std::move(res.pick_write);

@@ -486,6 +486,34 @@ Several test-only environment variables control scripted UI input, approval deci
 
 The frame log includes a `sources` column with JSON for each UI panel. It reports the displayed step, scene resource step, cursor step, live mode, and the loading, empty, partial, and held-frame flags. The cursor value follows the frame commit, thus a UI cursor write can advance it before the next displayed frame. These values distinguish an upload wait from a slow complete frame.
 
+### Load Stage Log
+
+Set `CALIPER_LOAD_LOG` to a file beside the frame log. The app and its local Python run append to this file.
+An unset variable disables the clocks and file writes. Use a new file for each app session.
+
+Each line contains five tab-separated fields. They are the stage name, item, start time, end time, and model step.
+Both times use nanoseconds from the same machine's monotonic clock. A step of `-1` means the stage has no step.
+The item identifies an instrument, piece, panel, or source. Stages can overlap.
+
+| Stage | Interval |
+|---|---|
+| `instrument.open` | The instrument command on the session thread |
+| `instrument.read`, `instrument.parse`, `instrument.validate` | Workspace file read, manifest or blueprint parse, and blueprint validation |
+| `viewer.show`, `viewer.draw` | Runtime replacement and the first panel draw after an open |
+| `luau.check`, `luau.compile` | Strict check and bytecode compile for one piece |
+| `shader.create`, `pipeline.create` | Native shader library and pipeline creation on a cache miss |
+| `run.install`, `run.compile` | Producer installation, shader preparation, and device compile |
+| `run.warmup`, `run.first_publish` | From program creation to the end of warm-up and to the first output offer |
+| `run.inventory` | The installed program IDs after an installation or removal |
+| `source.transfer` | From the local producer snapshot stamp to receipt in the viewer slot |
+| `gpu.upload`, `gpu.upload_wait` | Source texture preparation and upload submission, and the wait for a pending frame's uploads |
+| `gate.decision` | The panel checks its required sources at the cursor |
+| `view.loading`, `view.unavailable`, `view.ready` | A change in the state of the visible panels |
+| `first.frame` | From runtime replacement to submission of the first complete frame |
+
+A paused run can bypass warm-up. A retained source can reach the view without a new publication.
+Only compare transfer times when the producer and viewer use the same clock.
+
 ## Test Runs
 
 The `release`, `debug`, and `release-notorch` presets configure with `BUILD_TESTS=ON`:

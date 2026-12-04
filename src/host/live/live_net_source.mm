@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
 #include "live/scene_piece_form.h"
@@ -1724,6 +1725,8 @@ private:
         m.copied = payload + aux_bytes;   // received into the slot: one copy
         slot.meta = m;
         v.published = idx;
+        if (caliper_load::file)
+            caliper_load::record("source.transfer", v.name, s.stamp_ns, caliper_load::now(), m.step == INT64_MIN ? -1 : m.step);
     }
 
     void on_series(const wire::Series& s) {

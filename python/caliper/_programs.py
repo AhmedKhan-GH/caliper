@@ -73,7 +73,7 @@ import threading
 import time
 import warnings
 
-from . import _controls
+from . import _controls, _load_log
 from ._codes_gen import (
     PROGRAM_BAD_TARGET,
     PROGRAM_IMPORT_REFUSED,
@@ -478,6 +478,7 @@ def _resolve_inputs(inputs):
     return tensors
 
 
+@_load_log.timed("run.compile")
 def _compile(p: _Program) -> None:
     """Import the inputs and compile the program; raises _Refused or _Waiting."""
     if p.kind == "piece":
@@ -560,6 +561,7 @@ def _warn_once(key, text) -> None:
 
 
 # ---- the facade ---------------------------------------------------------------------------------
+@_load_log.timed("run.install")
 def install(program_id: str, declaration: dict, wgsl: str, *, scene: str | None = None,
             sha256: str = "") -> dict:
     """Install a program, or replace the program with the same id.
@@ -580,7 +582,7 @@ def install(program_id: str, declaration: dict, wgsl: str, *, scene: str | None 
     Raises:
         RuntimeError: Installed programs and pending output removals occupy all 16 admission slots.
     """
-    _prepare(str(wgsl), (declaration or {}).get("entry"))
+    _prepare(program_id, str(wgsl), (declaration or {}).get("entry"))
     with _LOCK:
         _check_output_capacity(program_id)
         _remove(program_id)
@@ -602,13 +604,16 @@ def install(program_id: str, declaration: dict, wgsl: str, *, scene: str | None 
         except _Refused as r:
             p.state = "refused"
             p.error = r.error
+        if _load_log.enabled:
+            _load_log.inventory(_PROGS, _DRAWN)
         _set_active()
         item = p.item()
     _notify([item])
     return item
 
 
-def _prepare(wgsl: str, entry) -> None:
+@_load_log.timed("run.compile")
+def _prepare(program_id: str, wgsl: str, entry) -> None:
     """Compile the program for the device before the lock: the compile under the lock then takes
     the compiled library and pipeline. A failure here is reported again by that compile."""
     try:
@@ -661,6 +666,8 @@ def _remove(program_id: str, *, clear_output=False):
             p = _DRAWN.pop(str(program_id), None)
             if p is not None:
                 _retire_output(p, clear_output)
+                if _load_log.enabled:
+                    _load_log.inventory(_PROGS, _DRAWN)
             return p
         rt = _STATE["rt"]
         if rt is not None and p.handle is not None:
@@ -672,6 +679,8 @@ def _remove(program_id: str, *, clear_output=False):
         if not _PROGS:
             _drop_act_hooks()
         _retire_output(p, clear_output)
+        if _load_log.enabled:
+            _load_log.inventory(_PROGS, _DRAWN)
         _set_active()
     return p
 

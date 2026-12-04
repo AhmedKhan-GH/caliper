@@ -1,5 +1,6 @@
 // session_blueprint.cpp: open-blueprint, instrument save/list/open, and panel.data command
 // handlers of Session::Impl (session_internal.h).
+#include "../load_log.h"
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
 #include "../workspace_files.h"
@@ -194,6 +195,7 @@ CommandOutput Session::Impl::blueprint_open(const CommandContext& ctx) {
 CommandOutput Session::Impl::instrument_open(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     const std::string id = str_arg(ctx.invocation.args, "id");
+    caliper_load::Span span{"instrument.open", id};
     LoadedBlueprint loaded = load_instrument(id, resolver());
     if (loaded.error) return CommandOutput::fail(loaded.error);
     const std::string fallback = loaded.manifest_name.empty() ? id : loaded.manifest_name;

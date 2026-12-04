@@ -20,6 +20,7 @@
 #include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
 #include "host/env_gen.h"
+#include "host/pages/load_frame.h"
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/shot.h"
@@ -852,6 +853,7 @@ public:
                 nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 
             renderer_->render(dw, dh);
+            if (caliper_load::file) caliper_host::load_frame().submitted();
 
             // The captures: a read-back that has finished on the GPU answers
             // its calls; one still copying is picked up by a later frame.
