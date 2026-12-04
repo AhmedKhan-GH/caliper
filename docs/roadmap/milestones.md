@@ -33,12 +33,15 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M24, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M25, Library Completion | Other shapes as library pieces | Planned | |
 | M26, Code Cleanup | Large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), an audit of check scripts and test code (`HYG-13`), fewer overlapping concepts (`HYG-14`), and one browser renderer (`HYG-15`) | Planned | |
+| M27, Responsive App | Kept instrument runtimes, background preparation, a pipeline cache, a finished state for hosted runs, scan jobs, stage model coverage, the start-up path, a nightly latency record, documentation, and founder review | Planned | |
 
 ## Order
 
-The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed, and M11 onward runs in numerical order. That sequence completes the full local app at M17, then expands Caliper to any logged data and world models through M21. Browser parity, training debugging, image sequences, and library completion then follow ([Direction](direction.md)).
+The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed. M11 through M25 run in numerical order. That sequence completes the full local app at M17, then expands Caliper to any logged data and world models through M21. Browser parity, training debugging, image sequences, and library completion then follow ([Direction](direction.md)).
 
 M26 (Code Cleanup) has no fixed place in this order. It can run between any two milestones. The best place is after M15 and before M17, because M17 adds code to `src/main.cpp`.
+
+M27 (Responsive App) also runs out of numerical order, after M17 and before M18. Recordings and timelines add load paths that must use the stage model and kept runtimes from the start.
 
 Each milestone ends in a state that works. A milestone is done when the release build is clean, the suites and the browser checks pass, a demo script runs without a person, the docs are written, and a short check shows the result.
 
@@ -109,6 +112,19 @@ M14 (On-the-Spot Generation) delivered the [Instrument Design](../agents/instrum
 M16 (Stable Diffusion Demo) delivered Demo Manager and the Stable Diffusion 1.5 demo in Caliper App. Demo Manager lets users list, install, remove, and update built-in and external demos from Caliper CLI and Settings. The external [Stable Diffusion](../examples/stable-diffusion.md) example runs Stable Diffusion 1.5 live in Caliper App. It streams 18 U-Net activation slabs, clean-image x0 previews, and DAAM word maps across all 51 PNDM evaluations. Three Caliper App views show the U-Net in 3D, cross-attention word attribution, and hosted LoRA forks with adapter-only checkpoints. The demo lives in its own repository and installs on demand through Demo Manager, like Circuit Trace.
 
 M17 (Saved Instruments) is in progress. It adds saved and editable instruments and workspace pieces, and it lets users open any built-in exemplar as a saved instrument (`SPC-55`). A bundled demo instrument is an original that a save cannot overwrite, and a person changes a copy of it in the demo workspace. M17 also adds undo across restarts (`SPC-41`) and one undo step per agent turn (`AGT-20`). Each native library instrument runs in its own process on macOS (`COR-22`), and blueprint instruments stay in the app process. M17 completes the full local app.
+
+M27 (Responsive App, `COR-54`) keeps a runtime for each instrument in an open project. Caliper prepares instruments and creates pipelines in the background, and it keeps the pipelines in a cache. A scan job keeps the previous result visible until the new result is complete. The stage model shows progress during start-up, project open, run start, and model loads. A hosted run stays open in a finished state after its last step, so that its instruments still load, scrub and evaluate until the person stops it. M27 adds a nightly latency record and documentation, and it ends when the founder accepts the installed MNIST and Stable Diffusion demos.
+
+The targets take their measured values from F1 (Load Measurement), which records load stages on live, paused, and ended MNIST runs. F1 shows which operations can meet the published response limits.
+
+| Operation | Target | Source |
+|---|---|---|
+| Input acknowledgement | The next presented frame | Display refresh with `Fifo` presentation and Nielsen's 0.1 second limit |
+| Frame during a load | At most 0.1 second per frame | Nielsen's 0.1 second limit |
+| Switch to a kept instrument | A complete view within 0.1 second if F1 confirms it | Nielsen's 0.1 second limit and the F1 measurement |
+| First open of a tab on a live run | Within 1 second if the measured minimum permits it | Nielsen's 1 second limit. The minimum includes the wait for a step boundary and the time to compile one program. |
+| First project open and start-up | The F1 baseline with progress for all stages | The F1 measurement. Nielsen recommends a percent-done indicator for waits above 10 seconds. |
+| Scrub and gestures | The PR #236 baseline for the same demo and machine | Measurement in PR #236 |
 
 M18 (Time Axis) adds recordings and timelines for any logged data and model tensors, including saving and reopening a recording, several timelines, and scrubbing across all streams. Before Caliper designs its own format, this milestone evaluates whether to adopt or import an existing open recording format and data model. M19 (Node Editor) adds a node editor for building and wiring instruments.
 

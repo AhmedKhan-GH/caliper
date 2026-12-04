@@ -31,3 +31,5 @@ Caliper is not an experiment tracker, a plotting library, a game engine or a tra
 ## Priorities
 
 The roadmap puts four capabilities first. An agent builds an instrument live, with views, controls and events that come back to it. The GPU computes visuals from the model's tensors, including programs that the agent writes. The engineer steers and intervenes: pause, parameters, switching off heads and patching activations. Instruments are saved and used again to complete the full local app. Recordings and timelines, the node editor, compiled WebAssembly modules, and world-model play then extend Caliper to any logged data, followed by browser parity, training debugging, other tensor frameworks, and Windows parity.
+
+M27 (Responsive App) keeps instruments ready to show a complete view when the engineer switches tabs. During a load, Caliper continues to respond to input and shows the current stage and its progress. This work comes before recordings and timelines.
