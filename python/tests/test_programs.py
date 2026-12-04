@@ -828,7 +828,7 @@ def test_programs_that_share_a_moving_gradient_both_keep_running(run):
     _train(net, opt, 4)             # zero_grad sets the gradient to None each step
     st = P.status()
     assert [s["state"] for s in st] == ["running", "running"], st
-    assert [s["runs"] for s in st] == [4, 4]          # steps 8 to 11
+    assert [s["runs"] for s in st] == [4, 4]          # steps 0 to 3
     assert P.stats()["imports"] == 1                 # the older imports were released
 
 

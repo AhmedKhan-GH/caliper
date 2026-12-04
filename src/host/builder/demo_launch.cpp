@@ -48,9 +48,17 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
         for (const auto& instrument : instruments) {
             const fs::path folder = fs::path(workspace) / "instruments" / instrument;
             for (const auto& file : fs::directory_iterator(folder)) {
-                const auto name = file.path().filename().string();
-                if (fs::path(name).stem().extension() != ".blueprint" || file.path().extension() != ".toml") continue;
-                const auto relative = file.path().lexically_relative(workspace);
+                const auto manifest_path = file.path().lexically_relative(workspace);
+                if (manifest_path.stem().extension() != ".caliper" || manifest_path.extension() != ".toml") continue;
+                std::string manifest_text;
+                if (auto ec = caliper_workspace::read_regular(workspace, manifest_path, kMaxBlueprintManifestBytes, manifest_text)) {
+                    *error = "Cannot read the manifest of " + instrument + ": " + ec.message();
+                    return false;
+                }
+                const auto manifest = parse_manifest_text(manifest_text);
+                if (!manifest.ok) { *error = manifest.error; return false; }
+                if (manifest.manifest.kind != InstrumentKind::Blueprint) continue;
+                const auto relative = manifest_path.parent_path() / manifest.manifest.blueprint;
                 std::string original;
                 if (auto ec = caliper_workspace::read_regular(workspace, relative, kMaxBlueprintFileBytes, original)) {
                     *error = "Cannot read demo instrument " + instrument + ": " + ec.message();
