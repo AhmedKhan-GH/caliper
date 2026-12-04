@@ -31,3 +31,7 @@ export const LIBTORCH_PATCH = 1;
 export const LUAU = '0.748';
 export const LUAU_MAJOR = 0;
 export const LUAU_MINOR = 748;
+export const ARROW_IPC_LIBRARY = '22.0.0';
+export const ARROW_IPC_LIBRARY_MAJOR = 22;
+export const ARROW_IPC_LIBRARY_MINOR = 0;
+export const ARROW_IPC_LIBRARY_PATCH = 0;
