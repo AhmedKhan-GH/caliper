@@ -1,80 +1,93 @@
 # Trust Model
 
-Caliper App runs library instruments **in-process**. An instrument with a library is a shared library that the app loads with `dlopen` and calls directly. This design gives raw performance and an interface where instruments program ImGui and ImPlot directly.
+Caliper App on macOS runs every library instrument in a separate `caliper-instrument-host` process. This rule also applies to `caliper dev`. Each host loads one library with `dlopen` and calls it directly. The instrument host owns the instrument UI contexts, jobs, and Metal device. Caliper App owns the metrics, artifact, data, and feed stores.
 
 ```mermaid
 flowchart LR
     manifest[Manifest check] -->|fails| refused[REFUSED]
-    manifest -->|passes| load[dlopen]
+    manifest -->|passes| process[Instrument host process]
+    process --> load[dlopen]
     load -->|each call| guard[Crash guard]
     guard -->|no fault| run[Instrument runs]
     guard -->|fault caught| quarantine[QUARANTINED]
 ```
 
-Caliper App checks the manifest before it loads an instrument, wraps every instrument call in a crash guard, and quarantines an instrument that faults.
+Caliper App checks the manifest before it starts the instrument host. The instrument host wraps every instrument call in a crash guard. A host exit quarantines the instrument in the app.
 
-An instrument with a library runs with the privileges of the app and in its address space. Thus **in-process instruments are trusted code.** Caliper App limits the harm when that trust is wrong, but it does not sandbox instruments. Instruments never run out of process. An instrument written as a blueprint is the exception, because it has no code. See [Blueprint-Based Instruments](#blueprint-based-instruments).
+An instrument library remains trusted code. Its process has the privileges of the person who runs Caliper App. The process boundary protects the app address space, but it does not sandbox the instrument. An instrument written as a blueprint has no library and stays in the app process. See [Blueprint-Based Instruments](#blueprint-based-instruments).
+
+`caliper shot`, Caliper App on Windows, and embed hosts load libraries in their own processes. The crash guard remains their fault boundary. The fixture host also uses in-process loading.
 
 ## Pre-Flight Checks
 
-The first line of defense runs before any instrument code does. Each instrument ships a manifest (`<stem>.caliper.toml`) that declares the Instrument ABI epoch of its build, the minimum host version, and the services it requires. Caliper App checks the manifest **before the `dlopen`**. An instrument built for another Instrument ABI epoch, or one that needs a service the app cannot supply, never loads. The landing screen lists it as `REFUSED`, and the Inspector gives the reason (`Built for ABI epoch 3; this host speaks 4 — check for an instrument update.`). Thus a wrong-build instrument gives a clear message and not a loader crash.
+The first line of defense runs before any instrument code does. Each instrument ships a manifest (`<stem>.caliper.toml`) that declares the Instrument ABI epoch of its build, the minimum host version, and the services it requires. Caliper App checks the manifest before the `dlopen`. An instrument built for another Instrument ABI epoch, or one that needs a service the instrument host cannot supply, never loads. The landing screen lists it as `REFUSED`, and the Inspector gives the reason.
 
-Two more checks back up the manifest. The instrument `id` names its data folder, so the parser and the loader both accept only path-safe ids (`[a-z0-9.-]`, see [Manifest](manifest.md)). An id such as `../../x` cannot reach outside the data root. After the `dlopen`, the loader checks the services in the list of the binary against the app. Thus a manifest that under-declares cannot start an instrument that calls a missing service.
+The macOS app serves every published service to the instrument host. An unknown required service returns `app.instrument_process_service`. The message names the service. [Refusal Messages](../reference/refusal-messages.md) gives the remedy.
 
-## Guarded Instrument Calls
-
-A manifest cannot catch a null dereference in the frame code of an instrument. Thus Caliper App wraps every call into an instrument in a crash guard. The guard covers construction, `frame()` and teardown. The guard has one form for each kind of fault:
-
-- **POSIX (macOS, Linux):** A signal trampoline. The first guarded call installs handlers for `SIGSEGV`, `SIGBUS`, `SIGFPE` and `SIGILL`, once for the whole process. Before each call, the guard records a jump target with `sigsetjmp`. If the instrument faults, the handler uses `siglongjmp` to leave the instrument call, and the guard returns a failure that names the signal (for example `SIGSEGV (invalid memory access)`). The handler runs on a per-thread alternate signal stack, so it also contains a **stack overflow**. The jump state is per thread, so guarded calls on different threads do not interfere.
-- **C++ exceptions:** The guard catches an exception that escapes an instrument entry point and treats it like a signal. It reports `C++ exception: <what()>`, or `C++ exception (non-std type)` for a type not derived from `std::exception`. Instruments built with the `CALIPER_INSTRUMENT` macro already catch exceptions at the Instrument ABI boundary. The guard catches what a hand-written instrument lets through.
-- **Windows:** The instrument call sits inside a `__try/__except (EXCEPTION_EXECUTE_HANDLER)` frame. The guard reports a hardware exception by its exception code, and it reports a C++ exception by name from a frame beside it. Under `/EHsc`, MSVC may report a C++ throw by its SEH code `0xE06D7363` and not by name. The app still quarantines it as a signal, thus it offers no restart.
-
-The guard does not contain a fault outside a guarded region or on a thread that never guards. It restores the handler that it replaced and re-raises, so the fault reaches the default action or the crash reporter of a Caliper C++ view part host. If another library replaces the handlers later (a test harness, or Python `faulthandler`), the guard re-arms them around each instrument call and passes other faults to that library. It then prints one line on stderr: `[guard] another library replaced the SIGSEGV handler; re-arming the guard around each instrument call`.
-
-Caliper App also wraps every job that an instrument submits through `caliper.jobs.v1`. See [Guarded Jobs](#guarded-jobs).
+Two more checks back up the manifest. The instrument `id` names its data folder, so the parser and the loader both accept only path-safe ids (`[a-z0-9.-]`, see [Manifest](manifest.md)). An id such as `../../x` cannot reach outside the data root. After the `dlopen`, the loader checks the services in the list of the binary against the instrument host. Thus a manifest that under-declares cannot start an instrument that calls a missing service.
 
 ## Fault Quarantine
 
-When the guard catches a fault, Caliper App does not retry the call. It **quarantines** the instrument and returns to the landing screen. There the row of the instrument reads `QUARANTINED` and the Inspector names the fault. The app never calls the faulted instance again. The app stays interactive, and the failure stays in the one instrument that caused it.
+On macOS, a signal or escaping exception faults the instrument host. The instrument host reports the reason and exits. Caliper App marks the instrument `QUARANTINED` and shows the fault card in the Inspector. The app process stays interactive.
 
-What brings the instrument back depends on the fault:
+Select `⌘R Restart` to start a fresh host after any process fault. The new host loads the library from disk. You can replace the library with a new build before Restart. An app restart is not necessary.
 
-- **A C++ exception.** The stack unwound normally and every destructor ran, so the process is unharmed. The loader keeps the instance, uncalled, and the Inspector offers `⌘R Restart`. This releases the old instance (a guarded `cleanup()` if its `initialize()` succeeded, then `destroy()`) and starts a fresh one in the same process.
-- **A signal.** The jump skipped every destructor, and the instrument may have corrupted memory that a fresh instance would inherit. Caliper App abandons the instance with no `cleanup` or `destroy`, and the Inspector says `restart Caliper to reload`. Nothing of that instrument runs again until the app restarts.
+A host that sends no frame does not block the app. The page shows **Stop** after a delay, and the app continues to accept commands. Caliper App has no automatic kill timer. Home and quit let the instrument host run cleanup. The Inspector offers Stop if cleanup stalls.
 
-### UI Unwinding
+## Guarded Instrument Calls
 
-An instrument draws into the ImGui, ImPlot, and ImPlot3D contexts of Caliper App. A fault in the middle of `frame()` or `initialize()` can leave windows, tab bars, style pushes and an open plot behind. The app records the UI stack sizes before each instrument frame and launch. After a failed call, it unwinds to those sizes with the error recovery of ImGui, pops the style and colormap pushes of the plot libraries, and drops any half-built plot. It does this before it draws anything else. One stderr line reports the result, for example `[ui] unwound after an instrument fault: Missing End() x2, Missing PopStyleColor(), ImPlot: missing EndPlot()`, and nothing asserts. This is best effort. A fault *inside* an ImGui call can leave the state of that call half-written.
+A manifest cannot catch a null dereference in the frame code of an instrument. Thus each in-process loader wraps every call into an instrument in a crash guard. On macOS, this loader belongs to the instrument host. The guard covers construction, `frame()`, jobs, and teardown. The guard has one form for each kind of fault:
+
+- **POSIX (macOS, Linux):** A signal trampoline. The first guarded call installs handlers for `SIGSEGV`, `SIGBUS`, `SIGFPE` and `SIGILL`, once for the whole process. Before each call, the guard records a jump target with `sigsetjmp`. If the instrument faults, the handler uses `siglongjmp` to leave the instrument call, and the guard returns a failure that names the signal. The handler runs on a per-thread alternate signal stack, so it also contains a **stack overflow**. The jump state is per thread, so guarded calls on different threads do not interfere.
+- **C++ exceptions:** The guard catches an exception that escapes an instrument entry point and treats it like a signal. It reports `C++ exception: <what()>`, or `C++ exception (non-std type)` for a type not derived from `std::exception`. Instruments built with the `CALIPER_INSTRUMENT` macro already catch exceptions at the Instrument ABI boundary. The guard catches what a hand-written instrument lets through.
+- **Windows:** The instrument call sits inside a `__try/__except (EXCEPTION_EXECUTE_HANDLER)` frame. The guard reports a hardware exception by its exception code, and it reports a C++ exception by name from a frame beside it. Under `/EHsc`, MSVC may report a C++ throw by its SEH code `0xE06D7363` and not by name. The app still quarantines it as a signal, thus it offers no in-process restart.
+
+The guard does not contain a fault outside a guarded region or on a thread that never guards. It restores the handler that it replaced and re-raises, so the fault reaches the default action or the crash reporter of a Caliper C++ view part host. If another library replaces the handlers later, the guard re-arms them around each instrument call and passes other faults to that library. It then prints one line on stderr.
 
 ## Best-Effort Containment
 
-The crash guard is **best-effort containment, not isolation.** When a signal fires, the instrument already ran arbitrary code in the address space of Caliper App. It can corrupt the shared heap, leave a lock held, or overwrite memory that the app needs. `siglongjmp` runs no C++ destructors, so anything the instrument owned leaks or stays half-torn-down. For this reason Caliper App never resumes a quarantined instance. After a signal, it treats its own memory as suspect and asks for an app restart. A C++ exception runs destructors, so an in-process restart is reasonable after one, but it always makes a fresh instance.
+`caliper shot`, Windows, and embed hosts keep the faulted library in their own process. When the guard catches a fault, the instrument host does not retry the call. It quarantines the instrument and never calls the faulted instance again.
 
-Real isolation needs an address-space boundary, which means running instruments out of process. Caliper does not do this.
+What brings the instrument back depends on the fault:
+
+- **A C++ exception.** The stack unwound normally and every destructor ran, so the process is unharmed. The loader keeps the instance, uncalled, and offers Restart where the instrument host has that control. Restart releases the old instance and starts a fresh one in the same process.
+- **A signal.** The jump skipped every destructor, and the instrument may have corrupted process memory. The instrument host abandons the instance with no `cleanup` or `destroy`. Nothing of that instrument runs again until the instrument host restarts.
+
+These in-process restart rules do not apply to the macOS app. Its Restart action always starts a new process.
+
+### UI Unwinding
+
+An in-process instrument draws into the ImGui, ImPlot, and ImPlot3D contexts of its host. A fault in the middle of `frame()` or `initialize()` can leave windows, tab bars, style pushes and an open plot behind. The instrument host records the UI stack sizes before each instrument frame and launch. After a failed call, it unwinds to those sizes with the error recovery of ImGui, pops the style and colormap pushes of the plot libraries, and drops any half-built plot. One stderr line reports the result. This is best effort. A fault inside an ImGui call can leave the state of that call half-written.
+
+The macOS app does not share UI contexts with an instrument. Host exit destroys the faulted contexts with the process.
 
 ### Quarantined Library Retention
 
-Caliper App never closes the library of a quarantined instrument with `dlclose` (or `FreeLibrary` on Windows). Closing an image runs its static destructors, and this can cause a second fault or a hang in an image that just faulted. Leaking the mapped library costs a little address space and nothing else. At shutdown, the app also leaves every instrument library mapped, because large dependencies such as libtorch are not safe to unload.
+An in-process host never closes the library of a quarantined instrument with `dlclose` or `FreeLibrary`. Closing an image runs its static destructors, and this can cause a second fault or a hang. At shutdown, the instrument host also leaves every instrument library mapped, because large dependencies such as libtorch are not safe to unload.
+
+On macOS, process exit unmaps the instrument library. Restart maps the current file in a new host.
 
 ## Frame Watchdog
 
-The crash guard catches instruments that fault. The watchdog catches instruments that misbehave. Caliper App calls the `frame()` of each instrument once per frame. Thus a `frame()` that does heavy work blocks the UI thread, and the window cannot respond. The watchdog times each `frame()`. When a `frame()` exceeds the budget (about 250 ms) for three consecutive frames, the watchdog puts the note `slow: long work belongs in background jobs` in the instrument bar at the top of its page. The note points long work to `caliper.jobs` and away from the frame loop. The flag **latches**. It stays until the instrument relaunches, and a later fast frame does *not* clear it, so the evidence of a stall does not scroll away. The instrument continues to run, and the app tears nothing down.
+The frame watchdog applies to in-process instrument pages. The instrument host times each `frame()` call. When a call exceeds the budget of about 250 ms for three consecutive frames, the instrument bar shows `slow: long work belongs in background jobs`. The flag stays until the instrument relaunches. The instrument continues to run, and the instrument host tears nothing down.
+
+The macOS app cannot time a call inside another process from its own frame loop. A delayed frame instead leaves the app responsive and exposes Stop.
 
 ## Guarded Jobs
 
-The worker threads get the same protection as the frame thread. Caliper App runs every job function submitted through `caliper.jobs.v1` inside the crash guard, on its worker thread. A null dereference, a bad tensor operation or an escaping exception inside a job fails that job with the reason of the guard (`failed: SIGSEGV (invalid memory access)` in the jobs tray and on stderr). The app continues.
+The worker threads get the same protection as the frame thread. The instrument host runs every job function submitted through `caliper.jobs.v1` inside the crash guard, on its worker thread. A null dereference, a bad tensor operation or an escaping exception inside a job fails that job with the reason of the guard. The jobs tray shows the reason.
 
-A failed job also quarantines the instrument that submitted it, when Caliper App can identify the submitter. The app tracks the submitter by thread. Around each call into an instrument, the loader marks that instrument as the owner of any job submitted during the call, and a job passes its owner on to the jobs that it submits. When an owned job faults, the loader quarantines the instrument before it calls the instrument again, at the next `frame()` or at teardown. The status reads `crashed in background job "train": SIGSEGV (invalid memory access)`. A job that a thread of the instrument itself submits has no owner. That job fails, and the instrument keeps running.
+A failed job also quarantines the instrument that submitted it, when the loader can identify the submitter. The loader tracks the submitter by thread. Around each call into an instrument, it marks that instrument as the owner of any job submitted during the call. A job passes its owner on to the jobs that it submits. When an owned job faults, the loader quarantines the instrument before it calls the instrument again. A job that a thread of the instrument itself submits has no owner. That job fails, and the instrument keeps running.
 
-As with `frame()`, a job that threw leaves its instrument restartable with `⌘R Restart`, and a job that took a signal does not. The jobs tray shows the job as `FAILED` with its reason until you clear finished jobs. Activity logs a `job failed` row before the `quarantined` row of the instrument.
+On macOS, the instrument host exits after it reports an owned job fault. The app offers Restart for the new process. An in-process host permits restart after a C++ exception, but not after a signal. Activity logs a `job failed` row before the `quarantined` row of the instrument.
 
-The limits of best-effort containment apply with more force on a worker. A lock that a job held when it took a signal stays held. A bad pointer passed to a host service that reads instrument memory under its own lock leaves that lock held too. These services are `metrics.v1` `histogram` and `image`, `artifacts.v1` `put`, `feed.v1` reads and `log.v1`. The next user of the service blocks, and a crash becomes a hang. Other hosts, such as the fixture host or a Caliper C++ view part host, may run jobs with no guard at all. Thus follow these rules:
+The limits of best-effort containment apply with more force on an in-process worker. A lock that a job held when it took a signal stays held. A bad pointer passed to a host service can leave that service locked too. The macOS process boundary prevents such a fault from corrupting the app, and the app owns its store locks.
+
+Follow these rules in every host:
 
 - Keep job code as careful as any code that runs without protection.
-- Poll `cancelled()`, thus Caliper App can stop the job within the ≤ 100 ms contract. Home and quit wait at most 5 s, then detach the worker.
+- Poll `cancelled()`, thus the instrument host can stop the job within the ≤ 100 ms contract. Home and quit wait at most 5 s, then detach the worker.
 - Make the object that you pass as `user` outlive the job. Cancel it and wait for it, with a bound, in `on_cleanup`.
-
-Real isolation for worker code needs an out-of-process boundary, which Caliper does not provide.
 
 ## Blueprint-Based Instruments
 
@@ -90,5 +103,5 @@ The loader trusts the files in the folders it scans. These points apply:
 
 - **Digests.** The artifact store ([`caliper.artifacts.v1`](services/caliper-artifacts-v1.md)) keys every stored file by its sha256 digest. Identical bytes are stored once, and a file is always found by its content.
 - **Signing is undecided.** The loader does not check a signature on an instrument. The signing of third-party instruments is an open question.
-- **Data folders are a convention.** Each instrument gets its own data folder, `data/<id>/` under the app-data root, but nothing enforces it. A library instrument runs in the Caliper App process with the file permissions of the app. It can read any file that the app can read. The restriction on the id (`[a-z0-9.-]`) only keeps the folder name a single, safe path component.
-- **No sandbox.** Everything on this page that sounds like a boundary is containment of faults, not protection against a hostile instrument. Load only instruments that you trust.
+- **Data folders are a convention.** Each instrument gets its own data folder, `data/<id>/` under the app-data root, but nothing enforces it. A library instrument has the file permissions of the person who runs Caliper. It can read any file that the person can read. The restriction on the id only keeps the folder name a single, safe path component.
+- **No sandbox.** The process boundary contains native faults, not a hostile instrument. Load only instruments that you trust.
