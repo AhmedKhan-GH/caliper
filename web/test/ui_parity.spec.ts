@@ -628,13 +628,21 @@ test.describe('standalone browser UI pieces', () => {
     test.setTimeout(120_000);
     const script = `--!strict
 return { draw = function(ctx: UiContext): ()
-    ui.text(if sources.tensor("probs") then "Evaluated" else "Awaiting evaluation")
+    local evaluation = sources.tensor("probs")
+    ui.text(if evaluation then "Evaluated" else "Awaiting evaluation")
+    state.set("has_evaluation", evaluation ~= nil)
+    local left = sources.tensor("left")
+    if left then state.set("left_value", left.values[1]) end
+    if ui.button("Review step 10") then cursor.set(10) end
     ui.text("Step " .. tostring(ctx.step or 0))
     state.set("drawn_step", ctx.step or 0)
     if ui.button("Resume") then state.set("resume_step", ctx.step or 0) end
 end }`;
     const mock = standaloneUiMock('loading_gate', 'pair', 'Source Pair', script, {}, false);
     const panel = mock.data.loading_gate.pair;
+    panel.data.tensors = { left: { dtype: 'f32', shape: [1], values: [1] } };
+    panel.data.cursor_info = { step: 30, first: 10, latest: 30, live: true, playing: false,
+      speed: 10, has_history: true, steps: [10, 30] };
     panel.data.bound_sources = [
       { source: 'left', slot: 'left', state: 'ready', step: 1 },
       { source: 'right', slot: 'right', state: 'pending', step: null },
@@ -690,6 +698,29 @@ end }`;
     const empty = await waitGate('empty', 2, 2);
     expect(empty.keptLastGoodFrame).toBe(false);
     expect(empty.partialFrame).toBe(false);
+
+    // Scrub using the piece while the server still has the latest payload in flight.
+    panel.data.bound_sources[0].step = 30;
+    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
+    panel.data.tensors.left.values = [30];
+    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
+    panel.version = 'live-30';
+    const latest = await waitGate('ready', 3, 30);
+    expect(latest.stateValues.left_value).toBe(30);
+    const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
+    await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
+      box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
+    const scrubbed = await waitGate('loading', 2, null);
+    expect(scrubbed.keptLastGoodFrame).toBe(false);
+    await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
+
+    panel.data.bound_sources[0].step = 10;
+    panel.data.tensors.left.values = [10];
+    panel.version = 'held-10';
+    const retained = await waitGate('ready', 3, 10);
+    expect(retained.stateValues.left_value).toBe(10);
+    expect(retained.stateValues.has_evaluation).toBe(false);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {

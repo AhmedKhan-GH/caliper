@@ -502,4 +502,14 @@ TEST_CASE("served source gate keeps step stamps through transforms and cache hit
     CHECK(encoded["source_gate"]["step"] == 7);
     CHECK(encoded["source_gate"]["ready"] == 1);
     CHECK(encoded["source_gate"]["total"] == 1);
+
+    const json request = {{"panel", "heat"}, {"cursor_step", 6}, {"known", encoded["version"]}};
+    const auto before = ok(*f.s, "panel.data", request, CommandOrigin::viewer);
+    CHECK(before["source_gate"]["unavailable"] == true);
+    CHECK(before["data"].is_null());
+    f.s->history().append_view("live:attn.weights", 6, f.live->items.at("live:attn.weights").data.tensor);
+    const auto retained = ok(*f.s, "panel.data", request, CommandOrigin::viewer);
+    CHECK(retained["source_gate"]["complete"] == true);
+    CHECK(retained["data"]["bound_sources"][0]["step"] == 6);
+    CHECK(f.s->history().cursor().live);
 }

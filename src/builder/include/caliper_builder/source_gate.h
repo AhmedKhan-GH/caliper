@@ -34,15 +34,16 @@ struct SourceGate {
 };
 
 // A timed source is ready at its own cadence once it has a complete publication at or before the cursor.
-inline SourceGate source_gate(const std::vector<BoundSource>& sources) {
+inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::optional<std::int64_t> cursor = {}) {
     SourceGate out;
     for (const auto& s : sources)
-        if (s.step && (!out.step || *s.step > *out.step)) out.step = s.step;
+        if (s.step && (!cursor || *s.step <= *cursor) && (!out.step || *s.step > *out.step)) out.step = s.step;
     std::map<std::string, std::pair<bool, bool>> states;
     for (const auto& s : sources) {
         const std::string key = s.source.empty() ? s.slot : s.source;
         auto [it, inserted] = states.try_emplace(key, true, false);
-        const bool ready = s.state == SourceState::ready || s.on_demand;
+        const bool in_range = !cursor || !s.step || *s.step <= *cursor;
+        const bool ready = in_range && (s.state == SourceState::ready || s.on_demand);
         const bool unavail = !s.on_demand && s.state == SourceState::unavailable;
         it->second.first &= ready;
         it->second.second |= unavail;

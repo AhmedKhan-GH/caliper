@@ -177,6 +177,14 @@ export class BlueprintPage {
       (cursor) => {
         this.localCursor = { ...cursor, steps: Array.isArray(cursor.steps) ? [...cursor.steps] : [] };
         this.programs.setCursor(cursor.step, cursor.live);
+        for (const { id } of this.layout.panels) {
+          const entry = this.entry(id);
+          if (!cursor.live && entry.prepared?.shownStep != null && entry.prepared.shownStep > cursor.step) {
+            entry.prepared = null;
+            entry.version = '';
+          }
+          void this.fetchPanel(id);
+        }
         this.redraw();
       },
     );
@@ -450,11 +458,13 @@ export class BlueprintPage {
     if (!panel && !control) return;
     const e = this.entry(id);
     if (e.busy) return;
+    const requestedStep = () => this.localCursor ? (this.localCursor.live ? null : this.localCursor.step) : undefined;
+    const cursorStep = requestedStep();
     e.busy = true;
     try {
       this.requests++;
-      const env = await command(this.base, this.token, 'panel.data', { instrument: this.instrument, panel: id, known: e.version });
-      if (this.blueprint !== blueprint) return;
+      const env = await command(this.base, this.token, 'panel.data', { instrument: this.instrument, panel: id, known: e.version, cursor_step: cursorStep });
+      if (this.blueprint !== blueprint || requestedStep() !== cursorStep) return;
       if (control) {
         if (env.ok && !env.result.unchanged && env.result.data) {
           e.control = env.result.data as ControlData;
@@ -475,6 +485,12 @@ export class BlueprintPage {
       } else {
         const r = env.result as PanelDataResult;
         if (!r.unchanged) {
+          if (cursorStep != null && panel!.primitive !== 'ui' && r.source_gate?.step != null && r.source_gate.step > cursorStep) {
+            e.prepared = null;
+            e.version = '';
+            this.redraw();
+            return;
+          }
           e.prepared = preparePanel(blueprint, panel!, r, e.prepared);
           // An offline source of an instrument that the app does not have open: say that, not "Source offline".
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
@@ -504,6 +520,7 @@ export class BlueprintPage {
       this.setStatus('offline');
     } finally {
       e.busy = false;
+      if (this.blueprint === blueprint && requestedStep() !== cursorStep) void this.fetchPanel(id);
     }
     if (redraw) this.redraw();
   }

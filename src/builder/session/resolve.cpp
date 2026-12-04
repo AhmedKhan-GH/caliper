@@ -789,14 +789,14 @@ private:
                 g = served_generation(chain);
             } else {
                 if (Error err = live_value(chain, steps, &v, &g)) return err;
-                if (v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
-                    return Error(caliper_codes::kResolveUnavailable,
-                                 "No publication at or before the cursor for " + chain.catalog + ".", bound);
                 v.live_only = true;
             }
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
+        if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
+            return Error(caliper_codes::kResolveUnavailable,
+                         "No publication at or before the cursor for " + chain.catalog + ".", bound);
         values_[bound] = {v, g};
         *generation = g;
         *out = std::move(v);

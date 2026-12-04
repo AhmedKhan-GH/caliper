@@ -2384,6 +2384,16 @@ UiPanelDrawOutput UiPanelHost::draw(
             ImGui::PopFont();
     };
 
+    const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
+    const auto after_cursor = [&](std::optional<std::int64_t> step) {
+        return held_step && step && *step > *held_step;
+    };
+    if (after_cursor(impl_->shown_step)) {
+        impl_->last_good_frame.clear();
+        impl_->shown_input.reset();
+        impl_->shown_scene_sources.reset();
+        impl_->shown_step.reset();
+    }
     auto bound_sources = input.bound_sources;
     bool has_external_sources = false;
     if (impl_->scene_provider) {
@@ -2395,7 +2405,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         has_external_sources = !sources.empty();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
     }
-    out.source_gate = caliper::source_gate(bound_sources);
+    out.source_gate = caliper::source_gate(bound_sources, held_step);
     out.shown_step = impl_->shown_step;
     auto hold_frame = [&]() {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
@@ -2416,7 +2426,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             draw_ui_loading_state(content_min, content_max, out.source_gate, look);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
-    if (impl_->pending_frame.valid && (out.source_gate.unavailable ||
+    if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
         // A cursor move to a retained step must not wait for another step's upload.
         impl_->pending_frame.clear();
@@ -2466,7 +2476,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         adjusted_input->step = source_input->step;
         adjusted_input->source_revision = source_input->source_revision;
         bound_sources = source_input->bound_sources;
-        out.source_gate = caliper::source_gate(bound_sources);
+        out.source_gate = caliper::source_gate(bound_sources, held_step);
     }
     active_input = &*adjusted_input;
     if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
@@ -2645,7 +2655,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         auto sources = impl_->scene_provider->frame_sources();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
     }
-    out.source_gate = caliper::source_gate(bound_sources);
+    out.source_gate = caliper::source_gate(bound_sources, held_step);
     if (!out.source_gate.complete()) {
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);

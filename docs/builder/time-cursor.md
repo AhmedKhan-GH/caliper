@@ -75,7 +75,9 @@ The cursor is live when a blueprint opens, and it moves to each new step. While 
 
 ## Latest at the Cursor
 
-Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable.
+Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
+
+Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves sources and resources at that step. The app cursor stays in place.
 
 | Panel | At the cursor |
 |---|---|

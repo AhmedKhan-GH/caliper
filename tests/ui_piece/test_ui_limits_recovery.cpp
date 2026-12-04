@@ -1421,6 +1421,15 @@ end }
     out = draw();
     CHECK_FALSE(out.loading);
     CHECK(out.shown_step == 2);
+    // The held cursor cannot reuse the complete frame from step 2 or draw its future inputs.
+    input.cursor.live = false;
+    input.cursor.step = 1;
+    out = draw();
+    CHECK(out.loading);
+    CHECK_FALSE(out.kept_last_good_frame);
+    CHECK_FALSE(out.shown_step.has_value());
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    input.cursor.live = true;
     input.bound_sources[1].state = caliper::SourceState::unavailable;
     out = draw();
     CHECK(out.empty_state);

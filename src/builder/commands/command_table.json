@@ -9164,6 +9164,15 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "cursor_step": {
+            "description": "Read at this viewer's step without moving the app cursor. Null follows the latest publication. Omit to use the app cursor.",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "instrument": {
             "description": "A saved instrument's id, from instrument.list; the open blueprint when absent.",
             "maxLength": 64,
