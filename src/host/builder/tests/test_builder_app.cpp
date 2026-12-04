@@ -17,6 +17,8 @@
 #include "blueprint_test_workspace.h"
 
 #include "metrics_store.h"
+#include "demo_workspace.h"
+#include "../../../builder/workspace_files.h"
 #include "open_url.h"
 
 #include <caliper_builder/acp/subprocess.h>
@@ -717,6 +719,110 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
     CHECK(run.err.find("[ui] Projects lists local.training-run") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(std::filesystem::is_regular_file(shots + "/home.png"));
+}
+
+TEST_CASE("builder app: saved row actions preserve the original and save edited copies" * doctest::test_suite("app")) {
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const std::string root = app_root(exe, "saved-row-actions");
+    if (root.empty()) return;
+    caliper_host::BuiltInDemo demo;
+    demo.id = "sample";
+    demo.source_dir = root + "/source";
+    const std::string folder = demo.source_dir + "/instruments/meter";
+    std::filesystem::create_directories(folder);
+    std::ofstream(demo.source_dir + "/demo.toml") << "caliper_demo = 1\n";
+    const std::string original = "caliper_blueprint = 4\n[instrument]\ntitle = 'Meter'\n";
+    std::ofstream(folder + "/meter.blueprint.toml") << original;
+    std::ofstream(folder + "/meter.caliper.toml") <<
+        "[instrument]\nid = 'sample.meter'\nname = 'Meter'\nversion = '1.0.0'\n"
+        "kind = 'blueprint'\nblueprint = 'meter.blueprint.toml'\n";
+    std::string workspace, error;
+    REQUIRE_MESSAGE(caliper_host::materialize_demo_workspace(demo, root + "/demos", &workspace, &error), error);
+    std::filesystem::copy(workspace, root + "/ws", std::filesystem::copy_options::recursive);
+
+    const auto extra = root + "/ws/instruments/meter/alternate.caliper.toml";
+    std::ofstream(extra) << "[instrument]\nid = 'sample.alternate'\nname = 'Alternate'\nversion = '1.0.0'\n"
+                            "kind = 'blueprint'\nblueprint = 'meter.blueprint.toml'\n";
+    const auto busy = root + "/lock-ready", held = root + "/lock-held", displayed = root + "/loading-shown";
+    const auto proposed = root + "/copy-proposed", taken = root + "/copy-taken";
+    std::atomic<bool> ended{false};
+    caliper_builder::acp::RunResult run;
+    std::thread app([&] {
+        run = run_app(exe, root,
+        "setup dismiss; landing status meter READY · Original; key cmd+k; type sample.alternate; landing selected sample.alternate; landing actions none; "
+        "key cmd+k; key cmd+a; type sample.meter; landing status meter READY · Original; "
+        "click instrument:meter; landing selected sample.meter; click instrument-actions; click action:open-copy; "
+        "dialog Open as Copy; type Racing Copy; touch " + proposed + "; wait-file " + taken + "; "
+        "key enter; dialog Open as Copy; key escape; click instrument-actions; click action:open-copy; "
+        "dialog Open as Copy; type Meter; key enter; dialog Open as Copy; key escape; "
+        "click instrument-actions; click action:open-copy; dialog Open as Copy; key enter; page blueprint; "
+        "key escape; key cmd+k; key cmd+a; type meter_copy; "
+        "landing status meter_copy READY; click instrument:meter_copy; landing selected local.meter-copy; click instrument-actions; "
+        "click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy READY; "
+        "key cmd+k; key cmd+a; type meter_copy_copy; click instrument:meter_copy_copy; landing selected local.meter-copy-copy; "
+        "click instrument-actions; click action:rename; dialog Rename; type spare; key enter; "
+        "key cmd+k; key cmd+a; type meter_copy; click instrument:meter_copy; landing selected local.meter-copy; "
+        "click instrument-actions; click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy_2 READY; "
+        "key cmd+k; key cmd+a; type spare; landing status spare READY; click instrument:spare; landing selected local.meter-copy-copy; "
+        "click instrument-actions; click action:remove; dialog Remove; key enter; "
+        "key cmd+k; key cmd+a; type sample.meter; click instrument:meter; landing selected sample.meter; "
+        "click inspector:primary; page blueprint; key cmd+b; "
+        "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; "
+        "touch " + busy + "; wait-file " + held + "; key escape; landing status meter Loading; touch " + displayed + "; "
+        "landing status meter READY · Original · unsaved; key f6; page blueprint; key cmd+b; key cmd+z; "
+        "key escape; landing status meter READY · Original; key f6; page blueprint; key cmd+b; key cmd+shift+z; "
+        "key escape; landing status meter READY · Original · unsaved; key f6; page blueprint; "
+        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; key escape; "
+        "key cmd+k; key cmd+a; type edited; landing status edited READY; "
+        "key cmd+k; key cmd+a; type sample.meter; landing status meter READY · Original; click instrument:meter; "
+        "landing selected sample.meter; click inspector:primary; "
+        "page blueprint; key cmd+b; click prop:blueprint.title; key cmd+a; type Before Leave; "
+        "key enter; key escape; landing status meter READY · Original · unsaved; key f3; "
+        "save save; dialog Save as Copy; type retained; key enter; page blueprint; key escape; landing status retained READY; quit");
+        ended = true;
+    });
+    auto wait_for_file = [&](const std::string& file) {
+        // Hang guard for the same child process that runs the UI scenario.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!ended && !std::filesystem::exists(file) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return std::filesystem::exists(file);
+    };
+    if (wait_for_file(proposed)) {
+        std::filesystem::create_directory(root + "/ws/instruments/racing_copy");
+        std::ofstream{taken};
+    }
+    if (wait_for_file(busy)) {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock lock(root + "/ws", ec);
+        CHECK_FALSE(ec);
+        std::ofstream{held};
+        CHECK(wait_for_file(displayed));
+    }
+    app.join();
+    INFO(run.err);
+    REQUIRE(run.error.ok());
+    if (run.err.find("[renderer] metal") == std::string::npos) {
+        std::printf("caliper_builder_app skipped: no Metal device\n");
+        return;
+    }
+    REQUIRE(run.status.success());
+    REQUIRE(run.err.find("[ui] done") != std::string::npos);
+    const auto files = root + "/ws/instruments/";
+    CHECK(read_text(files + "meter/meter.blueprint.toml") == original);
+    CHECK(std::filesystem::is_empty(files + "racing_copy"));
+    const auto journal = caliper_builder::read_journal(root + "/ws/journal/commands.jsonl");
+    std::vector<std::string> refused;
+    for (const auto& event : journal.events)
+        if (event.name == "instrument.copy" && !event.ok) refused.push_back(event.args.at("id").get<std::string>());
+    CHECK(refused == std::vector<std::string>{"racing_copy"});
+    CHECK(read_text(files + "meter_copy/meter_copy.blueprint.toml").find("Meter Copy") != std::string::npos);
+    CHECK(read_text(files + "meter_copy/meter_copy.caliper.toml").find("Meter Copy") != std::string::npos);
+    CHECK(read_text(files + "meter_copy_copy_2/meter_copy_copy_2.blueprint.toml").find("Meter Copy Copy 2") != std::string::npos);
+    CHECK(read_text(files + "edited/edited.blueprint.toml").find("Edited Meter") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(files + "meter_copy_copy"));
+    CHECK_FALSE(std::filesystem::exists(files + "spare"));
+    CHECK(read_text(files + "retained/retained.blueprint.toml").find("Before Leave") != std::string::npos);
 }
 
 // ⌘O Open in browser on a saved dashboard, in an app started without --api:

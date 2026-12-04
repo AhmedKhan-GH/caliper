@@ -33,6 +33,7 @@
 // blueprint.new, an instrument.open, the window's close) never runs inside one.
 // ============================================================================
 #include "builder/app_session.h"
+#include "pages/instrument_actions.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 
@@ -56,6 +57,9 @@ namespace caliper_host {
 
 class SavePrompt {
 public:
+#if CALIPER_WITH_BUILDER
+    InstrumentActions instruments;
+#endif
     using Log = std::function<void(const std::string& event, const std::string& object, const std::string& detail)>;
     void set_log(Log log) { log_ = std::move(log); }
 
@@ -109,6 +113,9 @@ public:
     // question is asked (once the worker is done) and `quit` runs after Save
     // or Don't Save, or at once if nothing turned out to be unsaved.
     bool hold_close(AppSession& app, std::function<void()> quit) {
+#if CALIPER_WITH_BUILDER
+        if (instruments.active()) return true;
+#endif
         if (state_ != State::idle) return true;
         if (state(app) == Unsaved::no) return false;
         ask("quit", std::move(quit));
@@ -139,6 +146,10 @@ public:
     // Between two frames: decides a waiting check, acts on the answer, reads
     // the save's result, and runs `go`.
     void frame(AppSession& app) {
+        if (state_ == State::copied) {
+            finish();
+            return;
+        }
         if (state_ == State::checking && pending_ == Answer::cancel) {
             pending_ = Answer::none;
             say("cancel", "Cancel: " + what_ + " is not done");
@@ -167,6 +178,11 @@ public:
                 keep();
                 return;
             }
+#if CALIPER_WITH_BUILDER
+            const auto original = instruments.original(app, id);
+            if (!original) return;
+            original_id_ = *original ? id : "";
+#endif
             state_ = State::asking;
             say("save changes", "Save changes to " + name_ + "? waiting for Save, Don't Save or Cancel (" + what_ + ")");
         }
@@ -180,6 +196,11 @@ public:
             } else if (a == Answer::dont_save) {
                 say("don't save", "Don't Save: " + name_ + " is left unsaved");
                 finish();
+#if CALIPER_WITH_BUILDER
+            } else if (!original_id_.empty()) {
+                instruments.save_original(original_id_, [this](bool saved) { state_ = saved ? State::copied : State::asking; });
+                state_ = State::copying;
+#endif
             } else if (!submit_save(app)) {
                 error_ = "the session is not open";
                 say("save failed", "Save failed: " + error_);
@@ -240,7 +261,7 @@ public:
             ImGui::Dummy(ImVec2(std::max(360.0f, ImGui::CalcTextSize(question.c_str()).x), sternbild::metric::pad));
             const bool asking = state_ == State::asking;
             ImGui::BeginDisabled(!asking);
-            if (sternbild::primary_button("Save", ImVec2(0.0f, 24.0f), "\xe2\x8f\x8e")) answer("save");   // ⏎
+            if (sternbild::primary_button(original_id_.empty() ? "Save" : "Save as Copy", ImVec2(0.0f, 24.0f), "\xe2\x8f\x8e")) answer("save");   // ⏎
             ImGui::SameLine(0.0f, sternbild::metric::gap);
             if (sternbild::key_button("esc", "Cancel")) answer("cancel");
             ImGui::SameLine(0.0f, sternbild::metric::gap);
@@ -249,6 +270,7 @@ public:
             if (asking && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
                 answer("save");
             if (asking && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) answer("cancel");
+            if (pending_ != Answer::none) ImGui::CloseCurrentPopup();
             if (!error_.empty()) {
                 ImGui::Dummy(ImVec2(0.0f, sternbild::metric::pad * 0.5f));
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::faint);
@@ -263,7 +285,7 @@ public:
     }
 
 private:
-    enum class State { idle, checking, asking, saving };
+    enum class State { idle, checking, asking, saving, copying, copied };
     enum class Answer { none, save, dont_save, cancel };
 
     void finish() {
@@ -303,7 +325,7 @@ private:
     static constexpr int kShowWaitFrames = 10;   // a short wait shows nothing
     State state_ = State::idle;
     Answer pending_ = Answer::none;
-    std::string what_, name_, error_, keep_id_;
+    std::string what_, name_, error_, keep_id_, original_id_;
     std::function<void()> go_, keep_;
     int waited_ = 0;                             // frames the check has waited for the worker
     Log log_;

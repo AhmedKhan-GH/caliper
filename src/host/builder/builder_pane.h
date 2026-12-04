@@ -455,6 +455,7 @@ public:
     // ---- history and saving
     bool undo();
     bool redo();
+    void set_save_copy(std::function<bool(const std::string&, std::function<void()>)> offer) { save_copy_ = std::move(offer); }
     bool save();
     bool can_undo() const;
     bool can_redo() const;
@@ -613,6 +614,8 @@ private:
     std::vector<std::string> fresh_;
     std::map<std::string, std::string> fresh_loaders_;   // catalog id -> the loader the drop made
     WidgetHooks widget_;
+    bool save_current();
+    std::function<bool(const std::string&, std::function<void()>)> save_copy_;
     std::string focus_panel_, focus_source_;
     std::string synced_focus_;   // the page's focus as draw() last left it
     std::map<std::string, std::string> pending_ids_;   // a catalog row's id before it is added

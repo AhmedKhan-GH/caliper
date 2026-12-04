@@ -860,10 +860,13 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     const std::string name = doc->blueprint.instrument.title.value_or(id);
     if (touches_protected_file(blueprint_file.u8string()) || touches_protected_file(manifest.u8string()))
         return fail(caliper_codes::kInstrumentWriteFailed, "A saved instrument file is protected.", id);
-    if (auto ec = caliper_workspace::write_regular(ws(), blueprint_file.lexically_relative(ws()), text))
+    const auto manifest_data = manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml");
+    if (!exists) {
+        const SavedInstrument files{id, manifest_id, manifest_data, id + ".blueprint.toml", text};
+        if (Error e = publish_instrument(ws(), files, false)) return CommandOutput::fail(e);
+    } else if (auto ec = caliper_workspace::write_regular(ws(), blueprint_file.lexically_relative(ws()), text))
         return fail(caliper_codes::kInstrumentWriteFailed, "The blueprint file could not be written: " + ec.message(), rel(blueprint_file));
-    if (auto ec = caliper_workspace::write_regular(ws(), manifest.lexically_relative(ws()),
-            manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml")))
+    else if (auto ec = caliper_workspace::write_regular(ws(), manifest.lexically_relative(ws()), manifest_data))
         return fail(caliper_codes::kInstrumentWriteFailed, "The manifest could not be written: " + ec.message(), rel(manifest));
     // Saving an unsaved blueprint, or saving under the open instrument's own id,
     // makes these files the open blueprint's home; saving an already-saved
@@ -882,20 +885,26 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     return CommandOutput::ok({{"id", id}, {"manifest", rel(manifest)}, {"blueprint", rel(blueprint_file)}});
 }
 
-CommandOutput Session::Impl::instrument_list(const CommandContext&) {
-    std::lock_guard<std::mutex> lock(doc_mutex);
+CommandOutput Session::Impl::instrument_list(const CommandContext& ctx) {
+    std::optional<std::string> dirty;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        if (doc && doc->dirty()) dirty = doc->instrument_id;
+    }
     std::error_code ec;
     caliper_workspace::WorkspaceLock workspace_lock(ws(), ec);
     if (ec) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + ec.message());
     if (Error e = check_instrument_folder(ws(), "")) return CommandOutput::fail(e);
     std::set<std::string> originals;
     if (Error e = bundled_instruments(ws(), originals)) return CommandOutput::fail(e);
-    const auto dirty = doc && doc->dirty() ? doc->instrument_id : std::nullopt;
     std::vector<json> found;
+    const bool include_occupied = bool_arg(ctx.invocation.args, "include_occupied", false);
+    std::set<std::string> occupied;
     std::size_t seen = 0;
     for (fs::directory_iterator it(ws() / "instruments", ec), end; !ec && it != end; it.increment(ec)) {
-        if (++seen > kMaxInstrumentFolders) break;
+        if (++seen > kMaxInstrumentFolders) return fail(caliper_codes::kSessionTooLarge, "The instrument folder limit was exceeded.");
         const std::string id = it->path().filename().u8string();
+        if (include_occupied && valid_id(id)) occupied.insert(id);
         std::error_code dec;
         if (!valid_id(id) || !fs::is_directory(it->symlink_status(dec))) continue;
         const fs::path manifest = it->path() / fs::u8path(id + ".caliper.toml");
@@ -915,8 +924,11 @@ CommandOutput Session::Impl::instrument_list(const CommandContext&) {
                          {"dirty", dirty == id},
                          {"updated_at", updated ? json(*updated) : json(nullptr)}});
     }
+    if (ec) return fail(caliper_codes::kSessionIo, "The instrument folders could not be listed.");
     std::sort(found.begin(), found.end(), [](const json& x, const json& y) { return x["id"] < y["id"]; });
-    return CommandOutput::ok({{"instruments", json(found)}});
+    json result{{"instruments", std::move(found)}};
+    if (include_occupied) result["occupied_ids"] = occupied;
+    return CommandOutput::ok(std::move(result));
 }
 
 // One panel's data for the browser's blueprint page (panel_data.h); with

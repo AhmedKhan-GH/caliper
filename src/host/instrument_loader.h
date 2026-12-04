@@ -226,6 +226,7 @@ public:
     const InstrumentEntry& at(int i) const { return *entries_[i]; }
     // The entry was found in the open workspace's instruments/ folder: one of the
     // person's dashboards when it is a kind = "blueprint" instrument.
+    std::string saved_id(const InstrumentEntry& entry) const;
     bool in_workspace(int i) const {
         return workspace_rank_ >= 0 && i >= 0 && i < (int)entries_.size() && entries_[i]->search_rank == workspace_rank_;
     }

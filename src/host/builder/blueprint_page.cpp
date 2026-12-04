@@ -312,6 +312,7 @@ struct BlueprintPage::Impl {
     // The builder pane over the bound session (builder_pane.h), made with it;
     // build mode is its own.
     std::unique_ptr<BuilderPane> builder;
+    std::function<bool(const std::string&, std::function<void()>)> save_copy;
     bool building() const { return builder && builder->build_mode() && !from_file; }
 
     // ⌘K on a panel: the prompt for the panel, or for its selection when it
@@ -673,6 +674,7 @@ struct BlueprintPage::Impl {
             BuilderPane::Options options;
             options.piece_files_revision = [a] { return a->piece_files_revision(); };
             builder = std::make_unique<BuilderPane>(std::move(port), std::move(options));
+            builder->set_save_copy(save_copy);
             builder->set_layout_rule(blueprint_page_layout_rule);
             // ⌘K in the builder: a dropped file's row and a property's row, a
             // panel's or a blueprint source's, open the inline prompt there, and it
@@ -1041,7 +1043,7 @@ bool BlueprintPage::built() { return true; }
 
 bool BlueprintPage::take_open(const AppSession& session) {
     const uint64_t n = session.blueprints_opened();
-    if (n == impl_->opens_taken) return false;
+    if (n == impl_->opens_taken || session.worker_busy()) return false;
     const uint64_t a = session.agent_blueprints_opened();
     impl_->opened_by_agent = a - impl_->agent_opens_taken >= n - impl_->opens_taken;
     impl_->opens_taken = n;
@@ -1273,6 +1275,11 @@ void BlueprintPage::set_agent_settings(AgentSettings* settings) {
     if (im.settings) im.settings->set_on_change(nullptr);
     im.settings = settings;
     if (settings) settings->set_on_change([&im] { im.retire_widget(); });
+}
+
+void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::function<void()>)> offer) {
+    impl_->save_copy = std::move(offer);
+    if (impl_->builder) impl_->builder->set_save_copy(impl_->save_copy);
 }
 
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)> open) {
@@ -1529,6 +1536,7 @@ void BlueprintPage::set_api_files(ApiFiles) {}
 void BlueprintPage::set_chat(ChatPane*) {}
 void BlueprintPage::set_agent_settings(AgentSettings*) {}
 bool BlueprintPage::widget_action(const std::string&) { return false; }
+void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::function<void()>)>) {}
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)>) {}
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)>) {}
 void BlueprintPage::set_live_core(std::function<CaliperCore*()>) {}

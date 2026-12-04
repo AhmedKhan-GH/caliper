@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -248,6 +249,20 @@ bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus:
 bool dashboard(const InstrumentLoader& loader, int i) {
     return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i) &&
            loader.at(i).manifest.tag != "Demo";
+}
+
+const LandingScreen::SavedRow* saved_row(const LandingScreen::Context& ctx, int index) {
+    if (!ctx.saved) return nullptr;
+    const auto it = ctx.saved->find(ctx.loader->saved_id(ctx.loader->at(index)));
+    return it == ctx.saved->end() ? nullptr : &it->second;
+}
+
+bool saved_unavailable(const LandingScreen::Context& ctx, const InstrumentEntry& entry) {
+    return (ctx.saved_loading || !ctx.saved_error.empty()) && !ctx.loader->saved_id(entry).empty();
+}
+
+const std::string& row_id(const InstrumentEntry& entry, const LandingScreen::SavedRow* saved) {
+    return saved ? saved->id : entry.manifest.id;
 }
 
 bool any_popup_open() {
@@ -477,6 +492,7 @@ void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
 
 void LandingScreen::draw(const Context& ctx) {
     item_rects_.clear();
+    row_status_.clear();
     inspector_requires_text_.clear();
     // The landing (re)appears on the first frame and after every Home. Its
     // panes "just appeared", so ImGui would hand focus to whichever was begun
@@ -519,7 +535,7 @@ void LandingScreen::draw(const Context& ctx) {
     // instruments are listed); when typing hides the selected row, the top
     // match takes it, as in the VS Code palette, so the bronze row is always
     // what Enter will launch.
-    if (ctx.loader) rebuild_rows(*ctx.loader);
+    if (ctx.loader) rebuild_rows(ctx);
     else {
         rows_.clear();
         project_rows_.clear();
@@ -662,7 +678,7 @@ void LandingScreen::draw(const Context& ctx) {
         const int i = pending_launch_;
         pending_launch_ = -1;
         if (ctx.loader && ctx.launch && i < ctx.loader->count() &&
-            launchable(ctx.loader->at(i)))
+            launchable(ctx.loader->at(i)) && !saved_unavailable(ctx, ctx.loader->at(i)))
             ctx.launch(i);
     }
     if (pending_restart_ >= 0) {
@@ -925,7 +941,8 @@ void LandingScreen::draw_command_bar() {
 // Rows
 // ============================================================================
 
-void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
+void LandingScreen::rebuild_rows(const Context& ctx) {
+    const InstrumentLoader& loader = *ctx.loader;
     // Space-separated terms, all of which must appear (case-insensitive) in
     // the name, id or tag: "embed train" narrows the way a terminal filter
     // does; a single term is a plain substring match.
@@ -937,7 +954,8 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
         if (m.tag == "Demo" && loader.at(i).status == InstrumentStatus::Shadowed) continue;
         if (!terms.empty()) {
             const std::string hay =
-                lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag);
+                lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag) + '\n' +
+                lower(row_id(loader.at(i), saved_row(ctx, i)));
             bool all = true;
             for (const auto& t : terms) all = all && hay.find(t) != std::string::npos;
             if (!all) continue;
@@ -949,10 +967,12 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     // rows keep the loader's order and nothing reshuffles between frames.
     const int column = sort_column_;
     const bool descending = sort_descending_;
-    auto key_compare = [&](const InstrumentEntry& a, const InstrumentEntry& b) {
+    auto key_compare = [&](int ia, int ib) {
+        const auto& a = loader.at(ia);
+        const auto& b = loader.at(ib);
         switch (column) {
             case kName:    return natural_compare(a.manifest.name, b.manifest.name);
-            case kId:      return natural_compare(a.manifest.id, b.manifest.id);
+            case kId:      return natural_compare(row_id(a, saved_row(ctx, ia)), row_id(b, saved_row(ctx, ib)));
             case kVersion:
                 return natural_compare(a.manifest.version, b.manifest.version);
             case kStatus:  return status_rank(a.status) - status_rank(b.status);
@@ -962,7 +982,7 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
     std::stable_sort(rows_.begin(), rows_.end(), [&](int ia, int ib) {
         const InstrumentEntry& a = loader.at(ia);
         const InstrumentEntry& b = loader.at(ib);
-        if (int c = key_compare(a, b)) return descending ? c > 0 : c < 0;
+        if (int c = key_compare(ia, ib)) return descending ? c > 0 : c < 0;
         if (int c = natural_compare(a.manifest.tag, b.manifest.tag)) return c < 0;
         return natural_compare(a.manifest.name, b.manifest.name) < 0;
     });
@@ -1301,6 +1321,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
     sternbild::table_header_row();
     for (const int idx : project_rows_) {
         const InstrumentEntry& e = loader.at(idx);
+        const auto* saved = saved_row(ctx, idx);
         const bool selected = selected_demo_.empty() && idx == selected_;
         ImGui::PushID(idx);
         ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
@@ -1311,6 +1332,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
             selected_ = idx;
             selected_demo_.clear();
         }
+        if (saved) remember_item("instrument:" + saved->id);
         if (double_clicked && launchable(e)) pending_launch_ = idx;
         if (selected && scroll_to_selected_) {
             const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
@@ -1323,9 +1345,9 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
         ImGui::SetCursorPosX(cell_x);
         cell_text(e.manifest.name.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
         ImGui::TableNextColumn();
-        cell_text(e.manifest.id.c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
+        cell_text(row_id(e, saved).c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
         ImGui::TableNextColumn();
-        cell_text(status_word(e.status), ui, font_size::ui, sternbild::row_text(selected, status_colour(e.status)));
+        draw_row_status(e, saved, selected, ctx);
         ImGui::PopID();
     }
     if (project_rows_.empty()) empty_row(("No dashboards match \"" + command_ + "\".").c_str());
@@ -1647,7 +1669,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                 if (column != sort_column_ || descending != sort_descending_) {
                     sort_column_ = column;
                     sort_descending_ = descending;
-                    rebuild_rows(*loader);
+                    rebuild_rows(ctx);
                 }
             }
             specs->SpecsDirty = false;
@@ -1656,6 +1678,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 
         for (const int idx : shown) {
             const InstrumentEntry& e = loader->at(idx);
+            const auto* saved = saved_row(ctx, idx);
             const bool selected = selected_demo_.empty() && idx == selected_;
             ImGui::PushID(idx);
             ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
@@ -1667,6 +1690,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                 selected_ = idx;
                 selected_demo_.clear();
             }
+            if (saved) remember_item("instrument:" + saved->id);
             if (double_clicked && launchable(e)) pending_launch_ = idx;
 
             // Keep a keyboard-moved selection in view. The cell clip rect of an
@@ -1688,7 +1712,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.name.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::parchment));
             ImGui::TableNextColumn();
-            cell_text(e.manifest.id.c_str(), mono, font_size::mono,
+            cell_text(row_id(e, saved).c_str(), mono, font_size::mono,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
             cell_text(e.manifest.version.c_str(), mono, font_size::mono,
@@ -1697,8 +1721,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.tag.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
-            cell_text(status_word(e.status), ui, font_size::ui,
-                      sternbild::row_text(selected, status_colour(e.status)));
+            draw_row_status(e, saved, selected, ctx);
             ImGui::PopID();
         }
         if (shown.empty())
@@ -1709,6 +1732,51 @@ void LandingScreen::draw_instruments(const Context& ctx) {
     if (selected_demo_.empty() &&
         std::find(project_rows_.begin(), project_rows_.end(), selected_) == project_rows_.end())
         scroll_to_selected_ = false;
+}
+
+void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx) {
+    if (saved_unavailable(ctx, entry)) {
+        if (ctx.saved_loading)
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-1, ImGui::GetTextLineHeight()), "Loading");
+        else
+            ImGui::TextUnformatted(ctx.saved_error.c_str());
+        row_status_[ctx.loader->saved_id(entry)] = ctx.saved_loading ? "Loading" : ctx.saved_error;
+        return;
+    }
+    std::string status = status_word(entry.status);
+    if (saved && saved->original) status += " · Original";
+    if (saved && saved->dirty) status += " · unsaved";
+    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui,
+              sternbild::row_text(selected, status_colour(entry.status)));
+    if (saved) row_status_[saved->id] = std::move(status);
+}
+
+void LandingScreen::remember_item(const std::string& name) {
+    if (!ImGui::IsItemVisible()) return;
+    const ImDrawList* list = ImGui::GetWindowDrawList();
+    const ImVec2 mn = ImMax(ImGui::GetItemRectMin(), list->GetClipRectMin());
+    const ImVec2 mx = ImMin(ImGui::GetItemRectMax(), list->GetClipRectMax());
+    if (mn.x >= mx.x || mn.y >= mx.y) return;
+    item_rects_[name] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+}
+
+void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
+    ImGui::SameLine(0.0f, metric::gap);
+    if (sternbild::word_button("Actions")) ImGui::OpenPopup("##instrument_actions");
+    remember_item("instrument-actions");
+    if (ImGui::BeginPopup("##instrument_actions")) {
+        auto item = [&](const char* label, const char* name, FileAction action) {
+            if (ImGui::MenuItem(label)) ctx.file_action(action, row.id);
+            remember_item(name);
+        };
+        item("Open as Copy", "action:open-copy", FileAction::open_copy);
+        item("Duplicate", "action:duplicate", FileAction::duplicate);
+        if (!row.read_only) {
+            item("Rename", "action:rename", FileAction::rename);
+            item("Remove", "action:remove", FileAction::remove);
+        }
+        ImGui::EndPopup();
+    }
 }
 
 // Inspector: details on demand (Shneiderman) for the selected row, as a
@@ -1730,6 +1798,9 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         return;
     }
     const InstrumentEntry& e = loader->at(selected_);
+
+    const auto* saved = saved_row(ctx, selected_);
+    if (saved && saved->read_only) faint_line("Original. Make a copy to rename or remove it.");
 
     // The footer is the plate and a padding above and below it; the list
     // takes the rest of the pane.
@@ -1753,10 +1824,10 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     // ⌘R Restart key button that unloads and relaunches it; after a signal
     // (memory may be corrupt) only a restart of Caliper itself.
     ImGui::SetCursorPosY(table_y + table_h + metric::pad);
-    const bool ready = launchable(e);
+    const bool ready = launchable(e) && !saved_unavailable(ctx, e);
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!ready);
-    if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
+    if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
         pending_launch_ = selected_;
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
@@ -1764,6 +1835,7 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
     }
     ImGui::EndDisabled();
+    if (saved && ctx.file_action) draw_file_actions(*saved, ctx);
     if (!ready && loader->restartable(selected_)) {
         // key_button sits on the plate's text baseline, so the two share a
         // line without any offset here.
@@ -2041,6 +2113,7 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
             const ImVec2 mx = ImGui::GetItemRectMax();
             item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
         }
+        if (ready) remember_item("demo-launch:" + d.id);
         ImGui::EndDisabled();
     }
 }

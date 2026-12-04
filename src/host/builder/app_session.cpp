@@ -105,7 +105,8 @@ cb::CommandOutput failed(const std::string& code, const std::string& message, co
 // history commands must run on the frame thread (design/command-layer.md).
 bool runs_on_worker(const cb::CommandInvocation& inv) {
     const std::string& n = inv.name;
-    if (n == "data.import" || n == "data.query" || n == "loader.run" || n == "piece.list" || n == "piece.remove") return true;
+    if (n == "data.import" || n == "data.query" || n == "loader.run" ||
+        n == "instrument.list" || n == "piece.list" || n == "piece.remove") return true;
     if (n == "loader.create" || n == "loader.update") {
         const auto it = inv.args.find("run");
         return it != inv.args.end() && it->is_boolean() && it->get<bool>();

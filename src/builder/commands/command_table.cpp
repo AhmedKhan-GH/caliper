@@ -1603,10 +1603,10 @@ const Row kRows[] = {
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
     {"instrument.copy", true, true, true,
-     "Copies a saved blueprint instrument to a new workspace id. The copy shares the workspace pieces. "
+     "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. "
      "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
      R"json({"type":"object","additionalProperties":false,"required":["from","id"],
-       "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."}}})json",
+       "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The display name of the copy. When absent, the copy keeps the source title."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"from":"dashboard","id":"my_tour"})json"},
     {"instrument.rename", true, true, true,
@@ -1635,9 +1635,9 @@ const Row kRows[] = {
     {"instrument.list", false, false, false,
      "Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last "
      "saved. Each row gives the origin, read-only status and whether the open document has unsaved edits.",
-     kNoArgs,
+     R"json({"type":"object","additionalProperties":false,"required":[],"properties":{"include_occupied":{"type":"boolean","description":"Include all occupied workspace IDs, even when an entry has no saved blueprint."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["instruments"],
-      "properties": {"instruments": {"type": "array", "description": "The saved instruments, sorted by id.",
+      "properties": {"occupied_ids":{"type":"array","items":{"$use":"id"},"description":"Occupied IDs when requested, sorted by ID."}, "instruments": {"type": "array", "description": "The saved instruments, sorted by id.",
         "items": {"type": "object", "additionalProperties": false, "required": ["id", "title", "path", "updated_at", "origin", "read_only", "dirty"],
           "properties": {
             "id": {"type": "string", "description": "The instrument's id."},

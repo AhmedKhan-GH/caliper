@@ -717,6 +717,7 @@ add_executable(caliper
     src/main.cpp
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
+    src/host/pages/instrument_actions.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
     # the instrument's frame, the jobs tray), drawn by the app and by
     # `caliper shot`, which renders it into an offscreen canvas and writes a PNG.

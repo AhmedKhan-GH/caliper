@@ -10258,6 +10258,12 @@
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
             "type": "string"
+          },
+          "title": {
+            "description": "The display name of the copy. When absent, the copy keeps the source title.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -10293,7 +10299,7 @@
         ],
         "type": "object"
       },
-      "summary": "Copies a saved blueprint instrument to a new workspace id. The copy shares the workspace pieces. The source can be a bundled original. An agent needs approval. Undo removes the copy."
+      "summary": "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. The source can be a bundled original. An agent needs approval. Undo removes the copy."
     },
     {
       "agents": true,
@@ -10476,7 +10482,12 @@
       "agents": true,
       "args": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "include_occupied": {
+            "description": "Include all occupied workspace IDs, even when an entry has no saved blueprint.",
+            "type": "boolean"
+          }
+        },
         "required": [],
         "type": "object"
       },
@@ -10542,6 +10553,16 @@
                 "dirty"
               ],
               "type": "object"
+            },
+            "type": "array"
+          },
+          "occupied_ids": {
+            "description": "Occupied IDs when requested, sorted by ID.",
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "type": "string"
             },
             "type": "array"
           }

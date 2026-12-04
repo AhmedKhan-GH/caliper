@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include <caliper_builder/commands/sha256.h>
+#include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/loaders/paths.h>
 #include <caliper_builder/loaders/loader.h>
 
@@ -239,7 +240,8 @@ Error read_instrument_files(const fs::path& workspace, const std::string& id, Sa
     return read_pair(workspace, workspace / "instruments" / id, id, out);
 }
 
-Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy) {
+Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy,
+                          const std::string& title) {
     toml::table table;
     if (Error e = parse_manifest(files.manifest, files.id, table)) return e;
     auto& instrument = *table["instrument"].as_table();
@@ -249,6 +251,18 @@ Error retarget_instrument(SavedInstrument& files, const std::string& id, bool co
     if (copy) {
         files.manifest_id = manifest_id_for(id);
         instrument.insert_or_assign("id", files.manifest_id);
+        if (!title.empty()) {
+            auto parsed = blueprint::parse_toml(files.blueprint);
+            if (Error e = first_blueprint_error(parsed.diagnostics)) return e;
+            blueprint::Blueprint named;
+            named.instrument.title = title;
+            if (Error e = first_blueprint_error(blueprint::validate(named).diagnostics)) return e;
+            parsed.blueprint.instrument.title = title;
+            files.blueprint = blueprint::to_toml(parsed.blueprint);
+            if (files.blueprint.size() > blueprint::limits::kTextBytes)
+                return Error(caliper_codes::kBlueprintTooLarge, "The named blueprint exceeds the size limit.", id);
+            instrument.insert_or_assign("name", title);
+        }
     }
     std::ostringstream text;
     text << table << '\n';
@@ -303,7 +317,7 @@ static Error file_error(const std::error_code& ec) {
     return Error(caliper_codes::kInstrumentWriteFailed, "The saved instrument change could not finish: " + ec.message());
 }
 
-static Error publish_instrument(const fs::path& workspace, const SavedInstrument& files, bool history) {
+Error publish_instrument(const fs::path& workspace, const SavedInstrument& files, bool history) {
     fs::path stage;
     if (auto ec = caliper_workspace::make_stage(workspace, stage)) return file_error(ec);
     const auto payload = stage / caliper_workspace::kStageFiles;

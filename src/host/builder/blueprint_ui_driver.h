@@ -109,9 +109,12 @@
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
 //                        none
+//   dialog <title>       wait for the visible modal to take keyboard focus
 //   command-line <text>|none
 //                        wait until the landing's command line holds that
 //                        text, or nothing
+//   landing status <workspace id> <status text>   wait for the marks on a saved row
+//   landing actions none|available   wait for the Inspector to hide or show the file actions
 //   landing selected <instrument id>
 //                        wait until the landing's selected row is the instrument
 //                        with that manifest id
@@ -187,10 +190,12 @@
 #include "builder/app_session.h"
 #include "builder/chat_pane.h"
 #include "builder/save_prompt.h"
+#include "pages/landing_screen.h"
 #include "builder/blueprint_page.h"
 #include "export_service.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #if CALIPER_WITH_BUILDER
 #include "builder/agent_settings.h"
@@ -273,7 +278,8 @@ public:
     void set_command_line(std::string text) { command_line_ = std::move(text); }
     // The landing's selected row (its manifest id, "" for none) and the
     // dashboards Projects lists, for the `landing` steps; the app sets them.
-    void set_landing(std::string selected, std::vector<std::string> projects) {
+    void set_landing(const LandingScreen& landing, std::string selected, std::vector<std::string> projects) {
+        landing_ = &landing;
         landing_selected_ = std::move(selected);
         landing_projects_ = std::move(projects);
     }
@@ -515,6 +521,12 @@ public:
             float x = 0, y = 0;
             if (!item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
             io.AddMousePosEvent(x, y);
+            // Landing rows use AllowOverlap. Move onto the row before the press,
+            // as the platform does when the pointer crosses into another pane.
+            if (page_ == "landing" && !click_hovered_) {
+                click_hovered_ = true;
+                return;
+            }
             io.AddMouseButtonEvent(0, true);
             mouse_down_ = true;
             next("clicked " + name);
@@ -692,6 +704,13 @@ public:
             next("the browser note is " + (want.empty() ? std::string("none") : "\"" + want + "\""));
             return;
         }
+        if (s.verb == "dialog") {
+            const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+            if (!modal || modal->Hidden || s.arg != modal->Name || ImGui::GetCurrentContext()->NavWindow != modal)
+                return patience("waiting for " + s.arg);
+            next("dialog " + s.arg);
+            return;
+        }
         if (s.verb == "command-line") {
             const std::string want = s.arg == "none" ? std::string() : s.arg;
             if (command_line_ != want)
@@ -707,13 +726,25 @@ public:
             if (what == "selected") {
                 if (landing_selected_ != want) return patience("the landing's selection is " + shown(landing_selected_));
                 next("the landing's selection is " + want);
+            } else if (what == "status") {
+                std::string expected;
+                std::getline(words >> std::ws, expected);
+                const auto status = landing_ ? landing_->row_status_text(want) : "";
+                if (page_ != "landing" || status != expected)
+                    return patience(want + " shows " + shown(status));
+                next(want + " shows " + status);
+            } else if (what == "actions") {
+                float rect[4];
+                const bool visible = landing_ && landing_->item_rect("instrument-actions", rect);
+                if (page_ != "landing" || visible != (want == "available")) return patience("waiting for landing actions " + want);
+                next("landing actions " + want);
             } else if (what == "projects") {
                 std::string listed;
                 for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
                 if (shown(listed) != want) return patience("Projects lists " + shown(listed));
                 next("Projects lists " + want);
             } else {
-                error_ = "landing takes selected <instrument id> or projects <instrument id>,...|none";
+                error_ = "landing takes selected, projects, actions or status";
             }
             return;
         }
@@ -930,6 +961,7 @@ private:
         idle_frames_ = 0;
         started_.reset();
         armed_ = false;
+        click_hovered_ = false;
         drag_frame_ = 0;
         step_start_ = std::chrono::steady_clock::now();
     }
@@ -1021,12 +1053,12 @@ private:
 
     // A point of a builder item: fractions of it, or pixels from its far
     // edge for a negative value.
-    static bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
+    bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
 #if CALIPER_WITH_BUILDER
         BuilderPane* b = page.builder();
         BlueprintRect r;
         float pr[4];
-        if (page.item_rect(name, pr)) r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
+        if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr)) r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
         else if (!b || !b->item_rect(name, &r)) return false;
         *x = std::round(fx < 0.0f ? r.right() + fx : fx > 1.0f ? r.x + fx : r.x + r.w * fx);
         *y = std::round(fy < 0.0f ? r.bottom() + fy : fy > 1.0f ? r.y + fy : r.y + r.h * fy);
@@ -1061,6 +1093,8 @@ private:
     AgentSettings* settings_ = nullptr;
 #endif
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
+    bool click_hovered_ = false;
+    const LandingScreen* landing_ = nullptr;
     std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
     std::function<void(int, bool, float, float)> platform_button_;

@@ -604,11 +604,24 @@ TEST_CASE("a bundled instrument stays read-only and its saved files can be copie
     CHECK(err(*f.s, "instrument.rename", {{"id", "tour"}, {"to", "other"}}) == "instrument.read_only");
     CHECK(err(*f.s, "instrument.remove", {{"id", "tour"}}) == "instrument.read_only");
 
+    const auto staging = fs::path(f.ws) / "instruments/.staging";
+    fs::rename(staging, staging.string() + "-old");
+    write_text(staging.string(), "occupied");
+    CHECK(err(*f.s, "instrument.save", {{"id", "draft"}}) == "instrument.write_failed");
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/draft"));
+    fs::remove(staging);
+    fs::rename(staging.string() + "-old", staging);
+    ok(*f.s, "instrument.save", {{"id", "draft"}});
+    CHECK(read_text(f.ws + "/instruments/draft/draft.blueprint.toml").find("Edited") != std::string::npos);
+    ok(*f.s, "instrument.remove", {{"id", "draft"}});
+
     REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
-    const auto asked = invoke(*f.s, "instrument.copy", {{"from", "tour"}, {"id", "copy"}}, kMcp);
+    const auto asked = invoke(*f.s, "instrument.copy", {{"from", "tour"}, {"id", "copy"}, {"title", "Tour Copy"}}, kMcp);
     REQUIRE(asked.error.code == "command.needs_approval");
     REQUIRE(f.s->registry().approve(asked.approval).ok);
-    CHECK(read_text(f.ws + "/instruments/copy/copy.blueprint.toml") == saved);
+    const auto copied = read_text(f.ws + "/instruments/copy/copy.blueprint.toml");
+    CHECK(blueprint::parse_toml(copied).blueprint.instrument.title == "Tour Copy");
+    CHECK(read_text(f.ws + "/instruments/copy/copy.caliper.toml").find("Tour Copy") != std::string::npos);
     CHECK(f.s->open_blueprint()->id == "tour");
     const auto rows = ok(*f.s, "instrument.list")["instruments"];
     REQUIRE(rows.size() == 2);
@@ -623,10 +636,10 @@ TEST_CASE("a bundled instrument stays read-only and its saved files can be copie
     CHECK_FALSE(fs::exists(f.ws + "/instruments/copy"));
     ok(*f.s, "history.redo");
     const auto copy_file = f.ws + "/instruments/copy/copy.blueprint.toml";
-    CHECK(read_text(copy_file) == saved);
-    write_text(copy_file, saved + "# External edit.\n");
+    CHECK(read_text(copy_file) == copied);
+    write_text(copy_file, copied + "# External edit.\n");
     CHECK(err(*f.s, "history.undo") == "history.undo_failed");
-    CHECK(read_text(copy_file) == saved + "# External edit.\n");
+    CHECK(read_text(copy_file) == copied + "# External edit.\n");
     write_text(f.ws + "/.caliper-bundled-files.json", "{");
     CHECK(err(*f.s, "instrument.save", {{"overwrite", true}}) == "session.io");
     CHECK(read_text(f.ws + "/" + path) == saved);
@@ -776,6 +789,7 @@ TEST_CASE("saved instrument operations refuse a linked folder or manifest") {
     CHECK(err(*f.s, "instrument.save", {{"id", "another"}}) == "instrument.write_failed");
     fs::remove(folder.parent_path() / "linked");
     write_text((folder / "local.caliper.toml").string(), text);
+    fs::remove(folder.parent_path() / ".staging");  // The initial save used this empty staging folder.
     fs::create_directory_symlink(f.outside, folder.parent_path() / ".staging");
     CHECK(err(*f.s, "instrument.copy", {{"from", "local"}, {"id", "another"}}) == "instrument.write_failed");
     CHECK_FALSE(fs::exists(folder.parent_path() / "another"));

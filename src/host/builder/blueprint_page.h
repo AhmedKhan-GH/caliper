@@ -203,6 +203,8 @@ public:
     // disabled, with the reason, for a dashboard that was never saved and for
     // an instrument's file from outside the workspace.
     void set_open_in_browser(std::function<std::string(const std::string& instrument_id)> open);
+    // The Save button offers a new ID for a bundled original.
+    void set_save_copy(std::function<bool(const std::string&, std::function<void()>)> offer);
     // Where Properties reads the names of a catalog source's dims, such as a
     // live view's (AppProviders::dim_names()); none without it.
     void set_dim_names(std::function<std::vector<std::string>(const std::string& catalog_id)> names);

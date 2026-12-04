@@ -20,6 +20,18 @@ A workspace that cannot be opened, such as a path that names a file, leaves the 
 
 Each command that changes the workspace adds a line to the Activity pane. The event column shows the command's origin (`ui command`, `agent command`, `mcp command` or `api command`), and the object is the command's name. When the command failed or was denied, the detail is its error code. The command also adds a `[session] command <name> (<origin>)` line to standard error. When the app closes, the session answers the commands still waiting with `command.shutdown` and waits for a running loader to finish. Then it closes the journal and the workspace's database before the process exits.
 
+## Saved Instruments
+
+Open a demo from Projects to use its instruments. Built-in and installed demos use the same actions. Each saved row shows its workspace ID. Use the command line to find a row by title or ID.
+
+**Original** marks a bundled instrument. **unsaved** marks an open instrument with edits. Select a row and choose **Open** in the Inspector. To give a saved instrument a new ID, choose **Actions**, then **Rename**. **Remove** asks for confirmation. Undo can restore a removed instrument or its previous ID.
+
+**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Grand Tour Copy gets the workspace ID `grand_tour_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
+
+An original permits both copy actions. Its Inspector explains why Rename and Remove require a copy.
+
+In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused ID to save the current edits and open the copy. Home keeps the draft open. If you replace the modified original or quit the app, the save prompt offers **Save as Copy**.
+
 ## Blueprint Page
 
 Use `instrument.list` to see each saved instrument and its origin, read-only status, and unsaved changes. Use `instrument.copy`, `instrument.rename`, or `instrument.remove` to manage the files. To edit a bundled original, copy it and open the copy. [Saved Instrument Commands](../instruments/manifest.md#saved-instrument-commands)
