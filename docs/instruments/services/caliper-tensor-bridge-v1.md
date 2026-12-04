@@ -127,3 +127,7 @@ v1_2 adds three entry points to the seven v1_1 members. A host without bit 1 kee
 <!-- c-api ids sdk/include/caliper/services/tensor_bridge_v1_2.h -->
 
 `CaliperAllocId` is the id that `import_allocation` returns. It reuses the caches, gates and lifecycle of v1_2. The instrument side of an import is [`ExportablePool`](../torch-per-platform.md#exportablepool-opt-in).
+
+## Instrument Process
+
+The instrument host owns the Metal device, command queue, textures, and allocations for all three revisions. Call the bridge on the instrument frame thread. The app receives the completed instrument surface.

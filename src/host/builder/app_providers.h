@@ -29,6 +29,7 @@ namespace caliper_runner { class ModelRunner; }
 namespace caliper_host {
 
 class AppSession;
+struct MetricsRunSnapshot;
 
 class AppProviders {
 public:
@@ -50,6 +51,7 @@ public:
     // per dim of its catalog shape, as the stream's payload axes give them;
     // empty for any other source and for a view whose axes carry none.
     std::vector<std::string> dim_names(const std::string& catalog_id) const;
+    std::shared_ptr<const MetricsRunSnapshot> metrics_runs() const;
 
     struct Impl;
 

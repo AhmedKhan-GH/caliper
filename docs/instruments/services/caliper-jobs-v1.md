@@ -57,3 +57,9 @@ The app then continues to tear down the instrument. A job that ignores `cancelle
 **Ids.** `submit` returns a job id. The id `0` is never valid and means the submission failed, for example because a headless host does not provide the service. `is_running` and `progress_of` return `false` and `0` for an unknown or finished id.
 
 [MNIST Example](../mnist-example.md#background-training) (`examples/mnist/`) submits a background training job, polls `cancelled()`, publishes state under a mutex, and waits in teardown as described above.
+
+## Instrument Process
+
+The instrument host starts each job on a local worker thread. The job reports progress and checks for cancellation on that thread. The app shows its label, progress, and state in the Jobs tray. A cancel request from the tray reaches the worker on its next status update.
+
+The app evicts the oldest finished remote job when the tray reaches its remote job limit. If all entries are active, the child retries new active jobs when space becomes available.

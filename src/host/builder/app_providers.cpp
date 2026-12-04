@@ -81,6 +81,11 @@ std::vector<std::string> AppProviders::dim_names(const std::string& catalog_id) 
     return im.providers.live ? im.providers.live->dim_names(catalog_id) : std::vector<std::string>();
 }
 
+std::shared_ptr<const MetricsRunSnapshot> AppProviders::metrics_runs() const {
+    const auto& metrics = impl_->providers.metrics;
+    return metrics ? metrics->run_snapshot() : nullptr;
+}
+
 void AppProviders::close(AppSession& session) {
     Impl& im = *impl_;
     if (im.retention) im.retention->close();
@@ -102,6 +107,7 @@ void AppProviders::connect(AppSession&, caliper_live::Attachment&, caliper_live:
 void AppProviders::refresh_retention(caliper_live::AppProgramHost&) {}
 void AppProviders::restore(const std::string&) {}
 std::vector<std::string> AppProviders::dim_names(const std::string&) const { return {}; }
+std::shared_ptr<const MetricsRunSnapshot> AppProviders::metrics_runs() const { return {}; }
 
 #endif
 

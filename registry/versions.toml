@@ -158,3 +158,13 @@ copies = [
     { file = "cmake/Dependencies.cmake", pattern = '^set\(CALIPER_LUAU_VERSION (?P<value>[0-9]+\.[0-9]+)\)$' },
     { file = "docs/development/ui-pieces.md", pattern = '^\| Version and Git Tag \| `(?P<value>[0-9]+\.[0-9]+)` \|$' },
 ]
+
+[entries.arrow_ipc_library]
+title = "Apache Arrow C++"
+value = "19.0.1"
+summary = "Apache Arrow C++ release for IPC streams between the app and an instrument process."
+source = "The apache-arrow-19.0.1 Git tag identifies the upstream release."
+status = "active"
+copies = [
+    { file = "src/host/instrument_process/arrow.cmake", pattern = 'GIT_TAG apache-arrow-(?P<value>[0-9.]+)' },
+]

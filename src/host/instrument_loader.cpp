@@ -1,6 +1,7 @@
 #include "instrument_loader.h"
 #include "../builder/workspace_files.h"
 #include "crash_guard.h"
+#include "../caliper_codes.gen.h"
 #include "job_system.h"
 #include <toml++/toml.hpp>
 #include <algorithm>
@@ -895,6 +896,10 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
     } else if (auto n = negotiate(entry.manifest, caps_, stored); !n.ok) {
         entry.status = InstrumentStatus::Refused;
         entry.status_text = n.reason;
+        if (process_factory_ && n.missing_service) {
+            entry.refusal_code = caliper_codes::kAppInstrumentProcessService;
+            entry.status_text = entry.refusal_code + ": " + n.reason;
+        }
     } else {
         entry.status = InstrumentStatus::Ready;
     }
@@ -1182,17 +1187,12 @@ bool InstrumentLoader::quarantine_if_job_faulted(InstrumentEntry& a) {
 
 bool InstrumentLoader::stop_process(const std::string& id) {
     for (auto& closing : closing_catalog_entries_) {
-        if (closing->manifest.id == id && !closing->process->reaped()) {
-            closing->process->stop(*closing);
-            return true;
-        }
+        if (closing->manifest.id == id && closing->process->stop(*closing)) return true;
     }
     const int index = find(id);
     if (index < 0) return false;
     auto& entry = at(index);
-    if (!entry.process || entry.process->reaped()) return false;
-    entry.process->stop(entry);
-    return true;
+    return entry.process && entry.process->stop(entry);
 }
 
 void InstrumentLoader::poll_processes() {

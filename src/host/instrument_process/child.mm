@@ -1,5 +1,7 @@
 #include "input.h"
 #include "shared_surface.h"
+#include "service_proxy.h"
+#include "renderer/host_renderer.h"
 
 #include "core_lifecycle.h"
 #include "host_services.h"
@@ -16,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cmath>
+#include <cstdio>
 #include <thread>
 
 using namespace caliper_host;
@@ -68,10 +71,10 @@ bool reply(const Reply& message) {
     return true;
 }
 
-void fault(const std::string& reason) {
+[[noreturn]] void fault(const std::string& reason) {
     Reply message{ReplyKind::fault};
     std::snprintf(message.text, sizeof(message.text), "%s", reason.c_str());
-    reply(message);
+    if (!reply(message)) std::fprintf(stderr, "[instrument] %s\n", reason.c_str());
     // Instrument state can be corrupt. Do not run destructors in this image.
     _exit(EXIT_FAILURE);
 }
@@ -85,20 +88,24 @@ bool approve_service(const char* name) {
 
 int serve(char** argv) {
     int one = 1;
-    if (setsockopt(STDIN_FILENO, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) return 1;
-    if (!watch_parent(atoi(argv[1]))) return 1;
+    if (setsockopt(STDIN_FILENO, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)))
+        fault("Could not configure the instrument frame socket.");
+    if (!watch_parent(atoi(argv[1]))) fault("Could not watch the app process.");
     mach_port_t receiver = MACH_PORT_NULL;
     if (bootstrap_look_up(bootstrap_port, argv[2], &receiver) != KERN_SUCCESS) return 2;
-    auto device = MTLCreateSystemDefaultDevice();
-    auto queue = [device newCommandQueue];
-    if (!queue) return 3;
-
     core_create_ui_context();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     sternbild::load_fonts();
     sternbild::apply_style();
-    if (!ImGui_ImplMetal_Init(device)) return 4;
+    auto renderer = make_metal_renderer();
+    if (!renderer->canvas_init(nullptr, HostRenderer::CANVAS_OFFSCREEN, 1, 1)) return 4;
+    auto device = (__bridge id<MTLDevice>)renderer->native_device();
+    auto queue = (__bridge id<MTLCommandQueue>)renderer->native_queue();
+    services_set_renderer(renderer.get());
+    std::string service_error;
+    if (!service::start_client(STDIN_FILENO, &service_error)) fault(service_error);
+    struct ClientScope { ~ClientScope() { service::stop_client(); } } client_scope;
 
     DockLayout layout;
     set_dock_hint_sink([](void* ctx, const char* title, uint32_t role) {
@@ -114,12 +121,14 @@ int serve(char** argv) {
     host.abi_epoch = CALIPER_ABI_EPOCH;
     host.host_version = kHostVersionU32;
     host.get_service = [](const CaliperHost*, const char* id) -> const void* {
-        return id && serves(id) ? services_get(id) : nullptr;
+        if (!id) return nullptr;
+        if (auto* proxy = service::proxy_table(id)) return proxy;
+        return services_get(id);
     };
     if (index < 0) fault("The instrument manifest is missing.");
     if (loader.at(index).manifest.kind != InstrumentKind::Library) fault("The selected instrument has no library.");
     for (const auto& required : loader.at(index).manifest.required_services)
-        if (!serves(required) && !approve_service(required.c_str())) fault(missing_service_reason(required));
+        if (!serves(required.c_str()) && !approve_service(required.c_str())) fault(missing_service_reason(required));
     if (!loader.launch(index, host)) fault(loader.at(index).status_text);
     const bool connected = reply({ReplyKind::started});
 
@@ -127,22 +136,24 @@ int serve(char** argv) {
     Request r;
     while (connected) @autoreleasepool {
         if (!receive(r)) break;
+        if (!service::client_connected()) fault("The app service channel disconnected or timed out.");
         if (r.kind != Kind::frame) {
             apply_input(r, io);
             continue;
         }
-        if (r.code >= 2 || r.x <= 0 || r.y <= 0 || r.scale_x <= 0 || r.scale_y <= 0) return 6;
+        if (r.code >= 2 || r.x <= 0 || r.y <= 0 || r.scale_x <= 0 || r.scale_y <= 0)
+            fault("Invalid geometry for the instrument frame.");
         const size_t w = std::lround(r.x * r.scale_x), h = std::lround(r.y * r.scale_y);
         auto texture = slots[r.code];
         Reply ready{ReplyKind::ready, r.code};
         if (!texture || texture.width != w || texture.height != h) {
             IOSurfaceRef surface = create_surface(w, h);
-            if (!surface) return 7;
+            if (!surface) fault("Could not create the instrument surface.");
             texture = make_texture(device, surface);
             ready.surface_id = IOSurfaceGetID(surface);
             const bool sent = texture && send_surface(receiver, surface);
             CFRelease(surface);
-            if (!sent) return 8;
+            if (!sent) fault("Could not transfer the instrument surface.");
             slots[r.code] = texture;
         }
 
@@ -163,7 +174,7 @@ int serve(char** argv) {
         ImGui::Render();
         auto cmd = [queue commandBuffer];
         auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
-        if (!enc) return 10;
+        if (!enc) fault("Could not create the instrument render encoder.");
         ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cmd, enc);
         [enc endEncoding];
         [cmd commit];
@@ -173,11 +184,15 @@ int serve(char** argv) {
             ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         if (!reply(ready)) break;
     }
-    host_job_system().cancel_all_and_join();
+    // An active store call may still need its reply before the job can observe cancellation.
+    const auto cleanup = std::chrono::milliseconds(service::kCallTimeoutMs) + JobSystem::kShutdownDeadline;
+    if (!host_job_system().cancel_all_and_join(cleanup, true))
+        fault("An instrument worker did not stop during cleanup.");
     loader.teardown(index);
     const bool cleaned = loader.at(index).status == InstrumentStatus::Ready;
     loader.close_all();
-    ImGui_ImplMetal_Shutdown();
+    services_set_renderer(nullptr);
+    renderer->canvas_shutdown();
     core_destroy_ui_context();
     mach_port_deallocate(mach_task_self(), receiver);
     return cleaned ? 0 : EXIT_FAILURE;

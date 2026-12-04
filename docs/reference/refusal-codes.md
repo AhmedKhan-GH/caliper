@@ -136,7 +136,8 @@ Codes under `app.*` originate from `src/main.cpp`.
 | `app.instrument_not_found` | `src/main.cpp` | No instrument in the search folders of Caliper App matches the requested manifest ID. |
 | `app.launch_failed` | `src/main.cpp` | Caliper App fails to validate or start the requested instrument at launch. |
 | `app.launch_refused` | `src/main.cpp` | Caliper App refuses to launch the instrument because the loader status is not `READY`. |
-| `app.instrument_process_service` | `src/host/instrument_process/session.mm` | The library descriptor requires a service that the instrument process cannot supply. |
+| `app.instrument_process_result_limit` | `src/host/instrument_process/arrow_budget.h` | A table result exceeds the instrument service byte budget. |
+| `app.instrument_process_service` | `src/host/instrument_process/session.mm` | The library requires a service that the instrument process cannot supply. |
 
 ### Blueprint Format and Validation
 

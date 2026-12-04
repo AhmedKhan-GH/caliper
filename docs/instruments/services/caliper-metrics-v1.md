@@ -30,7 +30,7 @@ The metrics store (`metrics.duckdb`) opens with its own DuckDB thread count and 
 
 ### Persisted Runs
 
-Metrics is an optional service, thus probe for it and stream only when it is present, as [MNIST Example](../mnist-example.md#snapshot-updates) does. Caliper App persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The app has no run browser. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
+Metrics is an optional service, thus probe for it and stream only when it is present, as [MNIST Example](../mnist-example.md#snapshot-updates) does. Caliper App persists the runs of every instrument that logs a scalar, and the instrument needs no storage code. The Runs panel displays scalar series. Read stored runs back with `caliper.metrics.v1_1.query` or with SQL tools.
 
 ## `caliper.metrics.v1_1`
 
@@ -55,3 +55,9 @@ Metrics is an optional service, thus probe for it and stream only when it is pre
 A consumer could open the metrics database file read-only with DuckDB `ATTACH`. That second instance sees only checkpointed state, so it misses rows that an instrument logged a moment ago. `query` runs on the writer connection and sees fresh rows immediately. It also keeps DuckDB types on the Caliper App side of the contract.
 
 The header is immutable once published. A future read entry would arrive as `caliper.metrics.v1_2`.
+
+## Instrument Process
+
+The app owns the metrics database. Instrument jobs send their run IDs, steps, and values to this store. The app shows native scalar series in the Runs panel. A thread outside the instrument frame can use the read revision to query the same store. Results arrive as Arrow IPC record batches. Release the resulting Arrow C stream after use.
+
+Local file reads in a query from an instrument process require regular files. A query reports `app.instrument_process_result_limit` if its conversion buffers or encoded result exceed the message limit.

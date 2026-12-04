@@ -40,3 +40,7 @@ ImGui::End();
 ```
 
 The testing fixture (`caliper/fixture_host.h`) serves this id and records every hint. In an instrument test, `FixtureHost::dock_role(title)` returns the first role hinted for a title, as Caliper App keeps it.
+
+## Instrument Process
+
+On the instrument UI thread, give each window its role through the local dock layout. The instrument host applies these hints before it draws the next frame.

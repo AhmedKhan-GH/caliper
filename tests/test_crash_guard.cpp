@@ -540,11 +540,15 @@ TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
         }
         void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
         void close_page() override { closing = true; }
-        void stop(InstrumentEntry&) override { stopped = true; }
-        bool reaped() override { return exited; }
+        bool stop(InstrumentEntry&) override {
+            if (exited) return false;
+            stopped = true;
+            return true;
+        }
+        bool reaped() override { return exited && services_closed; }
         bool waiting() const override { return false; }
         bool captures_escape() const override { return false; }
-        bool closing = false, stopped = false, exited = false;
+        bool closing = false, stopped = false, exited = false, services_closed = true;
     };
     InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
     StalledCleanup* child = nullptr;
@@ -557,6 +561,13 @@ TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
     loader.scan(CALIPER_TEST_FIXTURES_DIR);
     int active = loader.find(id);
     REQUIRE(loader.launch(active, {}));
+    SUBCASE("Stop refuses a child that exited while its app services close") {
+        child->exited = true;
+        child->services_closed = false;
+        CHECK_FALSE(loader.stop_process(id));
+        CHECK_FALSE(child->stopped);
+        child->services_closed = true;
+    }
     SUBCASE("a saved copy becomes available after the child exits") {
         if (!blueprint_runtime_available()) return;
         const auto workspace = caliper_test::unique_temp_path("caliper-process-catalog");

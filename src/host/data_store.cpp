@@ -1,15 +1,14 @@
-#include "data_store.h"
+#include "instrument_process/regular_query_files.h"
+#include "instrument_process/data_store_internal.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also metrics.v1_1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
 #include "env_gen.h"
-
-#include <duckdb.hpp>
 
 #include <cctype>
 #include <mutex>
 
 namespace caliper_host {
-namespace {
+namespace data_store_detail {
 
 // Each thread sees the error of ITS last failing DataStore call (the data.v1
 // last_error contract); a shared string would let one thread's failure
@@ -28,7 +27,7 @@ bool is_identifier(const std::string& s) {
     return true;
 }
 
-std::string sql_quote(const std::string& s) {
+static std::string sql_quote(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
         out += c;
@@ -38,14 +37,38 @@ std::string sql_quote(const std::string& s) {
     return out;
 }
 
-}  // namespace
+std::string dataset_registration_sql(const std::string& name, const std::string& uri,
+                                     bool temporary) {
+    if (!is_identifier(name)) {
+        set_error("dataset name must be an identifier: " + name);
+        return {};
+    }
+    // Views over the readers keep registration cheap and the source fresh.
+    std::string select;
+    auto ends_with = [&](const char* suf) {
+        std::string s(suf);
+        return uri.size() >= s.size() &&
+               uri.compare(uri.size() - s.size(), s.size(), s) == 0;
+    };
+    if (ends_with(".parquet"))
+        select = "SELECT * FROM read_parquet(" + sql_quote(uri) + ")";
+    else if (ends_with(".csv"))
+        select = "SELECT * FROM read_csv_auto(" + sql_quote(uri) + ")";
+    else if (is_identifier(uri)) {
+        if (temporary)
+            return "CREATE OR REPLACE TEMP VIEW " + name + " AS SELECT * FROM temp.main." + uri;
+        select = "SELECT * FROM " + uri;   // an existing table/view
+    } else {
+        set_error("unsupported dataset uri: " + uri);
+        return {};
+    }
+    return "CREATE OR REPLACE VIEW " + name + " AS " + select;
+}
 
-struct DataStore::Impl {
-    std::unique_ptr<duckdb::DuckDB>     db;
-    std::unique_ptr<duckdb::Connection> con;
-    std::mutex mu;
-    bool opened = false;
-};
+
+}  // namespace data_store_detail
+
+using namespace data_store_detail;
 
 DataStore::DataStore() : impl_(std::make_unique<Impl>()) {}
 DataStore::~DataStore() = default;
@@ -55,6 +78,7 @@ bool DataStore::open(const std::string& path) {
     try {
         const char* target = (path == ":memory:") ? nullptr : path.c_str();
         duckdb::DBConfig cfg;
+        configure_query_files(cfg);
         duckdb_apply_resolved_limits(
             "DATA", caliper_env::kDuckdbDataThreads,
             caliper_env::kDuckdbDataMemoryLimit, kDataDuckDBLimits,
@@ -99,37 +123,13 @@ bool DataStore::query(const std::string& sql, ArrowArrayStream* out) {
         return false;
     }
 
-    arrow_stream::fill(
-        duckdb::unique_ptr<duckdb::MaterializedQueryResult>(
-            static_cast<duckdb::MaterializedQueryResult*>(result.release())),
-        impl_->con->context->GetClientProperties(), out);
+    arrow_stream::fill(std::move(result), impl_->con->context->GetClientProperties(), out);
     return true;
 }
 
-bool DataStore::register_dataset(const std::string& name,
-                                 const std::string& uri) {
-    if (!is_identifier(name)) {
-        set_error("dataset name must be an identifier: " + name);
-        return false;
-    }
-    // Views over the readers keep registration cheap and the source fresh.
-    std::string select;
-    auto ends_with = [&](const char* suf) {
-        std::string s(suf);
-        return uri.size() >= s.size() &&
-               uri.compare(uri.size() - s.size(), s.size(), s) == 0;
-    };
-    if (ends_with(".parquet"))
-        select = "SELECT * FROM read_parquet(" + sql_quote(uri) + ")";
-    else if (ends_with(".csv"))
-        select = "SELECT * FROM read_csv_auto(" + sql_quote(uri) + ")";
-    else if (is_identifier(uri))
-        select = "SELECT * FROM " + uri;   // an existing table/view
-    else {
-        set_error("unsupported dataset uri: " + uri);
-        return false;
-    }
-    return exec("CREATE OR REPLACE VIEW " + name + " AS " + select);
+bool DataStore::register_dataset(const std::string& name, const std::string& uri) {
+    const auto sql = dataset_registration_sql(name, uri);
+    return !sql.empty() && exec(sql);
 }
 
 bool DataStore::open_dataset(const std::string& name, ArrowArrayStream* out) {

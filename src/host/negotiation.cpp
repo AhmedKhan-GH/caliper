@@ -77,6 +77,7 @@ Negotiation negotiate(const InstrumentManifest& m, const HostCaps& caps,
     for (const auto& svc : m.required_services) {
         if (!caps.services.count(svc)) {
             n.reason = missing_service_reason(svc);
+            n.missing_service = true;
             return n;
         }
     }

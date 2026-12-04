@@ -18,6 +18,8 @@
 // does, but against THIS store's live connection.
 #include <caliper/arrow_c.h>
 
+#include "instrument_process/remote_query.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -48,6 +50,7 @@ struct ScalarSeriesInfo {
     std::string tag;
     int64_t     points;     // rows of (step, value)
     int64_t     last_step;  // the largest step
+    double      last_value; // the last value written at that step
 };
 
 class MetricsStore {
@@ -106,7 +109,7 @@ public:
     // deletes, and on open and close. Lock-free: a frame thread may read it
     // every frame to learn whether anything changed, without the mutex.
     uint64_t revision() const;
-    // Every run and tag that has scalars, with its point count and last step,
+    // Every run and tag that has scalars, with its point count and last point,
     // ordered by run and tag: one GROUP BY over the scalars.
     std::vector<ScalarSeriesInfo> scalar_series();
     // The newest `last` points of a series by step, in step order: a bounded
@@ -126,6 +129,10 @@ public:
     // WRITER, so an INSERT/DROP slipping through would corrupt the store. On
     // refusal or failure *out is untouched and last_error() explains.
     bool query(const std::string& sql, ArrowArrayStream* out);
+
+    // Drain a remote query on the serialized store connection before returning.
+    bool query_remote(const std::string& sql, RemoteQueryCancellation& cancellation,
+                      const RemoteArrowConsumer& consume);
 
     // The error of this thread's last failing query() ("" if none yet).
     std::string last_error() const;

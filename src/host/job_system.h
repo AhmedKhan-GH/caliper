@@ -4,8 +4,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -90,6 +92,15 @@ public:
     };
     std::vector<JobView> views() const;   // running jobs first, then recent
 
+    // Read the next local job in ID order. Limit each string to text_bytes.
+    std::optional<JobView> next_local_view(uint64_t after, std::size_t text_bytes) const;
+
+    // Mirror a remote job under an app ID. Only a running view can change.
+    // update_remote_view returns the cancellation request for the child.
+    uint64_t add_remote_view(JobView view);
+    bool update_remote_view(uint64_t id, JobView view);
+    void disconnect_remote_view(uint64_t id);
+
     // Drop finished entries from the list (the Jobs panel's "clear" button).
     // Finished threads are joined before their Job is destroyed; running jobs
     // are untouched.
@@ -107,7 +118,10 @@ public:
     // is leaked on purpose; see the .cpp). Workers that do honor cancel are
     // joined for real, however long their cleanup takes within the deadline.
     static constexpr std::chrono::milliseconds kShutdownDeadline{5000};
-    void cancel_all_and_join(std::chrono::milliseconds deadline = kShutdownDeadline);
+    // The child can retain the completed local views for its final publish.
+    // This mode also stops new local submissions for the rest of its lifetime.
+    bool cancel_all_and_join(std::chrono::milliseconds deadline = kShutdownDeadline,
+                             bool keep_finished = false);
 
     // Reacts to an OS memory-pressure level transition:
     //   - kCritical: cancels every running job, marks it failed with
@@ -118,12 +132,20 @@ public:
 
 private:
     struct Job;
+    struct RemoteJob {
+        JobView view;
+        bool cancel_requested = false;
+        bool pressure_stopped = false;
+    };
+    static JobView view_of(const Job& job, std::size_t text_bytes = std::string::npos);
     uint64_t start(std::string label, CaliperJobFn fn, void* user, bool guarded,
                    std::shared_ptr<JobOwner> owner);
     Job* find(uint64_t id) const;         // caller holds mutex_
     int  reap_finished_locked();          // caller holds mutex_
     mutable std::mutex mutex_;
     std::vector<std::unique_ptr<Job>> jobs_;
+    std::map<uint64_t, RemoteJob> remote_jobs_;
+    bool stopped_ = false;
     uint64_t next_id_ = 1;
     std::atomic<bool> critical_pressure_{false};
 };

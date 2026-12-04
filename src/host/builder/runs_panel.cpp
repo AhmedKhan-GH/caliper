@@ -2,6 +2,8 @@
 #include "builder/runs_panel.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "catalog_providers/metrics_catalog.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/session.h>
@@ -9,11 +11,13 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <set>
@@ -256,6 +260,25 @@ std::vector<std::string> cells_of(const cb::RunEntry& e) {
 const char* kColumnTitles[RunsPanelLayout::kColumns] = {"Id", "State", "Script", "Parent", "Step", "Detail"};
 const float kColumnShares[RunsPanelLayout::kColumns] = {0.16f, 0.12f, 0.26f, 0.14f, 0.10f, 0.22f};
 
+constexpr std::array<const char*, 5> kMetricTitles = {"Metric Run", "Id", "Tag", "Step", "Value"};
+constexpr std::array<float, kMetricTitles.size()> kMetricShares = {0.27f, 0.10f, 0.25f, 0.16f, 0.22f};
+
+std::array<std::string, kMetricTitles.size()> cells_of(const MetricsRunSnapshot::Row& row) {
+    std::array<std::string, kMetricTitles.size()> cells = {row.name, std::to_string(row.run), row.tag, {}, {}};
+    const auto single_line = [](std::string& s) {
+        std::replace_if(s.begin(), s.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }, ' ');
+    };
+    single_line(cells[0]);
+    single_line(cells[2]);
+    if (row.point) {
+        cells[3] = std::to_string(row.point->step);
+        char value[32];
+        std::snprintf(value, sizeof value, "%.6g", row.point->value);
+        cells[4] = value;
+    }
+    return cells;
+}
+
 // The card's text in lines no wider than `width`, broken at spaces, and
 // inside a word wider than a line after its last character that fits. The
 // text is not read: every character shows, in order, quotes and escapes too,
@@ -387,7 +410,7 @@ RunsPanelMetrics RunsPanelMetrics::for_text_scale(float s) {
     if (!(s > 0.0f)) s = 1.0f;
     RunsPanelMetrics m;
     auto r = [s](float v) { return std::round(v * s); };
-    m.row = r(m.row);
+    m.row = std::max(1.0f, r(m.row));
     m.line = r(m.line);
     m.pad = r(m.pad);
     m.gap = r(m.gap);
@@ -399,7 +422,7 @@ RunsPanelMetrics RunsPanelMetrics::for_text_scale(float s) {
 }
 
 RunsPanelLayout layout_runs_panel(const RunsPanelLayoutInput& in, const RunsPanelMetrics& m,
-                                  const RunsMeasure& measure) {
+                                  const RunsMeasure& measure, float scroll_y) {
     RunsPanelLayout L;
     const RunsRect& A = in.area;
     auto button_w = [&](const std::string& t) { return std::round(measure(t) + 2.0f * m.button_pad); };
@@ -419,20 +442,21 @@ RunsPanelLayout layout_runs_panel(const RunsPanelLayoutInput& in, const RunsPane
     if (in.problem) form += m.gap + m.line;
     form += m.pad;
     const float max_h = std::max(0.0f, A.h - 2.0f * m.margin);
-    int fit = in.runs;
-    float rows_h = in.runs == 0 ? m.row : in.runs * m.row;
-    if (top + rows_h + form > max_h && in.runs > 0) {
-        fit = std::max(0, (int)std::floor((max_h - top - form - m.row) / m.row));
-        fit = std::min(fit, in.runs);
-        rows_h = fit * m.row + m.row;   // and the "+N" line
-    }
-    const float h = top + rows_h + form;
+    const bool has_metrics = in.metric_rows > 0;
+    const float metric_title_h = has_metrics ? m.row + m.gap : 0.0f;
+    const int slots = std::max(has_metrics ? 2 : 1,
+        static_cast<int>(std::floor((max_h - top - form - metric_title_h) / m.row)));
+    // Give each table space when both have rows, and give unused space to the other table.
+    const int hosted_fit = std::min(std::max(1, in.runs), slots - std::min(in.metric_rows, slots / 2));
+    const int metric_fit = std::min(in.metric_rows, slots - hosted_fit);
+    L.content_height = top + metric_title_h + (hosted_fit + metric_fit) * m.row + form;
+    const float h = std::min(L.content_height, max_h);
     float y0 = std::round(A.y + A.h * m.top_share);
     if (y0 + h > A.bottom() - m.margin) y0 = std::max(A.y + m.margin, A.bottom() - m.margin - h);
     L.window = {std::round(A.x + (A.w - w) * 0.5f), y0, w, h};
 
     const float x0 = L.window.x + m.pad, x1 = L.window.right() - m.pad;
-    float y = L.window.y + m.pad;
+    float y = L.window.y + m.pad - scroll_y;
     const float close_w = button_w("esc Close");
     L.close = {x1 - close_w, y, close_w, m.row};
     L.title = {x0, y, std::max(0.0f, iw - close_w - m.gap), m.row};
@@ -440,8 +464,10 @@ RunsPanelLayout layout_runs_panel(const RunsPanelLayoutInput& in, const RunsPane
 
     // The table: the text columns as shares, then Fork and Stop.
     const float fork_w = button_w("Fork"), stop_w = button_w("Stop");
-    const float tw = std::max(0.0f, iw - fork_w - stop_w - 2.0f * m.gap);
-    L.header = {x0, y, iw, m.row};
+    const float hosted_w = std::max(0.0f, iw - (in.runs > hosted_fit ? m.scrollbar : 0.0f));
+    const float hosted_right = x0 + hosted_w;
+    const float tw = std::max(0.0f, hosted_w - fork_w - stop_w - 2.0f * m.gap);
+    L.header = {x0, y, hosted_w, m.row};
     float cx = x0;
     for (int i = 0; i < RunsPanelLayout::kColumns; ++i) {
         L.column_x[i] = std::round(cx);
@@ -449,21 +475,20 @@ RunsPanelLayout layout_runs_panel(const RunsPanelLayoutInput& in, const RunsPane
         cx += tw * kColumnShares[i];
     }
     y += m.row;
-    for (int i = 0; i < fit; ++i) {
-        RunsPanelLayout::Row r;
-        r.row = {x0, y, iw, m.row};
-        r.stop = {x1 - stop_w, y + 2.0f, stop_w, m.row - 4.0f};
-        r.fork = {r.stop.x - m.gap - fork_w, y + 2.0f, fork_w, m.row - 4.0f};
-        L.rows.push_back(r);
-        y += m.row;
-    }
-    L.rows_folded = in.runs - fit;
+    L.stop = {hosted_right - stop_w, 2.0f, stop_w, m.row - 4.0f};
+    L.fork = {L.stop.x - m.gap - fork_w, 2.0f, fork_w, m.row - 4.0f};
+    L.hosted_rows = {x0, y, iw, hosted_fit * m.row};
     if (in.runs == 0) {
         L.empty = {x0, y, iw, m.row};
+    }
+    y = L.hosted_rows.bottom();
+    if (has_metrics) {
+        y += m.gap;
+        const float metric_w = std::max(0.0f, iw - (in.metric_rows > metric_fit ? m.scrollbar : 0.0f));
+        L.metric_header = {x0, y, metric_w, m.row};
         y += m.row;
-    } else if (L.rows_folded > 0) {
-        L.folded = {x0, y, iw, m.row};
-        y += m.row;
+        L.metric_rows = {x0, y, iw, metric_fit * m.row};
+        y = L.metric_rows.bottom();
     }
 
     // The form.
@@ -548,10 +573,12 @@ void RunsPanel::refresh() {
         id_ = suggest_run_id(base_script, runs_, workspace_);
 }
 
-void RunsPanel::frame(cb::Session* session, cb::ModelRunner* runner, bool busy) {
+void RunsPanel::frame(cb::Session* session, cb::ModelRunner* runner, bool busy,
+                      std::shared_ptr<const MetricsRunSnapshot> metrics) {
     if (session != session_) forget_card();
     session_ = session;
     runner_ = runner;
+    metrics_ = std::move(metrics);
     bool answered = false;
     if (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const cb::CommandResult r = pending_.get();
@@ -716,13 +743,20 @@ bool RunsPanel::can_stop(const cb::RunEntry& e) {
 
 std::vector<std::string> RunsPanel::visible_text() const {
     std::vector<std::string> out = {"Runs", "esc Close"};
+    if (metrics_ && metrics_->loading) { out.emplace_back("Loading"); return out; }
     for (const char* t : kColumnTitles) out.push_back(t);
-    if (runs_.empty()) out.push_back("No runs");
+    const bool has_metrics = metrics_ && !metrics_->rows.empty();
+    if (runs_.empty()) out.push_back(has_metrics ? "No hosted runs" : "No runs");
     for (const auto& e : runs_) {
         for (const auto& c : cells_of(e))
             if (!c.empty()) out.push_back(c);
         if (can_fork(e)) out.push_back("Fork");
         if (can_stop(e)) out.push_back("Stop");
+    }
+    if (has_metrics) {
+        out.insert(out.end(), kMetricTitles.begin(), kMetricTitles.end());
+        for (const auto& row : metrics_->rows)
+            for (const auto& cell : cells_of(row)) out.push_back(cell);
     }
     if (fork_of_.empty()) {
         out.push_back("Start");
@@ -752,6 +786,7 @@ RunsPanelLayoutInput RunsPanel::layout_input(const RunsRect& area) const {
     RunsPanelLayoutInput in;
     in.area = area;
     in.runs = (int)runs_.size();
+    in.metric_rows = metrics_ ? static_cast<int>(metrics_->rows.size()) : 0;
     in.fork = !fork_of_.empty();
     in.scripts = scripts_;
     in.card = card_;
@@ -829,6 +864,32 @@ bool field(const BlueprintLook& L, const RunsRect& r, const char* id, std::strin
     return changed;
 }
 
+template <class DrawRow>
+void draw_rows(const char* id, const RunsRect& r, int count, float row_height, DrawRow draw_row) {
+    if (r.w <= 0.0f || r.h <= 0.0f || count == 0) return;
+    const float content_height = count * row_height;
+    const ImGuiWindowFlags scrollbar = content_height > r.h
+        ? ImGuiWindowFlags_AlwaysVerticalScrollbar : ImGuiWindowFlags_NoScrollbar;
+    ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    ImGui::SetNextWindowContentSize(ImVec2(0, content_height));
+    if (ImGui::BeginChild(id, ImVec2(r.w, r.h), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground | scrollbar)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGuiListClipper clip;
+        clip.Begin(count, row_height);
+        while (clip.Step()) {
+            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                const ImVec2 pos = ImGui::GetCursorScreenPos();
+                draw_row(dl, i, pos.y);
+                ImGui::SetCursorScreenPos(pos);
+                ImGui::Dummy(ImVec2(0, row_height));
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
 }  // namespace
 
 void RunsPanel::read_keys() {
@@ -838,20 +899,27 @@ void RunsPanel::read_keys() {
 
 void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L) {
     if (!open_) return;
-    const RunsPanelMetrics m = RunsPanelMetrics::for_text_scale(L.text_scale);
+    RunsPanelMetrics m = RunsPanelMetrics::for_text_scale(L.text_scale);
+    m.scrollbar = ImGui::GetStyle().ScrollbarSize;
+    m.pad = std::max(m.pad, m.scrollbar);
     const RunsMeasure measure = [&L](const std::string& t) { return extent(L.ui, L.ui_size, t).x; };
-    const RunsPanelLayout lay = layout_runs_panel(layout_input({x, y, w, h}), m, measure);
-    const RunsRect& W = lay.window;
+    const RunsPanelLayoutInput in = layout_input({x, y, w, h});
+    RunsPanelLayout lay = layout_runs_panel(in, m, measure);
+    const RunsRect W = lay.window;
+    if (W.w <= 0.0f || W.h <= 0.0f) return;
     ImGui::SetNextWindowPos(ImVec2(W.x, W.y));
     ImGui::SetNextWindowSize(ImVec2(W.w, W.h));
+    ImGui::SetNextWindowContentSize(ImVec2(0, lay.content_height));
     if (focus_) ImGui::SetNextWindowFocus();
     focus_ = false;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::ColorConvertU32ToFloat4(L.ground));
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
-                                   ImGuiWindowFlags_NoScrollWithMouse;
+    const ImGuiWindowFlags scrollbar = lay.content_height > W.h
+        ? ImGuiWindowFlags_AlwaysVerticalScrollbar : ImGuiWindowFlags_NoScrollbar;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | scrollbar;
     const bool shown = ImGui::Begin("##runs.panel", nullptr, flags);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
@@ -859,6 +927,8 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
         ImGui::End();
         return;
     }
+    const float scroll_y = ImGui::GetScrollY();
+    if (scroll_y > 0.0f) lay = layout_runs_panel(in, m, measure, scroll_y);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRect(ImVec2(W.x, W.y), ImVec2(W.right(), W.bottom()), L.rule, 0.0f, 0, 1.0f);
     const float ty = (m.row - extent(L.ui, L.ui_size, "Ag").y) * 0.5f;
@@ -873,28 +943,65 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
     if (house_button(L, dl, lay.close, "##runs.close", "esc Close")) set_open(false);
     rule(lay.title.bottom() + m.gap);
 
-    // The table.
+    if (metrics_ && metrics_->loading) {
+        const auto gate = caliper::source_gate({{"Run metrics", "", caliper::SourceState::pending, {}}});
+        caliper_ui::draw_ui_loading_state({W.x, lay.header.y}, {W.right(), W.bottom()}, gate,
+                                          caliper_ui::sternbild_ui_look());
+        if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) set_open(false);
+        ImGui::End();
+        return;
+    }
+
+    // Hosted runs.
     for (int i = 0; i < RunsPanelLayout::kColumns; ++i)
         label({lay.column_x[i], lay.header.y, lay.column_w[i], m.row}, kColumnTitles[i], L.faint);
     std::string fork_click, stop_click;
-    for (std::size_t r = 0; r < lay.rows.size() && r < runs_.size(); ++r) {
+    draw_rows("##runs.hosted", lay.hosted_rows, in.runs, m.row, [&](ImDrawList* rows, int r, float row_y) {
         const cb::RunEntry& e = runs_[r];
-        const RunsPanelLayout::Row& row = lay.rows[r];
-        dl->AddLine(ImVec2(row.row.x, row.row.y), ImVec2(row.row.right(), row.row.y), L.rule_faint);
+        rows->AddLine(ImVec2(lay.header.x, row_y), ImVec2(lay.header.right(), row_y), L.rule_faint);
         const std::vector<std::string> cells = cells_of(e);
         for (int i = 0; i < RunsPanelLayout::kColumns; ++i) {
             const ImU32 col = i == 0 || (i == 1 && (e.state == "running" || e.state == "failed")) ? L.text : L.secondary;
-            label({lay.column_x[i], row.row.y, lay.column_w[i], m.row},
-                  fit(L, cells[i], lay.column_w[i] - m.gap), i == 5 ? L.faint : col);
+            if (lay.column_w[i] > 0.0f)
+                text_at(rows, L.ui, L.ui_size, ImVec2(lay.column_x[i], row_y + ty), i == 5 ? L.faint : col,
+                        fit(L, cells[i], lay.column_w[i] - m.gap));
         }
-        if (can_fork(e) && house_button(L, dl, row.fork, ("##runs.fork." + e.id).c_str(), "Fork", idle,
+        RunsRect fork = lay.fork, stop = lay.stop;
+        fork.y += row_y;
+        stop.y += row_y;
+        if (can_fork(e) && house_button(L, rows, fork, ("##runs.fork." + e.id).c_str(), "Fork", idle,
                                         fork_of_ == e.id))
             fork_click = e.id;
-        if (can_stop(e) && house_button(L, dl, row.stop, ("##runs.stop." + e.id).c_str(), "Stop", idle))
+        if (can_stop(e) && house_button(L, rows, stop, ("##runs.stop." + e.id).c_str(), "Stop", idle))
             stop_click = e.id;
+    });
+    if (lay.empty.w > 0.0f) label(lay.empty, in.metric_rows > 0 ? "No hosted runs" : "No runs", L.faint);
+
+    // Instrument metrics.
+    if (in.metric_rows > 0) {
+        std::array<RunsRect, kMetricTitles.size()> columns;
+        float col_x = lay.metric_header.x;
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+            const float col_w = lay.metric_header.w * kMetricShares[i];
+            columns[i] = {col_x, lay.metric_header.y, col_w, m.row};
+            label(columns[i], kMetricTitles[i], L.faint);
+            col_x += col_w;
+        }
+        draw_rows("##runs.metrics", lay.metric_rows, in.metric_rows, m.row,
+                  [&](ImDrawList* rows, int r, float row_y) {
+            rows->AddLine(ImVec2(lay.metric_header.x, row_y), ImVec2(lay.metric_header.right(), row_y), L.rule_faint);
+            const auto cells = cells_of(metrics_->rows[r]);
+            for (std::size_t i = 0; i < columns.size(); ++i) {
+                const RunsRect& col = columns[i];
+                if (col.w <= 0.0f) continue;
+                const std::string value = fit(L, cells[i], col.w - m.gap);
+                text_at(rows, L.ui, L.ui_size, ImVec2(col.x, row_y + ty), i == 0 ? L.text : L.secondary, value);
+                if (value != cells[i] && ImGui::IsWindowHovered() &&
+                    ImGui::IsMouseHoveringRect(ImVec2(col.x, row_y), ImVec2(col.right(), row_y + m.row)))
+                    ImGui::SetTooltip("%s", cells[i].c_str());
+            }
+        });
     }
-    if (lay.empty.w > 0.0f) label(lay.empty, "No runs", L.faint);
-    if (lay.folded.w > 0.0f) label(lay.folded, "+" + std::to_string(lay.rows_folded), L.faint);
 
     // The form.
     rule(lay.form_title.y - m.gap);

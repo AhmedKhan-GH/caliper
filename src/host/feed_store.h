@@ -51,6 +51,9 @@ public:
     // Returns the assigned seq, or 0 if the channel is unknown.
     uint64_t push(const std::string& channel_id, int64_t t_ns, float value);
 
+    // Copy a contiguous segment from the app ring with its original sequence numbers.
+    void import_samples(const std::string& id, const uint8_t* bytes, size_t count);
+
     // --- read surface backing caliper.feed.v1 (mirrors the vtable) ---
 
     // Capability bits: CALIPER_FEED_CAP_LIVE iff channel_count() > 0.

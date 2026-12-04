@@ -15,7 +15,8 @@
 // (one GROUP BY and the run list), refreshed when the store's revision()
 // changed and at most every `refresh_ms`, so list(), describe(), revision()
 // and generation() never touch the store: they read the summary under a short
-// mutex and may run on the frame thread. A series' generation is the store
+// mutex and may run on the frame thread. The same refresh publishes the
+// run_snapshot() for the Runs panel. A series' generation is the store
 // revision at the refresh that first saw its current point count and last
 // step, so it changes when that series gains points, not when another does,
 // up to `refresh_ms` after the write. revision() grows when a series appears
@@ -42,12 +43,29 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace caliper_host {
 
 class MetricsStore;
+
+struct MetricsRunSnapshot {
+    struct Point {
+        std::int64_t step;
+        double value;
+    };
+    struct Row {
+        std::uint64_t run;
+        std::string name;
+        std::string tag;
+        std::optional<Point> point;
+    };
+    std::vector<Row> rows;
+    bool loading = false;
+};
 
 class MetricsCatalog : public caliper_builder::CatalogProvider, public caliper_builder::CatalogDataSource {
 public:
@@ -64,6 +82,10 @@ public:
     // Refreshes the summary on the calling thread if the store changed since
     // the last refresh.
     void refresh_now();
+
+    // The background refresh publishes rows in descending run ID and ascending
+    // tag order. Runs without scalars have one row without a point.
+    std::shared_ptr<const MetricsRunSnapshot> run_snapshot() const;
 
     // CatalogProvider
     caliper_builder::CatalogListResult list(const caliper_builder::CatalogFilter& filter) override;
@@ -93,6 +115,8 @@ private:
     std::mutex refresh_mutex_;              // one refresh at a time
     mutable std::mutex mutex_;              // guards the summary
     std::map<std::string, Series> series_;  // by id
+    std::shared_ptr<const MetricsRunSnapshot> runs_ =
+        std::make_shared<MetricsRunSnapshot>(MetricsRunSnapshot{{}, true});
     std::uint64_t seen_ = 0;                // the store revision of the last refresh (0: never)
     std::uint64_t revision_ = 1;
     std::mutex stop_mutex_;

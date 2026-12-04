@@ -9,6 +9,7 @@
 // when a check fails.
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
+#include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
 #include "runs_panel_fake_runner.h"
 
@@ -372,14 +373,13 @@ TEST_CASE("runs panel: the layout at two window sizes") {
         CHECK(L.window.right() <= in.area.right());
         CHECK(L.window.y >= in.area.y);
         CHECK(L.window.bottom() <= in.area.bottom());
-        REQUIRE(L.rows.size() == 4);
-        CHECK(L.rows_folded == 0);
+        CHECK(L.hosted_rows.h == 4 * m.row);
         // Each part sits inside the window, below the one before.
         const float right = L.window.right() - m.pad;
-        CHECK(L.rows.back().stop.right() <= right + 0.5f);
-        CHECK(L.column_x[5] + L.column_w[5] <= L.rows[0].fork.x + 0.5f);
+        CHECK(L.stop.right() <= right + 0.5f);
+        CHECK(L.column_x[5] + L.column_w[5] <= L.fork.x + 0.5f);
         CHECK(L.scripts.size() == 2);
-        CHECK(L.script.y > L.rows.back().row.bottom());
+        CHECK(L.script.y > L.hosted_rows.bottom());
         CHECK(L.params.y > L.args.bottom());
         CHECK(L.go.right() <= right + 0.5f);
         CHECK(L.card.y > L.id.bottom());
@@ -389,18 +389,32 @@ TEST_CASE("runs panel: the layout at two window sizes") {
         CHECK(L.problem.bottom() <= L.window.bottom() - m.pad + 0.5f);
     }
 
-    // A small work area folds the runs that do not fit into "+N".
+    // Both tables have space for rows in a small work area.
     caliper_host::RunsPanelLayoutInput in;
     in.area = {0, 0, 900, 420};
     in.runs = 30;
+    in.metric_rows = 30;
     const caliper_host::RunsPanelLayout L = caliper_host::layout_runs_panel(in, m, measure);
-    CHECK(L.rows_folded > 0);
-    CHECK(L.rows.size() + L.rows_folded == 30);
+    CHECK(L.hosted_rows.h >= m.row);
+    CHECK(L.hosted_rows.h < in.runs * m.row);
+    CHECK(L.metric_rows.h >= m.row);
+    CHECK(L.metric_rows.h < in.metric_rows * m.row);
     CHECK(L.window.bottom() <= in.area.bottom());
-    CHECK(L.folded.w > 0);
+    CHECK(L.form_title.y > L.metric_rows.bottom());
 
     // The minimum grows with the text scale.
     CHECK(caliper_host::RunsPanelMetrics::for_text_scale(2.0f).min_w == 2 * m.min_w);
+}
+
+TEST_CASE("runs panel: instrument metrics show a run name, tag, step and value") {
+    RunsPanel panel;
+    auto metrics = std::make_shared<caliper_host::MetricsRunSnapshot>();
+    metrics->rows = {{1, "libtorch-cnn", "train/loss", caliper_host::MetricsRunSnapshot::Point{42, 0.125}}};
+    panel.set_open(true);
+    panel.frame(nullptr, nullptr, false, std::move(metrics));
+    const auto shown = panel.visible_text();
+    for (const char* t : {"libtorch-cnn", "train/loss", "42", "0.125"})
+        CHECK(std::find(shown.begin(), shown.end(), t) != shown.end());
 }
 
 TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and run.stop with the origin ui") {

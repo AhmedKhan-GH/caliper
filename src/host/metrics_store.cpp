@@ -1,7 +1,9 @@
+#include "instrument_process/regular_query_files.h"
 #include "metrics_store.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also data.v1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
 #include "env_gen.h"
+#include "instrument_process/duckdb_remote_query.h"
 
 #include <duckdb.hpp>
 
@@ -16,6 +18,25 @@ namespace {
 // last_error contract, mirroring data.v1); a shared string would let one
 // thread's failure overwrite another's mid-read.
 thread_local std::string t_query_error;
+
+duckdb::unique_ptr<duckdb::SQLStatement> metrics_select(duckdb::Connection& connection,
+                                                       const std::string& sql) {
+    // Parse before execution. The live metrics connection accepts exactly
+    // one SELECT through this service.
+    try {
+        auto stmts = connection.ExtractStatements(sql);
+        if (stmts.size() != 1 ||
+            stmts[0]->type != duckdb::StatementType::SELECT_STATEMENT) {
+            t_query_error =
+                "metrics.v1_1.query accepts a single read-only SELECT statement";
+            return {};
+        }
+        return std::move(stmts.front());
+    } catch (const std::exception& e) {
+        t_query_error = std::string("parse error: ") + e.what();
+        return {};
+    }
+}
 }  // namespace
 
 // All state (connection + prepared statements + mutex) lives here so no DuckDB
@@ -75,6 +96,7 @@ bool MetricsStore::open(const std::string& path) {
     // terminate the host. Same guard as ArtifactStore/DataStore.
     try {
         duckdb::DBConfig cfg;
+        configure_query_files(cfg);
         duckdb_apply_resolved_limits(
             "METRICS", caliper_env::kDuckdbMetricsThreads,
             caliper_env::kDuckdbMetricsMemoryLimit, kMetricsDuckDBLimits,
@@ -326,8 +348,10 @@ std::vector<ScalarSeriesInfo> MetricsStore::scalar_series() {
     std::lock_guard<std::mutex> lk(impl_->mu);
     std::vector<ScalarSeriesInfo> out;
     if (!impl_->con) return out;
+    // The row ID breaks ties when more than one point has the largest step.
     auto res = impl_->con->Query(
-        "SELECT run, tag, COUNT(*), MAX(step) FROM scalars GROUP BY run, tag ORDER BY run, tag");
+        "SELECT run, tag, COUNT(*), MAX(step), ARG_MAX(value, (step, rowid)) "
+        "FROM scalars GROUP BY run, tag ORDER BY run, tag");
     if (!res || res->HasError()) return out;
     for (auto chunk = res->Fetch(); chunk; chunk = res->Fetch()) {
         for (duckdb::idx_t row = 0; row < chunk->size(); ++row) {
@@ -336,6 +360,7 @@ std::vector<ScalarSeriesInfo> MetricsStore::scalar_series() {
             s.tag       = duckdb::StringValue::Get(chunk->GetValue(1, row));
             s.points    = chunk->GetValue(2, row).GetValue<int64_t>();
             s.last_step = chunk->GetValue(3, row).GetValue<int64_t>();
+            s.last_value = chunk->GetValue(4, row).GetValue<double>();
             out.push_back(std::move(s));
         }
     }
@@ -371,25 +396,7 @@ bool MetricsStore::query(const std::string& sql, ArrowArrayStream* out) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->con) { t_query_error = "metrics store is not open"; return false; }
 
-    // READ-ONLY ENFORCEMENT (metrics.v1_1). The connection is the LIVE writer,
-    // so anything other than a lone SELECT would corrupt the store. Parse (do
-    // NOT execute) and require exactly one SELECT statement — this catches
-    // statement chaining ("SELECT 1; DROP TABLE runs", which DuckDB's Query()
-    // would otherwise run to completion) and string-literal edge cases a naive
-    // prefix check would miss. data.v1 does NOT enforce this; metrics.v1_1 does
-    // by design (see metrics_v1_1.h).
-    try {
-        auto stmts = impl_->con->ExtractStatements(sql);
-        if (stmts.size() != 1 ||
-            stmts[0]->type != duckdb::StatementType::SELECT_STATEMENT) {
-            t_query_error =
-                "metrics.v1_1.query accepts a single read-only SELECT statement";
-            return false;
-        }
-    } catch (const std::exception& e) {
-        t_query_error = std::string("parse error: ") + e.what();
-        return false;
-    }
+    if (!metrics_select(*impl_->con, sql)) return false;
 
     auto result = impl_->con->Query(sql);   // materializes fully
     if (!result || result->HasError()) {
@@ -397,11 +404,23 @@ bool MetricsStore::query(const std::string& sql, ArrowArrayStream* out) {
         return false;
     }
 
-    arrow_stream::fill(
-        duckdb::unique_ptr<duckdb::MaterializedQueryResult>(
-            static_cast<duckdb::MaterializedQueryResult*>(result.release())),
-        impl_->con->context->GetClientProperties(), out);
+    arrow_stream::fill(std::move(result), impl_->con->context->GetClientProperties(), out);
     return true;
+}
+
+bool MetricsStore::query_remote(const std::string& sql,
+                                RemoteQueryCancellation& cancellation,
+                                const RemoteArrowConsumer& consume) {
+    auto lock = cancellation.lock_store(impl_->mu);
+    if (!lock) { t_query_error = kRemoteQueryCancelled; return false; }
+    if (!impl_->con) { t_query_error = "metrics store is not open"; return false; }
+    auto& con = *impl_->con;
+    return run_remote_query(con, cancellation, &consume, t_query_error,
+                            [&]() -> duckdb::unique_ptr<duckdb::QueryResult> {
+        auto statement = metrics_select(con, sql);
+        if (!statement) return {};
+        return con.SendQuery(std::move(statement), remote_query_parameters());
+    });
 }
 
 std::string MetricsStore::last_error() const { return t_query_error; }

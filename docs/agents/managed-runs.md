@@ -2,6 +2,10 @@
 
 An agent that uses Caliper MCP (`caliper-mcp`) can start a Python script in the workspace, watch it, fork it with changed parameters, and stop it. It needs no terminal and no helper script. The model runner of Caliper App starts each script as a child process, called a managed run. Five tools give the agent this control. [Run Control and Events](run-control-and-events.md) describes the tools that act on a run.
 
+## Runs Panel
+
+Press Command+Shift+R on macOS or Ctrl+Shift+R on other platforms to open the Runs panel. The panel shows hosted runs and runs from the app's metrics store. In the metrics table, each scalar tag shows its value at the highest recorded step. The app updates these values as the instrument sends data. Scroll each table to see more rows.
+
 ## Tools
 
 Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `run_start`. The commands run on the frame thread of the app. A command never waits for a child process. Thus `run.start` and `run.fork` answer at once with the state `starting`, and the runner finishes startup in the background.

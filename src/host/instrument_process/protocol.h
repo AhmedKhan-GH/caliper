@@ -1,19 +1,13 @@
 #pragma once
 
 #include <caliper/abi.h>
-#include <caliper/services/device_v1.h>
-#include <caliper/services/jobs_v1.h>
-#include <caliper/services/log_v1.h>
-#include <caliper/services/ui_v1.h>
-#include <caliper/services/ui_v1_1.h>
+#include "host_services.h"
 #include <cstdint>
-#include <string_view>
 
 namespace caliper_surface {
 
-inline bool serves(std::string_view id) {
-    return id == CALIPER_UI_V1 || id == CALIPER_UI_V1_1 || id == CALIPER_LOG_V1 ||
-           id == CALIPER_JOBS_V1 || id == CALIPER_DEVICE_V1;
+inline bool serves(const char* id) {
+    return caliper_host::services_get(id) != nullptr;
 }
 
 // Fixed records over the inherited local stream. Both programs ship together.

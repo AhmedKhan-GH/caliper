@@ -144,6 +144,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `web_error_notice_clear_ms` | `5000` | None | Display duration in milliseconds before an error overlay reverts to waiting status in Caliper JS. | Overlay clear timer in `web/src/element.ts`. |
 | `demo_git_probe_timeout_ms` | `10000` | None | Maximum wait in milliseconds for local git revision probes in Demo Manager. | Matches the 10 s subprocess probe ceiling in `src/host/cli_setup.cpp` (`kProbeTimeoutMs`). |
 | `piece_pick_snapshot_wait_ms` | `10000` | None | Hang guard in milliseconds for a GPU selection snapshot during replay. | Estimate. The ten-second hang guard stops an incomplete readback. Replay has no frame-count or frame-time requirement. |
+| `instrument_service_call_timeout_ms` | `10000` | None | Maximum milliseconds to wait for one instrument service call. | Estimate for a worker that waits for the app store or the service socket. |
 
 ## Input Safety Limits
 
@@ -555,6 +556,10 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `demo_probe_output_cap_bytes` | `262144` | None | Maximum captured stdout byte count for local git revision probes in Demo Manager. | Matches the 256 KiB subprocess probe output ceiling in `src/host/cli_setup.cpp` (`kMaxProbeOutputBytes`). |
 | `piece_pick_mask_keys_max` | `4194304` | None | Maximum numeric keys in one GPU selection mask. | The points@1 and lines@1 resource limit is 4,194,304 marks. |
 | `instrument_process_frame_input` | `256` | None | Maximum input events collected or sent per instrument frame. | Estimate for one frame of pointer, keyboard, and text input. One batch can wait on the socket while the next collects input. |
+| `instrument_service_message_bytes` | `67108864` | None | Maximum combined bytes of text and data in a service message. | Estimate for a bounded Arrow table, checkpoint, image, or histogram. |
+| `instrument_service_string_bytes` | `65536` | None | Maximum bytes in a service name, SQL statement, or log line. | Estimate for diagnostic text and SQL in a local service request. |
+| `instrument_service_log_entries` | `256` | None | Maximum log lines in the instrument host queue. | Estimate for a burst while the worker waits for the app. |
+| `instrument_remote_job_entries` | `256` | None | Maximum number of remote job entries in the app tray across all instruments. | Estimate for concurrent jobs and recent job history in the app. |
 
 ## Tuning Constants
 
@@ -715,6 +720,7 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 | `piece_ui_lint_heap_sample_frames` | `20` | None | Frames between post-GC heap samples in the offscreen check. | Estimate for a bounded check, with a 20-frame warmup from tests/ui_piece/test_ui_soak.cpp. |
 | `piece_ui_lint_heap_samples` | `4` | None | Number of post-GC heap samples in the offscreen check. | Estimate of four checkpoints to distinguish initial caches from sustained growth. |
 | `piece_ui_lint_heap_drift_bytes` | `2048` | None | Post-GC heap drift allowance in bytes. | Measured exemplar stack variation of 1360 bytes with a 2 KiB allowance in tests/ui_piece/test_ui_soak.cpp. |
+| `instrument_service_refresh_ms` | `100` | None | Interval in milliseconds between telemetry and job updates. | The Mac telemetry provider samples at 10 Hz. |
 
 ## Retired Limits
 

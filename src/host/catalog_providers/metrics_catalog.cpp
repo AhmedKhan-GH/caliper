@@ -53,9 +53,20 @@ void MetricsCatalog::refresh_now() {
             std::lock_guard<std::mutex> lock(mutex_);
             if (rev == seen_) return;
         }
-        std::unordered_map<std::uint64_t, RunInfo> runs;
-        for (RunInfo& r : store_.runs()) runs.emplace(r.id, std::move(r));
+        const std::vector<RunInfo> run_list = store_.runs();
         const std::vector<ScalarSeriesInfo> all = store_.scalar_series();
+        auto snapshot = std::make_shared<MetricsRunSnapshot>();
+        snapshot->rows.reserve(std::max(run_list.size(), all.size()));
+        std::unordered_map<std::uint64_t, const RunInfo*> runs;
+        for (auto r = run_list.rbegin(); r != run_list.rend(); ++r) {
+            runs.emplace(r->id, &*r);
+            const auto first = std::lower_bound(all.begin(), all.end(), r->id,
+                [](const ScalarSeriesInfo& s, std::uint64_t id) { return s.run < id; });
+            auto s = first;
+            for (; s != all.end() && s->run == r->id; ++s)
+                snapshot->rows.push_back({r->id, r->name, s->tag, MetricsRunSnapshot::Point{s->last_step, s->last_value}});
+            if (s == first) snapshot->rows.push_back({r->id, r->name, {}, std::nullopt});
+        }
 
         std::map<std::string, Series> next;
         {
@@ -73,10 +84,10 @@ void MetricsCatalog::refresh_now() {
                 e.name = name;
                 e.id = make_catalog_id(e.kind, name);
                 const auto run = runs.find(s.run);
-                const std::string run_name = run != runs.end() ? run->second.name : std::string();
+                const std::string run_name = run != runs.end() ? run->second->name : std::string();
                 e.title = catalog_detail::title_or(run_name.empty() ? s.tag : run_name + " " + s.tag, name);
                 e.origin.service = "metrics";
-                if (run != runs.end()) e.origin.experiment = origin_value(run->second.experiment);
+                if (run != runs.end()) e.origin.experiment = origin_value(run->second->experiment);
                 e.origin.run = static_cast<std::int64_t>(s.run);
                 e.origin.run_name = origin_value(run_name);
                 e.origin.tag = origin_value(s.tag);
@@ -101,11 +112,17 @@ void MetricsCatalog::refresh_now() {
             }
             if (!same_ids) ++revision_;
             series_ = std::move(next);
+            runs_ = std::move(snapshot);
             seen_ = rev;
         }
     } catch (const std::exception&) {
         // A failed refresh keeps the last summary; the next one tries again.
     }
+}
+
+std::shared_ptr<const MetricsRunSnapshot> MetricsCatalog::run_snapshot() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return runs_;
 }
 
 bool MetricsCatalog::find(const std::string& id, Series* out) const {

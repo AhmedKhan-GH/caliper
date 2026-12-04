@@ -1,11 +1,11 @@
 #include "session.h"
+#include "service_proxy.h"
 #include "input.h"
 #include "shared_surface.h"
 #include "app_paths.h"
 #include "caliper_codes.gen.h"
 #include "env_gen.h"
 #include "instrument_loader.h"
-#include "pages/landing_screen.h"
 #include "renderer/host_renderer.h"
 #include "runner/child_process.h"
 #include "ui/work_area.h"
@@ -47,7 +47,8 @@ public:
 
     bool reaped() override {
         int64_t status;
-        return !child_ || child_->poll(&status);
+        if (child_ && !child_->poll(&status)) return false;
+        return !services_ || services_->finish();
     }
 
     void start(InstrumentEntry& entry) {
@@ -64,6 +65,11 @@ public:
             const int error = errno;
             close(pair[1]);
             return fail(entry, strerror(error));
+        }
+        services_ = service::Server::start(socket_);
+        if (!services_) {
+            close(pair[1]);
+            return fail(entry, "Could not open the instrument service channel.");
         }
         caliper_runner::ChildSpec spec;
         spec.program = (std::filesystem::path(caliper::executable_dir()) / "caliper-instrument-host").string();
@@ -85,9 +91,12 @@ public:
         shutdown(socket_, SHUT_WR);
     }
 
-    void stop(InstrumentEntry& entry) override {
+    bool stop(InstrumentEntry& entry) override {
+        int64_t status;
+        if (!child_ || child_->poll(&status)) return false;
         child_->kill();
         fail(entry, "The instrument process was stopped.");
+        return true;
     }
 
     void poll(InstrumentEntry& entry) override {
@@ -104,7 +113,10 @@ public:
             return;
         }
         if (entry.status != InstrumentStatus::Active) return;
-        // Consume a final refusal or fault message before reaping the process.
+        // Check for exit before the read. If the child exits during the read,
+        // the next poll drains its final refusal or fault before reporting exit.
+        int64_t status;
+        const bool exited = child_->poll(&status);
         for (size_t i = 0; i < kFrameInputLimit; ++i) {
             auto* bytes = reinterpret_cast<char*>(&reply_);
             const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, 0);
@@ -118,8 +130,7 @@ public:
             on_reply(entry);
             if (entry.status != InstrumentStatus::Active) return;
         }
-        int64_t status;
-        if (child_->poll(&status))
+        if (exited)
             fail(entry, "Instrument process exited (" + std::to_string(status) + ").");
     }
 
@@ -258,6 +269,7 @@ private:
     StopCommand stop_command_;
     Receiver receiver_;
     std::unique_ptr<caliper_runner::ChildProcess> child_;
+    std::unique_ptr<service::Server> services_;
     int socket_ = -1;
     id<MTLDevice> device_;
     id<MTLCommandBuffer> fence_;
@@ -280,19 +292,13 @@ private:
 };
 } // namespace
 
-void configure(InstrumentLoader& loader, HostRenderer& renderer, LandingScreen& landing,
+void configure(InstrumentLoader& loader, HostRenderer& renderer,
                std::function<bool()> overlay_open, StopCommand stop_command) {
     const char* flag = std::getenv(caliper_env::kInstrumentProcess);
     if (!flag || strcmp(flag, "1")) return;
-    loader.set_process_factory([&renderer, &landing, overlay_open = std::move(overlay_open),
+    loader.set_process_factory([&renderer, overlay_open = std::move(overlay_open),
                                 stop_command = std::move(stop_command)]
                                (InstrumentEntry& entry) -> std::unique_ptr<Session> {
-        for (const auto& service : entry.manifest.required_services) {
-            if (!serves(service)) {
-                landing.log("in-process launch", entry.manifest.name, "The instrument process cannot serve " + service + ".");
-                return nullptr;
-            }
-        }
         auto session = std::make_unique<MetalSession>(renderer, overlay_open, stop_command);
         session->start(entry);
         return session;

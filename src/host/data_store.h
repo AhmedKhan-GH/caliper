@@ -54,6 +54,8 @@ public:
 
     bool open_dataset(const std::string& name, ArrowArrayStream* out);
 
+    class RemoteSession;
+
     // The error of this thread's last failing call ("" if none yet).
     std::string last_error() const;
 
