@@ -1,3 +1,4 @@
+#include "../../builder/load_log.h"
 #include "live/ui_scene_host.h"
 
 #include "caliper/live_net.h"
@@ -3666,6 +3667,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
         }
 
         if (e.data_digest != data_digest || e.channels != 1 || buf_recreated) {
+            caliper_load::Span upload{"gpu.upload", req.source.source_id};
             float auto_lo = std::numeric_limits<float>::infinity();
             float auto_hi = -std::numeric_limits<float>::infinity();
 
@@ -3786,6 +3788,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
         }
     } else {
         if (e.data_digest != data_digest || e.channels != channels || e.render_digest != data_digest) {
+            caliper_load::Span upload{"gpu.upload", req.source.source_id};
             const std::uint32_t row_bytes = static_cast<std::uint32_t>(width) * 4u;
             if (!chw && channels == 4 && req.source.dtype == caliper_ui::UiRawDType::u8) {
                 if (!impl_->gfx->write_texture(e.rgba_tex, req.source.data, row_bytes))

@@ -44,6 +44,8 @@
 // helpers); the CLEAR lives in the render pass load-op with the same color as
 // the GL backend's top-of-frame clear (C1 contract).
 
+#include "../pages/load_frame.h"
+#include "../pages/load_ui_textures.h"
 #include <volk.h>                 // also provides <vulkan/vulkan.h> types
                                   // (implementation: volk::volk static lib)
 
@@ -441,7 +443,9 @@ public:
             rp.clearValueCount = 1;
             rp.pClearValues = &clear;
             vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-            ImGui_ImplVulkan_RenderDrawData(dd, cb);
+            caliper_host::draw_with_texture_timings(dd, ImGui_ImplVulkan_UpdateTexture, [&] {
+                ImGui_ImplVulkan_RenderDrawData(dd, cb);
+            });
             vkCmdEndRenderPass(cb);   // canvas_pass_ finalLayout -> TRANSFER_SRC_OPTIMAL
             // No barrier needed: the render pass finalLayout + deps[1] already
             // transitioned the target to TRANSFER_SRC and ordered it before this
@@ -1355,7 +1359,9 @@ private:
         rp.clearValueCount = 1;
         rp.pClearValues = &wd_.ClearValue;
         vkCmdBeginRenderPass(fd->CommandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
-        ImGui_ImplVulkan_RenderDrawData(dd, fd->CommandBuffer);
+        caliper_host::draw_with_texture_timings(dd, ImGui_ImplVulkan_UpdateTexture, [&] {
+            ImGui_ImplVulkan_RenderDrawData(dd, fd->CommandBuffer);
+        });
         vkCmdEndRenderPass(fd->CommandBuffer);
         vkEndCommandBuffer(fd->CommandBuffer);
 
@@ -1389,6 +1395,7 @@ private:
         si.signalSemaphoreCount = sig_count;
         si.pSignalSemaphores = sig_sems;
         if (vkQueueSubmit(queue_, 1, &si, fd->Fence) == VK_SUCCESS) {
+            if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
             pending_frame_waits_.clear();
             if (frame_timeline_) ++frame_value_;
         }

@@ -75,3 +75,26 @@ The files of a migration step carry the step's name, such as `S-table-mps1024-st
 with the machine, the build, the counters of each route and the load at each measurement, is
 `results/step<N>-baseline.txt` for the baseline and `results/step<N>-<before|after>.txt` for a step that changes a
 path.
+
+## MNIST Load Measurement
+
+Use a release build with project tabs. Install the native Python modules for that build and cache the MNIST dataset.
+Run the benchmark on a Mac with Metal. Give each invocation a new output file and a separate work folder.
+
+```sh
+python python/bench/bench_load.py --app cmake-build-release/caliper \
+  --mcp cmake-build-release/src/builder/mcp/caliper-mcp --python .venv/bin/python \
+  --work bench-work/switches --out python/bench/results/mnist-switches.txt
+python python/bench/bench_load.py --mode rate --app cmake-build-release/caliper \
+  --mcp cmake-build-release/src/builder/mcp/caliper-mcp --python .venv/bin/python \
+  --work bench-work/rate --out python/bench/results/mnist-program-rate.txt
+```
+
+Each switch pass starts the bundled demo from its landing page and selects all five tabs in the hidden app.
+The benchmark records the view state, load stages, and installed programs. Paused and ended passes use the default 400 steps.
+Each ended pass waits for a successful exit. For live passes, the Runs command uses the shipped script and arguments with 4,000 steps.
+The default run on the Mac Studio finished in 2.29 seconds, before a person could select all five tabs.
+The work folder holds the original stage and frame logs. The results file contains the measured intervals and the status of each observation.
+
+Rate mode loads the distinct script programs from the five instruments into one blueprint.
+It measures the training rate across checkpoints where all programs ran. It also records the rate for the full training loop.

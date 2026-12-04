@@ -102,6 +102,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_RUN_INTERVENTIONS` | `string` | Unset | Carries a JSON array of interventions that a forked run applies before step one. |
 | `CALIPER_RUN_RESUME` | `path` | Unset | Carries the path of the checkpoint file that a forked run loads before step one. |
 | `CALIPER_RUN_PARENT` | `string` | Unset | Carries the parent run id from the model runner in Caliper App to a forked run. |
+| `CALIPER_LOAD_LOG` | `path` | Unset | Appends load stage times from the viewer and the local run to the specified file. |
 | `CALIPER_FRAME_LOG` | `path` | Unset | Writes one frame-time and input diagnostic line per frame to the given log file. |
 | `CALIPER_MOUSE_LOG` | `path` | Unset | Appends macOS mouse, scroll, and pressure latency samples to the given tab-separated file. |
 | `CALIPER_DUCKDB_THREADS` | `int` | Unset | Sets the DuckDB thread count from `1` to `1024` for all three stores instead of the machine-scaled default. |

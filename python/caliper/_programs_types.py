@@ -75,7 +75,7 @@ class _Program:
                  "params", "builtin", "shape", "piece", "manifest", "bind", "panel", "segments",
                  "common", "draw", "types", "resources", "passes", "param_types", "written",
                  "sent_static", "static_frames", "static_relayed", "relayed", "skipped", "behind",
-                 "output_retry", "input_version", "params_dirty", "act_dirty")
+                 "output_retry", "input_version", "params_dirty", "act_dirty", "trace_first_ns", "trace_warm_ns")
 
     def __init__(self, pid, decl, wgsl, scene, sha256):
         from . import _programs as _mod
@@ -107,6 +107,8 @@ class _Program:
         self.act_dirty = False
         self.last_pass_ms = None
         self.memory_bytes = 0
+        if _mod._load_log.enabled:
+            self.trace_first_ns = self.trace_warm_ns = _mod._load_log.monotonic_ns()
         self.warm = _mod.WARMUP_STEPS
         self.every = None
         self.t0 = _mod._clock()

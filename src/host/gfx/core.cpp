@@ -3,6 +3,7 @@
 // backend sees it, defers destruction until the last submit that used a resource completed,
 // counts what each submit did, and tracks serials and readbacks. The backends implement only
 // the hooks.
+#include "../../builder/load_log.h"
 #include "gfx/backend_impl.h"
 
 #include <algorithm>
@@ -734,6 +735,7 @@ Program Backend::create_program(const ProgramDesc& d) {
     if (id == 0) { c.fail("out of program slots"); return {}; }
     c.programs.get(id)->info = info;
     std::string err;
+    caliper_load::Span timing{"shader.create", d.label ? d.label : ""};
     if (!on_create_program(handle_slot(id), d, &err)) {
         c.programs.recycle(handle_slot(id));
         c.fail("create_program " + info->label + ": " + err);
@@ -889,6 +891,7 @@ Pipeline Backend::create_render_pipeline(const RenderPipelineDesc& d) {
     info.hash = h;
     c.pipelines.get(id)->info = std::move(info);
     std::string err;
+    caliper_load::Span timing{"pipeline.create", d.label ? d.label : ""};
     if (!on_create_render_pipeline(handle_slot(id), d, &err)) {
         c.pipelines.recycle(handle_slot(id));
         c.fail("create_render_pipeline: " + err);
@@ -916,6 +919,7 @@ Pipeline Backend::create_compute_pipeline(const ComputePipelineDesc& d) {
     info.compute_entry = d.entry;
     c.pipelines.get(id)->info = std::move(info);
     std::string err;
+    caliper_load::Span timing{"pipeline.create", d.label ? d.label : ""};
     if (!on_create_compute_pipeline(handle_slot(id), d, &err)) {
         c.pipelines.recycle(handle_slot(id));
         c.fail("create_compute_pipeline: " + err);

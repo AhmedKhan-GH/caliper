@@ -98,7 +98,8 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source);
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
     double timeout_ms = limits::kTypeCheckMsMax,
-    std::size_t max_source_bytes = limits::kSourceBytesMax);
+    std::size_t max_source_bytes = limits::kSourceBytesMax,
+    std::string_view piece = {});
 
 struct UiSeriesData {
     std::vector<double> x;
@@ -1616,7 +1617,7 @@ public:
     UiVm(const UiVm&) = delete;
     UiVm& operator=(const UiVm&) = delete;
 
-    bool load(std::string_view source, const UiFrameLimits& lim = {});
+    bool load(std::string_view source, const UiFrameLimits& lim = {}, std::string_view piece = {});
     UiFrameResult frame(const UiFrameInput& input, UiBackend& backend);
 
     // Runs a full Luau GC cycle and returns current live VM heap bytes.

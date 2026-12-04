@@ -371,6 +371,16 @@ copies = [
 # ---------------------------------------------------------------------------
 
 [false_positives]
+"instrument.parse" = "Stage name in the load log."
+"instrument.read" = "Stage name in the load log."
+"instrument.validate" = "Stage name in the load log."
+"run.compile" = "Stage name in the load log."
+"run.first_publish" = "Stage name in the load log."
+"run.install" = "Stage name in the load log."
+"run.inventory" = "Stage name in the load log."
+"run.step" = "Stage name in the load log."
+"run.warmup" = "Stage name in the load log."
+"source.transfer" = "Stage name in the load log."
 "blueprint.description" = "UI gesture identifier for blueprint description edits in src/host/builder/builder_pane.cpp."
 "blueprint.title" = "UI gesture identifier for blueprint title edits in src/host/builder/builder_pane.cpp."
 "caliper.agent" = "Python module name passed to the interpreter when Caliper App launches Caliper AI."

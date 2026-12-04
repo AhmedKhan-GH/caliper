@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
 #include "live/scene_piece_form.h"
@@ -1717,13 +1718,17 @@ private:
         v.shown_data_view = s.data_view;
         v.shown_axes = s.axes;
         v.shown_tile = s.tile;
-        std::lock_guard<std::mutex> g(mu_);
-        if (v.last_producer_seq && s.seq > v.last_producer_seq + 1) v.dropped += s.seq - v.last_producer_seq - 1;
-        v.last_producer_seq = s.seq;
-        m.seq = ++v.seq;
-        m.copied = payload + aux_bytes;   // received into the slot: one copy
-        slot.meta = m;
-        v.published = idx;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (v.last_producer_seq && s.seq > v.last_producer_seq + 1) v.dropped += s.seq - v.last_producer_seq - 1;
+            v.last_producer_seq = s.seq;
+            m.seq = ++v.seq;
+            m.copied = payload + aux_bytes;   // received into the slot: one copy
+            slot.meta = m;
+            v.published = idx;
+        }
+        if (caliper_load::file)
+            caliper_load::record("source.transfer", v.name, s.stamp_ns, caliper_load::now(), m.step == INT64_MIN ? -1 : m.step);
     }
 
     void on_series(const wire::Series& s) {

@@ -150,6 +150,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         for p in live:
             if p.warm > 0:
                 p.warm -= 1
+                if _mod._load_log.enabled and p.warm == 0:
+                    _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
         work = ring.gate_cost if ring is not None and is_pass and ring.gate_open else 0.0
         done = [] if interp else _mod._mark(marks, step, now, is_pass)
         if work > 0.0 and done:
@@ -224,6 +226,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         else:
             changed.extend(_mod._clear_over_budget_warnings())
         _mod._set_active()
+        if _mod._load_log.enabled:
+            _mod._load_log.checkpoint(_mod._PROGS, step)
         items = [p.item() for p in dict.fromkeys(changed)]
     _mod._notify(items)
 

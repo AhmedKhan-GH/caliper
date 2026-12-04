@@ -37,6 +37,7 @@ inline constexpr char kRunParams[] = "CALIPER_RUN_PARAMS";
 inline constexpr char kRunInterventions[] = "CALIPER_RUN_INTERVENTIONS";
 inline constexpr char kRunResume[] = "CALIPER_RUN_RESUME";
 inline constexpr char kRunParent[] = "CALIPER_RUN_PARENT";
+inline constexpr char kLoadLog[] = "CALIPER_LOAD_LOG";
 inline constexpr char kFrameLog[] = "CALIPER_FRAME_LOG";
 inline constexpr char kMouseLog[] = "CALIPER_MOUSE_LOG";
 inline constexpr char kDuckdbThreads[] = "CALIPER_DUCKDB_THREADS";
