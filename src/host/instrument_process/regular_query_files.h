@@ -32,6 +32,17 @@ public:
         struct stat info{};
         if (stat(expanded.c_str(), &info) == 0 && !S_ISREG(info.st_mode))
             throw duckdb::IOException("Instrument queries require a regular file.");
+        if (flags.Lock() != duckdb::FileLockType::NO_LOCK) {
+            // A POSIX record lock belongs to the process and the file, and closing any descriptor
+            // of the file drops it. A probe descriptor closed after DuckDB locks the file would
+            // thus leave a database file unlocked. A locked open therefore uses the path, as
+            // DuckDB does in process, and checks the opened file again. A path that changes to a
+            // pipe between the stat and a read-only open can still block that open.
+            auto handle = LocalFileSystem::OpenFile(path, flags, opener);
+            if (handle && GetFileType(*handle) != duckdb::FileType::FILE_TYPE_REGULAR)
+                throw duckdb::IOException("Instrument queries require a regular file.");
+            return handle;
+        }
 
         int mode = flags.OpenForWriting() ? (flags.OpenForReading() ? O_RDWR : O_WRONLY) : O_RDONLY;
         if (flags.CreateFileIfNotExists() || flags.OverwriteExistingFile()) mode |= O_CREAT;
@@ -58,7 +69,6 @@ public:
         auto access = flags.OpenForReading() ? duckdb::FileFlags::FILE_FLAGS_READ : duckdb::FileOpenFlags{};
         if (flags.OpenForWriting()) access |= duckdb::FileFlags::FILE_FLAGS_WRITE;
         if (flags.DirectIO()) access |= duckdb::FileFlags::FILE_FLAGS_DIRECT_IO;
-        access |= flags.Lock();
         auto handle = LocalFileSystem::OpenFile("/dev/fd/" + std::to_string(file.fd), access, opener);
         handle->path = path;
         handle->flags = flags;

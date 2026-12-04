@@ -77,6 +77,19 @@ bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& c
             error = kRemoteQueryCancelled;
             return false;
         }
+        // Every result of the request ends inside the scope: the streaming tail of a batch whose
+        // head is materialized, a stream that stopped at the message limit, and an error. A task
+        // left running would open its later files after the scope and could block in a pipe.
+        // Without an active query this does nothing, and an explicit transaction stays open.
+        struct EndActiveQuery {
+            duckdb::Connection& connection;
+            ~EndActiveQuery() {
+                try {
+                    connection.context->CancelTransaction();
+                } catch (...) {
+                }
+            }
+        } end_active_query{connection};
         auto result = start();
         if (!result) return false;  // start supplied the validation error
         if (result->HasError()) {
@@ -89,7 +102,6 @@ bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& c
             ArrowArrayStream c{};
             ~Stream() { if (c.release) c.release(&c); }
         } stream;
-        const bool streaming = result->type == duckdb::QueryResultType::STREAM_RESULT;
         bool ok = false;
         try {
             if (!cancellation.cancelled()) {
@@ -101,9 +113,6 @@ bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& c
         } catch (const std::exception& e) {
             error = e.what();
         }
-        // The encoder can stop at its message limit. Close an unfinished
-        // result before unlocking so no DuckDB tasks survive the request.
-        if (streaming) connection.context->CancelTransaction();
         if (cancellation.cancelled()) {
             error = kRemoteQueryCancelled;
             return false;

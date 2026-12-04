@@ -32,6 +32,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -301,6 +302,31 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         CHECK_FALSE(data.proxy->register_dataset("sample_device", special.c_str()));
         CHECK(std::string(data.proxy->last_error()).find("regular file") != std::string::npos);
         close(pipe_fds[0]);
+
+        // A database file attached out of process keeps DuckDB's write lock, thus another
+        // process sees the lock while the file is attached.
+        const auto attached = files.root / "attached.duckdb";
+        {
+            StreamOutput attach;
+            const std::string sql = "ATTACH '" + attached.string() + "' AS attached_db";
+            REQUIRE(data.proxy->query(sql.c_str(), &attach.stream));
+        }
+        const pid_t probe = fork();
+        if (probe == 0) {
+            const int fd = open(attached.c_str(), O_RDWR);
+            struct flock lock{};
+            lock.l_type = F_WRLCK;
+            lock.l_whence = SEEK_SET;
+            _exit(fd >= 0 && fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK ? 0 : 1);
+        }
+        REQUIRE(probe > 0);
+        int probe_status = 0;
+        REQUIRE(waitpid(probe, &probe_status, 0) == probe);
+        CHECK((WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0));
+        {
+            StreamOutput detach;
+            REQUIRE(data.proxy->query("DETACH attached_db", &detach.stream));
+        }
 
         const auto empty_sql = "SELECT * FROM points WHERE FALSE";
         const auto empty = read_table(data.direct->query, empty_sql);
