@@ -316,7 +316,6 @@ public:
         return *this;
     }
     Object& str(const std::string& key, std::string_view value) { return set(key, json_string(value)); }
-    Object& num(const std::string& key, double value) { return set(key, json_number(value)); }
     Object& uint(const std::string& key, std::uint64_t value) { return set(key, std::to_string(value)); }
     Object& flag(const std::string& key, bool value) { return set(key, value ? "true" : "false"); }
     std::string text() const {
@@ -510,7 +509,7 @@ Resolved resolve_imports(const blueprint::Piece& piece) {
     return r;
 }
 
-std::string canonical_manifest(const blueprint::Piece& piece) {
+std::string manifest_json(const blueprint::Piece& piece, std::string (*float_text)(double)) {
     Object m;
     m.str("name", piece.name);
     m.uint("version", piece.version);
@@ -536,9 +535,9 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
             Object o;
             o.str("name", p.name);
             if (p.type != blueprint::ParamType::f32) o.str("type", blueprint::param_type_name(p.type));
-            if (p.default_value != 0) o.num("default", p.default_value);
-            if (p.min) o.num("min", *p.min);
-            if (p.max) o.num("max", *p.max);
+            if (p.default_value != 0) o.set("default", float_text(p.default_value));
+            if (p.min) o.set("min", float_text(*p.min));
+            if (p.max) o.set("max", float_text(*p.max));
             if (p.title) o.str("title", *p.title);
             list.push_back(o.text());
         }
@@ -582,7 +581,7 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
         }
         Object o;
         o.set("passes", array_of(passes));
-        if (d.time_ms) o.num("time_ms", *d.time_ms);
+        if (d.time_ms) o.set("time_ms", float_text(*d.time_ms));
         if (d.memory_mb) o.uint("memory_mb", *d.memory_mb);
         if (d.every) o.uint("every", *d.every);
         m.set("derive", o.text());
@@ -608,10 +607,10 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
             for (const blueprint::DrawTarget& t : d.targets) {
                 Object to;
                 to.str("id", t.id);
-                if (t.scale != 1.0f) to.num("scale", t.scale);
+                if (t.scale != 1.0f) to.set("scale", float_text(t.scale));
                 if (t.clear != std::array<float, 4>{0, 0, 0, 0}) {
                     std::vector<std::string> c;
-                    for (float v : t.clear) c.push_back(json_number(v));
+                    for (float v : t.clear) c.push_back(float_text(v));
                     to.set("clear", array_of(c));
                 }
                 list.push_back(to.text());
@@ -644,13 +643,13 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
                                          .uint("string_offset", d.text->selected->string_offset).text());
             o.set("text", t.text());
         }
-        if (d.frame_ms) o.num("frame_ms", *d.frame_ms);
+        if (d.frame_ms) o.set("frame_ms", float_text(*d.frame_ms));
         if (d.memory_mb) o.uint("memory_mb", *d.memory_mb);
         m.set("draw", o.text());
     }
     if (piece.ui) {
         Object o;
-        if (piece.ui->frame_ms) o.num("frame_ms", *piece.ui->frame_ms);
+        if (piece.ui->frame_ms) o.set("frame_ms", float_text(*piece.ui->frame_ms));
         m.set("ui", o.text());
     }
     if (!piece.sample.empty()) {
@@ -664,6 +663,8 @@ std::string canonical_manifest(const blueprint::Piece& piece) {
     }
     return m.text();
 }
+
+std::string canonical_manifest(const blueprint::Piece& piece) { return manifest_json(piece, json_number); }
 
 std::string piece_hash(const blueprint::Piece& piece) {
     Sha256 h;

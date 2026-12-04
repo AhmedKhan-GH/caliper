@@ -43,6 +43,10 @@ struct ParseResult {
 ParseResult parse_toml(std::string_view text);
 ParseResult from_json(const nlohmann::json& document);
 ParseResult from_json_text(std::string_view text);
+// Reads canonical JSON from an undo record. A complete document can grow past
+// the import limits through individual edits. Its owner bounds the record on input.
+ParseResult from_snapshot_text(std::string_view text);
+std::string to_snapshot_text(const Blueprint& blueprint);
 
 std::string to_toml(const Blueprint& blueprint);
 nlohmann::json to_json(const Blueprint& blueprint);

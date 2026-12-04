@@ -11,6 +11,8 @@
 
 #include <doctest/doctest.h>
 
+#include <set>
+
 #include "../../../caliper_versions.gen.h"
 #include "helpers.h"
 
@@ -438,6 +440,30 @@ TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact
     CHECK(v["errors"][0]["code"] == "blueprint.missing_slot");
     CHECK(ok(*f.s, "blueprint.validate")["valid"] == true);
 
+    // This whole-valued float exceeds the safe integer range of the blueprint format.
+    const auto previous = f.s->open_blueprint()->blueprint;
+    const std::string with_piece = R"(caliper_blueprint = 4
+[[piece]]
+name = "large_gain"
+version = 1
+[[piece.params]]
+name = "gain"
+default = 1.0e16
+[piece.ui]
+frame_ms = 4.0
+[piece.files]
+ui = "return { draw = function(ctx) end }"
+)";
+    ok(*f.s, "blueprint.set_text", {{"text", with_piece}});
+    ok(*f.s, "history.undo");
+    CHECK(f.s->open_blueprint()->blueprint == previous);
+    ok(*f.s, "history.redo");
+    const auto restored = f.s->open_blueprint()->blueprint;
+    REQUIRE(restored.pieces.size() == 1);
+    REQUIRE(restored.pieces.front().params.size() == 1);
+    CHECK(restored.pieces.front().params.front().default_value == 1.0e16);
+    ok(*f.s, "history.undo");
+
     // Opening another blueprint, then undoing, returns to this one with its changes.
     const std::string mine = f.s->open_blueprint()->text;
     ok(*f.s, "blueprint.new", {{"title", "Two"}});
@@ -447,6 +473,39 @@ TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact
     ok(*f.s, "history.redo");
     CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Two"));
     ok(*f.s, "history.undo");
+}
+
+TEST_CASE("a document replacement reserves redo space before undo and restores a later save") {
+    const std::string ws = fresh_dir("document-undo-budget");
+    const std::string text = read_text(fixture_path("ui-piece.blueprint.toml"));
+    write_text(ws + "/next.blueprint.toml", text);
+    auto open_pair = [](Session& s) {
+        ok(s, "blueprint.new", {{"title", "First"}});
+        ok(s, "blueprint.open", {{"path", "next.blueprint.toml"}});
+    };
+    auto sample = open_session(ws);
+    open_pair(*sample);
+    // Use the measured cost of these two records as the exact budget for the replay.
+    SessionOptions options;
+    options.registry.history.max_bytes = sample->registry().history_state().bytes;
+    REQUIRE(options.registry.history.max_bytes >= text.size());
+    sample.reset();
+    auto opened = Session::open(ws, options);
+    REQUIRE(opened.error.ok());
+    Session& s = *opened.session;
+    open_pair(s);
+    REQUIRE(s.registry().history_state().undo.size() == 2);
+    ok(s, "instrument.save", {{"id", "saved_later"}});
+    ok(s, "history.undo");
+    CHECK(ok(s, "blueprint.get")["json"]["instrument"]["title"] == "First");
+    ok(s, "history.undo");
+    CHECK(ok(s, "blueprint.get")["open"] == false);
+    ok(s, "history.redo");
+    ok(s, "history.redo");
+    const json restored = ok(s, "blueprint.get");
+    CHECK(restored["id"] == "saved_later");
+    CHECK(restored["dirty"] == false);
+    CHECK(s.registry().history_state().bytes == options.registry.history.max_bytes);
 }
 
 TEST_CASE("instruments are saved atomically, listed, opened, and overwritten only with approval for an agent") {
@@ -816,4 +875,96 @@ TEST_CASE("session: the program host reconciles after each change of the open bl
     s->set_program_host(nullptr);
     ok(*s, "program.remove", {{"id", "image"}});
     CHECK(programs.programs.back() == 1);   // no host, no call
+}
+
+TEST_CASE("each registered undo record preserves its fields through JSON text") {
+    Fixture f("undo-record-text");
+    const std::string recipe =
+        "caliper_loader = 0\n[loader]\nid = \"m\"\n[input]\npath = \"data/metrics.csv\"\n[[output]]\nname = \"m\"\n";
+    ok(*f.s, "loader.create", {{"text", recipe}});
+    ok(*f.s, "loader.update", {{"id", "m"}, {"text", recipe + "sql = \"SELECT step FROM input\"\n"}});
+    ok(*f.s, "loader.delete", {{"id", "m"}});
+    ok(*f.s, "blueprint.new");
+    for (const std::string title : {"First", "Second"}) {
+        const std::string text = "caliper_blueprint = " + std::to_string(blueprint::kFormatVersion) +
+                                 "\n[instrument]\ntitle = '" + title + "'";
+        REQUIRE(invoke(*f.s, "blueprint.set_text", {{"text", text}}, kUi, {}, "title").ok);
+    }
+    ok(*f.s, "blueprint.new");
+    ok(*f.s, "history.undo");  // The redo snapshot now holds the document that was open.
+
+    const auto history = f.s->registry().history_snapshot();
+    std::set<std::string> seen;
+    for (const auto* stack : {&history.undo_stack(), &history.redo_stack()}) {
+        for (const auto& step : *stack) {
+            for (const auto& item : step.records) {
+                const UndoRecord& record = item.undo;
+                CAPTURE(record.kind);
+                const json wire = json::parse(record.to_json().dump());
+                auto decoded = f.s->registry().decode_undo_record(wire);
+                REQUIRE(decoded);
+                CHECK(decoded->kind == record.kind);
+                CHECK(decoded->fields == record.fields);
+                CHECK(decoded->merged_redo == record.merged_redo);
+                json newer = wire;
+                newer["version"] = wire.at("version").get<int>() + 1;
+                CHECK_FALSE(f.s->registry().decode_undo_record(newer));
+                json invalid = wire;
+                invalid["kind"] = "unregistered";
+                std::string refusal;
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid, &refusal));
+                CHECK_FALSE(refusal.empty());
+                invalid = wire;
+                invalid["fields"] = json::object();
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                invalid = wire;
+                invalid["merged_redo"] = json::object();
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                if (record.kind == "document_replace") {
+                    json earlier = wire;
+                    earlier["fields"]["redo"] = nullptr;
+                    CHECK(f.s->registry().decode_undo_record(earlier).has_value());
+                }
+                if (record.kind == "loader_create") {
+                    invalid = wire;
+                    invalid["fields"]["loaders"][0]["id"] = "different_recipe";
+                    CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                }
+                if (!record.merged_redo.is_null()) {
+                    invalid = wire;
+                    invalid["merged_redo"]["after"] = "invalid blueprint";
+                    CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                }
+                seen.insert(record.kind);
+            }
+        }
+    }
+    const auto kinds = f.s->registry().undo_kinds();
+    CHECK(seen == std::set<std::string>(kinds.begin(), kinds.end()));
+
+    // Use the decoded records against the live session through the registry.
+    ok(*f.s, "history.redo");
+    const auto applied = f.s->registry().history_snapshot();
+    CommandDescriptor replay;
+    replay.name = "test.record";
+    replay.summary = "Install a record from its JSON text.";
+    replay.args = replay.result = {{"type", "object"}};
+    replay.mutates = true;
+    UndoRecord decoded;
+    REQUIRE(f.s->registry().add(replay, [&](const CommandContext&) {
+        return CommandOutput::ok(json::object(), decoded);
+    }).ok());
+    for (auto step = applied.undo_stack().rbegin(); step != applied.undo_stack().rend(); ++step) {
+        for (auto item = step->records.rbegin(); item != step->records.rend(); ++item) {
+            const auto wire = json::parse(item->undo.to_json().dump());
+            auto restored = f.s->registry().decode_undo_record(wire);
+            REQUIRE(restored);
+            decoded = std::move(*restored);
+            CAPTURE(decoded.kind);
+            ok(*f.s, "test.record");
+            ok(*f.s, "history.undo");
+            ok(*f.s, "history.redo");
+            ok(*f.s, "history.undo");
+        }
+    }
 }

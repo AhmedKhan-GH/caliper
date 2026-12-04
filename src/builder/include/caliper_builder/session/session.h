@@ -22,7 +22,7 @@
 // the canonical TOML (`diff`), and takes `dry_run` to return them without
 // applying. A dry run, refused or not, and an edit that leaves the blueprint as it
 // was report no effect (CommandOutput::no_effect), so they file no undo step,
-// keep the redo stack and write no journal line. Each edit has an exact undo: a closure pair that restores the blueprint
+// keep the redo stack and write no journal line. Each edit has a data record that restores the blueprint
 // as it was, after checking that the open blueprint is still the document the
 // command changed (history.conflict otherwise).
 //

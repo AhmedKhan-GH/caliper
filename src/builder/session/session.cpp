@@ -193,110 +193,6 @@ void Session::Impl::refuse_unresolved_pins(const blueprint::Blueprint& s) {
     }
 }
 
-// Replaces the open document. Its undo restores the document that was
-// open before; its redo puts back the one it replaced.
-UndoRecord Session::Impl::replace_document(Document next) {
-    struct State {
-        std::optional<Document> previous;
-        std::uint64_t current = 0;
-        std::optional<Document> redo;
-    };
-    auto state = std::make_shared<State>();
-    state->previous = doc;
-    state->current = next.id;
-    const std::size_t bytes =
-        2 * (blueprint::to_toml(next.blueprint).size() + (doc ? blueprint::to_toml(doc->blueprint).size() : 0)) + 512;
-    doc = std::move(next);
-    refuse_unresolved_pins(doc->blueprint);
-    auto undo = [this, state]() -> Error {
-        std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != state->current) return conflict("restoring the blueprint open before");
-        state->redo = doc;
-        doc = state->previous;
-        return {};
-    };
-    auto redo = [this, state]() -> Error {
-        std::lock_guard<std::mutex> lock(doc_mutex);
-        const bool same = state->previous ? (doc && doc->id == state->previous->id) : !doc;
-        if (!same || !state->redo) return conflict("opening the blueprint again");
-        doc = state->redo;
-        return {};
-    };
-    return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
-}
-
-// Changes the open document's blueprint. A command meant to merge checks only
-// that the document is the same; others also check its content.
-UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes,
-                                           std::optional<bool> set_staged, CommandOrigin stage_origin) {
-    struct StageSnapshot {
-        bool staged = false;
-        CommandOrigin staged_origin = CommandOrigin::ui;
-        std::optional<blueprint::Blueprint> displayed_blueprint;
-        std::optional<std::string> displayed_instrument_id;
-        std::optional<std::string> displayed_path;
-        std::string displayed_saved_text;
-    };
-    auto take_stage = [](const Document& d) -> StageSnapshot {
-        return StageSnapshot{d.staged, d.staged_origin, d.displayed_blueprint, d.displayed_instrument_id,
-                             d.displayed_path, d.displayed_saved_text};
-    };
-    auto apply_stage = [](Document& d, const StageSnapshot& s) {
-        if (!d.staged) {
-            d.displayed_blueprint = d.blueprint;
-            d.displayed_instrument_id = d.instrument_id;
-            d.displayed_path = d.path;
-            d.displayed_saved_text = d.saved_text;
-            return;
-        }
-        d.staged = s.staged;
-        d.staged_origin = s.staged_origin;
-        d.displayed_blueprint = s.displayed_blueprint;
-        d.displayed_instrument_id = s.displayed_instrument_id;
-        d.displayed_path = s.displayed_path;
-        d.displayed_saved_text = s.displayed_saved_text;
-    };
-
-    blueprint::Blueprint before = doc->blueprint;
-    const StageSnapshot before_stage = take_stage(*doc);
-    if (set_staged.has_value()) {
-        if (*set_staged && !doc->staged) {
-            doc->displayed_blueprint = doc->blueprint;
-            doc->displayed_instrument_id = doc->instrument_id;
-            doc->displayed_path = doc->path;
-            doc->displayed_saved_text = doc->saved_text;
-            doc->staged = true;
-            doc->staged_origin = stage_origin;
-        } else if (!*set_staged && doc->staged) {
-            doc->staged = false;
-        }
-    }
-    doc->blueprint = after;
-    if (!doc->staged) {
-        doc->displayed_blueprint = doc->blueprint;
-        doc->displayed_instrument_id = doc->instrument_id;
-        doc->displayed_path = doc->path;
-        doc->displayed_saved_text = doc->saved_text;
-    }
-    const StageSnapshot after_stage = take_stage(*doc);
-    const std::uint64_t id = doc->id;
-    auto undo = [this, id, before, after, merging, before_stage, apply_stage]() -> Error {
-        std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != id || (!merging && doc->blueprint != after)) return conflict("this undo");
-        doc->blueprint = before;
-        apply_stage(*doc, before_stage);
-        return {};
-    };
-    auto redo = [this, id, before, after, merging, after_stage, apply_stage]() -> Error {
-        std::lock_guard<std::mutex> lock(doc_mutex);
-        if (!doc || doc->id != id || (!merging && doc->blueprint != before)) return conflict("this redo");
-        doc->blueprint = after;
-        apply_stage(*doc, after_stage);
-        return {};
-    };
-    return UndoRecord::closures(std::move(undo), std::move(redo), bytes);
-}
-
 bool Session::Impl::instrument_saved(const std::string& id) const {
     if (!valid_id(id)) return false;
     std::error_code ec;
@@ -401,8 +297,7 @@ CommandOutput Session::Impl::piece_save(const CommandContext& ctx) {
     PieceSave saved = save_inline_piece(workspace, doc->blueprint, ctx.invocation.args, dry);
     if (saved.error) return quiet(CommandOutput::fail(saved.error));
     if (dry || saved.after == doc->blueprint) return CommandOutput::unchanged(std::move(saved.result));
-    const std::size_t bytes = 2 * (blueprint::to_toml(doc->blueprint).size() + blueprint::to_toml(saved.after).size()) + 512;
-    return CommandOutput::ok(std::move(saved.result), change_blueprint(std::move(saved.after), false, bytes));
+    return CommandOutput::ok(std::move(saved.result), change_blueprint(std::move(saved.after), false));
 }
 
 CommandOutput Session::Impl::resource_cmd(const CommandContext& ctx) {
@@ -547,6 +442,8 @@ void Session::Impl::reconcile_hosts() {
 }
 
 void Session::Impl::bind_all() {
+    bind_document_undo();
+    bind_loader_undo();
     auto bind = [this](const char* name, CommandOutput (Impl::*fn)(const CommandContext&)) {
         registry->bind(name, [this, fn](const CommandContext& ctx) {
             // In a preview only the edits of the open blueprint run; any other

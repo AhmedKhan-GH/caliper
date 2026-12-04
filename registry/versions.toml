@@ -77,6 +77,14 @@ copies = [
     { file = "src/builder/commands/command_table.json", pattern = 'with caliper_blueprint = (?P<value>\d+), an optional \[instrument\] table' },
 ]
 
+[entries.undo_record]
+title = "Undo Record Format"
+value = 1
+summary = "Version of the data record for a workspace undo step."
+source = "SPC-41 requires undo across restarts. Version 1 stores the record kind and its named fields."
+status = "active"
+copies = []
+
 [entries.python_package]
 title = "Caliper Py"
 value = "0.1.0"

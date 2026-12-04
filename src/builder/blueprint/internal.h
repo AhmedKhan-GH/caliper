@@ -81,7 +81,7 @@ private:
 // total count of values, which `count` accumulates. Returns false when it
 // reported an error.
 bool check_values(const json& v, const std::string& path, int depth, std::size_t& count, Sink& sink,
-                  bool allow_null = false);
+                  bool allow_null = false, std::size_t max_values = limits::kValues);
 
 // The decoders of format.cpp, shared with patch.cpp.
 Source decode_source(const json& item, const std::string& path, Sink& sink);

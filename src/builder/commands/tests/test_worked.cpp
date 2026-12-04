@@ -80,6 +80,20 @@ CommandDescriptor describe(const char* name, const char* summary, bool destructi
 }
 
 void register_commands(CommandRegistry& registry, json& doc) {
+    const auto valid_panel = [](const json& f) { return f.at("panel").at("id").is_string() && f.at("created").is_boolean(); };
+    registry.bind_undo("panel", valid_panel, [&doc](const json& fields, bool undo) {
+        const json& args = fields.at("panel");
+        return fields.at("created").get<bool>() == undo ? remove_panel(doc, args) : add_panel(doc, args);
+    });
+    const auto valid_ratio = [](const json& f) {
+        return f.at("id").is_string() && f.at("before").is_number() && f.at("after").is_number();
+    };
+    registry.bind_undo("ratio", valid_ratio, [&doc](const json& fields, bool undo) {
+        const std::string id = fields.at("id");
+        if (!doc["panels"].contains(id)) return Error("history.conflict", "The panel is gone.", id);
+        doc["panels"][id]["ratio"] = fields.at(undo ? "before" : "after");
+        return Error();
+    });
     REQUIRE(registry
                 .add(describe("doc.add_panel", "Adds a panel to the document.", false,
                               R"({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -89,7 +103,7 @@ void register_commands(CommandRegistry& registry, json& doc) {
                      [&doc](const CommandContext& c) {
                          if (Error err = add_panel(doc, c.invocation.args)) return CommandOutput::fail(err);
                          const std::string id = c.invocation.args["id"];
-                         return CommandOutput::ok({{"id", id}}, UndoRecord::inverse("doc.remove_panel", {{"id", id}}));
+                         return CommandOutput::ok({{"id", id}}, {"panel", {{"created", true}, {"panel", c.invocation.args}}});
                      })
                 .ok());
     REQUIRE(registry
@@ -102,7 +116,7 @@ void register_commands(CommandRegistry& registry, json& doc) {
                          if (Error err = remove_panel(doc, c.invocation.args)) return CommandOutput::fail(err);
                          json restore = before;
                          restore["id"] = id;
-                         return CommandOutput::ok({{"id", id}}, UndoRecord::inverse("doc.add_panel", restore));
+                         return CommandOutput::ok({{"id", id}}, {"panel", {{"created", false}, {"panel", restore}}});
                      })
                 .ok());
     REQUIRE(registry
@@ -115,23 +129,7 @@ void register_commands(CommandRegistry& registry, json& doc) {
                          const double before = doc["panels"].contains(id) ? doc["panels"][id].value("ratio", 0.5) : 0.0;
                          set_ratio(doc, c.invocation.args);
                          const double after = c.invocation.args["ratio"];
-                         // A closure pair. The command is meant to merge (a slider), so its
-                         // undo checks only what a whole drag leaves unchanged: that the
-                         // panel still exists. A merged record keeps the first undo.
-                         return CommandOutput::ok(
-                             {{"id", id}},
-                             UndoRecord::closures(
-                                 [&doc, id, before] {
-                                     if (!doc["panels"].contains(id))
-                                         return Error("history.conflict", "The panel is gone.", id);
-                                     doc["panels"][id]["ratio"] = before;
-                                     return Error();
-                                 },
-                                 [&doc, id, after] {
-                                     if (!doc["panels"].contains(id)) return Error("history.conflict", "The panel is gone.", id);
-                                     doc["panels"][id]["ratio"] = after;
-                                     return Error();
-                                 }));
+                         return CommandOutput::ok({{"id", id}}, {"ratio", {{"id", id}, {"before", before}, {"after", after}}});
                      })
                 .ok());
 }
@@ -279,7 +277,7 @@ TEST_CASE("a worked session: two threads, a group, a drag, a failure, an approva
     CHECK(reopened.journal->last_seq() == seq_before);
     registry.set_journal(reopened.journal.get());
 
-    // Undo the removal: "loss" comes back through the inverse invocation.
+    // Undo the removal: "loss" comes back from the saved panel fields.
     CHECK(run(queue, inv("history.undo", json::object(), CommandOrigin::ui)).ok);
     CHECK(doc["panels"]["loss"]["title"] == "Loss");
     // Undo the agent's group as one step.

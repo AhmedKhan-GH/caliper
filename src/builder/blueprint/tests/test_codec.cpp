@@ -444,6 +444,16 @@ TEST_CASE("a blueprint built in code round trips through both forms") {
     REQUIRE(from_json.ok());
     CHECK(from_json.blueprint == s);
     CHECK(cs::validate(s).ok());
+
+    // The extension object and its array use two of the allowed extension values.
+    // An edit can add an instrument title while that extension is still valid.
+    cs::Blueprint large;
+    large.instrument.title = "Edited";
+    large.x["samples"] = std::vector<int>(cs::limits::kValues - 2, 12345678);
+    REQUIRE(cs::validate(large).ok());
+    const auto restored = cs::from_snapshot_text(cs::to_json_text(large));
+    REQUIRE(restored.ok());
+    CHECK(restored.blueprint == large);
 }
 
 // ---- scene panels and controls (design/instruments.md) ----------------------

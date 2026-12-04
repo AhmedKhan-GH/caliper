@@ -61,7 +61,7 @@ struct CommandContext {
 };
 
 // What a handler returns: a result object or an error, and for a mutating
-// command that succeeded, its undo record (UndoRecord::none() when it cannot
+// command that succeeded, its undo record (empty when it cannot
 // be undone). `no_effect` says that the command changed nothing, as a dry run
 // does whether it succeeds or fails, so the registry treats it as a read and
 // ignores any undo record.
@@ -89,7 +89,7 @@ struct CommandOutput {
     // app's orbit, so that a replay needs no app); null keeps the invocation's.
     nlohmann::json recorded_args;
 
-    static CommandOutput ok(nlohmann::json result, UndoRecord undo = UndoRecord::none());
+    static CommandOutput ok(nlohmann::json result, UndoRecord undo = {});
     static CommandOutput fail(Error error);
     // A success that changed nothing.
     static CommandOutput unchanged(nlohmann::json result);
@@ -129,6 +129,15 @@ public:
     // table; the history commands keep their built-in handlers.
     Error add_all(const std::vector<CommandDescriptor>& descriptors);
     Error bind(std::string_view name, CommandHandler handler);
+
+    // The owner binds one handler per kind. A document undo can update its redo snapshot.
+    using UndoHandler = std::function<Error(nlohmann::json& fields, bool undo)>;
+    using UndoValidator = std::function<bool(const nlohmann::json& fields)>;
+    void bind_undo(std::string kind, UndoValidator validate, UndoHandler apply);
+    // Refuse an unknown kind, version or invalid payload before a record enters history.
+    // Return nullopt on refusal. When requested, report the reason to the caller.
+    std::optional<UndoRecord> decode_undo_record(const nlohmann::json& value, std::string* refusal = nullptr) const;
+    std::vector<std::string> undo_kinds() const;
 
     std::optional<CommandDescriptor> descriptor(std::string_view name) const;
     std::vector<CommandDescriptor> descriptors() const;  // in the order added
@@ -170,6 +179,8 @@ public:
         std::size_t bytes = 0;
     };
     HistoryState history_state(std::size_t limit = 50) const;
+    // A consistent copy of both stacks, including the fields for each undo and redo.
+    CommandHistory history_snapshot() const;
 
 private:
     struct Entry {
@@ -193,10 +204,9 @@ private:
     std::pair<ApprovalDecision, std::vector<std::uint64_t>> history_decision(const CommandInvocation& inv, bool undo);
     ApprovalDecision ask_policy(const CommandDescriptor& d, const CommandInvocation& inv);
     CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo);
-    Error undo_record(HistoryRecord& record, const CommandInvocation& by);
-    Error redo_record(HistoryRecord& record, const CommandInvocation& by);
-    Error undo_step(HistoryStep& step, const CommandInvocation& by);
-    Error redo_step(HistoryStep& step, const CommandInvocation& by);
+    Error apply_record(HistoryRecord& record, bool undo);
+    Error undo_step(HistoryStep& step);
+    Error redo_step(HistoryStep& step);
     std::uint64_t journal_do(const CommandInvocation& inv, bool ok, const std::string& error,
                              const std::string& allowed_by = {});
     void journal_history(const CommandInvocation& inv, bool undo, const std::string& group,
@@ -212,6 +222,11 @@ private:
     RegistryOptions options_;
     mutable std::recursive_mutex mutex_;
     std::map<std::string, Entry, std::less<>> commands_;
+    struct UndoBinding {
+        UndoValidator validate;
+        UndoHandler apply;
+    };
+    std::map<std::string, UndoBinding, std::less<>> undo_handlers_;
     std::vector<std::string> order_;
     std::vector<Parked> pending_;
     CommandHistory history_;
