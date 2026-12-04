@@ -179,6 +179,8 @@ The optional `CALIPER_GFX_POINTS_BENCH=1` row measures redraw cost by point coun
 
 ### WebAssembly Views
 
+Before browser acceptance tests, run `python3 scripts/build_wasm.py` from the checkout under test. The command installs the module and its JavaScript files in `python/caliper/_web/`. The app in `cmake-build-release/` serves those files to the browser by default. The `--no-copy` option leaves the previous installation in place.
+
 The WebAssembly views of Caliper JS draw through the WebGPU backend of the graphics layer. `web/test/wasm.spec.ts` checks it in headless Chromium on SwiftShader and on the machine's GPU, on a default and a compatibility-mode device.
 
 - A frame of compute dispatches, a buffer-to-texture copy, an indexed quad and instanced draws with an ID target, depth and blending goes through the layer with its draw program already released. Every target read back through its asynchronous readback equals the CPU's expectation byte for byte.
