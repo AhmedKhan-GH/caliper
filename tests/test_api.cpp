@@ -1416,8 +1416,10 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     const std::string data = t.str("data");
     fs::create_directories(t.str("user-instruments"));
     Proc p;
-    const auto fixtures = fs::path(exe).parent_path() / "test-instruments";
-    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures.string(),
+    const auto build_dir = fs::path(exe).parent_path();
+    const auto fixtures = t.str("fixtures");
+    fs::copy(build_dir / "test-instruments", fixtures, fs::copy_options::recursive);
+    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
                           "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_INSTRUMENT_PROCESS=1"}));
@@ -1521,11 +1523,17 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     };
     REQUIRE(launch(throwing).status == 200);
     REQUIRE(reaches(throwing, "QUARANTINED"));
+    // Replace only this app's copy. The rebuilt library keeps the descriptor
+    // and draws successfully where the original always throws.
+    const auto replacement = fs::path(fixtures) / "replacement.dylib";
+    fs::copy_file(build_dir / "test-rebuilt/libthrowing.dylib", replacement);
+    fs::rename(replacement, fs::path(fixtures) / "libthrowing.dylib");
     const auto restart = launch(throwing);
     REQUIRE(restart.status == 200);
     const Json reply = parse_json(restart.body);
     CHECK(reply.find("status")->as_string() == "PENDING");
-    REQUIRE(reaches(throwing, "QUARANTINED"));
+    REQUIRE(reaches(throwing, "ACTIVE"));
+    CHECK_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
 #endif
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
