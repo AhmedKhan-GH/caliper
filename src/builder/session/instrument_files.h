@@ -24,7 +24,10 @@ struct ManifestInfo {
 };
 
 // Reads the [instrument] table of a manifest. Other tables are not checked here.
-ManifestInfo read_manifest(const std::string& path);
+ManifestInfo read_manifest(const std::filesystem::path& workspace, const std::filesystem::path& path);
+Error read_workspace_file(const std::filesystem::path& workspace, const std::filesystem::path& path,
+                          std::size_t limit, std::string& text, const char* size_code);
+Error check_instrument_folder(const std::filesystem::path& workspace, const std::string& id);
 
 // The two files kept for undo. The blueprint filename comes from the manifest.
 struct SavedInstrument {
@@ -41,6 +44,7 @@ Error read_instrument_files(const std::filesystem::path& workspace, const std::s
 Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy);
 Error check_manifest_id(const std::filesystem::path& root, const std::string& manifest_id,
                         const std::string& except_id, const char* argument);
+Error recover_instrument_change(const std::filesystem::path& workspace);  // caller holds WorkspaceLock
 Error change_instrument_files(const std::filesystem::path& workspace, const SavedInstrument* before,
                               const SavedInstrument* after, bool history);
 

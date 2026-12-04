@@ -170,7 +170,7 @@ add_executable(caliper_loader_noblueprint_tests test_main.cpp test_blueprint_ins
     ${CMAKE_SOURCE_DIR}/src/host/crash_guard.cpp
     ${CMAKE_SOURCE_DIR}/src/host/job_system.cpp)
 target_include_directories(caliper_loader_noblueprint_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_loader_noblueprint_tests PRIVATE doctest::doctest caliper::sdk
+target_link_libraries(caliper_loader_noblueprint_tests PRIVATE doctest::doctest caliper::sdk caliper_workspace_files
     tomlplusplus::tomlplusplus)
 if(UNIX)
     target_link_libraries(caliper_loader_noblueprint_tests PRIVATE ${CMAKE_DL_LIBS})

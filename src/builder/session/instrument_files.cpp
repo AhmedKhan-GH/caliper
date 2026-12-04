@@ -3,6 +3,7 @@
 #include "../workspace_files.h"
 
 #include <cstdio>
+#include <fstream>
 #include <sstream>
 
 #include <caliper_builder/blueprint/blueprint.h>
@@ -53,10 +54,19 @@ static ManifestInfo manifest_info(const std::string& text, const std::string& pa
     return out;
 }
 
-ManifestInfo read_manifest(const std::string& path) {
+Error read_workspace_file(const fs::path& workspace, const fs::path& path, std::size_t limit,
+                          std::string& text, const char* size_code) {
+    const auto ec = caliper_workspace::read_regular(workspace, path.lexically_relative(workspace), limit, text);
+    if (ec == std::errc::file_too_large) return Error(size_code, "The file exceeds its size limit.", path.u8string());
+    if (ec) return Error(caliper_codes::kSessionIo, "The workspace file could not be read.", path.u8string());
+    return {};
+}
+
+ManifestInfo read_manifest(const fs::path& workspace, const fs::path& file) {
+    const auto path = file.u8string();
     ManifestInfo out;
     std::string text;
-    if (Error e = read_file_bounded(path, kMaxManifestBytes, &text, caliper_codes::kInstrumentNotBlueprint)) {
+    if (Error e = read_workspace_file(workspace, file, kMaxManifestBytes, text, caliper_codes::kInstrumentNotBlueprint)) {
         out.error = e.code == caliper_codes::kSessionIo
                         ? Error(caliper_codes::kInstrumentNotFound, "The instrument's manifest could not be read.", path)
                         : e;
@@ -121,7 +131,7 @@ Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids)
     const Error invalid(caliper_codes::kSessionIo, "The bundled file list cannot be read.", path.filename().string());
     if (ec || !fs::is_regular_file(status)) return invalid;
     std::string text;
-    if (Error e = read_file_bounded(path.u8string(), caliper_workspace::kBundledFilesBytes, &text)) return e;
+    if (Error e = read_workspace_file(workspace, path, caliper_workspace::kBundledFilesBytes, text, caliper_codes::kSessionTooLarge)) return e;
     const auto files = nlohmann::json::parse(text, nullptr, false);
     if (!files.is_object()) return invalid;
     for (const auto& item : files.items()) {
@@ -140,7 +150,7 @@ Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids)
     return {};
 }
 
-static Error check_instrument_folder(const fs::path& workspace, const std::string& id) {
+Error check_instrument_folder(const fs::path& workspace, const std::string& id) {
     std::error_code ec;
     for (const auto& dir : {workspace / "instruments", workspace / "instruments" / id}) {
         const auto st = fs::symlink_status(dir, ec);
@@ -157,12 +167,21 @@ Error writable_instrument(const fs::path& workspace, const std::string& id) {
     if (originals.count(id))
         return Error(caliper_codes::kInstrumentReadOnly, "This instrument is a bundled original. Copy it to a new ID to change it.", id);
     if (Error e = check_instrument_folder(workspace, id)) return e;
+    for (const auto suffix : {".caliper.toml", ".blueprint.toml"}) {
+        std::error_code ec;
+        const auto path = workspace / "instruments" / id / (id + suffix);
+        if (touches_protected_file(path.u8string()))
+            return Error(caliper_codes::kInstrumentWriteFailed, "The saved instrument file is protected.", id);
+        const auto status = fs::symlink_status(path, ec);
+        if (status.type() != fs::file_type::not_found && (ec || !fs::is_regular_file(status)))
+            return Error(caliper_codes::kInstrumentWriteFailed, "The saved instrument needs regular files.", id);
+    }
     if (touches_protected_file((workspace / "instruments" / id).u8string()))
         return Error(caliper_codes::kSessionProtectedFile, "The instrument folder contains a protected file.", id);
     return {};
 }
 
-static Error read_pair(const fs::path& folder, const std::string& id, SavedInstrument& out) {
+static Error read_pair(const fs::path& workspace, const fs::path& folder, const std::string& id, SavedInstrument& out) {
     std::error_code ec;
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
         return Error(caliper_codes::kInstrumentNotFound, "The workspace has no instrument folder for " + id + ".", id);
@@ -170,7 +189,7 @@ static Error read_pair(const fs::path& folder, const std::string& id, SavedInstr
     if (!fs::is_regular_file(fs::symlink_status(manifest, ec)))
         return Error(caliper_codes::kInstrumentNotFound, "The workspace has no regular instrument manifest for " + id + ".", id);
     out.id = id;
-    if (Error e = read_file_bounded(manifest.u8string(), kMaxManifestBytes, &out.manifest)) return e;
+    if (Error e = read_workspace_file(workspace, manifest, kMaxManifestBytes, out.manifest, caliper_codes::kSessionTooLarge)) return e;
     auto info = manifest_info(out.manifest, manifest.u8string());
     if (info.error) return info.error;
     if (info.kind != "blueprint" || !plain_file_name(info.blueprint) || info.blueprint == manifest.filename())
@@ -180,12 +199,12 @@ static Error read_pair(const fs::path& folder, const std::string& id, SavedInstr
     const auto file = folder / fs::u8path(info.blueprint);
     if (!fs::is_regular_file(fs::symlink_status(file, ec)))
         return Error(caliper_codes::kBlueprintNotFound, "The instrument has no regular blueprint file.", id);
-    return read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &out.blueprint, caliper_codes::kBlueprintTooLarge);
+    return read_workspace_file(workspace, file, blueprint::limits::kTextBytes, out.blueprint, caliper_codes::kBlueprintTooLarge);
 }
 
 Error read_instrument_files(const fs::path& workspace, const std::string& id, SavedInstrument& out) {
     if (Error e = check_instrument_folder(workspace, id)) return e;
-    return read_pair(workspace / "instruments" / id, id, out);
+    return read_pair(workspace, workspace / "instruments" / id, id, out);
 }
 
 Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy) {
@@ -213,10 +232,20 @@ Error check_manifest_id(const fs::path& root, const std::string& manifest_id,
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string other = it->path().filename().u8string();
         if (other == except_id || !valid_id(other)) continue;
+        const auto entry = it->symlink_status(ec);
+        if (ec) break;
+        if (fs::is_symlink(entry))
+            return Error(caliper_codes::kInstrumentWriteFailed, "The instrument folder cannot be a symbolic link.", other);
+        if (!fs::is_directory(entry)) continue;
         const auto manifest = it->path() / (other + ".caliper.toml");
         std::error_code ignored;
-        if (!fs::is_regular_file(manifest, ignored)) continue;
-        if (read_manifest(manifest.u8string()).id == manifest_id)
+        const auto status = fs::symlink_status(manifest, ignored);
+        if (status.type() == fs::file_type::not_found) continue;
+        if (ignored || !fs::is_regular_file(status))
+            return Error(caliper_codes::kInstrumentWriteFailed, "The workspace manifest must be a regular file.", other);
+        const auto info = read_manifest(root.parent_path(), manifest);
+        if (info.error.code == caliper_codes::kInstrumentNotFound) return info.error;
+        if (info.id == manifest_id)
             return Error(caliper_codes::kInstrumentExists, "The instrument " + other + " already has the manifest id " + manifest_id + ".", argument);
     }
     if (ec) return Error(caliper_codes::kSessionIo, "The instrument folders could not be listed.");
@@ -229,10 +258,10 @@ static Error write_pair(const fs::path& folder, const SavedInstrument& files) {
 }
 
 // Check the folder after its rename into staging. Only the two recorded files may be discarded.
-static Error check_previous(const fs::path& dir, const SavedInstrument& expected, bool history) {
+static Error check_previous(const fs::path& workspace, const fs::path& dir, const SavedInstrument& expected, bool history) {
     const Error conflict(caliper_codes::kHistoryConflict, "The saved instrument changed after this step.");
     SavedInstrument current;
-    if (Error e = read_pair(dir, expected.id, current)) return history ? conflict : e;
+    if (Error e = read_pair(workspace, dir, expected.id, current)) return history ? conflict : e;
     if (expected.manifest != current.manifest || expected.blueprint != current.blueprint) return conflict;
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -244,11 +273,97 @@ static Error check_previous(const fs::path& dir, const SavedInstrument& expected
     return {};
 }
 
+namespace {
+
+constexpr char kInstrumentChange[] = ".caliper-instrument-change";
+
+Error transaction_error(const std::error_code& ec) {
+    return Error(caliper_codes::kInstrumentWriteFailed, "The saved instrument change could not finish: " + ec.message());
+}
+
+// Remove the commit marker last. A process that finds it must only finish cleanup.
+Error finish_change(const fs::path& txn) {
+    std::error_code ec;
+    fs::remove_all(txn / "old", ec);
+    if (!ec) fs::remove_all(txn / "new", ec);
+    if (!ec) fs::remove(txn / "record", ec);
+    if (!ec) fs::remove(txn / "committed", ec);
+    if (!ec) fs::remove(txn, ec);
+    return ec ? transaction_error(ec) : Error{};
+}
+
+Error commit_change(const fs::path& txn) {
+    std::error_code ec;
+    caliper_workspace::rename_exclusive(txn / "intent.json", txn / "committed", ec);
+    return ec ? transaction_error(ec) : finish_change(txn);
+}
+
+}  // namespace
+
+Error recover_instrument_change(const fs::path& workspace) {
+    const auto root = workspace / "instruments";
+    const auto txn = root / kInstrumentChange;
+    std::error_code ec;
+    const auto status = fs::symlink_status(txn, ec);
+    if (status.type() == fs::file_type::not_found) return {};
+    if (ec || !fs::is_directory(status)) return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction.");
+    const auto committed = fs::symlink_status(txn / "committed", ec);
+    if (fs::is_regular_file(committed)) return finish_change(txn);
+    if (committed.type() != fs::file_type::not_found)
+        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument commit marker.");
+    const auto recorded = fs::symlink_status(txn / "intent.json", ec);
+    if (recorded.type() == fs::file_type::not_found) {
+        // Only staging writes can precede the closed intent file. A missing intent
+        // with an original present is ambiguous. Preserve it for recovery.
+        const auto old = fs::symlink_status(txn / "old", ec);
+        if (old.type() != fs::file_type::not_found)
+            return Error(caliper_codes::kInstrumentWriteFailed, "The original has no instrument transaction record.");
+        return finish_change(txn);
+    }
+    std::string text;
+    if (Error e = read_workspace_file(workspace, txn / "intent.json", kMaxManifestBytes, text, caliper_codes::kSessionTooLarge)) return e;
+    const auto intent = nlohmann::json::parse(text, nullptr, false);
+    if (!intent.is_object() || !intent.contains("source") || !intent["source"].is_string() ||
+        !intent.contains("target") || !intent["target"].is_string())
+        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction record.");
+    const auto source = intent["source"].get<std::string>();
+    const auto target = intent["target"].get<std::string>();
+    if ((!source.empty() && !valid_id(source)) || (!target.empty() && !valid_id(target)) ||
+        (source.empty() && target.empty()))
+        return Error(caliper_codes::kInstrumentWriteFailed, "Invalid instrument transaction ID.");
+    const auto old = fs::symlink_status(txn / "old", ec);
+    if (ec && old.type() != fs::file_type::not_found) return transaction_error(ec);
+    const auto next = fs::symlink_status(txn / "new", ec);
+    if (ec && next.type() != fs::file_type::not_found) return transaction_error(ec);
+    ec.clear();
+    if (fs::exists(old)) {
+        if (source.empty() || !fs::is_directory(old)) return Error(caliper_codes::kInstrumentWriteFailed, "Invalid original instrument folder.");
+        // Publication consumes new. A remove commits only when its transaction retires.
+        bool restore = target.empty() || fs::exists(next);
+        if (!restore) {
+            const auto published = fs::symlink_status(root / target, ec);
+            restore = published.type() == fs::file_type::not_found;
+            if (!restore && (ec || !fs::is_directory(published)))
+                return Error(caliper_codes::kInstrumentWriteFailed, "The published destination cannot be verified.", target);
+        }
+        if (restore) {
+            caliper_workspace::rename_exclusive(txn / "old", root / source, ec);
+            if (ec) return transaction_error(ec);
+        }
+    }
+    return commit_change(txn);
+}
+
 Error change_instrument_files(const fs::path& workspace, const SavedInstrument* before,
                               const SavedInstrument* after, bool history) {
     const fs::path root = workspace / "instruments";
     const Error conflict(caliper_codes::kHistoryConflict, "The saved instrument changed after this step.");
     std::error_code ec;
+    caliper_workspace::WorkspaceLock workspace_lock(workspace, ec);
+    if (!ec) caliper_workspace::recover_demo_refresh(workspace, ec);
+    if (ec) return transaction_error(ec);
+    if (Error e = check_instrument_folder(workspace, "")) return e;
+    if (Error e = recover_instrument_change(workspace)) return e;
     if (after) {
         if (Error e = writable_instrument(workspace, after->id)) return e;
         const auto status = fs::symlink_status(root / after->id, ec);
@@ -261,30 +376,41 @@ Error change_instrument_files(const fs::path& workspace, const SavedInstrument* 
         if (Error e = writable_instrument(workspace, before->id)) return e;
     }
 
-    caliper_workspace::StagingDirectory stage(root, ec);
-    if (ec) return Error(caliper_codes::kInstrumentWriteFailed, "The workspace cannot create a staging folder.");
-    const auto next = stage.path / "new";
-    const auto previous = stage.path / "old";
-    if (after)
-        if (Error e = write_pair(next, *after)) return e;
+    const auto txn = root / kInstrumentChange;
+    if (!fs::create_directory(txn, ec))
+        return transaction_error(ec ? ec : std::make_error_code(std::errc::file_exists));
+    if (after) {
+        if (Error e = write_pair(txn / "new", *after)) return e;
+    }
+    const nlohmann::json intent = {{"source", before ? before->id : ""}, {"target", after ? after->id : ""}};
+    // No live path moves until a complete intent is visible. Recovery can discard its
+    // temporary file if the process exits during preparation.
+    const auto record = txn / "record";
+    {
+        std::ofstream output(record, std::ios::binary);
+        output << intent.dump();
+        output.close();
+        if (!output) return Error(caliper_codes::kInstrumentWriteFailed, "The instrument transaction could not be recorded.");
+    }
+    caliper_workspace::rename_exclusive(record, txn / "intent.json", ec);
+    if (ec) return transaction_error(ec);
     Error error;
     if (before) {
-        fs::rename(root / before->id, previous, ec);
-        if (ec) return history ? conflict : Error(caliper_codes::kInstrumentWriteFailed, "The original folder could not be moved.", before->id);
-        error = check_previous(previous, *before, history);
+        caliper_workspace::rename_exclusive(root / before->id, txn / "old", ec);
+        if (ec) error = history ? conflict : transaction_error(ec);
+        else error = check_previous(workspace, txn / "old", *before, history);
     }
     if (!error && after) {
-        fs::rename(next, root / after->id, ec);
-        if (ec) error = Error(caliper_codes::kInstrumentWriteFailed, "The new instrument folder could not be published.", after->id);
+        caliper_workspace::rename_exclusive(txn / "new", root / after->id, ec);
+        if (ec == std::errc::file_exists)
+            error = history ? conflict : Error(caliper_codes::kInstrumentExists, "The destination ID is already in use.", after->id);
+        else if (ec) error = transaction_error(ec);
     }
-    if (error && before) {
-        fs::rename(previous, root / before->id, ec);
-        if (ec) {
-            stage.path.clear();  // Preserve the original if another writer occupied its folder.
-            return Error(caliper_codes::kInstrumentWriteFailed, "The original files remain in the staging folder.", previous.u8string());
-        }
+    if (error) {
+        if (Error recovery = recover_instrument_change(workspace)) return recovery;
+        return error;
     }
-    return error;
+    return commit_change(txn);
 }
 
 }  // namespace caliper_builder::session_detail

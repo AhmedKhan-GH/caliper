@@ -103,8 +103,11 @@ LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, 
         return out;
     }
     std::string text;
-    if (Error e = read_file_bounded(canonical.u8string(), blueprint::limits::kTextBytes, &text,
-                                    caliper_codes::kBlueprintTooLarge)) {
+    const auto normalized = p.lexically_normal();
+    const Error read_error = *normalized.begin() == "instruments"
+        ? read_workspace_file(ws(), ws() / normalized, blueprint::limits::kTextBytes, text, caliper_codes::kBlueprintTooLarge)
+        : read_file_bounded(canonical.u8string(), blueprint::limits::kTextBytes, &text, caliper_codes::kBlueprintTooLarge);
+    if (const Error& e = read_error) {
         out.error = e.code == caliper_codes::kSessionIo
                         ? Error(caliper_codes::kBlueprintNotFound, "The blueprint file could not be read.", "args.path")
                         : e;
@@ -130,8 +133,8 @@ LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, 
             if (valid_id(stem) && plain_file_name(file)) {
                 const fs::path manifest = ws() / "instruments" / fs::u8path(stem) / fs::u8path(stem + ".caliper.toml");
                 std::error_code mec;
-                if (fs::is_regular_file(manifest, mec)) {
-                    const ManifestInfo m = read_manifest(manifest.u8string());
+                if (fs::is_regular_file(fs::symlink_status(manifest, mec))) {
+                    const ManifestInfo m = read_manifest(ws(), manifest);
                     if (!m.error && m.kind == "blueprint" && m.blueprint == file) {
                         out.instrument_id = stem;
                         out.manifest_name = m.name;
@@ -149,13 +152,13 @@ LoadedBlueprint Session::Impl::load_instrument(const std::string& id, const blue
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     std::error_code ec;
-    if (!valid_id(id) || !fs::is_regular_file(manifest, ec)) {
+    if (!valid_id(id) || check_instrument_folder(ws(), id) || !fs::is_regular_file(fs::symlink_status(manifest, ec))) {
         out.error = Error(caliper_codes::kInstrumentNotFound,
                           "The workspace has no instrument " + id + "; instrument.list shows the saved ones.",
                           "args.id");
         return out;
     }
-    ManifestInfo m = read_manifest(manifest.u8string());
+    ManifestInfo m = read_manifest(ws(), manifest);
     if (m.error) {
         out.error = m.error;
         out.error.where = "args.id";
@@ -198,8 +201,9 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
     if (!valid_id(id)) return false;
     std::error_code ec;
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
-    return fs::exists(folder / fs::u8path(id + ".caliper.toml"), ec) ||
-           fs::exists(folder / fs::u8path(id + ".blueprint.toml"), ec);
+    if (check_instrument_folder(ws(), id)) return false;
+    return fs::exists(fs::symlink_status(folder / fs::u8path(id + ".caliper.toml"), ec)) ||
+           fs::exists(fs::symlink_status(folder / fs::u8path(id + ".blueprint.toml"), ec));
 }
 
 std::string Session::Impl::default_save_id(const Document& d) const {
@@ -543,7 +547,17 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.workspace = im.store->workspace();
         protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
         std::error_code ec;
-        fs::create_directories(im.ws() / "instruments", ec);
+        {
+            caliper_workspace::WorkspaceLock lock(im.ws(), ec);
+            if (!ec) caliper_workspace::recover_demo_refresh(im.ws(), ec);
+            if (!ec) fs::create_directories(im.ws() / "instruments", ec);
+            if (ec) {
+                out.error = Error(caliper_codes::kSessionIo, "The instruments folder could not be opened: " + ec.message());
+                return out;
+            }
+            if ((out.error = check_instrument_folder(im.ws(), "")) ||
+                (out.error = recover_instrument_change(im.ws()))) return out;
+        }
         im.provider = std::make_shared<LoaderCatalogProvider>(*im.store);
         im.catalog = std::make_unique<Catalog>();
         if (Error e = im.catalog->add_provider("loaders", im.provider, 10)) {

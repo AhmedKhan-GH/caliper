@@ -69,7 +69,7 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         if (!valid_id(id)) return out;
         after = blueprint::to_toml(doc->blueprint);
         const fs::path file = ws() / "instruments" / fs::u8path(id) / fs::u8path(id + ".blueprint.toml");
-        if (read_file_bounded(file.u8string(), blueprint::limits::kTextBytes, &before,
+        if (read_workspace_file(ws(), file, blueprint::limits::kTextBytes, before,
                               caliper_codes::kBlueprintTooLarge))
             before.clear();
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";

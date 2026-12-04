@@ -1,4 +1,5 @@
 #include "instrument_loader.h"
+#include "../builder/workspace_files.h"
 #include "crash_guard.h"
 #include "job_system.h"
 #include <toml++/toml.hpp>
@@ -678,15 +679,11 @@ ManifestResult manifest_failure(std::string why) {
 // A manifest that may be data from anyone (in a subfolder, or in the
 // workspace's folder): at most kMaxBlueprintManifestBytes, with no dotted key of
 // more than 32 parts, before toml++ parses it.
-ManifestResult read_bounded_manifest(const fs::path& path) {
-    std::error_code ec;
-    const std::uintmax_t size = fs::file_size(path, ec);
+ManifestResult read_bounded_manifest(const fs::path& path, const fs::path& root) {
+    std::string text;
+    const auto ec = caliper_workspace::read_regular(root, path.lexically_relative(root), kMaxBlueprintManifestBytes, text);
+    if (ec == std::errc::file_too_large) return manifest_failure("manifest is larger than 64 KiB");
     if (ec) return manifest_failure("manifest unreadable: " + path.string());
-    if (size > kMaxBlueprintManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
-    std::ifstream in(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (!in.good() && !in.eof()) return manifest_failure("manifest unreadable: " + path.string());
-    if (text.size() > kMaxBlueprintManifestBytes) return manifest_failure("manifest is larger than 64 KiB");
     if (longest_dotted_key(text) > 32)
         return manifest_failure("manifest has a dotted key of more than 32 parts");
     return parse_manifest_text(text);
@@ -833,7 +830,8 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
     // A manifest beside its library is read as it always was; one that may
     // be data from anyone is read with bounds first.
     const ManifestResult parsed = in_subfolder || in_workspace
-                                      ? read_bounded_manifest(path)
+                                      ? read_bounded_manifest(fs::absolute(path).lexically_normal(),
+                                              fs::absolute(in_workspace ? fs::path(workspace_dir_) : path.parent_path()).lexically_normal())
                                       : parse_manifest_file(path.string());
     // Library instruments are flat: outside the workspace a subfolder adds
     // kind = "blueprint" instruments only, and anything else in it is not looked at, as before.

@@ -667,6 +667,63 @@ TEST_CASE("rename and remove restore both saved files and preserve the open draf
     CHECK(f.s->open_blueprint()->text == draft);
 }
 
+TEST_CASE("session open recovers an interrupted instrument change without replacing another folder") {
+    Fixture f("instrument-recovery");
+    ok(*f.s, "blueprint.new", {{"title", "Original"}});
+    ok(*f.s, "instrument.save", {{"id", "first"}});
+    const fs::path root = fs::path(f.ws) / "instruments";
+    const fs::path transaction = root / ".caliper-instrument-change";
+    const auto original = read_text((root / "first/first.caliper.toml").string());
+    f.s.reset();
+    fs::create_directory(transaction);
+    fs::rename(root / "first", transaction / "old");
+    SUBCASE("an unfinished remove restores the original") {
+        write_text((transaction / "intent.json").string(), R"({"source":"first","target":""})");
+        f.reopen();
+        CHECK(read_text((root / "first/first.caliper.toml").string()) == original);
+    }
+    SUBCASE("rollback of a rename preserves a folder that took the old name") {
+        write_text((transaction / "intent.json").string(), R"({"source":"first","target":"second"})");
+        fs::create_directory(transaction / "new");
+        fs::create_directory(root / "first");
+        CHECK(Session::open(f.ws).error);
+        CHECK(fs::is_empty(root / "first"));
+        REQUIRE(read_text((transaction / "old/first.caliper.toml").string()) == original);
+        fs::remove(root / "first");
+        f.reopen();
+        CHECK(read_text((root / "first/first.caliper.toml").string()) == original);
+        CHECK_FALSE(fs::exists(root / "second"));
+    }
+    SUBCASE("a rename with a published destination stays committed") {
+        write_text((transaction / "intent.json").string(), R"({"source":"first","target":"second"})");
+        write_text((root / "second/second.caliper.toml").string(), original);
+        f.reopen();
+        CHECK(read_text((root / "second/second.caliper.toml").string()) == original);
+        CHECK_FALSE(fs::exists(root / "first"));
+    }
+    CHECK_FALSE(fs::exists(transaction));
+}
+
+#ifndef _WIN32
+TEST_CASE("saved instrument operations refuse a linked folder or manifest") {
+    Fixture f("instrument-links");
+    ok(*f.s, "blueprint.new", {{"title", "Local"}});
+    ok(*f.s, "instrument.save", {{"id", "local"}});
+    const fs::path folder = fs::path(f.ws) / "instruments/local";
+    const fs::path external = fs::path(f.outside) / "original.toml";
+    const auto text = read_text((folder / "local.caliper.toml").string());
+    write_text(external.string(), text);
+    fs::remove(folder / "local.caliper.toml");
+    fs::create_symlink(external, folder / "local.caliper.toml");
+    CHECK(err(*f.s, "instrument.save", {{"id", "local"}, {"overwrite", true}}) == "instrument.write_failed");
+    CHECK(err(*f.s, "instrument.save", {{"id", "another"}}) == "instrument.write_failed");
+    fs::remove(folder / "local.caliper.toml");
+    fs::create_directory_symlink(f.outside, folder.parent_path() / "linked");
+    CHECK(err(*f.s, "instrument.save", {{"id", "another"}}) == "instrument.write_failed");
+    CHECK(read_text(external.string()) == text);
+}
+#endif
+
 TEST_CASE("instrument.save writes the manifest id the caller names, and an overwrite keeps it") {
     Fixture f("manifest-id");
     auto manifest_id = [&](const std::string& id) {

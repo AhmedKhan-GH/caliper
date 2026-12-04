@@ -16,6 +16,10 @@ if(NOT TARGET caliper_builder_loaders)
 endif()
 find_package(Threads REQUIRED)
 
+if(NOT TARGET caliper_workspace_files)
+    add_library(caliper_workspace_files STATIC ../workspace_files.cpp)
+endif()
+
 add_library(caliper_builder_session STATIC
     instrument_files.cpp
     session_instrument_files.cpp
@@ -62,7 +66,7 @@ target_include_directories(caliper_builder_session
 target_link_libraries(caliper_builder_session
     PUBLIC caliper_builder_blueprint caliper_builder_programs caliper_builder_catalog caliper_builder_commands
            caliper_builder_loaders caliper_builder_operators caliper_builder_text nlohmann_json::nlohmann_json
-    PRIVATE tomlplusplus::tomlplusplus)
+    PRIVATE caliper_workspace_files tomlplusplus::tomlplusplus)
 if(TARGET caliper_ui_vm)
     target_link_libraries(caliper_builder_session PRIVATE caliper_ui_vm)
     target_compile_definitions(caliper_builder_session PRIVATE CALIPER_HAVE_UI_VM=1)
