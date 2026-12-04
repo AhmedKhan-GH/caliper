@@ -162,7 +162,11 @@ TEST_CASE("demo launch: saved run folders do not collide with the next session")
     const auto ws = fresh_dir("demo-run-bindings");
     fs::create_directories(fs::path(ws) / "runs/finetune-1");
     fs::create_directories(fs::path(ws) / "runs/finetune-2");
-    const auto file = fs::path(ws) / "instruments/finetune/finetune.blueprint.toml";
+    const auto folder = fs::path(ws) / "instruments/finetune";
+    write_text(folder / "finetune.caliper.toml",
+               "[instrument]\nid = 'local.finetune'\nname = 'Finetune'\nversion = '1.0.0'\n"
+               "kind = 'blueprint'\nblueprint = 'comparison.toml'\n");
+    const auto file = folder / "comparison.toml";
     write_text(file, "caliper_blueprint = 4\n[[source]]\nid = 'parent'\ncatalog = 'run:finetune-1/loss'\n"
                      "[[source]]\nid = 'fork'\ncatalog = 'run:finetune-2/loss'\n");
     caliper_host::BuiltInDemo demo;
