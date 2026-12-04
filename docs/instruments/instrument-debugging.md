@@ -1,6 +1,6 @@
 # Instrument Debugging
 
-A library instrument is a shared library that Caliper App loads at runtime. Thus you attach a debugger to the active `caliper` host process. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
+By default, Caliper App loads each instrument library into the `caliper` process. Attach the debugger to that process. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,20 @@ flowchart LR
 ```
 
 Breakpoints in the instrument bind only after you open the instrument, because Caliper App loads it after startup.
+
+## Instrument Host Process
+
+On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open the instrument, then attach the debugger to `caliper-instrument-host`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page.
+
+The child supports the UI, log, jobs, and device services. If the manifest requires another service, Caliper App loads the library in the app process. Activity names that service. If only the library descriptor requires an unsupported service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
+
+If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child sends no frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
+
+During a resize, the app shows the loading bar until it has a complete frame at the new size. It then sends clicks for that size. The app combines consecutive pointer moves. If input exceeds the queue limit, the app discards that batch and releases held keys and buttons.
+
+When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. If you switch workspaces during cleanup, the Inspector still lists the closing process. Select **Stop** there if cleanup stalls.
+
+The `app.stop_instrument` command stops the process for the specified manifest ID. If its page is open, the app shows the fault card. If you view another page, that page stays open. The command uses the run permission and has no undo step. The `app.launch` command can restart the instrument after a process fault. It reports `PENDING` until the first complete frame arrives.
 
 ## Debugger Attachment
 
@@ -64,7 +78,7 @@ A background job that faults or throws prints one line on the stderr of the app,
 
 When a fault interrupts the UI code of the instrument, Caliper App unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
 
-**Trying again.** If the fault was a C++ exception, select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers, not to load a fix. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
+**In-process restart.** A C++ exception permits an in-process restart. Select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
 
 ## Data Location
 

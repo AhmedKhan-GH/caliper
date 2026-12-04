@@ -98,6 +98,7 @@ inline constexpr char kAnnotationNotFound[] = "annotation.not_found";
 inline constexpr char kAppInstrumentNotFound[] = "app.instrument_not_found";
 inline constexpr char kAppLaunchFailed[] = "app.launch_failed";
 inline constexpr char kAppLaunchRefused[] = "app.launch_refused";
+inline constexpr char kAppInstrumentProcessService[] = "app.instrument_process_service";
 inline constexpr char kBlueprintBadBinding[] = "blueprint.bad_binding";
 inline constexpr char kBlueprintBadFormat[] = "blueprint.bad_format";
 inline constexpr char kBlueprintBadId[] = "blueprint.bad_id";

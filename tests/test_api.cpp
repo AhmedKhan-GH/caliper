@@ -1416,9 +1416,13 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     const std::string data = t.str("data");
     fs::create_directories(t.str("user-instruments"));
     Proc p;
-    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--api", "--api-port", "0"},
+    const auto build_dir = fs::path(exe).parent_path();
+    const auto fixtures = t.str("fixtures");
+    fs::copy(build_dir / "test-instruments", fixtures, fs::copy_options::recursive);
+    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
+                          "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
-                     "CALIPER_WINDOW_SIZE=640x400"}));
+                     "CALIPER_WINDOW_SIZE=640x400", "CALIPER_INSTRUMENT_PROCESS=1"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
            p.pid > 0) {
@@ -1486,7 +1490,15 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     Response launched = http(port, "POST", "/v0/instruments/ai.caliperapp.hello-world/launch", bearer(token));
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(parse_json(launched.body).find("id")->as_string() == "ai.caliperapp.hello-world");
-    CHECK(status_of("ai.caliperapp.hello-world") == "ACTIVE");
+    auto reaches = [&](const std::string& id, const std::string& status) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // hang guard
+        do {
+            if (status_of(id) == status) return true;
+            p.read_some(20);
+        } while (std::chrono::steady_clock::now() < until);
+        return false;
+    };
+    REQUIRE(reaches("ai.caliperapp.hello-world", "ACTIVE"));
     capture(&page);
     CHECK(page.size() == landing.size());
     CHECK(page != landing);
@@ -1502,6 +1514,27 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     CHECK(role == CALIPER_NET_ROLE_HUB);
     CHECK_MESSAGE(viewer_handshake("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + token, &role, &why),
                   why);
+
+#ifdef __APPLE__
+    // A library fault ends its process. The API reports the fault and accepts a new launch.
+    const std::string throwing = "ai.caliperapp.test.throwing";
+    const auto launch = [&](const std::string& id) {
+        return http(port, "POST", "/v0/instruments/" + id + "/launch", bearer(token));
+    };
+    REQUIRE(launch(throwing).status == 200);
+    REQUIRE(reaches(throwing, "QUARANTINED"));
+    // Replace only this app's copy. The rebuilt library keeps the descriptor
+    // and draws successfully where the original always throws.
+    const auto replacement = fs::path(fixtures) / "replacement.dylib";
+    fs::copy_file(build_dir / "test-rebuilt/libthrowing.dylib", replacement);
+    fs::rename(replacement, fs::path(fixtures) / "libthrowing.dylib");
+    const auto restart = launch(throwing);
+    REQUIRE(restart.status == 200);
+    const Json reply = parse_json(restart.body);
+    CHECK(reply.find("status")->as_string() == "PENDING");
+    REQUIRE(reaches(throwing, "ACTIVE"));
+    CHECK_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
+#endif
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
     // API file goes, nothing listens, no layout was written.

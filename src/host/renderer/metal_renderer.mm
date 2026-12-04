@@ -410,6 +410,7 @@ public:
             } else if (frame_cmd_) {
                 [frame_cmd_ commit];               // nothing to draw; flush
             }
+            if (frame_cmd_) last_submission_ = frame_cmd_;
             frame_enc_ = nil;
             frame_cmd_ = nil;
             drawable_ = nil;
@@ -618,6 +619,7 @@ public:
         if (h != nullptr) { id<MTLCommandBuffer> cb = (__bridge_transfer id<MTLCommandBuffer>)h; (void)cb; }
     }
     void* native_device() const override { return (__bridge void*)device_; }
+    void* last_frame_submission() const override { return (__bridge void*)last_submission_; }
     void* native_queue() const override { return (__bridge void*)queue_; }
     caliper_gfx::Backend* gfx() override { return gfx_.get(); }
     // Colormap/blit a texture FROM an imported buffer at a byte offset, with NO
@@ -990,6 +992,7 @@ private:
 
     // Per-frame transients created in new_frame(), consumed in render().
     id<CAMetalDrawable>          drawable_  = nil;
+    id<MTLCommandBuffer>         last_submission_ = nil;
     id<MTLCommandBuffer>         frame_cmd_ = nil;
     id<MTLRenderCommandEncoder>  frame_enc_ = nil;
 

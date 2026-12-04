@@ -128,6 +128,7 @@ class AppBundleTest(unittest.TestCase):
             contents / "PkgInfo",
             contents / "MacOS" / "caliper",
             contents / "MacOS" / "caliper-mcp",
+            contents / "MacOS" / "caliper-instrument-host",
             contents / "Resources" / "Caliper.icns",
             contents / "Resources" / "install.sh",
             contents / "Resources" / "demos.json",
@@ -148,7 +149,7 @@ class AppBundleTest(unittest.TestCase):
             self.assertTrue(path.is_file(), f"missing bundle file: {path}")
             self.assertGreater(path.stat().st_size, 0, f"empty bundle file: {path}")
 
-        for exe_name in ("caliper", "caliper-mcp"):
+        for exe_name in ("caliper", "caliper-mcp", "caliper-instrument-host"):
             exe_path = contents / "MacOS" / exe_name
             self.assertTrue(
                 os.access(exe_path, os.X_OK),
@@ -326,6 +327,7 @@ class AppBundleTest(unittest.TestCase):
         binaries = [
             self.bundle_path / "Contents" / "MacOS" / "caliper",
             self.bundle_path / "Contents" / "MacOS" / "caliper-mcp",
+            self.bundle_path / "Contents" / "MacOS" / "caliper-instrument-host",
         ]
         for binary in binaries:
             otool_cmd = ["/usr/bin/otool", "-l", str(binary)]

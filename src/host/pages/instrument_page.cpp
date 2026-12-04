@@ -61,6 +61,15 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
         if (tray) tray->draw();
     }
 
+    if (loader.at(instrument).status == InstrumentStatus::Closing) {
+        r.home = true;
+        return r;
+    }
+    if (loader.at(instrument).process) {
+        r.alive = loader.frame(instrument, fi);
+        return r;
+    }
+
     // Docked desktop. A passthru dock space fills the work area the bars
     // leave this frame (work_area.h), so the instrument's windows can be docked
     // and none runs under a bar. The central node stays transparent while

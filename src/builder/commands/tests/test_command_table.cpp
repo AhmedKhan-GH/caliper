@@ -27,7 +27,7 @@ namespace cb = caliper_builder;
 namespace {
 
 const char* const kV0[] = {
-    "app.info",        "app.instruments", "app.launch",     "catalog.list",  "catalog.describe", "catalog.sample",
+    "app.info",        "app.instruments", "app.launch", "app.stop_instrument", "catalog.list",  "catalog.describe", "catalog.sample",
     "data.query",      "data.import",     "loader.list",    "loader.describe", "loader.create",  "loader.update",
     "loader.run",      "loader.delete",   "blueprint.new",       "blueprint.open",     "blueprint.get",         "blueprint.set_text",
     "blueprint.validate", "blueprint.check", "source.add",      "source.patch",   "source.remove", "panel.create",     "panel.patch",
@@ -151,7 +151,7 @@ TEST_CASE("the flags follow the design page") {
                                 "annotation.remove", "camera.save", "piece.save", "piece.copy", "piece.update",
                                 "piece.remove"});
     CHECK(names_where([](const CommandDescriptor& d) { return d.frame_thread; }) ==
-          std::set<std::string>{"app.instruments", "app.launch", "blueprint.new", "blueprint.open", "blueprint.get", "blueprint.set_text",
+          std::set<std::string>{"app.instruments", "app.launch", "app.stop_instrument", "blueprint.new", "blueprint.open", "blueprint.get", "blueprint.set_text",
                                 "blueprint.validate", "blueprint.check", "source.add", "source.patch", "source.remove", "panel.create",
                                 "panel.patch", "panel.remove", "panel.render", "panel.data", "layout.place", "layout.set", "layout.lock",
                                 "preview.begin", "preview.diff", "preview.commit", "preview.discard",

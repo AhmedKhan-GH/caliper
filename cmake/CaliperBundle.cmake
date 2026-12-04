@@ -94,6 +94,7 @@ set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_plist}" "${_bundle_contents}/Info.plist"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_pkginfo}" "${_bundle_contents}/PkgInfo"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:caliper>" "${_bundle_contents}/MacOS/caliper"
+    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:caliper-instrument-host>" "${_bundle_contents}/MacOS/caliper-instrument-host"
     COMMAND /bin/chmod 0755 "${_bundle_contents}/MacOS/caliper"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_icns}" "${_bundle_contents}/Resources/Caliper.icns"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_install_script}" "${_bundle_contents}/Resources/install.sh"
@@ -207,6 +208,7 @@ if(CALIPER_PACKAGE_BUILD)
         )
     endif()
     list(APPEND _bundle_commands
+        COMMAND /usr/bin/strip -x "${_bundle_contents}/MacOS/caliper-instrument-host"
         COMMAND /usr/bin/strip -x "${_bundle_contents}/MacOS/caliper"
     )
 endif()
@@ -221,12 +223,14 @@ else()
     )
 endif()
 list(APPEND _bundle_commands
+    COMMAND /usr/bin/codesign --force --sign - "${_bundle_contents}/MacOS/caliper-instrument-host"
     COMMAND /usr/bin/codesign --force --sign - "${_bundle_contents}/MacOS/caliper"
     COMMAND /usr/bin/codesign --force --sign - "${_bundle_app}"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_bundle_stage}/Caliper.app.stamp"
 )
 
 set(_bundle_deps
+    caliper-instrument-host
     caliper
     "${_bundle_plist}"
     "${_bundle_pkginfo}"

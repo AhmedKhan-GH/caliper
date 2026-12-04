@@ -782,6 +782,14 @@ copies = [
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bAPP_LAUNCH_REFUSED\b' },
 ]
 
+[entries."app.instrument_process_service"]
+summary = "The library descriptor requires a service that the instrument process cannot supply."
+source = "src/host/instrument_process/session.mm"
+status = "active"
+copies = [
+    { file = "src/host/instrument_process/session.mm", pattern = 'caliper_codes::kAppInstrumentProcessService' },
+]
+
 # --- blueprint.* ---
 
 [entries."blueprint.bad_binding"]

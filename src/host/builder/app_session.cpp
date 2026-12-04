@@ -29,6 +29,7 @@
 #include <limits>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <thread>
 #endif
 
@@ -564,6 +565,11 @@ struct AppSession::Impl {
         Impl* im;
         explicit HostBinding(Impl* i) : im(i) {}
         cb::CommandOutput app_info() override { return im->app_info(); }
+        cb::CommandOutput app_stop_instrument(const std::string& id) override {
+            if (!im->hooks.stop_instrument || !im->hooks.stop_instrument(id))
+                return failed(caliper_codes::kCommandNotAvailable, "This instrument has no active process.", "args.id");
+            return cb::CommandOutput::ok({{"stopped", true}});
+        }
         cb::CommandOutput app_instruments() override { return im->app_instruments(); }
         // The session always says who asked (app_launch(id, origin) below);
         // a launch with no origin is refused rather than taken as the person's.
@@ -960,6 +966,8 @@ struct AppSession::Impl {
         }
     }
 
+    std::set<std::string> requested_stops;
+
     void frame() {
         {
             std::lock_guard<std::mutex> lock(m);
@@ -979,6 +987,14 @@ struct AppSession::Impl {
         // safe while a worker holds the registry.
         if (s) run_ctl.feed(s->events());
         if (!s || worker_busy()) return;
+        for (const auto& id : requested_stops) {
+            cb::CommandInvocation invocation;
+            invocation.name = "app.stop_instrument";
+            invocation.args = {{"id", id}};
+            invocation.origin = cb::CommandOrigin::ui;
+            s->queue().submit(std::move(invocation));
+        }
+        requested_stops.clear();
         pump(*s);
         flush_lines();
         // The approvals Caliper API's lookups read, while the registry is free.
@@ -1331,6 +1347,11 @@ void AppSession::start(Options options, Hooks hooks) {
 
 void AppSession::frame() { impl_->frame(); }
 
+void AppSession::request_instrument_stop(const std::string& id) {
+    impl_->requested_stops.insert(id);
+    ensure_open();
+}
+
 void AppSession::capture_ready(uint32_t w, uint32_t h, std::vector<uint8_t> rgba) {
     Impl& im = *impl_;
     if (im.cap != Impl::Capture::armed) return;
@@ -1490,6 +1511,7 @@ std::string permission_save_note(const caliper_builder::Session& s) {
 // Without the builder there is no session: a chosen workspace and a command
 // script are reported once, and the rest does nothing.
 struct AppSession::Impl {
+    std::function<bool(const std::string&)> stop_instrument;
     Options opt;
     std::unique_ptr<MemoryPressureMonitor> pressure_monitor;
     uint64_t pressure_sub_id = 0;
@@ -1524,6 +1546,7 @@ AppSession::~AppSession() = default;
 
 void AppSession::start(Options options, Hooks hooks) {
     impl_->opt = std::move(options);
+    impl_->stop_instrument = std::move(hooks.stop_instrument);
     if (!impl_->opt.chosen && impl_->opt.script.empty()) return;
     const std::string why = "the builder is not in this build";
     std::ostream& o = hooks.err ? *hooks.err : std::cerr;
@@ -1532,6 +1555,10 @@ void AppSession::start(Options options, Hooks hooks) {
 }
 
 void AppSession::frame() {}
+void AppSession::request_instrument_stop(const std::string& id) {
+    // This build has no command registry.
+    if (impl_->stop_instrument) impl_->stop_instrument(id);
+}
 void AppSession::capture_ready(uint32_t, uint32_t, std::vector<uint8_t>) {}
 void AppSession::capture_failed(const std::string&) {}
 void AppSession::close() {

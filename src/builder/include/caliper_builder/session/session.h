@@ -188,6 +188,7 @@ public:
     virtual CommandOutput app_info() = 0;
     virtual CommandOutput app_instruments() = 0;
     virtual CommandOutput app_launch(const std::string& id) = 0;
+    virtual CommandOutput app_stop_instrument(const std::string& id);
     // The same with the origin of the app.launch that asked, so that what the
     // launch does in the workspace (an instrument's instrument.open) is sent from
     // that origin and reviewed as that origin's own command would be. The

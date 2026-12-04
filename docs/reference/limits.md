@@ -554,6 +554,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `web_blueprint_source_max_hops` | `64` | None | Maximum `from` chain hops walked when resolving source origins in Caliper Web. | Cycle guard in `web/src/blueprint/prepare.ts` matching the 64-source blueprint bound. |
 | `demo_probe_output_cap_bytes` | `262144` | None | Maximum captured stdout byte count for local git revision probes in Demo Manager. | Matches the 256 KiB subprocess probe output ceiling in `src/host/cli_setup.cpp` (`kMaxProbeOutputBytes`). |
 | `piece_pick_mask_keys_max` | `4194304` | None | Maximum numeric keys in one GPU selection mask. | The points@1 and lines@1 resource limit is 4,194,304 marks. |
+| `instrument_process_frame_input` | `256` | None | Maximum input events collected or sent per instrument frame. | Estimate for one frame of pointer, keyboard, and text input. One batch can wait on the socket while the next collects input. |
 
 ## Tuning Constants
 

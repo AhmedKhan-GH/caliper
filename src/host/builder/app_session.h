@@ -239,6 +239,7 @@ public:
         // `origin` is the command origin of whoever asked ("ui", "api",
         // "mcp", "agent"), which an instrument's instrument.open is sent from.
         std::function<LaunchOutcome(const std::string& id, const std::string& origin)> launch;
+        std::function<bool(const std::string& id)> stop_instrument;
         // "" when the app can read its frame back; otherwise why it cannot,
         // which capture.frame answers as capture.unavailable.
         std::string capture_unavailable;
@@ -286,6 +287,7 @@ public:
     // top row first. Frame thread.
     void capture_ready(uint32_t w, uint32_t h, std::vector<uint8_t> rgba);
     void capture_failed(const std::string& why);
+    void request_instrument_stop(const std::string& id);
     // Before the host's stores close; the destructor calls it too.
     void close();
 

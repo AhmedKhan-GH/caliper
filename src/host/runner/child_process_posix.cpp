@@ -124,10 +124,12 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&actions);
     posix_spawnattr_init(&attr);
-    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    const int input_rc = spec.input_fd < 0
+        ? posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        : posix_spawn_file_actions_adddup2(&actions, spec.input_fd, STDIN_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, spec.output.empty() ? "/dev/null" : spec.output.c_str(),
                                      O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
-    posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, spec.inherit_stderr ? STDERR_FILENO : STDOUT_FILENO, STDERR_FILENO);
     const bool chdir_ok = spec.cwd.empty() || add_chdir(&actions, spec.cwd);
 
     short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP;
@@ -156,8 +158,9 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     envp.push_back(nullptr);
 
     pid_t pid = -1;
-    const int rc = chdir_ok ? ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data())
-                            : ENOTSUP;
+    int rc = input_rc;
+    if (chdir_ok && rc == 0)
+        rc = ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     if (!chdir_ok) return failed("this platform cannot start a child in another working folder.");

@@ -1,5 +1,6 @@
 #pragma once
 #include "instrument_manifest.h"
+#include "instrument_process/session.h"
 #include "crash_guard.h"
 #include "negotiation.h"
 #include <caliper/abi.h>
@@ -20,6 +21,7 @@ enum class InstrumentStatus {
     Refused,      // pre-dlopen negotiation refusal (friendly reason)
     Failed,       // broken: parse error, missing binary, bad descriptor, init false
     Active,       // instance running
+    Closing,      // the child owns the library until its cleanup ends
     Quarantined,  // faulted; not called again unless restart()ed (§15)
     Shadowed,     // passed every pre-dlopen check, but another copy of the
                   // same id is chosen (higher version, or found first)
@@ -40,6 +42,10 @@ struct InstrumentEntry {
     // Card text for Refused/Failed/Quarantined/Shadowed; on a kind = "blueprint" instrument
     // that stays Ready after launch(), why no page opened (kBlueprintPageUnavailable).
     std::string status_text;
+
+    std::unique_ptr<caliper_surface::Session> process;
+    bool process_fault = false;
+    std::string refusal_code;
 
     void* handle = nullptr;
     const CaliperInstrumentDescriptor* desc = nullptr;
@@ -199,6 +205,16 @@ public:
     InstrumentLoader(HostCaps caps, std::string data_root);
     ~InstrumentLoader() { close_all(); }
 
+    void set_process_factory(caliper_surface::Factory factory) { process_factory_ = std::move(factory); }
+    void poll_processes();
+    // The app keeps its event loop and Stop control until child cleanup ends.
+    bool close_processes_for_quit();
+    const std::vector<std::unique_ptr<InstrumentEntry>>& closing_catalog_entries() const { return closing_catalog_entries_; }
+    bool stop_process(const std::string& id);
+
+    // In a child host, the parent approves each required service before create().
+    void set_service_check(std::function<bool(const char*)> check) { service_check_ = std::move(check); }
+
     // The open workspace, before scanning (design/builder-session.md). Its
     // instruments/ folder (workspace_instruments_dir) is scanned as a search folder
     // like any other, at the position instrument_search_dirs gives it, but holds
@@ -212,6 +228,8 @@ public:
     // Adds the instruments in `dir` at the next position of the search order.
     // Returns the entries added.
     int scan(const std::string& dir);
+    // A fresh child host reads only the selected manifest, with the manifest size bound.
+    bool scan_selected(const std::filesystem::path& manifest);
     // Scans each folder in order (instrument_search_dirs gives the host's order).
     int scan(const std::vector<std::string>& dirs);
     // Replace the workspace rows and keep the storage of running libraries. Update the
@@ -275,7 +293,7 @@ private:
     // are taken; `in_workspace`: found under the workspace's instruments/ folder.
     // Returns the entries added (0 or 1).
     int add_manifest(const std::filesystem::path& manifest, int rank, bool in_subfolder,
-                     bool in_workspace);
+                     bool in_workspace, bool bounded = false);
     // The checks of a kind = "blueprint" instrument made at listing time, on an entry
     // whose manifest parsed: the blueprint file, then min_host, the blueprint runtime and
     // the blueprint's format version. Sets status, status_text and blueprint_path.
@@ -292,12 +310,15 @@ private:
     static void quarantine(InstrumentEntry& a, const std::string& why, FaultKind kind,
                            void* instance, bool initialized);
 
+    caliper_surface::Factory process_factory_;
+    std::function<bool(const char*)> service_check_;
     HostCaps caps_;
     std::string data_root_;
     std::string workspace_dir_;           // set_workspace(); "" for none
     std::string workspace_key_;           // its instruments/ folder, made comparable
     bool workspace_prepared_ = true;  // startup cleaned staging before the first scan
     std::vector<std::unique_ptr<InstrumentEntry>> entries_;
+    std::vector<std::unique_ptr<InstrumentEntry>> closing_catalog_entries_;
     int next_rank_ = 0;                      // search position of the next scan
     int workspace_rank_ = -1;                // the workspace folder's position, once scanned
     int scan_at(const std::string& dir, int rank);

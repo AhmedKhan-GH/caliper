@@ -122,7 +122,11 @@ void frame(void* self, const CaliperFrameInfo*) {
         if (throws_in("job-fault"))
             inst->jobs->submit("throwing_instrument: job-fault", &job_faults, nullptr);
     }
+#ifdef CALIPER_THROWING_REBUILT
+    if (inst->frames == 1) say(inst, "The rebuilt instrument drew its first frame.");
+#else
     if (throws_in("frame")) throw std::runtime_error("throwing_instrument.frame");
+#endif
     if (throws_in("frame-fault")) write_through_null();
     const bool imgui_throw = throws_in("frame-imgui");
     const bool imgui_fault = throws_in("frame-imgui-fault");

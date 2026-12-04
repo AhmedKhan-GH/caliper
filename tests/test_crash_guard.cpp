@@ -2,12 +2,15 @@
 #include "crash_guard.h"
 #include "instrument_loader.h"
 #include "job_system.h"
+#include "test_temp.h"
 #include <caliper/fixture_host.h>
 #include <caliper/services/jobs_v1.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -529,3 +532,65 @@ TEST_CASE("guard: a host-internal job that faults still takes the process down")
     CHECK((WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS));
 }
 #endif
+
+TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
+    struct StalledCleanup final : caliper_surface::Session {
+        void poll(InstrumentEntry& entry) override {
+            if (exited) entry.status = InstrumentStatus::Ready;
+        }
+        void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
+        void close_page() override { closing = true; }
+        void stop(InstrumentEntry&) override { stopped = true; }
+        bool reaped() override { return exited; }
+        bool waiting() const override { return false; }
+        bool captures_escape() const override { return false; }
+        bool closing = false, stopped = false, exited = false;
+    };
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    StalledCleanup* child = nullptr;
+    loader.set_process_factory([&](InstrumentEntry&) {
+        auto session = std::make_unique<StalledCleanup>();
+        child = session.get();
+        return session;
+    });
+    const std::string id = "ai.caliperapp.test.throwing";
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    int active = loader.find(id);
+    REQUIRE(loader.launch(active, {}));
+    SUBCASE("a saved copy becomes available after the child exits") {
+        if (!blueprint_runtime_available()) return;
+        const auto workspace = caliper_test::unique_temp_path("caliper-process-catalog");
+        const auto folder = workspace / "instruments" / "saved";
+        std::filesystem::create_directories(folder);
+        std::ofstream(folder / "saved.caliper.toml")
+            << "[instrument]\nid=\"" << id << "\"\nname=\"A saved copy\"\nversion=\"1.0.0\"\n"
+               "kind=\"blueprint\"\nblueprint=\"saved.blueprint.toml\"\n";
+        std::ofstream(folder / "saved.blueprint.toml") << "caliper_blueprint = " << blueprint_format_version() << "\n";
+        loader.set_workspace(workspace.string());
+        REQUIRE(loader.rescan_workspace(&active) == 1);
+        REQUIRE(loader.find(id) == active);
+        REQUIRE(loader.at(active).process.get() == child);
+        loader.teardown(active);
+        REQUIRE(loader.rescan_workspace() == 1);
+        REQUIRE(loader.stop_process(id));
+        CHECK(child->stopped);
+        child->exited = true;
+        loader.poll_processes();
+        REQUIRE(loader.find(id) >= 0);
+        CHECK(loader.in_workspace(loader.find(id)));
+        std::filesystem::remove_all(workspace);
+    }
+    SUBCASE("the next workspace has no copy of the instrument") {
+        loader.close_all();
+        loader.set_workspace("next-workspace");
+        REQUIRE(loader.find(id) < 0);
+        REQUIRE(loader.close_processes_for_quit());
+        REQUIRE(loader.stop_process(id));
+        CHECK(child->closing);
+        CHECK(child->stopped);
+        CHECK(loader.close_processes_for_quit());
+        child->exited = true;
+        CHECK_FALSE(loader.close_processes_for_quit());
+        CHECK_FALSE(loader.stop_process(id));
+    }
+}

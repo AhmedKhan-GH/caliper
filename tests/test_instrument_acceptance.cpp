@@ -27,6 +27,7 @@ const char* status_word(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:       return "ACCEPTED";
         case InstrumentStatus::Active:      return "ACTIVE";
+        case InstrumentStatus::Closing:     return "CLOSING";
         case InstrumentStatus::Refused:     return "REFUSED";
         case InstrumentStatus::Failed:      return "FAILED";
         case InstrumentStatus::Quarantined: return "QUARANTINED";

@@ -47,6 +47,10 @@ public:
         bool alive = true;    // false: the instrument faulted this frame and is quarantined
     };
 
+    bool captures_escape(const InstrumentLoader& loader, int index) const {
+        return index >= 0 && index < loader.count() && loader.at(index).process && loader.at(index).process->captures_escape();
+    }
+
     // A freshly launched instrument: the watchdog starts again.
     void enter() { watchdog_.reset(); }
 

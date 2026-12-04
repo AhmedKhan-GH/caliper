@@ -47,6 +47,7 @@ CODES: dict[str, str] = {
     "app.instrument_not_found": "app.instrument_not_found",
     "app.launch_failed": "app.launch_failed",
     "app.launch_refused": "app.launch_refused",
+    "app.instrument_process_service": "app.instrument_process_service",
     "blueprint.bad_binding": "blueprint.bad_binding",
     "blueprint.bad_format": "blueprint.bad_format",
     "blueprint.bad_id": "blueprint.bad_id",
@@ -613,6 +614,7 @@ ANNOTATION_NOT_FOUND = "annotation.not_found"
 APP_INSTRUMENT_NOT_FOUND = "app.instrument_not_found"
 APP_LAUNCH_FAILED = "app.launch_failed"
 APP_LAUNCH_REFUSED = "app.launch_refused"
+APP_INSTRUMENT_PROCESS_SERVICE = "app.instrument_process_service"
 BLUEPRINT_BAD_BINDING = "blueprint.bad_binding"
 BLUEPRINT_BAD_FORMAT = "blueprint.bad_format"
 BLUEPRINT_BAD_ID = "blueprint.bad_id"

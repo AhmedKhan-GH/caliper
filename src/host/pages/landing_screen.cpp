@@ -208,6 +208,7 @@ enum Column { kName = 0, kId = 1, kVersion = 2, kTag = 3, kStatus = 4 };
 
 int status_rank(InstrumentStatus s) {
     switch (s) {
+        case InstrumentStatus::Closing:
         case InstrumentStatus::Active:      return 0;
         case InstrumentStatus::Ready:       return 1;
         case InstrumentStatus::Refused:     return 2;
@@ -222,6 +223,7 @@ const char* status_word(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:       return "READY";
         case InstrumentStatus::Active:      return "ACTIVE";
+        case InstrumentStatus::Closing:     return "CLOSING";
         case InstrumentStatus::Refused:     return "REFUSED";
         case InstrumentStatus::Failed:      return "FAILED";
         case InstrumentStatus::Quarantined: return "QUARANTINED";
@@ -1784,6 +1786,15 @@ void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
 // holding the one primary action (Fitts: a single target per pane, always in
 // the same place and never scrolled out of reach by a long summary).
 void LandingScreen::draw_inspector(const Context& ctx) {
+    if (ctx.loader && ctx.stop_instrument) {
+        for (const auto& closing : ctx.loader->closing_catalog_entries()) {
+            ImGui::PushID(closing->manifest.id.c_str());
+            ImGui::Text("Closing %s", closing->manifest.name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) ctx.stop_instrument(closing->manifest.id);
+            ImGui::PopID();
+        }
+    }
     if (const DemoEntry* demo = find_selected_demo(ctx)) {
         draw_demo_inspector(*demo, ctx);
         return;
@@ -1842,6 +1853,9 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         ImGui::SameLine(0.0f, metric::gap);
         if (sternbild::key_button(key(kKeyRestart), "Restart"))
             pending_restart_ = selected_;
+    } else if (e.process && ctx.stop_instrument && e.status != InstrumentStatus::Active) {
+        ImGui::SameLine(0.0f, metric::gap);
+        if (ImGui::Button("Stop")) ctx.stop_instrument(e.manifest.id);
     } else if (!ready) {
         ImGui::SameLine(0.0f, metric::gap);
         const float text_h = ImGui::GetTextLineHeight();
