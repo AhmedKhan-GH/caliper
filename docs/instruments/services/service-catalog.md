@@ -16,7 +16,7 @@ A revision of a service is a new id with a `_N` suffix after the version, for ex
 | `caliper.jobs.v1` | Background work with progress and cancellation | [jobs](caliper-jobs-v1.md) | | A job runs on a host worker thread and polls `cancelled()` |
 | `caliper.device.v1` | The compute device that the app found: CPU, CUDA, or Metal | [device](caliper-device-v1.md) | | Not stated in the header |
 | `caliper.metrics.v1` | Scalars, histograms and images per run, tag and step | [metrics](caliper-metrics-v1.md) | | Instrument job threads. The app serializes internally. |
-| `caliper.metrics.v1_1` | Adds `query`, a read-only SQL query that returns an Arrow stream | [metrics](caliper-metrics-v1.md#calipermetricsv1_1) | `metrics.v1` | Any thread, including a host UI thread. The store serializes internally. |
+| `caliper.metrics.v1_1` | Adds `query`, a read-only SQL query that returns an Arrow stream | [metrics](caliper-metrics-v1.md#calipermetricsv1_1) | `metrics.v1` | Any thread except the instrument frame thread. The store serializes internally. |
 | `caliper.tensor_bridge.v1` | A `CaliperTensor` becomes a texture | [tensor bridge](caliper-tensor-bridge-v1.md) | | Frame thread only |
 | `caliper.tensor_bridge.v1_1` | Adds `caps()` and stream-ordered handoff | [tensor bridge](caliper-tensor-bridge-v1.md) | `tensor_bridge.v1` | Frame thread only |
 | `caliper.tensor_bridge.v1_2` | Adds imported device allocations | [tensor bridge](caliper-tensor-bridge-v1.md) | `tensor_bridge.v1_1` | Frame thread only |
@@ -24,8 +24,14 @@ A revision of a service is a new id with a `_N` suffix after the version, for ex
 | `caliper.data.v1` | SQL over the embedded DuckDB store, results as Arrow streams | [data](caliper-data-v1.md) | | Instrument job threads. `last_error()` is per thread. |
 | `caliper.feed.v1` | Machine telemetry channels read by pull | [feed](caliper-feed-v1.md) | | Any thread, non-blocking, stated in the header |
 
-Every `v1_N` row keeps the threading rule of the service it extends.
+The metrics read revision also permits calls from a host UI thread outside the instrument frame.
 
 ## Companion Types
 
 The services pass data in two interchange types instead of framework types. These are [`CaliperTensor`](../tensor-and-arrow-headers.md#tensor-header) for tensors and the [Arrow C data interface](../tensor-and-arrow-headers.md#arrow-header) for tables. Neither type depends on a framework, thus Caliper SDK headers contain no torch or DuckDB type.
+
+## Instrument Process
+
+With the Mac process switch on, a library instrument can use all services in this catalog. The app owns the log, metrics, artifacts, data, and feed. The instrument host owns jobs, device information, UI contexts, and the tensor bridge.
+
+A worker handles store requests over a private socket. It passes query results as Arrow IPC streams. A socket timeout ends service communication for that host. The instrument process queues log lines and keeps a local copy of feed samples for frame calls. Message, text, queue, and wait limits appear in the [limits reference](../../reference/limits.md).

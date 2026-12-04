@@ -61,3 +61,7 @@ Windows channels:
 Windows has no unprivileged path to CPU temperature or fan speed, so those channels do not exist there. The NVML channels exist only when an NVIDIA driver is present. The probe fails closed at start, and the app links no NVML library.
 
 An unavailable signal is not a channel and never has a faked value. A consumer displays whatever enumerates. On a host with no channels, it says so in one line and draws nothing.
+
+## Instrument Process
+
+The app samples each telemetry channel. A worker in the instrument host copies new samples at the provider cadence. Any instrument thread can read the local ring without a request to the app. Each sample keeps its original sequence number and timestamp. A slow reader can detect a gap with its cursor.

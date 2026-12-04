@@ -96,3 +96,7 @@ std::vector<std::vector<double>> cols;
 if (data.query("SELECT label, AVG(x), AVG(y), AVG(z) FROM embed_points GROUP BY label", &s))
     caliper::Data::drain_numeric(&s, &names, &cols);   // releases s for you
 ```
+
+## Instrument Process
+
+A job thread sends SQL or a dataset name to the app. The app owns the database and the dataset registry. It returns the schema and record batches in an Arrow IPC stream. The caller releases the Arrow C stream after use. A failed call sets the error on the caller’s thread.

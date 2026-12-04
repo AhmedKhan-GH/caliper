@@ -15,7 +15,7 @@ Breakpoints in the instrument bind only after you open the instrument, because C
 
 On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open the instrument, then attach the debugger to `caliper-instrument-host`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page.
 
-The child supports the UI, log, jobs, and device services. If the manifest requires another service, Caliper App loads the library in the app process. Activity names that service. If only the library descriptor requires an unsupported service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
+The child serves all IDs in the [service catalog](services/service-catalog.md). If the manifest or library descriptor requires an unknown service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
 
 If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child sends no frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
 
