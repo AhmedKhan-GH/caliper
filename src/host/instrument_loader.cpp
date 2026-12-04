@@ -896,8 +896,10 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
     } else if (auto n = negotiate(entry.manifest, caps_, stored); !n.ok) {
         entry.status = InstrumentStatus::Refused;
         entry.status_text = n.reason;
-        if (process_factory_ && n.missing_service)
+        if (process_factory_ && n.missing_service) {
             entry.refusal_code = caliper_codes::kAppInstrumentProcessService;
+            entry.status_text = entry.refusal_code + ": " + n.reason;
+        }
     } else {
         entry.status = InstrumentStatus::Ready;
     }

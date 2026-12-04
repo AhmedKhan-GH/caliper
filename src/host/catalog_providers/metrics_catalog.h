@@ -64,6 +64,7 @@ struct MetricsRunSnapshot {
         std::optional<Point> point;
     };
     std::vector<Row> rows;
+    bool loading = false;
 };
 
 class MetricsCatalog : public caliper_builder::CatalogProvider, public caliper_builder::CatalogDataSource {
@@ -114,7 +115,8 @@ private:
     std::mutex refresh_mutex_;              // one refresh at a time
     mutable std::mutex mutex_;              // guards the summary
     std::map<std::string, Series> series_;  // by id
-    std::shared_ptr<const MetricsRunSnapshot> runs_;
+    std::shared_ptr<const MetricsRunSnapshot> runs_ =
+        std::make_shared<MetricsRunSnapshot>(MetricsRunSnapshot{{}, true});
     std::uint64_t seen_ = 0;                // the store revision of the last refresh (0: never)
     std::uint64_t revision_ = 1;
     std::mutex stop_mutex_;

@@ -232,9 +232,7 @@ std::optional<JobSystem::JobView> JobSystem::next_local_view(uint64_t after,
     const auto it = std::upper_bound(jobs_.begin(), jobs_.end(), after,
         [](uint64_t key, const auto& job) { return key < job->id; });
     if (it == jobs_.end()) return std::nullopt;
-    auto view = view_of(**it, text_bytes);
-    if (!view.running && (*it)->thread.joinable()) (*it)->thread.join();
-    return view;
+    return view_of(**it, text_bytes);
 }
 
 uint64_t JobSystem::add_remote_view(JobView view) {

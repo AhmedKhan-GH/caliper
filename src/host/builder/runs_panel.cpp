@@ -3,6 +3,7 @@
 
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/session.h>
@@ -742,6 +743,7 @@ bool RunsPanel::can_stop(const cb::RunEntry& e) {
 
 std::vector<std::string> RunsPanel::visible_text() const {
     std::vector<std::string> out = {"Runs", "esc Close"};
+    if (metrics_ && metrics_->loading) { out.emplace_back("Loading"); return out; }
     for (const char* t : kColumnTitles) out.push_back(t);
     const bool has_metrics = metrics_ && !metrics_->rows.empty();
     if (runs_.empty()) out.push_back(has_metrics ? "No hosted runs" : "No runs");
@@ -940,6 +942,15 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
     label(lay.title, "Runs", L.text);
     if (house_button(L, dl, lay.close, "##runs.close", "esc Close")) set_open(false);
     rule(lay.title.bottom() + m.gap);
+
+    if (metrics_ && metrics_->loading) {
+        const auto gate = caliper::source_gate({{"Run metrics", "", caliper::SourceState::pending, {}}});
+        caliper_ui::draw_ui_loading_state({W.x, lay.header.y}, {W.right(), W.bottom()}, gate,
+                                          caliper_ui::sternbild_ui_look());
+        if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) set_open(false);
+        ImGui::End();
+        return;
+    }
 
     // Hosted runs.
     for (int i = 0; i < RunsPanelLayout::kColumns; ++i)
