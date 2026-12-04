@@ -592,6 +592,7 @@ struct AppSession::Impl {
         }
     };
 
+    std::unique_ptr<AppSession> previous;
     Options opt;
     Hooks hooks;
     std::thread::id frame_thread;
@@ -746,6 +747,13 @@ struct AppSession::Impl {
         }
         run("workspace", [this] {
             const auto t0 = Clock::now();
+            // Release the previous workspace lock before opening even the same folder again.
+            if (previous) {
+                previous->close();
+                for (auto& item : previous->impl_->activity_logs)
+                    queue_activity_log(std::move(item.event), std::move(item.object), std::move(item.detail));
+                previous.reset();
+            }
             cb::SessionOptions so;
             so.on_instruments_changed = [this] {
                 instruments_saved.fetch_add(1, std::memory_order_acq_rel);
@@ -760,6 +768,7 @@ struct AppSession::Impl {
                 if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
                 blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             };
+            so.on_state_problem = [this](const cb::Error& e) { queue_activity_log("session", e.code, e.message); };
             so.permissions_file = opt.permissions_file;
             so.protected_files = opt.protected_files;
             cb::Session::Open o = cb::Session::open(opt.workspace, std::move(so));
@@ -1155,7 +1164,7 @@ struct AppSession::Impl {
 
     // ---- shutdown ----------------------------------------------------------
 
-    void close() {
+    void detach() {
         stop_pressure_monitor();
         // Commands the API still holds answer command.shutdown from now on.
         if (gateway) {
@@ -1191,11 +1200,17 @@ struct AppSession::Impl {
             session->set_model_runner(nullptr);
             session->set_program_host(nullptr);
             session->set_draw_host(nullptr);
-            session->close();   // the queue and the journal
-            session.reset();    // the loader store and workspace.duckdb
-            say("workspace " + opt.workspace + " closed");
         }
         binding.reset();
+    }
+
+    void close() {
+        detach();
+        if (session) {
+            session->close();
+            session.reset();
+            say("workspace " + opt.workspace + " closed");
+        }
     }
 };
 
@@ -1288,7 +1303,10 @@ private:
 
 }  // namespace
 
-AppSession::AppSession() : impl_(std::make_unique<Impl>()) {}
+AppSession::AppSession(std::unique_ptr<AppSession> previous) : impl_(std::make_unique<Impl>()) {
+    if (previous) previous->impl_->detach();
+    impl_->previous = std::move(previous);
+}
 
 AppSession::~AppSession() { close(); }
 
@@ -1329,7 +1347,10 @@ void AppSession::capture_failed(const std::string& why) {
     im.cap_why = why;
 }
 
-void AppSession::close() { impl_->close(); }
+void AppSession::close() {
+    impl_->close();
+    if (std::this_thread::get_id() == impl_->frame_thread) impl_->flush_lines();
+}
 
 void AppSession::on_memory_pressure(MemoryPressureLevel level) { impl_->on_memory_pressure(level); }
 
@@ -1498,7 +1519,7 @@ struct AppSession::Impl {
     }
 };
 
-AppSession::AppSession() : impl_(std::make_unique<Impl>()) {}
+AppSession::AppSession(std::unique_ptr<AppSession>) : impl_(std::make_unique<Impl>()) {}
 AppSession::~AppSession() = default;
 
 void AppSession::start(Options options, Hooks hooks) {

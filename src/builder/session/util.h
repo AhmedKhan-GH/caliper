@@ -8,6 +8,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
+#include <filesystem>
+#include <functional>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -33,8 +35,12 @@ std::optional<std::string> file_mtime_utc(const std::string& path);
 Error read_file_bounded(const std::string& path, std::size_t max, std::string* out,
                         const std::string& too_large_code = caliper_codes::kSessionTooLarge);
 
+// Sync the directory entries of a checkpoint. Windows uses write-through renames.
+void sync_checkpoint_directory(const std::filesystem::path& path);
+
 // Writes a file through a temporary name in the same folder and a rename, so
 // a reader sees the old text or the new one, never a mix.
-Error write_file_atomic(const std::string& path, const std::string& text);
+Error write_file_atomic(const std::string& path, const std::string& text,
+                        const std::function<void()>& before_rename = {});
 
 }  // namespace caliper_builder::session_detail

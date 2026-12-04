@@ -863,6 +863,11 @@ Codes under `session.*` originate from `src/builder/session/session.cpp`.
 | `session.io` | `src/builder/session/util.cpp` | The builder session fails to open, read, create, or replace a workspace file. |
 | `session.open_failed` | `src/builder/session/session.cpp` | The builder session fails to open the workspace path, data store, or command journal. |
 | `session.protected_file` | `src/builder/session/util.cpp` | A session file write targets or resolves to a protected workspace settings file. |
+| `session.state_owned` | `src/builder/session/session.cpp` | Another session owns the workspace checkpoint. |
+| `session.state_invalid` | `src/builder/session/session_state.cpp` | The session cannot read its saved state and starts with empty history. |
+| `session.state_history` | `src/builder/session/session_state.cpp` | A saved history record failed to decode. The session drops the dependent steps. |
+| `session.state_preview` | `src/builder/session/session_state.cpp` | The session cannot restore a saved preview or apply its edits. |
+| `session.state_write` | `src/builder/session/session_state.cpp` | The session cannot commit the workspace state to disk. |
 | `session.too_large` | `src/builder/session/util.h` | A workspace file read exceeds the bounded byte limit of the session. |
 
 ### Blueprint Sources

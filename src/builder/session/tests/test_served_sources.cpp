@@ -184,12 +184,28 @@ TEST_CASE("served sources answer resolve.unavailable until their kind has a data
     CHECK(f.s->resolve("heat").error.code == "resolve.unavailable");
     CHECK(f.s->resolve("line").error.code == "resolve.unavailable");
     CHECK(f.s->resolve("heat").generation == 0);
+    ok(*f.s, "preview.begin", {{"id", "draft"}});
+    CommandInvocation edit;
+    edit.name = "panel.patch";
+    edit.preview = "draft";
+    edit.args = {{"id", "heat"}, {"patch", {{"title", "Live draft"}}}};
+    REQUIRE(f.s->invoke(std::move(edit)).ok);
+    const auto ws = f.s->workspace();
+    f.s.reset();
+    f.s = open_session(ws);
+    const auto draft = f.s->preview("draft");
+    REQUIRE(draft.error.ok());
+    const auto* heat = draft.blueprint.blueprint.find_panel("heat");
+    REQUIRE(heat);
+    CHECK(heat->title == "Live draft");
+    CHECK(f.s->resolve("heat", "draft").error.code == "resolve.unavailable");
     // The registry takes only the three served kinds.
     CHECK_FALSE(f.s->data_sources().set(CatalogKind::table, f.live));
     CHECK_FALSE(f.s->data_sources().set(CatalogKind::tensor, f.live));
     CHECK(f.s->data_sources().set(CatalogKind::live, f.live));
     CHECK(f.s->data_sources().get(CatalogKind::live) == f.live);
     CHECK(f.s->data_sources().get(CatalogKind::feed) == nullptr);
+    CHECK(f.s->resolve("heat", "draft").error.ok());
     CHECK(f.s->resolve("heat").error.ok());
     CHECK(f.s->resolve("line").error.code == "resolve.unavailable");
     CHECK(f.s->data_sources().set(CatalogKind::live, nullptr));

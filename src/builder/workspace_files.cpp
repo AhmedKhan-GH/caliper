@@ -103,7 +103,7 @@ struct ParentDirectory {
 };
 }  // namespace
 
-WorkspaceLock::WorkspaceLock(const fs::path& workspace, std::error_code& ec, const fs::path& relative) {
+WorkspaceLock::WorkspaceLock(const fs::path& workspace, std::error_code& ec, const fs::path& relative, bool wait) {
     ParentDirectory parent;
     ec = parent.open(workspace, relative / ".caliper-files.lock", false);
     if (ec) return;
@@ -114,11 +114,16 @@ WorkspaceLock::WorkspaceLock(const fs::path& workspace, std::error_code& ec, con
         BY_HANDLE_FILE_INFORMATION info{};
         OVERLAPPED region{};
         if (GetFileInformationByHandle(h, &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-            LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &region)) {
+            LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &region)) {
             handle_ = h;
             return;
         }
+        const auto error = GetLastError();
         CloseHandle(h);
+        if (error == ERROR_LOCK_VIOLATION) {
+            ec = std::make_error_code(std::errc::resource_unavailable_try_again);
+            return;
+        }
     }
     ec = std::make_error_code(std::errc::permission_denied);
 #else
@@ -127,7 +132,7 @@ WorkspaceLock::WorkspaceLock(const fs::path& workspace, std::error_code& ec, con
     struct stat info{};
     if (::fstat(fd_, &info) || !S_ISREG(info.st_mode)) { ec = std::make_error_code(std::errc::invalid_argument); return; }
     int result;
-    do { result = ::flock(fd_, LOCK_EX); } while (result < 0 && errno == EINTR);
+    do { result = ::flock(fd_, LOCK_EX | (wait ? 0 : LOCK_NB)); } while (result < 0 && errno == EINTR);
     if (result < 0) ec.assign(errno, std::generic_category());
 #endif
 }

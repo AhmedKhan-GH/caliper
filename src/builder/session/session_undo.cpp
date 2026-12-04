@@ -52,6 +52,8 @@ void display_working_document(Document& d) {
     d.displayed_saved_text = d.saved_text;
 }
 
+}  // namespace
+
 json document_fields(const Document& d) {
     return {{"id", d.id}, {"blueprint", blueprint::to_snapshot_text(d.blueprint)},
             {"instrument_id", optional_text(d.instrument_id)}, {"path", optional_text(d.path)},
@@ -65,8 +67,8 @@ std::uint64_t read_document_id(const json& value) {
     throw std::invalid_argument("Invalid undo document ID.");
 }
 
-std::optional<Document> read_document(const json& value) {
-    if (value.is_null()) return std::nullopt;
+std::shared_ptr<Document> read_document(const json& value) {
+    if (value.is_null()) return nullptr;
     if (value.size() != 6) throw std::invalid_argument("Invalid undo document fields.");
     Document d;
     d.id = read_document_id(value.at("id"));
@@ -75,8 +77,10 @@ std::optional<Document> read_document(const json& value) {
     d.path = read_optional_text(value.at("path"));
     d.saved_text = value.at("saved_text").get<std::string>();
     read_stage(d, value.at("stage"));
-    return d;
+    return std::make_shared<Document>(std::move(d));
 }
+
+namespace {
 
 bool valid_document_replace(const json& fields) {
     const auto id = read_document_id(fields.at("current_id"));
@@ -154,6 +158,7 @@ void Session::Impl::bind_document_undo() {
             if (!same || fields.at("redo").is_null()) return session_internal::conflict("opening the blueprint again");
             doc = read_document(fields.at("redo"));
         }
+        if (doc) check_saved_file(*doc);
         return {};
     });
 
@@ -167,7 +172,7 @@ void Session::Impl::bind_document_undo() {
         restored.blueprint = read_blueprint(fields.at(undo ? "before" : "after"));
         if (restored.staged) read_stage(restored, fields.at(undo ? "before_stage" : "after_stage"));
         else display_working_document(restored);
-        doc = std::move(restored);
+        doc = std::make_shared<Document>(std::move(restored));
         return {};
     });
 }
@@ -175,7 +180,7 @@ void Session::Impl::bind_document_undo() {
 UndoRecord Session::Impl::replace_document(Document next) {
     UndoRecord record{kDocumentReplace, {{"previous", doc ? document_fields(*doc) : json(nullptr)},
                                         {"current_id", next.id}, {"redo", document_fields(next)}}};
-    doc = std::move(next);
+    doc = std::make_shared<Document>(std::move(next));
     refuse_unresolved_pins(doc->blueprint);
     return record;
 }
@@ -184,6 +189,7 @@ UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merg
                                            std::optional<bool> set_staged, CommandOrigin stage_origin) {
     json fields{{"document_id", doc->id}, {"merging", merging}, {"before", blueprint::to_snapshot_text(doc->blueprint)},
                 {"before_stage", stage_fields(*doc)}, {"after", blueprint::to_snapshot_text(after)}};
+    edit_document();
     if (set_staged.has_value()) {
         if (*set_staged && !doc->staged) {
             display_working_document(*doc);

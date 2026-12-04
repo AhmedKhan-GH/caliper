@@ -275,7 +275,7 @@ CommandOutput Session::Impl::blueprint_get(const CommandContext& ctx) {
     return CommandOutput::ok({{"open", true},
                               {"id", doc->instrument_id ? json(*doc->instrument_id) : json(nullptr)},
                               {"path", doc->path ? json(*doc->path) : json(nullptr)},
-                              {"dirty", !doc->path || text != doc->saved_text},
+                              {"dirty", doc->saved_file_changed || !doc->path || text != doc->saved_text},
                               {"text", text},
                               {"json", blueprint::to_json(*s)}});
 }
@@ -626,12 +626,14 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (checking_open && ok && reveal && doc && doc->id == checked_doc_id && doc->staged &&
             blueprint::to_toml(doc->blueprint) == checked_toml) {
+            edit_document();
             doc->staged = false;
             doc->displayed_blueprint = doc->blueprint;
             doc->displayed_instrument_id = doc->instrument_id;
             doc->displayed_path = doc->path;
             doc->displayed_saved_text = doc->saved_text;
             revealed = true;
+            state_changed();
             if (doc->staged_origin == CommandOrigin::agent || doc->staged_origin == CommandOrigin::mcp) {
                 reveal_origin = doc->staged_origin;
             }
@@ -872,9 +874,12 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     // makes these files the open blueprint's home; saving an already-saved
     // instrument under another id writes a copy and leaves the open home intact.
     if (!doc->instrument_id || id == *doc->instrument_id) {
+        edit_document();
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
+        doc->saved_file_changed = false;
+        state_changed();
         if (!doc->staged) {
             doc->displayed_instrument_id = doc->instrument_id;
             doc->displayed_path = doc->path;

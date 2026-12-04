@@ -554,6 +554,18 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         // writes, replaces or removes them (loaders/paths.h).
         protect_file(im.options.permissions_file);
         for (const std::string& f : im.options.protected_files) protect_file(f);
+        std::error_code ec;
+        const auto root = fs::u8path(workspace);
+        fs::create_directories(root, ec);
+        const auto canonical = fs::canonical(root, ec);
+        if (!ec) ec = caliper_workspace::ensure_directory(canonical, "session");
+        if (!ec) im.checkpoint_owner = std::make_unique<caliper_workspace::WorkspaceLock>(canonical, ec, "session", false);
+        if (ec) {
+            const bool busy = ec == std::errc::resource_unavailable_try_again;
+            out.error = Error(busy ? caliper_codes::kSessionStateOwned : caliper_codes::kSessionIo,
+                              busy ? "Another session owns the workspace checkpoint." : ec.message(), workspace);
+            return out;
+        }
         StoreOpen opened = LoaderStore::open(workspace, im.options.store);
         if (opened.error) {
             out.error = opened.error;
@@ -562,7 +574,6 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.store = std::move(opened.store);
         im.workspace = im.store->workspace();
         protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
-        std::error_code ec;
         ec = caliper_workspace::ensure_directory(im.ws(), "instruments");
         if (!ec) ec = caliper_workspace::clean_instrument_staging(im.ws());
         if (ec) {
@@ -663,6 +674,11 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
                                 CommandOrigin::api})
             im.review_on[static_cast<std::size_t>(o)].store(im.options.review.on(o));
         im.bind_all();
+        const bool repaired = im.restore_state();
+        im.state_writer = std::make_unique<SessionStateWriter>([raw] { raw->write_state(); },
+            [raw](const std::string& message) { raw->state_problem(caliper_codes::kSessionStateWrite, message); });
+        im.registry->set_history_observer([raw](bool changed) { raw->state_writer->schedule(changed); });
+        if (repaired) im.state_changed();
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
         out.session = std::move(s);
     } catch (const std::exception& e) {
@@ -767,25 +783,22 @@ std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
 
 PanelData Session::resolve(std::string_view panel_id, std::string_view preview) const {
-    blueprint::Blueprint s;
-    {
+    std::shared_ptr<const Document> document;
+    std::shared_ptr<const Preview> view;
+    PanelData out;
+    out.panel = std::string(panel_id);
+    if (!preview.empty()) {
+        out.error = impl_->read_preview(preview, view, document);
+        if (out.error) return out;
+    } else {
         std::lock_guard<std::mutex> lock(impl_->doc_mutex);
-        PanelData out;
-        out.panel = std::string(panel_id);
-        if (!impl_->doc) {
+        document = impl_->doc;
+        if (!document) {
             out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
             return out;
         }
-        s = impl_->doc->blueprint;
-        if (!preview.empty()) {
-            Preview* p = nullptr;
-            if (Error e = impl_->use_preview(std::string(preview), "preview", &p)) {
-                out.error = e;
-                return out;
-            }
-            s = p->shadow;
-        }
     }
+    const auto& s = view ? view->shadow : document->blueprint;
     const ChainContext chain = impl_->chain_context();
     return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
 }
@@ -815,22 +828,30 @@ PanelData Session::resolve_displayed(std::string_view panel_id) const {
     return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
 }
 
+Error Session::Impl::read_preview(std::string_view id, std::shared_ptr<const Preview>& view,
+                                  std::shared_ptr<const Document>& document) {
+    Error error;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        document = doc;
+        if (!doc) return Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+        Preview* p = nullptr;
+        error = use_preview(std::string(id), "preview", &p);
+        if (!error) view = previews.at(p->id);
+    }
+    return error;
+}
+
 PreviewState Session::preview(std::string_view id) const {
     PreviewState out;
     out.id = std::string(id);
-    std::lock_guard<std::mutex> lock(impl_->doc_mutex);
-    if (!impl_->doc) {
-        out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
-        return out;
-    }
-    Preview* p = nullptr;
-    if (Error e = impl_->use_preview(out.id, "preview", &p)) {
-        out.error = e;
-        return out;
-    }
-    const Document& d = *impl_->doc;
+    std::shared_ptr<const Preview> p;
+    std::shared_ptr<const Document> document;
+    out.error = impl_->read_preview(id, p, document);
+    if (out.error) return out;
+    const Document& d = *document;
     const std::string text = blueprint::to_toml(p->shadow);
-    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, !d.path || text != d.saved_text, text};
+    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;
@@ -846,9 +867,12 @@ void Session::close() {
         impl_->closed = true;
     }
     if (impl_->queue) impl_->queue->shutdown();
+    if (impl_->registry) impl_->registry->stop_commands();
+    if (impl_->state_writer) impl_->state_writer->close();
     impl_->events->close();  // wakes a caller held in wait_for_events()
     if (impl_->registry) impl_->registry->set_journal(nullptr);
     if (impl_->journal) impl_->journal->close();
+    impl_->checkpoint_owner.reset();
 }
 
 BlueprintReplay replay_blueprint_journal(const std::string& workspace) {

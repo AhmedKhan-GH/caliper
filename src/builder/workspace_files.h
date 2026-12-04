@@ -20,7 +20,7 @@ bool valid_bundled_file(const std::string& name, const std::string& digest);
 class WorkspaceLock {
 public:
     WorkspaceLock(const std::filesystem::path& workspace, std::error_code& ec,
-                  const std::filesystem::path& relative = {});
+                  const std::filesystem::path& relative = {}, bool wait = true);
     ~WorkspaceLock();
     WorkspaceLock(const WorkspaceLock&) = delete;
     WorkspaceLock& operator=(const WorkspaceLock&) = delete;

@@ -332,8 +332,25 @@ std::vector<PendingApproval> CommandRegistry::pending_approvals() const {
     return out;
 }
 
-CommandHistory CommandRegistry::history_snapshot() const {
+void CommandRegistry::restore_history(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    history_.restore(std::move(undo), std::move(redo));
+}
+
+void CommandRegistry::set_history_observer(std::function<void(bool)> observer) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    history_observer_ = std::move(observer);
+}
+
+void CommandRegistry::stop_commands() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    stopped_ = true;
+    history_observer_ = {};
+}
+
+CommandHistory CommandRegistry::history_snapshot(const std::function<void()>& capture_document) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (capture_document) capture_document();
     return history_;
 }
 
@@ -461,6 +478,7 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
                                                     "A handler cannot invoke a command; it calls library functions.",
                                                     inv.name));
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (stopped_) return CommandResult::failure(inv.id, Error(caliper_codes::kCommandShutdown, "The session is closed."));
     if (inv.id.empty()) inv.id = "c-" + std::to_string(next_invocation_++);
     if (inv.args.is_null()) inv.args = json::object();  // no arguments, as when the field is absent
     if (Error err = check_command_invocation(inv)) return CommandResult::failure(inv.id, err);
@@ -572,6 +590,7 @@ CommandResult CommandRegistry::finish_refused(const CommandInvocation& inv, cons
 
 CommandResult CommandRegistry::approve(const std::string& approval_id, bool reissue) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (stopped_) return CommandResult::failure({}, Error(caliper_codes::kCommandShutdown, "The session is closed."));
     const auto it = std::find_if(pending_.begin(), pending_.end(),
                                  [&](const Parked& p) { return p.approval == approval_id; });
     if (it == pending_.end())
@@ -661,11 +680,16 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
+        if (history_observer_) history_observer_(!steps.empty());
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
         CommandOutput out = call(entry, inv, false, approved_digest);
-        if (!out.error && !out.follow_ups.empty()) return run_follow_ups(inv, entry, out);
+        if (!out.error && !out.follow_ups.empty()) {
+            result = run_follow_ups(inv, entry, out);
+            if (history_observer_) history_observer_(true);
+            return result;
+        }
         // What the journal and the redo record keep: the arguments as the
         // handler completed them, when it did. When out-of-band binary buffers
         // are attached and no explicit recorded_args were supplied, summarize
@@ -698,6 +722,7 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
             return CommandResult::failure(inv.id, out.error);
         }
         const std::uint64_t seq = journal_this ? journal_do(kept, true, {}, allowed_by) : 0;
+        const bool history_changed = changed && (!out.undo.kind.empty() || history_.can_redo());
         if (changed) {
             if (out.undo.kind.empty()) {
                 history_.pass_by();
@@ -711,6 +736,7 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
                 history_.record(std::move(record), now_text());
             }
         }
+        if (entry.descriptor.mutates && history_observer_) history_observer_(history_changed);
         result = CommandResult::success(inv.id, std::move(out.result));
     }
     if (result.ok && options_.check_results)
@@ -847,10 +873,10 @@ Error CommandRegistry::apply_record(HistoryRecord& record, bool undo) {
 
 Error CommandRegistry::undo_step(HistoryStep& step) {
     for (std::size_t k = step.records.size(); k-- > 0;) {
-        if (Error err = apply_record(step.records[k], true)) {
+        if (Error err = apply_record(step.records.edit()[k], true)) {
             // Roll back: redo the records already undone, oldest first.
             for (std::size_t j = k + 1; j < step.records.size(); ++j)
-                if (Error again = apply_record(step.records[j], false))
+                if (Error again = apply_record(step.records.edit()[j], false))
                     return Error(caliper_codes::kHistoryInconsistent,
                                  "The undo of " + step.records[k].invocation.name + " failed (" + err.message +
                                      "), and redoing " + step.records[j].invocation.name +
@@ -867,9 +893,9 @@ Error CommandRegistry::undo_step(HistoryStep& step) {
 
 Error CommandRegistry::redo_step(HistoryStep& step) {
     for (std::size_t k = 0; k < step.records.size(); ++k) {
-        if (Error err = apply_record(step.records[k], false)) {
+        if (Error err = apply_record(step.records.edit()[k], false)) {
             for (std::size_t j = k; j-- > 0;)
-                if (Error again = apply_record(step.records[j], true))
+                if (Error again = apply_record(step.records.edit()[j], true))
                     return Error(caliper_codes::kHistoryInconsistent,
                                  "The redo of " + step.records[k].invocation.name + " failed (" + err.message +
                                      "), and undoing " + step.records[j].invocation.name +

@@ -33,9 +33,12 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <cstring>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -79,6 +82,9 @@ int main(int argc, char** argv) {
     std::string approve = "ask";
     std::string review = "none";
     std::string origin_name = "mcp";
+#ifdef CALIPER_TEST_CHECKPOINT
+    std::string checkpoint_barrier;
+#endif
     long port = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -93,6 +99,9 @@ int main(int argc, char** argv) {
         if (a == "--approve" && value(&approve)) continue;
         if (a == "--review" && value(&review)) continue;
         if (a == "--origin" && value(&origin_name)) continue;
+#ifdef CALIPER_TEST_CHECKPOINT
+        if (a == "--test-checkpoint-barrier" && value(&checkpoint_barrier)) continue;
+#endif
         if (a == "--port" && value(&text)) {
             char* end = nullptr;
             port = std::strtol(text.c_str(), &end, 10);
@@ -121,6 +130,20 @@ int main(int argc, char** argv) {
     sigaction(SIGINT, &sa, nullptr);
 
     SessionOptions session_options;
+#ifdef CALIPER_TEST_CHECKPOINT
+    if (!checkpoint_barrier.empty()) {
+        session_options.before_checkpoint_publish = [arm = checkpoint_barrier] {
+            if (std::ifstream(arm).good()) {
+                std::ofstream(arm + ".ready").put('1');
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // test hang guard
+                while (std::ifstream(arm).good()) {
+                    if (std::chrono::steady_clock::now() >= end) throw std::runtime_error("Checkpoint barrier timed out.");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
+        };
+    }
+#endif
     session_options.review = ReviewSettings{false, false, false, false, false};
     if (review != "none") {
         std::size_t start = 0;

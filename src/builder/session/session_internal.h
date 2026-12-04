@@ -42,6 +42,8 @@
 #include "caliper_codes.gen.h"
 #include "instrument_files.h"
 #include "util.h"
+#include "session_state.h"
+#include "../workspace_files.h"
 
 namespace caliper_builder {
 
@@ -129,8 +131,12 @@ struct Document {
     std::optional<std::string> displayed_path;
     std::string displayed_saved_text;
 
-    bool dirty() const { return !path || blueprint::to_toml(blueprint) != saved_text; }
+    bool saved_file_changed = false;
+    bool dirty() const { return saved_file_changed || !path || blueprint::to_toml(blueprint) != saved_text; }
 };
+
+nlohmann::json document_fields(const Document& d);
+std::shared_ptr<Document> read_document(const nlohmann::json& value);
 
 struct LoadedBlueprint {
     Error error;
@@ -168,6 +174,7 @@ struct Session::Impl {
     ProgramHost* reconciled_program_host = nullptr;
     std::string workspace;
     SessionOptions options;
+    std::unique_ptr<caliper_workspace::WorkspaceLock> checkpoint_owner;
     std::unique_ptr<LoaderStore> store;
     std::shared_ptr<LoaderCatalogProvider> provider;
     std::unique_ptr<Catalog> catalog;
@@ -188,14 +195,24 @@ struct Session::Impl {
     std::uint64_t instrumented_doc_id = 0;
 
     mutable std::mutex doc_mutex;
-    std::optional<Document> doc;
+    std::shared_ptr<Document> doc;
+    void edit_document() {
+        if (doc.use_count() != 1) doc = std::make_shared<Document>(*doc);
+    }
     bool history_pins_piece(const std::string& name, std::uint32_t version) const;
     std::uint64_t next_doc = 1;
     // The stacked previews, under doc_mutex, and the ids of the last ones that
     // expired, so that a late call learns why its preview is gone.
-    std::map<std::string, Preview> previews;
+    std::map<std::string, std::shared_ptr<Preview>> previews;
     std::deque<std::string> expired;
     std::uint64_t next_preview = 1;
+    std::unique_ptr<SessionStateWriter> state_writer;
+    void state_changed() { if (state_writer) state_writer->schedule(); }
+    void write_state();
+    bool restore_state();
+    void restore_preview(const nlohmann::json& item);
+    void check_saved_file(Document& document) const;
+    void state_problem(const char* code, const std::string& message) const;
     std::map<std::string, double> last_elapsed;  // by loader id; touched only by handlers
     // Invocations from agent, mcp and api that the policy asked about because
     // they run a Python loader, keyed by their id, name and arguments; a
@@ -344,6 +361,9 @@ struct Session::Impl {
     std::optional<Reviewed> take_reviewed(const CommandInvocation& inv);
     CommandOutput review_status(const CommandContext& ctx);
     std::chrono::steady_clock::time_point preview_now() const;
+    // Take references to the document and preview and publish any expiry or rebase.
+    Error read_preview(std::string_view id, std::shared_ptr<const Preview>& view,
+                       std::shared_ptr<const Document>& document);
     void sweep_previews();
     Error find_preview(const std::string& id, const std::string& where, Preview** out);
     Error refresh_preview(Preview& p);

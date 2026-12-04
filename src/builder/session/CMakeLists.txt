@@ -41,6 +41,8 @@ add_library(caliper_builder_session STATIC
     run_commands.cpp
     runner_commands.cpp
     session.cpp
+    session_state.cpp
+    session_state_files.cpp
     session_undo.cpp
     session_catalog.cpp
     session_blueprint.cpp
@@ -67,7 +69,7 @@ target_include_directories(caliper_builder_session
 target_link_libraries(caliper_builder_session
     PUBLIC caliper_builder_blueprint caliper_builder_programs caliper_builder_catalog caliper_builder_commands
            caliper_builder_loaders caliper_builder_operators caliper_builder_text nlohmann_json::nlohmann_json
-    PRIVATE caliper_workspace_files tomlplusplus::tomlplusplus)
+    PRIVATE caliper_workspace_files Threads::Threads tomlplusplus::tomlplusplus)
 if(TARGET caliper_ui_vm)
     target_link_libraries(caliper_builder_session PRIVATE caliper_ui_vm)
     target_compile_definitions(caliper_builder_session PRIVATE CALIPER_HAVE_UI_VM=1)
@@ -129,6 +131,7 @@ caliper_builder_add_tests(session
         tests/test_annotation_commands.cpp
     LIBS caliper_builder_session caliper_builder_session_host caliper_builder_acp caliper_builder_duckdb)
 if(TARGET caliper_builder_session_tests)
+    target_compile_definitions(caliper-builder-host PRIVATE CALIPER_TEST_CHECKPOINT)
     set_tests_properties(builder_session PROPERTIES COST 25)
     # The HTTP acceptance test runs the stand-in host as a child process.
     add_dependencies(caliper_builder_session_tests caliper-builder-host)

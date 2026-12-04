@@ -483,6 +483,11 @@ CODES: dict[str, str] = {
     "session.io": "session.io",
     "session.open_failed": "session.open_failed",
     "session.protected_file": "session.protected_file",
+    "session.state_owned": "session.state_owned",
+    "session.state_invalid": "session.state_invalid",
+    "session.state_history": "session.state_history",
+    "session.state_preview": "session.state_preview",
+    "session.state_write": "session.state_write",
     "session.too_large": "session.too_large",
     "source.exists": "source.exists",
     "source.id_immutable": "source.id_immutable",
@@ -1044,6 +1049,11 @@ SERVER_UNSUPPORTED = "server.unsupported"
 SESSION_IO = "session.io"
 SESSION_OPEN_FAILED = "session.open_failed"
 SESSION_PROTECTED_FILE = "session.protected_file"
+SESSION_STATE_OWNED = "session.state_owned"
+SESSION_STATE_INVALID = "session.state_invalid"
+SESSION_STATE_HISTORY = "session.state_history"
+SESSION_STATE_PREVIEW = "session.state_preview"
+SESSION_STATE_WRITE = "session.state_write"
 SESSION_TOO_LARGE = "session.too_large"
 SOURCE_EXISTS = "source.exists"
 SOURCE_ID_IMMUTABLE = "source.id_immutable"

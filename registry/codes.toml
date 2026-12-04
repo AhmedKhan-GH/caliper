@@ -4522,6 +4522,46 @@ copies = [
     { file = "src/builder/session/util.cpp", pattern = '\bcaliper_codes::kSessionProtectedFile\b' },
 ]
 
+[entries."session.state_owned"]
+summary = "Another session owns the workspace checkpoint."
+source = "src/builder/session/session.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session.cpp", pattern = '\bcaliper_codes::kSessionStateOwned\b' },
+]
+
+[entries."session.state_invalid"]
+summary = "The session cannot read its saved state and starts with empty history."
+source = "src/builder/session/session_state.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_state.cpp", pattern = '\bcaliper_codes::kSessionStateInvalid\b' },
+]
+
+[entries."session.state_history"]
+summary = "A saved history record failed to decode. The session drops the dependent steps."
+source = "src/builder/session/session_state.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_state.cpp", pattern = '\bcaliper_codes::kSessionStateHistory\b' },
+]
+
+[entries."session.state_preview"]
+summary = "The session cannot restore a saved preview or apply its edits."
+source = "src/builder/session/session_state.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_state.cpp", pattern = '\bcaliper_codes::kSessionStatePreview\b' },
+]
+
+[entries."session.state_write"]
+summary = "The session cannot commit the workspace state to disk."
+source = "src/builder/session/session_state.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/session/session_state.cpp", pattern = '\bcaliper_codes::kSessionStateWrite\b' },
+]
+
 [entries."session.too_large"]
 summary = "A workspace file read exceeds the bounded byte limit of the session."
 source = "src/builder/session/util.h"

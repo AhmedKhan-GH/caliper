@@ -118,6 +118,19 @@ TEST_CASE("three edits that build on each other stack on a preview and commit as
     CHECK(placed["applied"] == true);
     CHECK(placed["diff"].get<std::string>().find("heat") != std::string::npos);
 
+    // An unavailable SQL table does not invalidate the saved edit.
+    ok(*f.s, "preview.begin", {{"id", "missing-table"}}, kUi);
+    ok_in(*f.s, "missing-table", "source.add", {{"id", "q"}, {"sql", "SELECT * FROM absent_table"}});
+    std::vector<Error> problems;
+    SessionOptions options;
+    options.on_state_problem = [&](const Error& e) { problems.push_back(e); };
+    f.s.reset();
+    f.s = open_session(f.ws, options);
+    CHECK(problems.empty());
+    const auto missing = f.s->preview("missing-table");
+    REQUIRE(missing.error.ok());
+    CHECK(missing.blueprint.blueprint.find_source("q") != nullptr);
+
     // Nothing reached the open blueprint, the history or the journal.
     CHECK(f.text() == before);
     CHECK(f.journal_lines() == lines);

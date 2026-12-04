@@ -669,22 +669,34 @@ TEST_CASE("app session: the default workspace opens only on demand, a chosen one
     // A chosen workspace: nothing before the first frame has been drawn, then
     // opened on a worker and adopted by a later frame. This thread is the
     // frame thread here.
-    AppSession session;
     std::ostringstream err;
+    auto session = std::make_unique<AppSession>();
     AppSession::Hooks h;
     h.err = &err;
-    session.start(options(t.str("chosen")), h);
-    session.frame();
-    CHECK(session.session() == nullptr);
+    session->start(options(t.str("chosen")), h);
+    session->frame();
+    CHECK(session->session() == nullptr);
     CHECK_FALSE(fs::exists(t.str("chosen")));
-    const auto until = std::chrono::steady_clock::now() + 20s;
-    while (!session.session() && std::chrono::steady_clock::now() < until) {
-        session.frame();
-        std::this_thread::sleep_for(2ms);
-    }
-    REQUIRE(session.session() != nullptr);
-    CHECK(session.wait_open(0ms) == session.session());   // never waits on the frame thread
-    session.close();
+    auto adopt = [&] {
+        const auto until = std::chrono::steady_clock::now() + 20s;
+        while (!session->session() && std::chrono::steady_clock::now() < until) {
+            session->frame();
+            std::this_thread::sleep_for(2ms);
+        }
+    };
+    adopt();
+    REQUIRE(session->session() != nullptr);
+    CHECK(session->wait_open(0ms) == session->session());   // never waits on the frame thread
+    REQUIRE(session->session()->invoke(inv("blueprint.new", {{"title", "Before switch"}})).ok);
+    session = std::make_unique<AppSession>(std::move(session));
+    session->start(options(t.str("chosen")), h);
+    session->ensure_open();
+    adopt();
+    REQUIRE(session->session() != nullptr);
+    const auto restored = session->session()->open_blueprint();
+    REQUIRE(restored);
+    CHECK(restored->blueprint.instrument.title == "Before switch");
+    session->close();
     CHECK(err.str().find("[session] workspace " + t.str("chosen") + " (--workspace) opened in ") != std::string::npos);
 }
 

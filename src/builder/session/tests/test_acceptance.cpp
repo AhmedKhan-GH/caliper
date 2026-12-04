@@ -20,6 +20,9 @@
 #include "parquet_writer.h"
 
 #ifndef _WIN32
+#include <csignal>
+#include <future>
+#include <set>
 #include <sys/stat.h>
 #endif
 
@@ -155,7 +158,8 @@ TEST_CASE("acceptance in process: import, build the dashboard, undo, resolve, sa
     // A new session over the same workspace finds the instrument and its data.
     {
         auto s = open_session(ws);
-        CHECK(!s->open_blueprint());
+        REQUIRE(s->open_blueprint());
+        CHECK(s->open_blueprint()->blueprint == dashboard);
         CHECK(ok(*s, "instrument.list")["instruments"][0]["id"] == "run42-dashboard");
         const json opened = ok(*s, "instrument.open", {{"id", "run42-dashboard"}});
         CHECK(opened["title"] == "Run 42");
@@ -204,9 +208,10 @@ struct Host {
     int port = 0;
     std::string token;
 
-    Host(const std::string& ws, const std::string& api_dir) {
+    Host(const std::string& ws, const std::string& api_dir, const std::string& barrier = {}) {
         acp::SpawnOptions so;
         so.argv = {CALIPER_BUILDER_HOST_EXE, "--workspace", ws, "--api-dir", api_dir, "--approve", "ask"};
+        if (!barrier.empty()) so.argv.insert(so.argv.end(), {"--test-checkpoint-barrier", barrier});
         Error e;
         process = acp::Process::spawn(so, &e);
         REQUIRE_MESSAGE(process, e.message);
@@ -256,6 +261,46 @@ struct Host {
 };
 
 }  // namespace
+
+TEST_CASE("a host killed during a checkpoint restores the last complete document and step") {
+    const std::string root = fresh_dir("checkpoint-kill");
+    const std::string ws = root + "/workspace";
+    const std::string manifest = ws + "/session/state.json";
+    const std::string barrier = root + "/before-rename";
+    std::string checkpoint;
+    {
+        Host host(ws, root + "/api", barrier);
+        host.ok_call("blueprint.new", {{"title", "Checkpoint"}});
+        auto wait_for = [](auto ready) {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);  // hang guard
+            while (!ready()) {
+                if (std::chrono::steady_clock::now() >= end) return false;
+                std::this_thread::yield();
+            }
+            return true;
+        };
+        REQUIRE(wait_for([&] { return fs::exists(manifest); }));
+        checkpoint = read_text(manifest);
+        REQUIRE(json::parse(checkpoint).at("undo").size() == 1);
+        write_text(barrier, "armed");
+        host.ok_call("source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+        REQUIRE(wait_for([&] { return fs::exists(barrier + ".ready"); }));
+        host.ok_call("source.add", {{"id", "other"}, {"sql", "SELECT 2"}});
+        CHECK(read_text(manifest) == checkpoint);
+        REQUIRE(::kill(static_cast<pid_t>(host.process->pid()), SIGKILL) == 0);
+        acp::ExitStatus status;
+        REQUIRE(host.process->wait_for(20000, &status));
+        CHECK(status.signal == SIGKILL);
+    }
+    REQUIRE(read_text(manifest) == checkpoint);
+    Host reopened(ws, root + "/new-api");
+    const auto document = reopened.ok_call("blueprint.get", json::object());
+    CHECK(document.at("open") == true);
+    CHECK(document.at("text").get<std::string>().find("SELECT") == std::string::npos);
+    CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == 1);
+    for (const auto& blob : fs::directory_iterator(fs::path(ws) / "session" / "blobs"))
+        CHECK(checkpoint.find("@" + blob.path().filename().string()) != std::string::npos);
+}
 
 TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host from the mcp origin") {
     const std::string root = fresh_dir("acceptance-http");
