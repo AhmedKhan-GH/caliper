@@ -901,18 +901,70 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
                 const UndoRecord& record = item.undo;
                 CAPTURE(record.kind);
                 const json wire = json::parse(record.to_json().dump());
-                auto decoded = UndoRecord::from_json(wire);
+                auto decoded = f.s->registry().decode_undo_record(wire);
                 REQUIRE(decoded);
                 CHECK(decoded->kind == record.kind);
                 CHECK(decoded->fields == record.fields);
                 CHECK(decoded->merged_redo == record.merged_redo);
                 json newer = wire;
                 newer["version"] = wire.at("version").get<int>() + 1;
-                CHECK_FALSE(UndoRecord::from_json(newer));
+                CHECK_FALSE(f.s->registry().decode_undo_record(newer));
+                json invalid = wire;
+                invalid["kind"] = "unregistered";
+                std::string refusal;
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid, &refusal));
+                CHECK_FALSE(refusal.empty());
+                invalid = wire;
+                invalid["fields"] = json::object();
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                invalid = wire;
+                invalid["merged_redo"] = json::object();
+                CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                if (record.kind == "document_replace") {
+                    json earlier = wire;
+                    earlier["fields"]["redo"] = nullptr;
+                    CHECK(f.s->registry().decode_undo_record(earlier).has_value());
+                }
+                if (record.kind == "loader_create") {
+                    invalid = wire;
+                    invalid["fields"]["loaders"][0]["id"] = "different_recipe";
+                    CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                }
+                if (!record.merged_redo.is_null()) {
+                    invalid = wire;
+                    invalid["merged_redo"]["after"] = "invalid blueprint";
+                    CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
+                }
                 seen.insert(record.kind);
             }
         }
     }
     const auto kinds = f.s->registry().undo_kinds();
     CHECK(seen == std::set<std::string>(kinds.begin(), kinds.end()));
+
+    // Use the decoded records against the live session through the registry.
+    ok(*f.s, "history.redo");
+    const auto applied = f.s->registry().history_snapshot();
+    CommandDescriptor replay;
+    replay.name = "test.record";
+    replay.summary = "Install a record from its JSON text.";
+    replay.args = replay.result = {{"type", "object"}};
+    replay.mutates = true;
+    UndoRecord decoded;
+    REQUIRE(f.s->registry().add(replay, [&](const CommandContext&) {
+        return CommandOutput::ok(json::object(), decoded);
+    }).ok());
+    for (auto step = applied.undo_stack().rbegin(); step != applied.undo_stack().rend(); ++step) {
+        for (auto item = step->records.rbegin(); item != step->records.rend(); ++item) {
+            const auto wire = json::parse(item->undo.to_json().dump());
+            auto restored = f.s->registry().decode_undo_record(wire);
+            REQUIRE(restored);
+            decoded = std::move(*restored);
+            CAPTURE(decoded.kind);
+            ok(*f.s, "test.record");
+            ok(*f.s, "history.undo");
+            ok(*f.s, "history.redo");
+            ok(*f.s, "history.undo");
+        }
+    }
 }

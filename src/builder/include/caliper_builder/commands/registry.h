@@ -132,7 +132,11 @@ public:
 
     // The owner binds one handler per kind. A document undo can update its redo snapshot.
     using UndoHandler = std::function<Error(nlohmann::json& fields, bool undo)>;
-    void bind_undo(std::string kind, UndoHandler handler);
+    using UndoValidator = std::function<bool(const nlohmann::json& fields)>;
+    void bind_undo(std::string kind, UndoValidator validate, UndoHandler apply);
+    // Refuse an unknown kind, version or invalid payload before a record enters history.
+    // Return nullopt on refusal. When requested, report the reason to the caller.
+    std::optional<UndoRecord> decode_undo_record(const nlohmann::json& value, std::string* refusal = nullptr) const;
     std::vector<std::string> undo_kinds() const;
 
     std::optional<CommandDescriptor> descriptor(std::string_view name) const;
@@ -218,7 +222,11 @@ private:
     RegistryOptions options_;
     mutable std::recursive_mutex mutex_;
     std::map<std::string, Entry, std::less<>> commands_;
-    std::map<std::string, UndoHandler, std::less<>> undo_handlers_;
+    struct UndoBinding {
+        UndoValidator validate;
+        UndoHandler apply;
+    };
+    std::map<std::string, UndoBinding, std::less<>> undo_handlers_;
     std::vector<std::string> order_;
     std::vector<Parked> pending_;
     CommandHistory history_;

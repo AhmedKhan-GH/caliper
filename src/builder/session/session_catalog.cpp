@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 
 namespace caliper_builder {
 
@@ -24,6 +25,29 @@ LoaderParse read_recorded_recipe(const std::string& id, const json& recipe) {
     if (!parsed.error && parsed.loader.id != id)
         parsed.error = Error(caliper_codes::kLoaderIdMismatch, "The saved recipe names a different loader.", id);
     return parsed;
+}
+
+bool valid_loader_create(const json& fields) {
+    const auto& loaders = fields.at("loaders").get_ref<const json::array_t&>();
+    if (fields.size() != 1 || loaders.empty()) return false;
+    std::set<std::string> ids;
+    for (const auto& loader : loaders) {
+        const auto& id = loader.at("id").get_ref<const std::string&>();
+        if (loader.size() != 3 || !ids.insert(id).second || !loader.at("ran").is_boolean() ||
+            read_recorded_recipe(id, loader.at("recipe")).error) return false;
+    }
+    return true;
+}
+
+bool valid_loader_update(const json& fields) {
+    const auto& id = fields.at("id").get_ref<const std::string&>();
+    return fields.size() == 4 && fields.at("run").is_boolean() && !read_recorded_recipe(id, fields.at("before")).error &&
+           !read_recorded_recipe(id, fields.at("after")).error;
+}
+
+bool valid_loader_delete(const json& fields) {
+    const auto& id = fields.at("id").get_ref<const std::string&>();
+    return fields.size() == 2 && !read_recorded_recipe(id, fields.at("recipe")).error;
 }
 
 }  // namespace
@@ -383,7 +407,7 @@ CommandOutput Session::Impl::loader_delete(const CommandContext& ctx) {
 }
 
 void Session::Impl::bind_loader_undo() {
-    registry->bind_undo(kLoaderCreate, [this](const json& fields, bool undo) -> Error {
+    registry->bind_undo(kLoaderCreate, valid_loader_create, [this](const json& fields, bool undo) -> Error {
         const auto& loaders = fields.at("loaders").get_ref<const json::array_t&>();
         std::vector<std::pair<Loader, bool>> restore;
         for (const auto& loader : loaders) {
@@ -412,7 +436,7 @@ void Session::Impl::bind_loader_undo() {
         provider->touch();
         return {};
     });
-    registry->bind_undo(kLoaderUpdate, [this](const json& fields, bool undo) -> Error {
+    registry->bind_undo(kLoaderUpdate, valid_loader_update, [this](const json& fields, bool undo) -> Error {
         const auto& id = fields.at("id").get_ref<const std::string&>();
         if (store->get(id).record.recipe != fields.at(undo ? "after" : "before")) {
             const char* change = undo ? " changed since it was updated." : " changed since its update was undone.";
@@ -427,7 +451,7 @@ void Session::Impl::bind_loader_undo() {
         provider->touch();
         return e;
     });
-    registry->bind_undo(kLoaderDelete, [this](const json& fields, bool undo) -> Error {
+    registry->bind_undo(kLoaderDelete, valid_loader_delete, [this](const json& fields, bool undo) -> Error {
         const auto& id = fields.at("id").get_ref<const std::string&>();
         const auto& recipe = fields.at("recipe");
         const auto got = store->get(id);

@@ -64,7 +64,11 @@ CommandInvocation inv(const std::string& name, json args = json::object(), Comma
 
 // toy.set {key, value}: sets a value; undo restores the previous one.
 void add_toy(CommandRegistry& r, Store& s, bool destructive = false) {
-    r.bind_undo("set_value", [&s](const json& fields, bool undo) {
+    const auto valid_set = [](const json& f) {
+        return f.at("key").is_string() && f.at("before").is_number_integer() &&
+               f.at("value").is_number_integer() && f.at("had").is_boolean();
+    };
+    r.bind_undo("set_value", valid_set, [&s](const json& fields, bool undo) {
         const std::string key = fields.at("key");
         const int value = fields.at("value");
         if (undo && value == s.fail_undo_of) return cb::Error("toy.conflict", "The value changed.");
@@ -288,7 +292,10 @@ TEST_CASE("undo and redo restore a panel through its registered handler") {
     CommandRegistry r;
     std::map<std::string, int> panels;
     int creates = 0;
-    r.bind_undo("panel", [&](const json& fields, bool undo) {
+    const auto valid_panel = [](const json& f) {
+        return f.at("key").is_string() && f.at("value").is_number_integer() && f.at("created").is_boolean();
+    };
+    r.bind_undo("panel", valid_panel, [&](const json& fields, bool undo) {
         const std::string key = fields.at("key");
         if (fields.at("created").get<bool>() == undo) {
             if (!panels.erase(key)) return cb::Error("toy.not_found", "No such key.");
@@ -418,7 +425,7 @@ TEST_CASE("an outcome with no effect is a read: the redo stack, the history and 
     Store s;
     add_toy(r, s);
     int undo_runs = 0;
-    r.bind_undo("preview", [&](const json&, bool undo) {
+    r.bind_undo("preview", [](const json& f) { return f.empty(); }, [&](const json&, bool undo) {
         if (undo) ++undo_runs;
         return cb::Error();
     });

@@ -34,6 +34,7 @@ json stage_fields(const Document& d) {
 }
 
 void read_stage(Document& d, const json& stage) {
+    if (stage.size() != 6) throw std::invalid_argument("Invalid undo stage fields.");
     d.staged = stage.at("staged").get<bool>();
     d.staged_origin = command_origin_from_name(stage.at("staged_origin").get<std::string>()).value();
     const json& displayed = stage.at("displayed_blueprint");
@@ -57,10 +58,18 @@ json document_fields(const Document& d) {
             {"saved_text", d.saved_text}, {"stage", stage_fields(d)}};
 }
 
+std::uint64_t read_document_id(const json& value) {
+    if (value.is_number_unsigned() && value.get<std::uint64_t>() != 0) return value.get<std::uint64_t>();
+    if (value.type() == json::value_t::number_integer && value.get<std::int64_t>() > 0)
+        return value.get<std::uint64_t>();
+    throw std::invalid_argument("Invalid undo document ID.");
+}
+
 std::optional<Document> read_document(const json& value) {
     if (value.is_null()) return std::nullopt;
+    if (value.size() != 6) throw std::invalid_argument("Invalid undo document fields.");
     Document d;
-    d.id = value.at("id").get<std::uint64_t>();
+    d.id = read_document_id(value.at("id"));
     d.blueprint = read_blueprint(value.at("blueprint"));
     d.instrument_id = read_optional_text(value.at("instrument_id"));
     d.path = read_optional_text(value.at("path"));
@@ -69,10 +78,29 @@ std::optional<Document> read_document(const json& value) {
     return d;
 }
 
+bool valid_document_replace(const json& fields) {
+    const auto id = read_document_id(fields.at("current_id"));
+    const auto previous = read_document(fields.at("previous"));
+    const auto redo = read_document(fields.at("redo"));
+    // Earlier version 1 records captured redo only on their first undo.
+    return fields.size() == 3 && (!previous || previous->id != id) && (!redo || redo->id == id);
+}
+
+bool valid_blueprint_change(const json& fields) {
+    read_document_id(fields.at("document_id"));
+    if (fields.size() != 6 || !fields.at("merging").is_boolean()) return false;
+    read_blueprint(fields.at("before"));
+    read_blueprint(fields.at("after"));
+    Document stage;
+    read_stage(stage, fields.at("before_stage"));
+    read_stage(stage, fields.at("after_stage"));
+    return true;
+}
+
 }  // namespace
 
 void Session::Impl::bind_document_undo() {
-    registry->bind_undo(kDocumentReplace, [this](json& fields, bool undo) -> Error {
+    registry->bind_undo(kDocumentReplace, valid_document_replace, [this](json& fields, bool undo) -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         const json& previous = fields.at("previous");
         if (undo) {
@@ -90,7 +118,7 @@ void Session::Impl::bind_document_undo() {
         return {};
     });
 
-    registry->bind_undo(kBlueprintChange, [this](json& fields, bool undo) -> Error {
+    registry->bind_undo(kBlueprintChange, valid_blueprint_change, [this](json& fields, bool undo) -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (!doc || doc->id != fields.at("document_id") ||
             (!fields.at("merging").get<bool>() &&

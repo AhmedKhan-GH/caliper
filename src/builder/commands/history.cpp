@@ -21,19 +21,6 @@ json UndoRecord::to_json() const {
     return value;
 }
 
-std::optional<UndoRecord> UndoRecord::from_json(const json& value) {
-    if (!value.is_object() || !value.contains("version") || !value["version"].is_number_integer() ||
-        value["version"] != caliper_versions::kUndoRecord || !value.contains("kind") || !value["kind"].is_string() ||
-        value["kind"].get_ref<const std::string&>().empty() || !value.contains("fields") || !value["fields"].is_object())
-        return std::nullopt;
-    UndoRecord record{value["kind"].get<std::string>(), value["fields"]};
-    if (value.contains("merged_redo")) {
-        if (!value["merged_redo"].is_object()) return std::nullopt;
-        record.merged_redo = value["merged_redo"];
-    }
-    return record;
-}
-
 std::vector<std::uint64_t> HistoryStep::seqs() const {
     std::vector<std::uint64_t> out;
     for (const auto& r : records)

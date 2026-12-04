@@ -28,7 +28,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,7 +41,6 @@ struct UndoRecord {
     nlohmann::json merged_redo = nullptr;
 
     nlohmann::json to_json() const;
-    static std::optional<UndoRecord> from_json(const nlohmann::json& value);
 };
 
 struct HistoryLimits {

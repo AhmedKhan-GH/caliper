@@ -2,6 +2,7 @@
 #include <caliper_builder/commands/schema.h>
 
 #include "../../caliper_codes.gen.h"
+#include "../../caliper_versions.gen.h"
 
 #include <algorithm>
 #include <exception>
@@ -194,9 +195,40 @@ Error CommandRegistry::add_all(const std::vector<CommandDescriptor>& descriptors
     return {};
 }
 
-void CommandRegistry::bind_undo(std::string kind, UndoHandler handler) {
+void CommandRegistry::bind_undo(std::string kind, UndoValidator validate, UndoHandler apply) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    undo_handlers_.insert_or_assign(std::move(kind), std::move(handler));
+    undo_handlers_.insert_or_assign(std::move(kind), UndoBinding{std::move(validate), std::move(apply)});
+}
+
+std::optional<UndoRecord> CommandRegistry::decode_undo_record(const json& value, std::string* refusal) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto refuse = [&](std::string message) {
+        if (refusal) *refusal = std::move(message);
+        return std::nullopt;
+    };
+    if (!value.is_object() || !value.contains("version") || !value["version"].is_number_integer())
+        return refuse("The undo record needs an integer version.");
+    if (value["version"] != caliper_versions::kUndoRecord) return refuse("The undo record version is unsupported.");
+    if (!value.contains("kind") || !value["kind"].is_string()) return refuse("The undo record needs a kind.");
+    const auto& kind = value["kind"].get_ref<const std::string&>();
+    const auto binding = undo_handlers_.find(kind);
+    if (kind.empty() || binding == undo_handlers_.end() || !binding->second.apply || !binding->second.validate)
+        return refuse("Unknown undo record kind: " + kind + ".");
+
+    auto valid = [&](const json& fields) {
+        try {
+            return fields.is_object() && binding->second.validate(fields);
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
+    const auto fields = value.find("fields");
+    if (fields == value.end() || !valid(*fields)) return refuse("Invalid fields for undo record " + kind + ".");
+    const auto redo = value.find("merged_redo");
+    if (redo != value.end() && !valid(*redo)) return refuse("Invalid merged_redo for undo record " + kind + ".");
+    if (value.size() != (redo == value.end() ? 3u : 4u)) return refuse("The undo record has an unknown member.");
+    if (refusal) refusal->clear();
+    return UndoRecord{kind, *fields, redo == value.end() ? json(nullptr) : *redo};
 }
 
 std::vector<std::string> CommandRegistry::undo_kinds() const {
@@ -791,13 +823,13 @@ std::pair<ApprovalDecision, std::vector<std::uint64_t>> CommandRegistry::history
 
 Error CommandRegistry::apply_record(HistoryRecord& record, bool undo) {
     const auto handler = undo_handlers_.find(record.undo.kind);
-    if (handler == undo_handlers_.end() || !handler->second)
+    if (handler == undo_handlers_.end() || !handler->second.apply)
         return Error(undo ? caliper_codes::kHistoryUndoFailed : caliper_codes::kHistoryRedoFailed,
                      "No history handler for " + record.undo.kind + ".", record.invocation.name);
     HandlerScope scope;
     try {
         json& fields = !undo && !record.undo.merged_redo.is_null() ? record.undo.merged_redo : record.undo.fields;
-        return handler->second(fields, undo);
+        return handler->second.apply(fields, undo);
     } catch (const std::exception& e) {
         return Error(caliper_codes::kCommandHandlerFailed, e.what(), record.invocation.name);
     } catch (...) {

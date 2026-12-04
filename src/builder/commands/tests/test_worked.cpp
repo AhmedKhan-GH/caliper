@@ -80,11 +80,15 @@ CommandDescriptor describe(const char* name, const char* summary, bool destructi
 }
 
 void register_commands(CommandRegistry& registry, json& doc) {
-    registry.bind_undo("panel", [&doc](const json& fields, bool undo) {
+    const auto valid_panel = [](const json& f) { return f.at("panel").at("id").is_string() && f.at("created").is_boolean(); };
+    registry.bind_undo("panel", valid_panel, [&doc](const json& fields, bool undo) {
         const json& args = fields.at("panel");
         return fields.at("created").get<bool>() == undo ? remove_panel(doc, args) : add_panel(doc, args);
     });
-    registry.bind_undo("ratio", [&doc](const json& fields, bool undo) {
+    const auto valid_ratio = [](const json& f) {
+        return f.at("id").is_string() && f.at("before").is_number() && f.at("after").is_number();
+    };
+    registry.bind_undo("ratio", valid_ratio, [&doc](const json& fields, bool undo) {
         const std::string id = fields.at("id");
         if (!doc["panels"].contains(id)) return Error("history.conflict", "The panel is gone.", id);
         doc["panels"][id]["ratio"] = fields.at(undo ? "before" : "after");
