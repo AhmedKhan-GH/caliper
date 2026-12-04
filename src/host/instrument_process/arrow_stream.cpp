@@ -1,4 +1,5 @@
 #include "arrow_stream.h"
+#include "../../caliper_codes.gen.h"
 
 #include <arrow/buffer.h>
 #include <arrow/c/bridge.h>
@@ -18,8 +19,11 @@ public:
     arrow::Result<int64_t> Tell() const override { return bytes.size(); }
     arrow::Status Write(const void* data, int64_t count) override {
         if (count < 0 || uint64_t(count) > kMessageBytes - bytes.size())
-            return arrow::Status::CapacityError("The table exceeds the instrument service message limit.");
+            return arrow::Status::CapacityError(caliper_codes::kAppInstrumentProcessResultLimit, ": The table exceeds the instrument service message limit.");
         if (count) {
+            const auto required = bytes.size() + static_cast<size_t>(count);
+            if (required > bytes.capacity())
+                bytes.reserve(std::min<size_t>(kMessageBytes, std::max(required, bytes.capacity() * 2)));
             const auto* begin = static_cast<const uint8_t*>(data);
             bytes.insert(bytes.end(), begin, begin + count);
         }
@@ -31,13 +35,14 @@ private:
 };
 } // namespace
 
-Message encode_table(ArrowArrayStream& input) {
+Message encode_table(ArrowArrayStream& input, size_t* remaining) {
     auto reader = arrow::ImportRecordBatchReader(&input);
     if (!reader.ok()) return failure(reader.status().ToString());
     TableOutput output;
     auto writer = arrow::ipc::MakeStreamWriter(&output, (*reader)->schema());
     if (!writer.ok()) return failure(writer.status().ToString());
     for (;;) {
+        if (remaining) *remaining = kMessageBytes - output.bytes.size();
         auto batch = (*reader)->Next();
         if (!batch.ok()) return failure(batch.status().ToString());
         if (!*batch) break;

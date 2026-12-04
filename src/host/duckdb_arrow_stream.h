@@ -26,6 +26,8 @@ namespace arrow_stream {
 struct State {
     duckdb::unique_ptr<duckdb::QueryResult> result;
     duckdb::ClientProperties props;
+    const size_t* remaining = nullptr;
+    void (*check)(const duckdb::DataChunk&, size_t) = nullptr;
     std::string error;  // last get_next/get_schema failure, for get_last_error
 };
 
@@ -44,7 +46,7 @@ inline int get_schema(ArrowArrayStream* self, ArrowSchema* out) {
 inline int get_next(ArrowArrayStream* self, ArrowArray* out) {
     auto* st = static_cast<State*>(self->private_data);
     try {
-        auto chunk = st->result->Fetch();
+        auto chunk = st->result->FetchRaw();
         if (st->result->HasError()) {
             st->error = st->result->GetError();
             return EIO;
@@ -53,6 +55,8 @@ inline int get_next(ArrowArrayStream* self, ArrowArray* out) {
             out->release = nullptr;  // spec: released empty array = stream end
             return 0;
         }
+        if (st->check) st->check(*chunk, *st->remaining);
+        chunk->Flatten();
         duckdb::ArrowConverter::ToArrowArray(*chunk, out, st->props, {});
         return 0;
     } catch (const std::exception& e) {
@@ -76,8 +80,12 @@ inline void release(ArrowArrayStream* self) {
 // Hand a successful result out as a live ArrowArrayStream. The stream owns
 // the result. The caller keeps the connection locked for a streaming result.
 inline void fill(duckdb::unique_ptr<duckdb::QueryResult> result,
-                 duckdb::ClientProperties props, ArrowArrayStream* out) {
+                 duckdb::ClientProperties props, ArrowArrayStream* out,
+                 const size_t* remaining = nullptr,
+                 void (*check)(const duckdb::DataChunk&, size_t) = nullptr) {
     auto* st = new State;
+    st->remaining = remaining;
+    st->check = check;
     st->result = std::move(result);
     st->props  = std::move(props);
     out->get_schema     = &get_schema;

@@ -66,8 +66,8 @@ Message dispatch(Message& q, RemoteQueryCancellation& cancellation,
     case Op::data_query:
     case Op::open_dataset: {
         auto& runs = caliper_host::host_metrics_store();
-        auto encode = [&](ArrowArrayStream& stream, std::string& error) {
-            result = encode_table(stream);
+        auto encode = [&](ArrowArrayStream& stream, std::string& error, size_t& remaining) {
+            result = encode_table(stream, &remaining);
             if (result.op == Op::error) {
                 error = std::move(result.text);
                 return false;

@@ -55,6 +55,6 @@ inline constexpr const char* kRemoteQueryCancelled = "The instrument service que
 // The consumer finishes with the stream before it returns. It can release
 // the stream. On failure it sets error and returns false. It cannot call
 // back into the store.
-using RemoteArrowConsumer = std::function<bool(ArrowArrayStream&, std::string& error)>;
+using RemoteArrowConsumer = std::function<bool(ArrowArrayStream&, std::string& error, size_t& remaining)>;
 
 }  // namespace caliper_host

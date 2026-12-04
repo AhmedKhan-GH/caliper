@@ -335,7 +335,7 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         StreamOutput rejected;
         CHECK_FALSE(data.proxy->query(oversized.c_str(), &rejected.stream));
         CHECK(rejected.stream.release == nullptr);
-        CHECK(std::string(data.proxy->last_error()).find("limit") != std::string::npos);
+        CHECK(std::string(data.proxy->last_error()).find("app.instrument_process_result_limit") != std::string::npos);
         CHECK(read_table(data.proxy->open_dataset, "proxy_points")->Equals(*dataset));
 
         check_failed_query(data, data.direct->open_dataset, data.proxy->open_dataset,
@@ -350,7 +350,7 @@ TEST_CASE("service proxies: a child exit releases a pending data query") {
     AppStores stores;
     caliper_host::RemoteQueryCancellation cancel;
     caliper_host::DataStore::RemoteSession holder(caliper_host::host_data_store(), cancel);
-    REQUIRE(holder.query("SELECT 1", [&](ArrowArrayStream&, std::string&) {
+    REQUIRE(holder.query("SELECT 1", [&](ArrowArrayStream&, std::string&, size_t&) {
         // The app store stays locked until this callback returns.
         int frames[2], input[2];
         REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, frames) == 0);
@@ -451,6 +451,19 @@ TEST_CASE("service proxies: data transactions end with the instrument") {
 
 TEST_CASE("service proxies: a rejected write result rolls back the write") {
     AppStores stores;
+    caliper_host::RemoteQueryCancellation cancel;
+    caliper_host::DataStore::RemoteSession conversion(caliper_host::host_data_store(), cancel);
+    // A small conversion budget tests nested values without a large allocation.
+    REQUIRE_FALSE(conversion.query("SELECT [{'label': repeat('a', 256)}]", [](
+            ArrowArrayStream& stream, std::string& error, size_t& remaining) {
+        remaining = 128;
+        ArrowArray batch{};
+        const auto result = stream.get_next(&stream, &batch);
+        if (batch.release) batch.release(&batch);
+        if (result) error = stream.get_last_error(&stream);
+        return result == 0;
+    }));
+    CHECK(caliper_host::host_data_store().last_error().find("app.instrument_process_result_limit") != std::string::npos);
     ServiceSession session;
     std::async(std::launch::async, [] {
         const ServiceTables<CaliperDataV1> data(CALIPER_DATA_V1);
@@ -461,7 +474,7 @@ TEST_CASE("service proxies: a rejected write result rolls back the write") {
         StreamOutput rejected;
         REQUIRE_FALSE(data.proxy->query(oversized.c_str(), &rejected.stream));
         CHECK(rejected.stream.release == nullptr);
-        CHECK(std::string(data.proxy->last_error()).find("limit") != std::string::npos);
+        CHECK(std::string(data.proxy->last_error()).find("app.instrument_process_result_limit") != std::string::npos);
         CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 0);
         CHECK(read_table(data.proxy->query, "INSERT INTO samples VALUES (8) RETURNING value")->num_rows() == 1);
         CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 1);

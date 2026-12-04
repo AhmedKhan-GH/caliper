@@ -60,4 +60,4 @@ The header is immutable once published. A future read entry would arrive as `cal
 
 The app owns the metrics database. Instrument jobs send their run IDs, steps, and values to this store. The app shows native scalar series in the Runs panel. A thread outside the instrument frame can use the read revision to query the same store. Results arrive as Arrow IPC record batches. Release the resulting Arrow C stream after use.
 
-Local file reads in a query from an instrument process require regular files.
+Local file reads in a query from an instrument process require regular files. A query reports `app.instrument_process_result_limit` if its conversion buffers or encoded result exceed the message limit.

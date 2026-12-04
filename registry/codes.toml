@@ -782,6 +782,14 @@ copies = [
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bAPP_LAUNCH_REFUSED\b' },
 ]
 
+[entries."app.instrument_process_result_limit"]
+summary = "A table result exceeds the instrument service byte budget."
+source = "src/host/instrument_process/arrow_budget.h"
+status = "active"
+copies = [
+    { file = "src/host/instrument_process/arrow_budget.h", pattern = 'caliper_codes::kAppInstrumentProcessResultLimit' },
+]
+
 [entries."app.instrument_process_service"]
 summary = "The library requires a service that the instrument process cannot supply."
 source = "src/host/instrument_process/session.mm"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "remote_query.h"
+#include "arrow_budget.h"
 #include "regular_query_files.h"
 #include "../duckdb_arrow_stream.h"
 
@@ -92,9 +93,10 @@ bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& c
         bool ok = false;
         try {
             if (!cancellation.cancelled()) {
+                size_t remaining = caliper_surface::service::kMessageBytes;
                 arrow_stream::fill(std::move(result), connection.context->GetClientProperties(),
-                                   &stream.c);
-                ok = (*consume)(stream.c, error);
+                                   &stream.c, &remaining, arrow_budget::check);
+                ok = (*consume)(stream.c, error, remaining);
             }
         } catch (const std::exception& e) {
             error = e.what();
