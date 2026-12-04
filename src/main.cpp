@@ -821,7 +821,8 @@ public:
             // The managed runs (design/hosted-runs.md), over whatever page is
             // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
             // session's card in the panel, the same card as the tray's.
-            runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy());
+            runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy(),
+                              runs_panel_.is_open() ? providers_.metrics_runs() : nullptr);
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {

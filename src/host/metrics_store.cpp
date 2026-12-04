@@ -326,8 +326,10 @@ std::vector<ScalarSeriesInfo> MetricsStore::scalar_series() {
     std::lock_guard<std::mutex> lk(impl_->mu);
     std::vector<ScalarSeriesInfo> out;
     if (!impl_->con) return out;
+    // The row ID breaks ties when more than one point has the largest step.
     auto res = impl_->con->Query(
-        "SELECT run, tag, COUNT(*), MAX(step) FROM scalars GROUP BY run, tag ORDER BY run, tag");
+        "SELECT run, tag, COUNT(*), MAX(step), ARG_MAX(value, (step, rowid)) "
+        "FROM scalars GROUP BY run, tag ORDER BY run, tag");
     if (!res || res->HasError()) return out;
     for (auto chunk = res->Fetch(); chunk; chunk = res->Fetch()) {
         for (duckdb::idx_t row = 0; row < chunk->size(); ++row) {
@@ -336,6 +338,7 @@ std::vector<ScalarSeriesInfo> MetricsStore::scalar_series() {
             s.tag       = duckdb::StringValue::Get(chunk->GetValue(1, row));
             s.points    = chunk->GetValue(2, row).GetValue<int64_t>();
             s.last_step = chunk->GetValue(3, row).GetValue<int64_t>();
+            s.last_value = chunk->GetValue(4, row).GetValue<double>();
             out.push_back(std::move(s));
         }
     }
