@@ -161,9 +161,9 @@ copies = [
 
 [entries.arrow_ipc_library]
 title = "Apache Arrow C++"
-value = "22.0.0"
+value = "19.0.1"
 summary = "Apache Arrow C++ release for IPC streams between the app and an instrument process."
-source = "The apache-arrow-22.0.0 Git tag identifies the upstream release."
+source = "The apache-arrow-19.0.1 Git tag identifies the upstream release."
 status = "active"
 copies = [
     { file = "src/host/instrument_process/arrow.cmake", pattern = 'GIT_TAG apache-arrow-(?P<value>[0-9.]+)' },

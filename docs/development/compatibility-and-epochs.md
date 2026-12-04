@@ -95,7 +95,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Caliper API Prefix | `v0` | Active | Path prefix that routes loopback HTTP endpoints on Caliper API. |
 | LibTorch | `2.5.1` | Active | Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link. |
 | Luau | `0.748` | Active | Pinned upstream Luau release that backs the sandboxed UI piece type checker, compiler, and VM. |
-| Apache Arrow C++ | `22.0.0` | Active | Apache Arrow C++ release for IPC streams between the app and an instrument process. |
+| Apache Arrow C++ | `19.0.1` | Active | Apache Arrow C++ release for IPC streams between the app and an instrument process. |
 <!-- END generated versions -->
 
 ### Instrument ABI Epoch and Service Revisions

@@ -39,10 +39,10 @@
 #define CALIPER_VERSION_LUAU "0.748"
 #define CALIPER_VERSION_LUAU_MAJOR 0
 #define CALIPER_VERSION_LUAU_MINOR 748
-#define CALIPER_VERSION_ARROW_IPC_LIBRARY "22.0.0"
-#define CALIPER_VERSION_ARROW_IPC_LIBRARY_MAJOR 22
+#define CALIPER_VERSION_ARROW_IPC_LIBRARY "19.0.1"
+#define CALIPER_VERSION_ARROW_IPC_LIBRARY_MAJOR 19
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_MINOR 0
-#define CALIPER_VERSION_ARROW_IPC_LIBRARY_PATCH 0
+#define CALIPER_VERSION_ARROW_IPC_LIBRARY_PATCH 1
 
 namespace caliper_versions {
 
@@ -77,9 +77,9 @@ inline constexpr int kLibtorchPatch = 1;
 inline constexpr char kLuau[] = "0.748";
 inline constexpr int kLuauMajor = 0;
 inline constexpr int kLuauMinor = 748;
-inline constexpr char kArrowIpcLibrary[] = "22.0.0";
-inline constexpr int kArrowIpcLibraryMajor = 22;
+inline constexpr char kArrowIpcLibrary[] = "19.0.1";
+inline constexpr int kArrowIpcLibraryMajor = 19;
 inline constexpr int kArrowIpcLibraryMinor = 0;
-inline constexpr int kArrowIpcLibraryPatch = 0;
+inline constexpr int kArrowIpcLibraryPatch = 1;
 
 }  // namespace caliper_versions

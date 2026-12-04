@@ -13,7 +13,7 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
 endif()
 FetchContent_Declare(apache_arrow
     GIT_REPOSITORY https://github.com/apache/arrow.git
-    GIT_TAG apache-arrow-22.0.0
+    GIT_TAG apache-arrow-19.0.1
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR cpp
     ${_arrow_exclude})
