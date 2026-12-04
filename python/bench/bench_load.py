@@ -252,7 +252,7 @@ def union_ns(events):
     return total
 
 
-def describe(sample, before, window, publication):
+def describe(sample, before, window, publication, blueprint):
     tab, start = sample["tab"], sample["start_ns"]
     by_stage = {stage: [] for stage in STAGES}
     for event in window:
@@ -264,6 +264,22 @@ def describe(sample, before, window, publication):
     # The first frame and rebuild spans must originate in this switch.
     for stage in (*REBUILD, "first.frame"):
         by_stage[stage] = [e for e in by_stage[stage] if e.start_ns >= start][:1]
+    opened = by_stage["instrument.open"]
+    origin = opened[0].start_ns if opened else start
+    if opened:
+        for stage in ("instrument.read", "instrument.parse", "instrument.validate"):
+            by_stage[stage] = [e for e in by_stage[stage] if e.thread == opened[0].thread
+                               and origin <= e.start_ns and e.end_ns <= opened[0].end_ns]
+    first_frame = by_stage["first.frame"]
+    draw_end = first_frame[0].end_ns if first_frame else sample["end_ns"]
+    for stage in ("luau.check", "luau.compile", "shader.create", "pipeline.create", "gpu.upload",
+                  "gpu.upload_wait", "gate.decision", "source.transfer"):
+        by_stage[stage] = [e for e in by_stage[stage] if origin <= e.end_ns <= draw_end]
+    required_sources = {source.get("catalog", "").removeprefix("live:") for source in blueprint.get("source", ())}
+    by_stage["source.transfer"] = [e for e in by_stage["source.transfer"] if e.item in required_sources]
+    program_ids = {p["id"] for p in blueprint.get("program", ())}
+    for stage in ("run.install", "run.compile", "run.warmup", "run.first_publish"):
+        by_stage[stage] = [e for e in by_stage[stage] if e.item in program_ids]
     status, fresh, pending, unknown, arrivals = publication
     after = inventory((*before, *window))
     sample.update(
@@ -272,8 +288,6 @@ def describe(sample, before, window, publication):
         fresh_programs=fresh, pending_programs=pending, unconfirmed_programs=unknown,
         first_publications={key: asdict(event) for key, event in arrivals.items()},
     )
-    opened = by_stage["instrument.open"]
-    origin = opened[0].start_ns if opened else start
     for stage, events in by_stage.items():
         duration = sum(e.ns for e in events) if events else None
         reason = "observed" if events else "no_event"
@@ -395,7 +409,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
             "start_ns": launch_start, "end_ns": end, "view": outcome, "valid_state": True,
             "viewer_pid": app.pid, "run_id": run, "run_after": first_entry, "work": work.name,
             "load_1m": [load_start, os.getloadavg()[0]],
-        }, before, window, publication))
+        }, before, window, publication, args.blueprints["grand_tour"]))
 
         paused_step = None
         if state == "ended":
@@ -431,7 +445,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
                 "start_ns": start, "end_ns": end, "view": outcome, "valid_state": valid,
                 "viewer_pid": app.pid, "run_id": run, "run_before": prior, "run_after": after, "work": work.name, **scan,
                 "load_1m": [load_start, os.getloadavg()[0]],
-            }, before, window, publication))
+            }, before, window, publication, args.blueprints[tab]))
             if not valid:
                 raise Fail(f"{state} pass {repeat} lost its run state during {tab}")
             previous = tab
@@ -510,7 +524,7 @@ def report(stream, mode, metadata, rows):
         print("\nView times and run wait start at instrument.open when the command has a trace. "
               "Other times sum the logged spans. Viewer rebuild counts each interval once and excludes nested stages. "
               "Dashes mark missing or inapplicable times. "
-              "Source transfers are time-correlated with the switch.", file=stream)
+              "Transfer spans cover declared sources through the first complete frame or the end of observation.", file=stream)
         print("\n| State | Pass | From | Tab | View | Stage | ms | Records | Status | Detail |", file=stream)
         print("|---|---|---|---|---|---|---:|---:|---|---|", file=stream)
         for row in rows:
@@ -571,8 +585,8 @@ def main():
     args.out = args.out.expanduser()
     args.work.mkdir(parents=True, exist_ok=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    programs = {tab: {p["id"]: p for p in tomllib.loads(blueprint_path(tab).read_text(encoding="utf-8"))["program"]
-                      if "wgsl" in p} for tab in TABS}
+    args.blueprints = {tab: tomllib.loads(blueprint_path(tab).read_text(encoding="utf-8")) for tab in TABS}
+    programs = {tab: {p["id"]: p for p in bp["program"] if "wgsl" in p} for tab, bp in args.blueprints.items()}
     metadata = provenance(args)
     rows = []
     with args.out.open("x", encoding="utf-8") as stream:
