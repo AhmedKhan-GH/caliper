@@ -5,6 +5,7 @@
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
+#include "ui/frame_textures.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/ui_recovery.h"
@@ -1978,6 +1979,7 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
 struct CachedDrawList {
     bool valid = false;
     std::vector<ImDrawCmd> cmds;
+    FrameTextures textures;
     std::vector<ImDrawIdx> indices;
     std::vector<ImDrawVert> vertices;
     unsigned int vtx_current_idx = 0;
@@ -1986,6 +1988,7 @@ struct CachedDrawList {
     void clear() {
         valid = false;
         cmds.clear();
+        textures.clear();
         indices.clear();
         vertices.clear();
         vtx_current_idx = 0;
@@ -2036,6 +2039,11 @@ void capture_cached_draw_list(
             }
             if (cmd.ElemCount == 0 && cmd.UserCallback == nullptr)
                 continue;
+            if (!cmd.TexRef._TexData && cmd.TexRef._TexID != ImTextureID_Invalid) {
+                const auto& frame = frame_textures();
+                const auto it = frame.find(cmd.TexRef._TexID);
+                if (it != frame.end()) out.textures.insert(*it);
+            }
             ImDrawCmd rel = cmd;
             rel.VtxOffset += vtx_base;
             rel.IdxOffset += idx_base;
@@ -2098,6 +2106,9 @@ bool replay_cached_draw_list(
     if (dl->VtxBuffer.Size != 0 || dl->IdxBuffer.Size != 0 || dl->CmdBuffer.Size <= 0)
         return false;
 
+    // The panel can replace its cache before this frame reaches the renderer.
+    if (!cached.textures.empty())
+        frame_textures().insert(cached.textures.begin(), cached.textures.end());
     const ImDrawCmd tail_template = dl->CmdBuffer.back();
     const int n_vtx = static_cast<int>(cached.vertices.size());
     const int n_idx = static_cast<int>(cached.indices.size());
