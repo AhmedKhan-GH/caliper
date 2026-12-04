@@ -170,6 +170,8 @@ struct Resolved {
 };
 Resolved resolve_imports(const blueprint::Piece& piece);
 
+// Write the manifest with the caller's JSON representation of floating-point fields.
+std::string manifest_json(const blueprint::Piece& piece, std::string (*float_text)(double));
 // The manifest as RFC 8785 canonical JSON, without `hash` and without the
 // files: the bytes that the hash covers, the same on every platform.
 std::string canonical_manifest(const blueprint::Piece& piece);

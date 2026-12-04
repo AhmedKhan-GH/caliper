@@ -440,6 +440,30 @@ TEST_CASE("the open blueprint is edited with dry runs, diffs, warnings and exact
     CHECK(v["errors"][0]["code"] == "blueprint.missing_slot");
     CHECK(ok(*f.s, "blueprint.validate")["valid"] == true);
 
+    // This whole-valued float exceeds the safe integer range of the blueprint format.
+    const auto previous = f.s->open_blueprint()->blueprint;
+    const std::string with_piece = R"(caliper_blueprint = 4
+[[piece]]
+name = "large_gain"
+version = 1
+[[piece.params]]
+name = "gain"
+default = 1.0e16
+[piece.ui]
+frame_ms = 4.0
+[piece.files]
+ui = "return { draw = function(ctx) end }"
+)";
+    ok(*f.s, "blueprint.set_text", {{"text", with_piece}});
+    ok(*f.s, "history.undo");
+    CHECK(f.s->open_blueprint()->blueprint == previous);
+    ok(*f.s, "history.redo");
+    const auto restored = f.s->open_blueprint()->blueprint;
+    REQUIRE(restored.pieces.size() == 1);
+    REQUIRE(restored.pieces.front().params.size() == 1);
+    CHECK(restored.pieces.front().params.front().default_value == 1.0e16);
+    ok(*f.s, "history.undo");
+
     // Opening another blueprint, then undoing, returns to this one with its changes.
     const std::string mine = f.s->open_blueprint()->text;
     ok(*f.s, "blueprint.new", {{"title", "Two"}});

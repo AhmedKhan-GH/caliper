@@ -2201,8 +2201,9 @@ json to_json(const PieceRef& r) {
     return j;
 }
 
-json to_json(const Piece& piece) {
-    json j = json::parse(programs::canonical_manifest(piece));
+static json piece_json(const Piece& piece, bool snapshot) {
+    const auto float_text = [](double value) { return json(value).dump(); };
+    json j = json::parse(snapshot ? programs::manifest_json(piece, float_text) : programs::canonical_manifest(piece));
     if (!piece.hash.empty()) j["hash"] = piece.hash;
     json files = json::object();
     static constexpr std::pair<const char*, const char*> kFileParts[] = {
@@ -2216,6 +2217,8 @@ json to_json(const Piece& piece) {
     if (!files.empty()) j["files"] = std::move(files);
     return j;
 }
+
+json to_json(const Piece& piece) { return piece_json(piece, false); }
 
 json to_json(const Program& p) {
     json j = json::object();
@@ -2307,7 +2310,7 @@ json to_json(const LayoutNode& n) {
     return j;
 }
 
-json to_json(const Blueprint& blueprint) {
+static json blueprint_json(const Blueprint& blueprint, bool snapshot) {
     json j = json::object();
     j["caliper_blueprint"] = blueprint.version;
     json inst = json::object();
@@ -2343,7 +2346,7 @@ json to_json(const Blueprint& blueprint) {
     }
     if (!blueprint.pieces.empty()) {
         json list = json::array();
-        for (const Piece& p : blueprint.pieces) list.push_back(to_json(p));
+        for (const Piece& p : blueprint.pieces) list.push_back(piece_json(p, snapshot));
         j[kPiecesKey] = std::move(list);
     }
     if (!blueprint.provenance.empty()) j["provenance"] = to_json(blueprint.provenance);
@@ -2351,6 +2354,10 @@ json to_json(const Blueprint& blueprint) {
     if (!blueprint.x.is_null()) j["x"] = blueprint.x;
     return j;
 }
+
+json to_json(const Blueprint& blueprint) { return blueprint_json(blueprint, false); }
+
+std::string to_snapshot_text(const Blueprint& blueprint) { return blueprint_json(blueprint, true).dump(); }
 
 std::string to_json_text(const Blueprint& blueprint) {
     try {

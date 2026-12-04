@@ -27,7 +27,7 @@ json stage_fields(const Document& d) {
     return {{"staged", d.staged},
             {"staged_origin", command_origin_name(d.staged_origin)},
             {"displayed_blueprint",
-             d.displayed_blueprint ? json(blueprint::to_json_text(*d.displayed_blueprint)) : json(nullptr)},
+             d.displayed_blueprint ? json(blueprint::to_snapshot_text(*d.displayed_blueprint)) : json(nullptr)},
             {"displayed_instrument_id", optional_text(d.displayed_instrument_id)},
             {"displayed_path", optional_text(d.displayed_path)},
             {"displayed_saved_text", d.displayed_saved_text}};
@@ -52,7 +52,7 @@ void display_working_document(Document& d) {
 }
 
 json document_fields(const Document& d) {
-    return {{"id", d.id}, {"blueprint", blueprint::to_json_text(d.blueprint)},
+    return {{"id", d.id}, {"blueprint", blueprint::to_snapshot_text(d.blueprint)},
             {"instrument_id", optional_text(d.instrument_id)}, {"path", optional_text(d.path)},
             {"saved_text", d.saved_text}, {"stage", stage_fields(d)}};
 }
@@ -115,8 +115,8 @@ UndoRecord Session::Impl::replace_document(Document next) {
 
 UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merging, std::size_t /*bytes*/,
                                            std::optional<bool> set_staged, CommandOrigin stage_origin) {
-    json fields{{"document_id", doc->id}, {"merging", merging}, {"before", blueprint::to_json_text(doc->blueprint)},
-                {"before_stage", stage_fields(*doc)}, {"after", blueprint::to_json_text(after)}};
+    json fields{{"document_id", doc->id}, {"merging", merging}, {"before", blueprint::to_snapshot_text(doc->blueprint)},
+                {"before_stage", stage_fields(*doc)}, {"after", blueprint::to_snapshot_text(after)}};
     if (set_staged.has_value()) {
         if (*set_staged && !doc->staged) {
             display_working_document(*doc);
