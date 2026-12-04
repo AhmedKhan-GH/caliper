@@ -240,7 +240,7 @@
         ],
         "type": "object"
       },
-      "summary": "Stops the named instrument process and returns to its fault card. Restart opens a fresh instance. The command cannot be undone."
+      "summary": "Stops the named instrument process. If its page is open, the app shows its fault card. The command cannot be undone."
     },
     {
       "agents": true,

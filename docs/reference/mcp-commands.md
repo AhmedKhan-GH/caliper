@@ -60,7 +60,7 @@ Application commands inspect host versions, list instruments, and switch the act
 | `app_info` | `app.info` | `read` | `read-only` | None | Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing. |
 | `app_instruments` | `app.instruments` | `read` | `read-only`, `frame-thread` | None | Lists the instruments that the app found. Each entry includes its manifest id, version, kind, folder, and status. The reason describes a refusal or a fault. Use the id with app.launch. |
 | `app_launch` | `app.launch` | `change` | `frame-thread` | `id` (string, required) | Opens an instrument by its manifest id. An attached live session stays attached. A separate process reports PENDING until its first frame. After a process fault, this command starts a new process and loads the library again. A workspace blueprint opens with instrument.open from the caller's origin. If the open requires approval to replace unsaved changes, the status is PENDING_APPROVAL. The note explains how to check the result. If the person denies the open, the app keeps the current page. |
-| `app_stop_instrument` | `app.stop_instrument` | `run` | `frame-thread` | `id` (string, required) | Stops the named instrument process and returns to its fault card. Restart opens a fresh instance. The command cannot be undone. |
+| `app_stop_instrument` | `app.stop_instrument` | `run` | `frame-thread` | `id` (string, required) | Stops the named instrument process. If its page is open, the app shows its fault card. The command cannot be undone. |
 
 ## Catalog Commands
 

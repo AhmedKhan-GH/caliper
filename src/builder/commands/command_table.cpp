@@ -709,7 +709,7 @@ const Row kRows[] = {
      R"json({"id": "com.example.my-viewer"})json"},
 
     {"app.stop_instrument", false, false, true,
-     "Stops the named instrument process and returns to its fault card. Restart opens a fresh instance. "
+     "Stops the named instrument process. If its page is open, the app shows its fault card. "
      "The command cannot be undone.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],
       "properties":{"id":{"type":"string","description":"The manifest id of the instrument to stop."}}})json",

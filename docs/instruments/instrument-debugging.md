@@ -19,9 +19,11 @@ The child supports the UI, log, jobs, and device services. If the manifest requi
 
 If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child sends no frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
 
-When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. Select **Stop** in the Inspector if cleanup stalls.
+During a resize, the app waits for a complete frame at the new size before it sends clicks. The app combines consecutive pointer moves. If input exceeds the queue limit, the app discards that batch and releases held keys and buttons.
 
-The `app.stop_instrument` command stops the process for the specified manifest ID. The command uses the run permission and has no undo step. The `app.launch` command can restart the instrument after a process fault. It reports `PENDING` until the first complete frame arrives.
+When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. If you switch workspaces during cleanup, the Inspector still lists the closing process. Select **Stop** there if cleanup stalls.
+
+The `app.stop_instrument` command stops the process for the specified manifest ID. If its page is open, the app shows the fault card. If you view another page, that page stays open. The command uses the run permission and has no undo step. The `app.launch` command can restart the instrument after a process fault. It reports `PENDING` until the first complete frame arrives.
 
 ## Debugger Attachment
 
