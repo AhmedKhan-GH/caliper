@@ -1,3 +1,4 @@
+#include "instrument_process/regular_query_files.h"
 #include "instrument_process/data_store_internal.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also metrics.v1_1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
@@ -77,6 +78,7 @@ bool DataStore::open(const std::string& path) {
     try {
         const char* target = (path == ":memory:") ? nullptr : path.c_str();
         duckdb::DBConfig cfg;
+        configure_query_files(cfg);
         duckdb_apply_resolved_limits(
             "DATA", caliper_env::kDuckdbDataThreads,
             caliper_env::kDuckdbDataMemoryLimit, kDataDuckDBLimits,

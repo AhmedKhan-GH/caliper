@@ -1,3 +1,4 @@
+#include "instrument_process/regular_query_files.h"
 #include "metrics_store.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also data.v1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
@@ -95,6 +96,7 @@ bool MetricsStore::open(const std::string& path) {
     // terminate the host. Same guard as ArtifactStore/DataStore.
     try {
         duckdb::DBConfig cfg;
+        configure_query_files(cfg);
         duckdb_apply_resolved_limits(
             "METRICS", caliper_env::kDuckdbMetricsThreads,
             caliper_env::kDuckdbMetricsMemoryLimit, kMetricsDuckDBLimits,

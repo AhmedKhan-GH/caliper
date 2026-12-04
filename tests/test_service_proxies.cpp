@@ -16,6 +16,7 @@
 #include "job_system.h"
 #include "instrument_process/service_proxy.h"
 #include "instrument_process/arrow_stream.h"
+#include "instrument_process/data_session.h"
 #include "test_temp.h"
 
 #include <array>
@@ -32,6 +33,7 @@
 #include <utility>
 #include <vector>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -283,6 +285,23 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         const auto opened_by_proxy = read_table(data.proxy->open_dataset, "proxy_points");
         CHECK(registered_by_proxy->Equals(*opened_by_proxy, /*check_metadata=*/true));
 
+        AppData files;
+        fs::create_directories(files.root);
+        const auto csv = files.root / "samples.csv";
+        std::ofstream(csv) << "value\n3\n";
+        REQUIRE(data.proxy->register_dataset("sample_file", csv.c_str()));
+        CHECK(read_table(data.proxy->open_dataset, "sample_file")->num_rows() == 1);
+        const auto special = files.root / "stream.csv";
+        int pipe_fds[2];
+        REQUIRE(pipe(pipe_fds) == 0);
+        constexpr char rows[] = "value\n3\n";
+        REQUIRE(write(pipe_fds[1], rows, sizeof(rows) - 1) == sizeof(rows) - 1);
+        close(pipe_fds[1]);
+        fs::create_symlink("/dev/fd/" + std::to_string(pipe_fds[0]), special);
+        CHECK_FALSE(data.proxy->register_dataset("sample_device", special.c_str()));
+        CHECK(std::string(data.proxy->last_error()).find("regular file") != std::string::npos);
+        close(pipe_fds[0]);
+
         const auto empty_sql = "SELECT * FROM points WHERE FALSE";
         const auto empty = read_table(data.direct->query, empty_sql);
         REQUIRE(empty->num_rows() == 0);
@@ -320,6 +339,55 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         CHECK(read_table(data.proxy->query, empty_sql)->num_rows() == 0);
         CHECK(data.proxy->last_error() == last_error);
     }).get();
+}
+
+TEST_CASE("service proxies: a child exit releases a pending data query") {
+    AppStores stores;
+    caliper_host::RemoteQueryCancellation cancel;
+    caliper_host::DataStore::RemoteSession holder(caliper_host::host_data_store(), cancel);
+    REQUIRE(holder.query("SELECT 1", [&](ArrowArrayStream&, std::string&) {
+        // The app store stays locked until this callback returns.
+        int frames[2], input[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, frames) == 0);
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, input) == 0);
+        auto server = ipc::Server::start(frames[0]);
+        REQUIRE(server);
+        int store = ipc::accept_lane(frames[1]);
+        int status = ipc::accept_lane(frames[1]);
+        REQUIRE(store >= 0);
+        REQUIRE(status >= 0);
+        close(frames[0]);
+        close(frames[1]);
+
+        ipc::Message query{ipc::Op::data_query};
+        query.name = "SELECT 1";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ipc::kCallTimeoutMs);
+        REQUIRE(ipc::send_message(input[0], query, deadline));
+        shutdown(input[0], SHUT_WR);
+        // After fork the child uses only async-signal-safe system calls.
+        auto child = fork();
+        if (child == 0) {
+            char bytes[256];
+            ssize_t n;
+            while ((n = read(input[1], bytes, sizeof(bytes))) > 0) {
+                if (write(store, bytes, n) != n) _exit(1);
+            }
+            _exit(n == 0 ? 0 : 1);
+        }
+        REQUIRE(child > 0);
+        close(input[0]);
+        close(input[1]);
+        close(store);
+        close(status);
+        int result = 0;
+        REQUIRE(waitpid(child, &result, 0) == child);
+        REQUIRE(WIFEXITED(result));
+        REQUIRE(WEXITSTATUS(result) == 0);
+        while (!server->finish() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(ipc::kRefreshMs));
+        CHECK(server->finish());
+        return true;
+    }));
 }
 
 TEST_CASE("service proxies: incomplete Arrow replies leave the output untouched") {

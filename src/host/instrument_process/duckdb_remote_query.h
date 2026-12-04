@@ -1,6 +1,7 @@
 #pragma once
 
 #include "remote_query.h"
+#include "regular_query_files.h"
 #include "../duckdb_arrow_stream.h"
 
 #include <duckdb/main/client_context_state.hpp>
@@ -30,7 +31,7 @@ public:
         std::lock_guard lock(cancellation_.mutex_);
         if (cancellation_.cancelled_) return;
         connection_.context->registered_state->Insert(
-            kStateName, duckdb::make_shared_ptr<QueryBeginState>(cancellation_));
+            kRemoteQueryState, duckdb::make_shared_ptr<QueryBeginState>(cancellation_));
         cancellation_.connection_ = &connection_;
         cancellation_.interrupt_ = [](void* con) {
             static_cast<duckdb::Connection*>(con)->Interrupt();
@@ -43,7 +44,7 @@ public:
         std::lock_guard lock(cancellation_.mutex_);
         cancellation_.interrupt_ = nullptr;
         cancellation_.connection_ = nullptr;
-        connection_.context->registered_state->Remove(kStateName);
+        connection_.context->registered_state->Remove(kRemoteQueryState);
         connection_.context->ClearInterrupt();
     }
 
@@ -53,7 +54,6 @@ public:
     bool armed() const { return armed_; }
 
 private:
-    static constexpr const char* kStateName = "caliper_remote_query";
     duckdb::Connection& connection_;
     RemoteQueryCancellation& cancellation_;
     bool armed_ = false;
