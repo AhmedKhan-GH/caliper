@@ -10,6 +10,7 @@
 #include "builder/agent_settings.h"
 #include "builder/builder_pane.h"
 #include "builder/panel_renderer.h"
+#include "builder/save_prompt.h"
 #include "builder/blueprint_page_layout.h"
 #include "builder/widget_app.h"
 #include "builder/widget_surface.h"
@@ -231,6 +232,8 @@ struct BlueprintPage::Impl {
     bool dirty = false;
     bool restore_loading = false;
     bool layout_locked = false;
+    std::string tab_target;
+    bool revealing_tab = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
     // it was never saved: what ⌘O Open in browser shows.
@@ -754,6 +757,17 @@ struct BlueprintPage::Impl {
     }
 
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
+        if (open_id && !tab_target.empty() && *open_id == tab_target) {
+            // Instruments can use identical panel IDs for different data and GPU resources.
+            // Drop the old view before a new panel can reuse its last complete frame.
+            runtime->clear_blueprint();
+            if (widget) widget->surface().close();
+            if (builder) builder->set_build_mode(false);
+            focused.clear();
+            command_open = false;
+            tab_target.clear();
+            revealing_tab = true;
+        }
         runtime->set_blueprint(blueprint);
         has_blueprint = true;
         const auto& a = blueprint.instrument;
@@ -907,8 +921,6 @@ struct BlueprintPage::Impl {
                                        ImGuiWindowFlags_NoScrollWithMouse;
         const bool open = ImGui::Begin("##caliper_blueprint_page", nullptr, flags);
         ImGui::PopStyleVar(3);
-        for (auto it = items.begin(); it != items.end();)
-            it = it->first == "menu:remove" ? std::next(it) : items.erase(it);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
             const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
             caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
@@ -933,6 +945,7 @@ struct BlueprintPage::Impl {
             ViewLoading loading(recovering);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
+            ViewLoading loading(revealing_tab && !building());
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
                 // takes the page's focus when the page changed it and gives
@@ -1021,8 +1034,13 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            panel_menu();
-            take_remove();
+            if (revealing_tab && loading.gate()) {
+                draw_project_loading(area, *loading.gate());
+            } else {
+                revealing_tab = false;
+                panel_menu();
+                take_remove();
+            }
         }
         ImGui::End();
     }
@@ -1164,6 +1182,7 @@ bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
         const cb::CommandResult r = f->get();
         f.reset();
         if (is_new && r.ok) im.new_done = true;
+        if (!is_new && !r.ok) im.tab_target.clear();
         if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
         if (was_new) *was_new = is_new;
         return true;
@@ -1194,14 +1213,25 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     return true;
 }
 
-BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape) {
+BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape, SavePrompt* prompt) {
     Impl& im = *impl_;
     im.bind(session);
     im.apply_pending_ollama(session);
     im.refresh(session);
     Result r;
     bool clicked_command = false;
+    for (auto it = im.items.begin(); it != im.items.end();)
+        it = it->first == "menu:remove" ? std::next(it) : im.items.erase(it);
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
+    if (prompt && im.has_blueprint && !im.from_file) {
+        const auto target = prompt->instruments.tabs.draw(im.instrument_id,
+            prompt->waiting() || prompt->instruments.active() || im.request.has_value(), im.items);
+        if (!target.empty()) {
+            prompt->ask("open " + target, [this, &session, target] {
+                if (request_open(session, target)) impl_->tab_target = target;
+            });
+        }
+    }
     im.draw_blueprint();
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
@@ -1467,6 +1497,8 @@ const std::string& BlueprintPage::focused_panel() const { return impl_->focused;
 void BlueprintPage::focus_panel(const std::string& panel_id) { impl_->focused = panel_id; }
 
 void BlueprintPage::leave() {
+    impl_->tab_target.clear();
+    impl_->revealing_tab = false;
     // An open prompt closes with the page: its preview is discarded. The page
     // opens again out of build mode.
     if (impl_->widget) impl_->widget->surface().close();
@@ -1562,7 +1594,7 @@ std::string BlueprintPage::open_title(AppSession&) { return {}; }
 bool BlueprintPage::has_unsaved_blueprint(AppSession&) { return false; }
 bool BlueprintPage::importing() const { return false; }
 void BlueprintPage::enter(AppSession&) {}
-BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool) { return {}; }
+BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*) { return {}; }
 void BlueprintPage::set_seams(Seams) {}
 bool BlueprintPage::build_mode() const { return false; }
 void BlueprintPage::set_build_mode(bool) {}

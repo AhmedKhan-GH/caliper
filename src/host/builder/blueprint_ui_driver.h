@@ -105,6 +105,7 @@
 //   pane focus <panel>   wait until the builder's focused panel is <panel>
 //   page <name>          wait until the app shows that page (landing, blueprint,
 //                        live, instrument)
+//   tab <id>             wait for the selected project tab with this workspace ID
 //   browser note <text>|none
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
@@ -684,6 +685,13 @@ public:
             for (std::string p; words >> p;) paths.push_back(p);
             drop_(paths);
             next("dropped " + std::to_string(paths.size()) + " files");
+            return;
+        }
+        if (s.verb == "tab") {
+            float rect[4];
+            if (page_ != "blueprint" || !page.item_rect("selected-tab:" + s.arg, rect))
+                return patience("the selected project tab is not " + s.arg);
+            next("selected project tab " + s.arg);
             return;
         }
         if (s.verb == "page") {

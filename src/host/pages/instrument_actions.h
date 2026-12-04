@@ -3,6 +3,7 @@
 #include "pages/landing_screen.h"
 
 #if CALIPER_WITH_BUILDER
+#include "pages/project_tabs.h"
 #include <caliper_builder/blueprint/blueprint.h>
 #include <caliper_builder/commands/command.h>
 
@@ -20,7 +21,8 @@ class SavePrompt;
 class InstrumentActions {
 public:
     void reset() { *this = {}; }
-    void set_catalog(const InstrumentLoader& loader) { loader_ = &loader; journal_.reset(); scan_.reset(); }
+    void set_catalog(const InstrumentLoader& loader) { loader_ = &loader; tabs.refresh(loader); journal_.reset(); scan_.reset(); }
+    ProjectTabs tabs;
     void bind(LandingScreen::Context& ctx, AppSession& app, SavePrompt& prompt);
     std::optional<bool> original(AppSession& app, const std::string& id);
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);
