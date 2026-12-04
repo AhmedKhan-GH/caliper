@@ -15,7 +15,7 @@ std::string landing_workspace(const CommandLine& cl);
 #if CALIPER_WITH_BUILDER
 void remember_demo_workspace(const std::string& id);
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
-                            std::function<void()> launch);
+                            const std::string& instrument, std::string& pending_demo, std::string& pending_instrument);
 struct DemoNavigation {
     std::string& pending_document;
     caliper_api::CommandSource& source;

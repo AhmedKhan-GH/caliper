@@ -1659,10 +1659,8 @@ private:
             }
             if (item.checking || !item.installing_feature.empty() || item.demo.status == "Installing") return;
         }
-        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, [this, demo_id, instrument] {
-            pending_demo_launch_id_ = demo_id;
-            pending_demo_instrument_ = instrument;
-        });
+        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, instrument,
+                                             pending_demo_launch_id_, pending_demo_instrument_);
     }
 
     void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {}) {

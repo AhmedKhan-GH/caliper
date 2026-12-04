@@ -40,7 +40,11 @@ void remember_demo_workspace(const std::string& id) {
 
 // On a switch, check the document in each workspace before leaving or replacing it.
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
-                            std::function<void()> launch) {
+                            const std::string& instrument, std::string& pending_demo, std::string& pending_instrument) {
+    auto launch = [id = demo.id, instrument, &pending_demo, &pending_instrument] {
+        pending_demo = id;
+        pending_instrument = instrument;
+    };
     const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace";
     std::error_code ec;
     if (!std::filesystem::equivalent(current, target, ec))
