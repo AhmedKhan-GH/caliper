@@ -671,6 +671,24 @@ TEST_CASE("rename and remove restore both saved files and preserve the open draf
     CHECK(f.s->open_blueprint()->text == draft);
 }
 
+TEST_CASE("two removes with the same merge key restore each instrument in its own undo step") {
+    Fixture f("instrument-remove-merge");
+    ok(*f.s, "blueprint.new", {{"title", "First"}});
+    ok(*f.s, "instrument.save", {{"id", "first"}});
+    ok(*f.s, "instrument.copy", {{"from", "first"}, {"id", "second"}});
+    const auto root = f.ws + "/instruments/";
+    const auto first = read_text(root + "first/first.caliper.toml");
+    const auto second = read_text(root + "second/second.caliper.toml");
+    for (const auto id : {"first", "second"})
+        REQUIRE(invoke(*f.s, "instrument.remove", {{"id", id}}, kUi, {}, "delete").ok);
+    ok(*f.s, "history.undo");
+    CHECK(read_text(root + "second/second.caliper.toml") == second);
+    CHECK_FALSE(fs::exists(root + "first"));
+    ok(*f.s, "history.undo");
+    CHECK(read_text(root + "first/first.caliper.toml") == first);
+    CHECK(read_text(root + "second/second.caliper.toml") == second);
+}
+
 TEST_CASE("file commands preserve both files when either contains invalid UTF-8") {
     Fixture f("instrument-file-encoding");
     ok(*f.s, "blueprint.new", {{"title", "First"}});

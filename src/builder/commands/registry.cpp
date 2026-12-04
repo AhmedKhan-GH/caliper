@@ -468,6 +468,10 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
     if (it == commands_.end())
         return CommandResult::failure(inv.id, Error(caliper_codes::kCommandUnknown, "No command is named " + inv.name + ".", "name"));
     const Entry& entry = it->second;
+    // Each saved file operation owns its snapshot, even when a caller reuses a merge key.
+    if (inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
+        inv.name == "instrument.remove" || inv.name == "instrument.save")
+        inv.merge_key.clear();
     // A null or blank string on an optional argument whose schema excludes it
     // is the argument left out, so the policy, the review, the journal and the
     // handler see the call as it is understood.
