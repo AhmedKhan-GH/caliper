@@ -1,7 +1,6 @@
 #pragma once
 
 #include <imgui_internal.h>
-#include <caliper_builder/source_gate.h>
 
 #include <map>
 #include <string>
@@ -11,8 +10,6 @@ namespace caliper_host {
 
 class InstrumentLoader;
 struct BuiltInDemo;
-
-void draw_project_loading(const ImRect& area, const caliper::SourceGate& gate);
 
 class ProjectTabs {
 public:

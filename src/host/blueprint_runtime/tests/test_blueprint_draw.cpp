@@ -4,6 +4,8 @@
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
 #include "../../env_gen.h"
+#include "pages/view_loading.h"
+#include "ui_piece/ui_imgui.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 
@@ -512,6 +514,38 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
         const int x1 = (int)frame.content.Max.x, y1 = (int)frame.content.Max.y;
         CHECK(img.count(near(c->look().accent, 4), x0, y0, x1, y1).n > 200);
         CHECK(img.count(bright, x0, y0, x1, y1).n > 50);
+    }
+    // An opaque first-frame card holds the project. A terminal source error releases it.
+    {
+        BlueprintPanelView view;
+        view.data.id = "world";
+        view.data.primitive = blueprint::Primitive::scene;
+        PanelProgress first_frame;
+        first_frame.active = true;
+        first_frame.label = "Rendering first frame";
+        view.progress = first_frame;
+        for (const bool unavailable : {false, true}) {
+            view.scene = [unavailable](const ImRect& area) {
+                if (unavailable) {
+                    caliper::SourceGate gate;
+                    gate.total = 1;
+                    gate.unavailable = true;
+                    caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+                }
+                return true;
+            };
+            render(640, 400, [&](const ImRect& area) {
+                ViewLoading project(true);
+                draw_blueprint_panel(view, area, c->look(), c->textures());
+                CHECK((project.gate() != nullptr) == !unavailable);
+            });
+        }
+        view.data.state = {PanelStateKind::offline, "Source offline", "world"};
+        render(640, 400, [&](const ImRect& area) {
+            ViewLoading project(true);
+            draw_blueprint_panel(view, area, c->look(), c->textures());
+            CHECK_FALSE(project.gate());
+        });
     }
     // Indeterminate bar animates a bronze segment even without counts.
     {

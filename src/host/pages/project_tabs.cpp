@@ -2,21 +2,11 @@
 #include "pages/project_tabs.h"
 #include "demo_workspace.h"
 #include "instrument_loader.h"
-#include "ui_piece/ui_imgui.h"
 #include "ui/sternbild_theme.h"
 
 #include <algorithm>
 
 namespace caliper_host {
-
-void draw_project_loading(const ImRect& area, const caliper::SourceGate& gate) {
-    ImGui::SetCursorScreenPos(area.Min);
-    // This last child covers the panel children and takes their mouse input while they load.
-    ImGui::BeginChild("##project-loading", area.GetSize(), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
-    ImGui::EndChild();
-}
 
 void ProjectTabs::refresh(const InstrumentLoader& loader, const BuiltInDemo* demo) {
     std::vector<Tab> next;

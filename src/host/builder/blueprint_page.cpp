@@ -945,11 +945,9 @@ struct BlueprintPage::Impl {
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
-            ViewLoading loading(recovering);
+            ViewLoading loading(recovering || (group_panel_loading && !building()));
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
-            // A piece can discover more required sources after its first draw.
-            ViewLoading loading(group_panel_loading && !building());
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
                 // takes the page's focus when the page changed it and gives
@@ -964,20 +962,9 @@ struct BlueprintPage::Impl {
                 focus_and_frame();
             }
             ImGui::EndDisabled();
-            if (recovering) {
-                if (app->worker_busy())
-                    ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
-                if (const auto* gate = loading.gate()) {
-                    ImGui::SetCursorScreenPos(area.Min);
-                    ImGui::BeginChild("##restore_status", area.GetSize(), ImGuiChildFlags_None,
-                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                    caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
-                    ImGui::EndChild();
-                    ImGui::End();
-                    return;
-                }
-                restore_loading = false;
-            }
+            if (recovering && app->worker_busy())
+                ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+            if (recovering && !loading.gate()) restore_loading = false;
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
                 // during runtime->draw(); flush_ui_state_writes() is an idempotent fallback and
@@ -1038,8 +1025,12 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            if (loading.gate()) {
-                draw_project_loading(area, *loading.gate());
+            if (const auto* gate = loading.gate()) {
+                ImGui::SetCursorScreenPos(area.Min);
+                ImGui::BeginChild("##view_status", area.GetSize(), ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
+                ImGui::EndChild();
             } else {
                 panel_menu();
                 take_remove();
