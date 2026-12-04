@@ -233,7 +233,7 @@ struct BlueprintPage::Impl {
     bool restore_loading = false;
     bool layout_locked = false;
     std::string tab_target;
-    bool revealing_tab = false;
+    bool group_panel_loading = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
     // it was never saved: what ⌘O Open in browser shows.
@@ -757,6 +757,7 @@ struct BlueprintPage::Impl {
     }
 
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
+        if (!open_id || *open_id != instrument_id) group_panel_loading = false;
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
             // Drop the old view before a new panel can reuse its last complete frame.
@@ -766,7 +767,7 @@ struct BlueprintPage::Impl {
             focused.clear();
             command_open = false;
             tab_target.clear();
-            revealing_tab = true;
+            group_panel_loading = true;
         }
         runtime->set_blueprint(blueprint);
         has_blueprint = true;
@@ -945,7 +946,8 @@ struct BlueprintPage::Impl {
             ViewLoading loading(recovering);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
-            ViewLoading loading(revealing_tab && !building());
+            // A piece can discover more required sources after its first draw.
+            ViewLoading loading(group_panel_loading && !building());
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
                 // takes the page's focus when the page changed it and gives
@@ -1034,10 +1036,9 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            if (revealing_tab && loading.gate()) {
+            if (loading.gate()) {
                 draw_project_loading(area, *loading.gate());
             } else {
-                revealing_tab = false;
                 panel_menu();
                 take_remove();
             }
@@ -1498,7 +1499,7 @@ void BlueprintPage::focus_panel(const std::string& panel_id) { impl_->focused = 
 
 void BlueprintPage::leave() {
     impl_->tab_target.clear();
-    impl_->revealing_tab = false;
+    impl_->group_panel_loading = false;
     // An open prompt closes with the page: its preview is discarded. The page
     // opens again out of build mode.
     if (impl_->widget) impl_->widget->surface().close();
