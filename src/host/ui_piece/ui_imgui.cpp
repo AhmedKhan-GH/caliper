@@ -1,5 +1,6 @@
 #include "../pages/load_frame.h"
 #include "ui_piece/ui_clock.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
 
@@ -1443,11 +1444,15 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const char* title = caliper::source_gate_title(gate);
+    const std::string_view state = caliper_host::LoadingRun::state();
+    const bool paused = state == "paused", finished = state == "finished";
+    const char* title = paused ? "Run Paused" : finished ? "Run Finished" : caliper::source_gate_title(gate);
     dl->AddText(font, size, ImVec2(x, y), text, title);
-    const std::string detail = gate.complete() && gate.total == 0 ? "Waiting for the first frame."
-                                                                  : caliper::source_gate_detail(gate);
-    if (!gate.unavailable) {
+    const std::string detail = paused ? "Resume the run for more steps." :
+                               finished ? "Scrub the retained steps, start a new run, or fork this run." :
+                               gate.complete() && gate.total == 0 ? "Waiting for the first frame." :
+                               caliper::source_gate_detail(gate);
+    if (!paused && !finished && !gate.unavailable) {
         const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
         dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
                           look.rule ? look.rule : sternbild::col::rule);
