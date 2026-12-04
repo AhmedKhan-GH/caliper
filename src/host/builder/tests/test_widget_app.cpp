@@ -44,9 +44,11 @@ TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the side
     REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
     const std::string root = fresh_dir("widget-app");
     const std::string ws = root + "/ws";
+    std::size_t saved_steps;
     {
         auto s = dashboard_workspace(ws, root + "/data-files");
         ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
+        saved_steps = s->registry().history_state().undo.size();
         s->close();
     }
     const std::string shots = root + "/shots", script = root + "/script.json", record = root + "/requests.jsonl";
@@ -96,8 +98,9 @@ TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the side
     CHECK(run.status.success());
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(run.err.find("shot accepted") != std::string::npos);
-    CHECK(run.err.find("surface preview, focus curves, undo 1") != std::string::npos);
-    CHECK(run.err.find("surface applied, focus curves, undo 2") != std::string::npos);
+    // Autolaunch opens the instrument once. Accept adds one more step to its saved history.
+    CHECK(run.err.find("surface preview, focus curves, undo " + std::to_string(saved_steps + 1) + ",") != std::string::npos);
+    CHECK(run.err.find("surface applied, focus curves, undo " + std::to_string(saved_steps + 2) + ",") != std::string::npos);
     for (const char* name : {"focus", "prompt", "preview", "accepted"}) {
         int w = 0, h = 0, n = 0;
         const std::string file = shots + "/" + name + ".png";
@@ -128,6 +131,7 @@ namespace {
 // here (no caliper executable, no Python, no Metal), after saying so.
 struct AppRun {
     std::string root, ws, shots, record, err;
+    std::size_t saved_steps = 0;
     bool ran = false;
     int code = -1;
 };
@@ -160,6 +164,7 @@ AppRun run_target(const std::string& name, const json& steps, const std::string&
     {
         auto s = dashboard_workspace(out.ws, out.root + "/data-files");
         ok(*s, "instrument.save", {{"id", "run42-dashboard"}, {"overwrite", true}});
+        out.saved_steps = s->registry().history_state().undo.size();
         s->close();
     }
     out.shots = out.root + "/shots";
@@ -234,7 +239,7 @@ TEST_CASE("widget app: a selection's table, through the sidecar, previewed besid
     CHECK(r.code == 0);
     CHECK(r.err.find("[ui] done") != std::string::npos);
     CHECK(r.err.find("selected on curves") != std::string::npos);
-    CHECK(r.err.find("surface preview, focus curves, undo 1") != std::string::npos);
+    CHECK(r.err.find("surface preview, focus curves, undo " + std::to_string(r.saved_steps + 1) + ",") != std::string::npos);
     CHECK(std::filesystem::is_regular_file(r.shots + "/preview.png"));
     // The selection's rows reached the model, with the selection's tools.
     REQUIRE(std::filesystem::is_regular_file(r.record));
