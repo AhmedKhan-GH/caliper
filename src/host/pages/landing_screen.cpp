@@ -1738,7 +1738,10 @@ void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow
 
 void LandingScreen::remember_item(const std::string& name) {
     if (!ImGui::IsItemVisible()) return;
-    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    const ImDrawList* list = ImGui::GetWindowDrawList();
+    const ImVec2 mn = ImMax(ImGui::GetItemRectMin(), list->GetClipRectMin());
+    const ImVec2 mx = ImMin(ImGui::GetItemRectMax(), list->GetClipRectMax());
+    if (mn.x >= mx.x || mn.y >= mx.y) return;
     item_rects_[name] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
 }
 

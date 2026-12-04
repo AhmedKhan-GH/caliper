@@ -153,7 +153,7 @@ void InstrumentActions::draw(AppSession& app) {
     const bool ready = app.session() && !app.worker_busy();
     ImGui::BeginDisabled(!ready);
     const bool submit = sternbild::primary_button(published_ ? "Open" : title) || enter ||
-                        (*action_ == Action::remove && ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+                        ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
     ImGui::SameLine();
     const bool cancel = sternbild::key_button("esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false);

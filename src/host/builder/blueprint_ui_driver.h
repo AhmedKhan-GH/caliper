@@ -109,6 +109,7 @@
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
 //                        none
+//   dialog <title>       wait for the visible modal to take keyboard focus
 //   command-line <text>|none
 //                        wait until the landing's command line holds that
 //                        text, or nothing
@@ -193,6 +194,7 @@
 #include "export_service.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #if CALIPER_WITH_BUILDER
 #include "builder/agent_settings.h"
@@ -699,6 +701,13 @@ public:
             const std::string now = page.browser_note();
             if (now != want) return patience("the browser note is " + (now.empty() ? std::string("none") : "\"" + now + "\""));
             next("the browser note is " + (want.empty() ? std::string("none") : "\"" + want + "\""));
+            return;
+        }
+        if (s.verb == "dialog") {
+            const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+            if (!modal || modal->Hidden || s.arg != modal->Name || ImGui::GetCurrentContext()->NavWindow != modal)
+                return patience("waiting for " + s.arg);
+            next("dialog " + s.arg);
             return;
         }
         if (s.verb == "command-line") {
