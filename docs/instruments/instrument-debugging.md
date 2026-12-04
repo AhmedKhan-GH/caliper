@@ -17,7 +17,7 @@ On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open 
 
 The child supports the UI, log, jobs, and device services. If the manifest requires another service, Caliper App loads the library in the app process. Activity names that service. If only the library descriptor requires an unsupported service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
 
-If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child stops sending frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
+If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child sends no frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
 
 When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. Select **Stop** in the Inspector if cleanup stalls.
 
@@ -76,7 +76,7 @@ A background job that faults or throws prints one line on the stderr of the app,
 
 When a fault interrupts the UI code of the instrument, Caliper App unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
 
-**In-process restart.** If the instrument ran in the app process and a C++ exception caused the fault, select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
+**In-process restart.** A C++ exception permits an in-process restart. Select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
 
 ## Data Location
 
