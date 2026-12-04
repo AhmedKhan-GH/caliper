@@ -53,6 +53,7 @@ HistoryStep read_step(const json& v, const CommandRegistry& registry, const Hist
     step.origin = command_origin_from_name(v.at("origin").get<std::string>()).value();
     const auto& records = v.at("records");
     require(records.is_array() && !records.empty(), "Invalid history step.");
+    std::size_t commands = 0;
     for (const auto& item : records) {
         HistoryRecord r;
         r.invocation = read_invocation(item.at("invocation"));
@@ -60,19 +61,26 @@ HistoryStep read_step(const json& v, const CommandRegistry& registry, const Hist
         const auto d = registry.descriptor(r.invocation.name);
         require(d && d->mutates, "Unknown command in history.");
         r.destructive = item.at("destructive").get<bool>() || d->destructive;
-        r.merged = positive(item.at("merged"));
+        const auto merged = positive(item.at("merged"));
+        require(merged <= std::numeric_limits<std::size_t>::max() - commands, "Invalid history command count.");
+        r.merged = static_cast<std::size_t>(merged);
+        commands += r.merged;
         // Undo can capture a later save for redo. Keep the reservation made at record time.
         const auto reserved = positive(item.at("reserved_bytes"));
         require(reserved <= session_detail::kSessionStateBytes, "Invalid history byte reservation.");
         r.cost = static_cast<std::size_t>(reserved);
         const auto& seqs = item.at("seqs");
-        require(r.merged <= std::max<std::size_t>(limits.max_merged, 1) && seqs.is_array() && seqs.size() <= r.merged,
-                "Invalid merged history record.");
+        require(seqs.is_array() && seqs.size() <= r.merged, "Invalid merged history record.");
         for (const auto& seq : seqs) r.seqs.push_back(positive(seq));
         std::string why;
         auto decoded = registry.decode_undo_record(item.at("undo"), &why);
         if (!decoded) throw std::runtime_error(why);
         r.undo = std::move(*decoded);
+        // A grouped blueprint keeps one snapshot pair across the whole group.
+        const bool grouped_blueprint = !step.group.empty() && r.invocation.group == step.group && !r.destructive &&
+                                       r.undo.kind == UndoRecord::kBlueprintChange && r.undo.merged_redo.is_null() &&
+                                       !r.undo.fields.at("merging").get<bool>();
+        require(grouped_blueprint || r.merged <= std::max<std::size_t>(limits.max_merged, 1), "Invalid merged history record.");
         step.records.push_back(std::move(r));
     }
     return step;
