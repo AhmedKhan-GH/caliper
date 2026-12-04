@@ -47,7 +47,7 @@ void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, f
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           const caliper::LoadStage* work = nullptr);
+                           const caliper::LoadStage* work = nullptr, bool held = false);
 
 void draw_ui_error_card(
     ImVec2 rect_min,

@@ -18,8 +18,9 @@ local eval_count = 0
 local result_generation = 0
 local generation_at_request = 0
 local step_at_request = 0
-local was_held = false
-local live_pixels = table.create(784, 0.0)
+local shown_probs: { number }? = nil
+local awaiting_reply = false
+local pending_age, retry_delay = 0.0, 1.0
 
 local function center_offset(): (number, number)
     local sum_w = 0.0
@@ -62,6 +63,18 @@ local function submit_eval(center_pad: boolean?): ()
     eval_count += 1
     generation_at_request = result_generation
     step_at_request = cursor.get().latest
+    awaiting_reply = true
+    pending_age, retry_delay = 0.0, 1.0
+end
+
+local function retry_eval(dt: number, can_evaluate: boolean): ()
+    if not awaiting_reply then return end
+    pending_age += dt
+    if pending_age < retry_delay or not can_evaluate then return end
+    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
+    generation_at_request = result_generation
+    step_at_request = cursor.get().latest
+    pending_age, retry_delay = 0.0, math.min(retry_delay * 2, 30)
 end
 
 local function clear_pixels(): ()
@@ -184,8 +197,7 @@ local function scores_for_pad(result: TensorData?): { number }?
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
     local row = result.values
-    local held = not cursor.get().live
-    if eval_count > 0 and not held then
+    if eval_count > 0 then
         if result_generation <= generation_at_request or row[1] < step_at_request then return nil end
         for i = 1, 784 do
             if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
@@ -197,7 +209,7 @@ local function scores_for_pad(result: TensorData?): { number }?
         if prob ~= prob or prob < 0 or prob > 1 then return nil end
         scores[c] = prob
     end
-    if held or eval_count == 0 then
+    if eval_count == 0 then
         for i = 1, 784 do
             pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
         end
@@ -206,25 +218,23 @@ local function scores_for_pad(result: TensorData?): { number }?
 end
 
 return {
-    draw = function(_ctx: UiContext): ()
+    draw = function(ctx: UiContext): ()
         local result = sources.tensor("eval_result")
         result_generation = if result then result.generation or 0 else 0
+        local received: { number }? = if awaiting_reply or eval_count == 0 then scores_for_pad(result) else nil
+        if received then
+            shown_probs = received
+            awaiting_reply = false
+            pending_age, retry_delay = 0.0, 1.0
+        end
+        retry_eval(ctx.dt, ctx.can_evaluate)
         local stamp = state_typed.int("stamp_digit", -1, -1, 9)
         if stamp >= 0 then
             state.set("stamp_digit", -1)
             stamp_digit_strokes(stamp)
         end
 
-        local held = not cursor.get().live
-        if held ~= was_held then
-            if held then
-                table.move(pixels, 1, 784, 1, live_pixels)
-            else
-                table.move(live_pixels, 1, 784, 1, pixels)
-            end
-            was_held = held
-        end
-        local probs = scores_for_pad(result)
+        local probs: { number }? = shown_probs
         local top_digit = -1
         local top_prob = 0.0
         local second_prob = 0.0
@@ -313,14 +323,7 @@ return {
         canvas.finish()
 
         -- The banner and pad above show the same frame. Apply edits to the next one.
-        if gesture.started then
-            cursor.follow()
-            if was_held then
-                table.move(live_pixels, 1, 784, 1, pixels)
-                was_held = false
-            end
-            table.move(pixels, 1, 784, 1, stroke_pixels)
-        end
+        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
         if gesture.cancelled then
             table.move(stroke_pixels, 1, 784, 1, pixels)
             submit_eval()
@@ -384,7 +387,7 @@ return {
             class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
             canvas.finish()
         else
-            ui.progress_bar(0, "Waiting for probabilities")
+            ui.text_muted(if eval_count == 0 then "Draw a digit or select a stamp." else "Scores pending.")
         end
     end,
 }

@@ -34,7 +34,9 @@ def morph_replay(work: Path, timeout: int) -> None:
     rail = "drag panel:morph_stage .40 230 to panel:morph_stage .78 230 steps 4"
     plot = "click panel:morph_stage .29 .65"
     steps = [f"patience {timeout}"]
-    for name, gesture in (("rail", rail), ("plot", plot)):
+    gestures = (("rail", rail), ("plot", plot),
+                ("play", "click ui:morph_stage:Play"), ("pause", "click ui:morph_stage:Pause"))
+    for name, gesture in gestures:
         steps.extend((f"wait-file {work / (name + '-go')}", gesture, "leave", f"touch {work / (name + '-done')}"))
     os.environ["CALIPER_TEST_BLUEPRINT_UI"] = "; ".join(steps)
 
@@ -65,6 +67,20 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         if np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
             return row[0], row[785:]
 
+    def any_scores():
+        result = panel()["tensors"].get("eval_result")
+        if not result or result["truncated"] or result["shape"] != [1, 795]:
+            return None
+        row = decode_values(result["values"])
+        delta = (right - left).ravel()
+        if not np.dot(delta, delta):
+            return None
+        blend = row[1:785].reshape(28, 28) * .3081 + .1307
+        alpha = np.dot((blend - left).ravel(), delta) / np.dot(delta, delta)
+        if not -.0001 <= alpha <= 1.0001 or matching_scores(alpha) is None:
+            return None
+        return float(np.clip(alpha, 0, 1)), row[0], row[785:]
+
     def capture(name, alpha):
         file = s.capture(name)
         with Image.open(file) as shot:
@@ -77,29 +93,68 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
         return pixels[686:736, columns]
 
-    alpha = state["morph_alpha"]
-    s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
-    for name in ("rail", "plot"):
-        previous_alpha = alpha
-        os.kill(pid, signal.SIGSTOP)
-        try:
-            s.until("MNIST child stopped", lambda: subprocess.check_output(
-                ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
-            (work / (name + "-go")).touch()
-            s.until(f"Morph {name} gesture", (work / (name + "-done")).is_file, 30)
-            alpha = panel()["states"]["morph_alpha"]
-            assert alpha != previous_alpha and matching_scores(alpha) is None
-            bars = capture(f"morph-{name}-pending", alpha)
-            assert np.all(bars == bars[0, 0]), f"Stale scores after the {name} gesture"
-        finally:
-            os.kill(pid, signal.SIGCONT)
-        reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
-        assert reply_step == paused_step
-        bars = capture(f"morph-{name}-settled", alpha)
+    def check_bars(bars, scores):
         background = bars[0, scores.argmin()]
         heights = np.any(bars != background, axis=2).sum(axis=0)
         # The area above has 50 logical pixels. Allow two pixels at each bar edge.
         np.testing.assert_allclose(heights, scores * len(bars), atol=2, rtol=0)
+
+    def stop_child():
+        os.kill(pid, signal.SIGSTOP)
+        s.until("MNIST child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+
+    alpha = state["morph_alpha"]
+    reply_step, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    assert reply_step == paused_step
+    for name in ("rail", "plot"):
+        previous_alpha, previous_scores = alpha, scores
+        stop_child()
+        try:
+            (work / (name + "-go")).touch()
+            s.until(f"Morph {name} gesture", (work / (name + "-done")).is_file, 30)
+            alpha = panel()["states"]["morph_alpha"]
+            assert alpha != previous_alpha and matching_scores(alpha) is None
+            bars = capture(f"morph-{name}-pending", previous_alpha)
+            check_bars(bars, previous_scores)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
+        assert reply_step == paused_step
+        check_bars(capture(f"morph-{name}-settled", alpha), scores)
+
+    stop_child()
+    try:
+        (work / "play-go").touch()
+        s.until("Morph Play gesture", (work / "play-done").is_file, 30)
+        s.pace(.1)
+        assert panel()["states"]["morph_alpha"] != alpha
+        for index in range(3):
+            check_bars(capture(f"morph-play-held-{index}", alpha), scores)
+            s.pace(.05)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+    for index in range(3):
+        previous_alpha = alpha
+        def newer_scores():
+            found = any_scores()
+            return found if found and abs(found[0] - previous_alpha) > 1e-6 else None
+        alpha, reply_step, scores = s.until(f"Morph Play reply {index}", newer_scores, 30)
+        assert reply_step == paused_step
+        stop_child()
+        try:
+            s.pace(.1)
+            check_bars(capture(f"morph-play-frame-{index}", alpha), scores)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+
+    stop_child()
+    try:
+        (work / "pause-go").touch()
+        s.until("Morph Pause gesture", (work / "pause-done").is_file, 30)
+    finally:
+        os.kill(pid, signal.SIGCONT)
 
 
 def check_morph_frames(s: Session, replay: list[dict]) -> dict:

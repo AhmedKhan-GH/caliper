@@ -49,6 +49,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 
 | Limit | Rule or Value | Override | Summary | Source |
 |---|---|---|---|---|
+| `load_stage_hint_seconds` | `1.0` | None | Stage wait before a host hint appears above a retained complete frame. | Estimate for a long wait in the staged loading model. |
 | `progress_watchdog_default` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window shared by progress watchdogs across C++ and Caliper Py. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS. |
 | `acp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_ACP_SILENCE_MS` | Silence watchdog for ACP initialization, session setup, and active agent turns. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Progress frames and stderr reset the timer. |
 | `mcp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_MCP_SILENCE_MS` | Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Socket reads and writes reset the timer. |

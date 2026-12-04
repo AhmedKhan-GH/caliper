@@ -1440,9 +1440,9 @@ void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, f
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           const caliper::LoadStage* work) {
-    if (work) caliper_host::ViewLoading::observe(*work);
-    caliper_host::ViewLoading::observe(gate);
+                           const caliper::LoadStage* work, bool held) {
+    if (work) caliper_host::ViewLoading::observe(*work, held);
+    caliper_host::ViewLoading::observe(gate, held);
     if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
     if (!caliper_host::ViewLoading::project()) {
         if (const auto action = caliper_host::run_action(caliper_host::LoadingRun::state())) {
@@ -2495,7 +2495,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.commands_queued = 0;
         finish_child_scope();
         if (scan || !out.kept_last_good_frame)
-            draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan);
+            draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan, out.kept_last_good_frame);
+        else
+            caliper_host::ViewLoading::observe(out.source_gate, true);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
@@ -2847,6 +2849,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = *waiting_gate;
         out.loading = true;
         out.kept_last_good_frame = true;
+        caliper_host::ViewLoading::observe(out.source_gate, true);
     }
     return out;
 }

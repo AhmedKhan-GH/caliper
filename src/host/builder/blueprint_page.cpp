@@ -978,6 +978,7 @@ struct BlueprintPage::Impl {
             const auto& status = run_status;
             const auto full_area = area;
             if (status) load.strip(area, *status);
+            else if (const auto* hint = load.hint()) load.strip(area, *hint);
             ViewLoading loading(!building(), true);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
@@ -1026,20 +1027,27 @@ struct BlueprintPage::Impl {
                 }
             }
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
+            bool holding = false;
             if (const auto stage = loading.stage()) {
                 const auto& blueprint = runtime->blueprint();
                 const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status);
-                load.cover(surface.stopped ? full_area : area, surface);
-                ImGui::End();
-                return;
+                holding = loading.held();
+                load.hold(surface, holding && !status);
+                if (!holding) {
+                    load.cover(surface.stopped ? full_area : area, surface);
+                    ImGui::End();
+                    return;
+                }
             }
-            if (const auto surface = load.settle_scan()) {
-                load.cover(area, *surface);
-                ImGui::End();
-                return;
+            if (!holding) {
+                if (const auto surface = load.settle_scan()) {
+                    load.cover(area, *surface);
+                    ImGui::End();
+                    return;
+                }
             }
             restore_loading = false;
-            load.finish(!loading.has_status() && !building());
+            if (!holding) load.finish(!loading.has_status() && !building());
             for (const auto& lp : runtime->layout().panels) {
                 items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
                 if (const auto uo = runtime->ui_panel_output(lp.id)) {

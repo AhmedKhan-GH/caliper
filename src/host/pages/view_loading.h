@@ -14,8 +14,8 @@ public:
     }
     ~ViewLoading() {
         current_ = previous_;
-        if (gate_) observe(*gate_);
-        if (stage_) observe(*stage_);
+        if (gate_) observe(*gate_, gate_held_);
+        if (stage_) observe(*stage_, stage_held_);
         if (current_) current_->collect_sources(sources_);
     }
     ViewLoading(const ViewLoading&) = delete;
@@ -40,22 +40,32 @@ public:
     static void sources(const caliper::SourceGate& gate) {
         if (current_) current_->collect_sources(gate.sources);
     }
-    static void observe(const caliper::SourceGate& gate) {
+    static void observe(const caliper::SourceGate& gate, bool held = false) {
         if (!current_) return;
         sources(gate);
+        current_->holding_ |= held && !gate.unavailable;
+        current_->cover_ |= !held;
         if (!current_->gate_ || current_->gate_->unavailable ||
-            (!gate.unavailable && !gate.complete() && current_->gate_->complete())) current_->gate_ = gate;
+            (!gate.unavailable && !gate.complete() && current_->gate_->complete())) {
+            current_->gate_ = gate;
+            current_->gate_held_ = held;
+        }
     }
-    static void observe(const caliper::LoadStage& stage) {
+    static void observe(const caliper::LoadStage& stage, bool held = false) {
         if (!current_) return;
-        if (!current_->stage_ || current_->stage_->id == caliper::LoadStageId::frame)
+        current_->holding_ |= held;
+        current_->cover_ |= !held;
+        if (!current_->stage_ || current_->stage_->id == caliper::LoadStageId::frame) {
             current_->stage_ = stage;
+            current_->stage_held_ = held;
+        }
         if (!current_->gate_) current_->gate_.emplace();
     }
     const caliper::SourceGate* gate() const {
         return gate_ && !gate_->unavailable ? &*gate_ : nullptr;
     }
     bool has_status() const { return gate_.has_value(); }
+    bool held() const { return holding_ && !cover_ && prepared_ == pieces_; }
 
     std::optional<caliper::LoadStage> stage() const {
         if (prepared_ < pieces_)
@@ -89,6 +99,8 @@ private:
     inline static thread_local ViewLoading* current_ = nullptr;
     ViewLoading* previous_;
     bool project_, prepared_cold_piece_ = false;
+    bool holding_ = false, cover_ = false;
+    bool gate_held_ = false, stage_held_ = false;
     std::int64_t prepared_ = 0, pieces_ = 0;
     std::map<std::string, caliper::SourceState> sources_;
     std::optional<caliper::SourceGate> gate_;

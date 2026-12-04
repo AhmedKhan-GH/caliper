@@ -470,6 +470,8 @@ An absent evaluation result returns nil. A scalar history snapshot supplies one 
 
 When you open a project or an instrument, Caliper App identifies the selection in the next frame. The loading surface covers the work area until the visible panels have a complete frame. The surface uses the same colors, type, and activity mark as the panel controls.
 
+After the first complete frame, a cursor move, scrub, new step, or tab selection keeps that frame until its replacement is complete. A stage hint appears on the Caliper App strip after one second. This threshold is an estimate from the stage model. An unavailable source or a cursor before the retained history removes the held frame and restores the loading surface.
+
 Each stage has a name. A stage can also report a completed count and a total. For example, the interface stage counts pieces, and the transfer stage counts distinct sources. Two panels that use the same source count it once. A step wait shows the current step. Caliper App shows a target only when the run supplies one.
 
 A scan piece calls `ui.scan_progress(completed, total)` until it has a complete result. An adaptive scan calls `ui.scan_progress()` when later passes depend on earlier results. Caliper sends the evaluation requests and holds the scan display and state writes. The project presents the result after linked panels read the final values.

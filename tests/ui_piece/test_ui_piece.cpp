@@ -7115,9 +7115,15 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
             return label.find(text) != std::string::npos;
         });
     };
+    auto displays_exact = [&](std::string_view text) {
+        return std::find(backend.labels.begin(), backend.labels.end(), text) != backend.labels.end();
+    };
 
     input.states["stamp_digit"] = 3;
     auto older = mnist_classification_reply(frame(), 12, 3, 0.75, 1);
+    input.tensors["eval_result"] = older;
+    frame();
+    REQUIRE(displays("75.0%"));
     const auto old_ink = backend.ink;
 
     input.states["stamp_digit"] = 7;
@@ -7131,9 +7137,9 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     input.tensors["eval_probs"] = {{1, 10}, "f32", {older.values.begin() + 785, older.values.end()}};
     input.tensors["eval_result"] = older;
     frame();
-    CHECK(backend.loading);
+    CHECK_FALSE(backend.loading);
     CHECK(backend.ink == edited_ink);
-    CHECK_FALSE(displays("75.0%"));
+    CHECK(displays("75.0%"));
 
     input.tensors["eval_result"] = current;
     frame();
@@ -7159,7 +7165,7 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     input.tensors["eval_result"] = std::move(older);
     frame();
     CHECK(backend.ink == edited_ink);
-    CHECK_FALSE(displays("75.0%"));
+    CHECK_FALSE(displays_exact("75.0%"));
 
     // The same stamp can be submitted again after another optimizer step.
     input.cursor.latest = 13;
@@ -7170,11 +7176,21 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     previous_step.generation = 4;
     input.tensors["eval_result"] = std::move(previous_step);
     frame();
-    CHECK(backend.loading);
+    CHECK_FALSE(backend.loading);
+    CHECK(displays("87.5%"));
 
     input.tensors["eval_result"] = std::move(repeated);
     frame();
     CHECK(displays("62.5%"));
+
+    input.dt = 1.0f;
+    input.states["stamp_digit"] = 8;
+    const auto lost = frame();
+    REQUIRE(lost.commands.size() == 1);
+    const auto retry = frame();
+    REQUIRE(retry.commands.size() == 1);
+    CHECK(retry.commands[0].name == "run.eval");
+    CHECK(*retry.commands[0].buffers.at("values") == *lost.commands[0].buffers.at("values"));
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {

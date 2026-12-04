@@ -4,6 +4,7 @@
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
 #include "pages/load_progress.h"
+#include "pages/view_loading.h"
 #include "../../env_gen.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui.h"
@@ -88,6 +89,7 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     const auto waiting = load.report(upload, start + std::chrono::seconds(2));
     CHECK(waiting.activity);
     CHECK(waiting.elapsed == 2);
+    CHECK(waiting.hint());
     CHECK(waiting.fill == before.fill);
     const auto now = start + std::chrono::seconds(2);
     const auto scan = load.report({LoadStageId::scan, "Scanning", LoadUnits{3, 4}}, now);
@@ -98,6 +100,32 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
     const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);
     CHECK(compiled.fill == 0.5);
+}
+
+TEST_CASE("view loading holds a complete frame only when every waiting panel has one") {
+    caliper::SourceGate gate;
+    gate.total = 1;
+    gate.missing = "values";
+    gate.sources["values"] = caliper::SourceState::pending;
+    {
+        ViewLoading loading(true, true);
+        ViewLoading::observe(gate, true);
+        ViewLoading::observe({caliper::LoadStageId::sources, "Receiving sources"}, true);
+        CHECK(loading.held());
+    }
+    {
+        ViewLoading loading(true, true);
+        ViewLoading::observe(gate, true);
+        ViewLoading::observe(gate);
+        CHECK_FALSE(loading.held());
+    }
+    gate.ready = 1;
+    gate.sources["values"] = caliper::SourceState::ready;
+    {
+        ViewLoading loading(true, true);
+        ViewLoading::observe(gate, true);
+        CHECK(loading.held());
+    }
 }
 
 TEST_SUITE("gpu") {
