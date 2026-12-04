@@ -17,6 +17,7 @@ local brush_radius = 1.95
 local eval_count = 0
 local result_generation = 0
 local generation_at_request = 0
+local step_at_request = 0
 
 local function center_offset(): (number, number)
     local sum_w = 0.0
@@ -58,6 +59,7 @@ local function submit_eval(center_pad: boolean?): ()
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
     generation_at_request = result_generation
+    step_at_request = cursor.get().latest
 end
 
 local function clear_pixels(): ()
@@ -181,7 +183,7 @@ local function scores_for_pad(result: TensorData?): { number }?
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
     local row = result.values
     if eval_count > 0 then
-        if result_generation <= generation_at_request then return nil end
+        if result_generation <= generation_at_request or row[1] < step_at_request then return nil end
         for i = 1, 784 do
             if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
         end

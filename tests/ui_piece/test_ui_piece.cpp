@@ -7145,6 +7145,21 @@ TEST_CASE("ui_piece: MNIST Draw rejects a delayed reply for an earlier drawing")
     frame();
     CHECK(backend.ink == edited_ink);
     CHECK_FALSE(displays("75.0%"));
+
+    // The same stamp can be submitted again after another optimizer step.
+    input.cursor.latest = 13;
+    input.states["stamp_digit"] = 7;
+    auto repeated = mnist_classification_reply(frame(), 13, 7, 0.625, 5);
+    auto previous_step = repeated;
+    previous_step.values[0] = 12;
+    previous_step.generation = 4;
+    input.tensors["eval_result"] = std::move(previous_step);
+    frame();
+    CHECK(backend.loading);
+
+    input.tensors["eval_result"] = std::move(repeated);
+    frame();
+    CHECK(displays("62.5%"));
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
