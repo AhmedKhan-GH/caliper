@@ -3,7 +3,6 @@
 #include <toml++/toml.hpp>
 #include "net/json.h"
 #include "builder/demo_files.h"
-#include "../builder/workspace_files.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,7 +273,7 @@ bool collect_tree_files(const fs::path& source, const fs::path& tree, std::set<f
                     }
                     return false;
                 }
-                ++(copied_count);
+                ++copied_count;
                 files.insert(rel);
             }
         }

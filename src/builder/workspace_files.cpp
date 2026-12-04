@@ -1,11 +1,12 @@
 #include "workspace_files.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
-#include <vector>
 #include <memory>
 #include <random>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -202,6 +203,25 @@ std::error_code read_regular(const fs::path& root, const fs::path& relative, std
 // The caller holds the workspace lock. Create the temporary file exclusively,
 // then publish it relative to the same pinned parent as the destination.
 namespace {
+#ifdef _WIN32
+std::error_code make_writable(const fs::path& path) {
+    FileHandle target;
+    target.value = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    FILE_BASIC_INFO info{};
+    if (target.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandleEx(target.value, FileBasicInfo, &info, sizeof(info))) return last_error();
+    if (info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        return std::make_error_code(std::errc::invalid_argument);
+    if (info.FileAttributes & FILE_ATTRIBUTE_READONLY) {
+        info.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
+        if (!info.FileAttributes) info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        if (!SetFileInformationByHandle(target.value, FileBasicInfo, &info, sizeof(info))) return last_error();
+    }
+    return {};
+}
+#endif
+
 using Writer = std::function<bool(FILE*)>;
 
 std::error_code write_atomic(const fs::path& root, const fs::path& relative, const Writer& write) {
@@ -235,22 +255,8 @@ std::error_code write_atomic(const fs::path& root, const fs::path& relative, con
         if (std::fclose(out) || !ok) ec = std::make_error_code(std::errc::io_error);
     }
 #ifdef _WIN32
-    if (!ec && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY)) {
-        // Change attributes on the regular file itself, never through a reparse point.
-        FileHandle target_file;
-        target_file.value = CreateFileW(target.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        FILE_BASIC_INFO info{};
-        if (target_file.value == INVALID_HANDLE_VALUE ||
-            !GetFileInformationByHandleEx(target_file.value, FileBasicInfo, &info, sizeof(info))) ec = last_error();
-        else if (info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-            ec = std::make_error_code(std::errc::invalid_argument);
-        else {
-            info.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
-            if (!info.FileAttributes) info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-            if (!SetFileInformationByHandle(target_file.value, FileBasicInfo, &info, sizeof(info))) ec = last_error();
-        }
-    }
+    if (!ec && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+        ec = make_writable(target);
     if (!ec && !MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) ec = last_error();
     if (ec) DeleteFileW(tmp.c_str());
 #else
@@ -304,10 +310,12 @@ std::error_code directory_names(const ParentDirectory& parent, std::vector<fs::p
 
 constexpr char stage_prefix[] = "caliper-";
 bool stage_name(const fs::path& path) {
-    const auto name = path.filename().string();
+    const auto name = path.filename().u8string();
     constexpr auto prefix_size = sizeof(stage_prefix) - 1;
-    return name.size() == prefix_size + 32 && name.compare(0, prefix_size, stage_prefix) == 0 &&
-           name.find_first_not_of("0123456789abcdef", prefix_size) == std::string::npos;
+    if (name.size() != prefix_size + 32 || !std::equal(stage_prefix, stage_prefix + prefix_size, name.begin())) return false;
+    return std::all_of(name.begin() + prefix_size, name.end(), [](auto c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
 }
 } // namespace
 
@@ -386,7 +394,11 @@ std::error_code discard_stage(const fs::path& root, const fs::path& stage) {
         }
         for (const auto& name : names) {
 #ifdef _WIN32
-            if (!DeleteFileW((dir.path / name).c_str())) return last_error();
+            const auto path = dir.path / name;
+            if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_READONLY) {
+                if (auto ec = make_writable(path)) return ec;
+            }
+            if (!DeleteFileW(path.c_str())) return last_error();
 #else
             if (::unlinkat(dir.dir.value, name.c_str(), 0)) return last_error();
 #endif
@@ -404,13 +416,13 @@ std::error_code clean_instrument_staging(const fs::path& root) {
     const auto staging = fs::path("instruments") / ".staging";
     std::error_code ec;
     // A catalog scan of an unopened workspace must not create the workspace.
-    if (fs::symlink_status(root / staging, ec).type() == fs::file_type::not_found) return {};
+    ParentDirectory dir;
+    ec = dir.open(root, staging / "entry", false);
+    if (ec == std::errc::no_such_file_or_directory) return {};
     if (ec) return ec;
     WorkspaceLock lock(root, ec);
     if (ec) return ec;
     std::vector<fs::path> names;
-    ParentDirectory dir;
-    if (auto error = dir.open(root, staging / "entry", false)) return error;
     if (auto error = directory_names(dir, names)) return error;
     for (const auto& name : names) {
         if (stage_name(name)) {
