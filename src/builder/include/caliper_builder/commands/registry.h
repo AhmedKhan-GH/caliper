@@ -181,7 +181,9 @@ public:
     };
     HistoryState history_state(std::size_t limit = 50) const;
     // A consistent copy of both stacks, including the fields for each undo and redo.
-    CommandHistory history_snapshot() const;
+    CommandHistory history_snapshot(const std::function<void()>& capture_document = {}) const;
+    void restore_history(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo);
+    void set_history_observer(std::function<void()> observer);
 
 private:
     struct Entry {
@@ -231,6 +233,7 @@ private:
     std::vector<std::string> order_;
     std::vector<Parked> pending_;
     CommandHistory history_;
+    std::function<void()> history_observer_;
     CommandJournal* journal_ = nullptr;
     ApprovalPolicy policy_;
     ApprovalReview review_;

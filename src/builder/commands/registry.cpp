@@ -332,8 +332,19 @@ std::vector<PendingApproval> CommandRegistry::pending_approvals() const {
     return out;
 }
 
-CommandHistory CommandRegistry::history_snapshot() const {
+void CommandRegistry::restore_history(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    history_.restore(std::move(undo), std::move(redo));
+}
+
+void CommandRegistry::set_history_observer(std::function<void()> observer) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    history_observer_ = std::move(observer);
+}
+
+CommandHistory CommandRegistry::history_snapshot(const std::function<void()>& capture_document) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (capture_document) capture_document();
     return history_;
 }
 
@@ -661,11 +672,16 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
+        if (history_observer_ && !steps.empty()) history_observer_();
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
         CommandOutput out = call(entry, inv, false, approved_digest);
-        if (!out.error && !out.follow_ups.empty()) return run_follow_ups(inv, entry, out);
+        if (!out.error && !out.follow_ups.empty()) {
+            result = run_follow_ups(inv, entry, out);
+            if (history_observer_) history_observer_();
+            return result;
+        }
         // What the journal and the redo record keep: the arguments as the
         // handler completed them, when it did. When out-of-band binary buffers
         // are attached and no explicit recorded_args were supplied, summarize
@@ -699,6 +715,7 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
         }
         const std::uint64_t seq = journal_this ? journal_do(kept, true, {}, allowed_by) : 0;
         if (changed) {
+            const bool history_changed = !out.undo.kind.empty() || history_.can_redo();
             if (out.undo.kind.empty()) {
                 history_.pass_by();
             } else {
@@ -710,6 +727,7 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
                 record.last = options_.steady_now();
                 history_.record(std::move(record), now_text());
             }
+            if (history_changed && history_observer_) history_observer_();
         }
         result = CommandResult::success(inv.id, std::move(out.result));
     }

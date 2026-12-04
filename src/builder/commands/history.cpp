@@ -108,6 +108,19 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
     enforce();
 }
 
+void CommandHistory::restore(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo) {
+    undo_ = std::move(undo);
+    redo_ = std::move(redo);
+    for (auto* stack : {&undo_, &redo_}) {
+        for (auto& step : *stack) {
+            next_id_ = std::max(next_id_, step.id + 1);
+            for (auto& record : step.records) record.cost = record_cost(record);
+        }
+    }
+    enforce();
+    seal();  // A restart ends open groups and merge windows.
+}
+
 void CommandHistory::pass_by() {
     redo_.clear();
     open_step_ = 0;

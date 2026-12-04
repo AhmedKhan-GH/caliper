@@ -94,6 +94,7 @@ public:
     void record(HistoryRecord record, std::string at);
     void pass_by();
     void seal();
+    void restore(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo);
 
     HistoryStep* top_undo();
     HistoryStep* top_redo();
