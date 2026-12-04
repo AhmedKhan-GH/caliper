@@ -466,7 +466,7 @@ return {
 
 Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor.
 
-An absent evaluation result returns nil. A scalar history snapshot supplies one series sample at its recorded step.
+An absent evaluation result returns nil before the first complete frame. After one, Caliper App retains the complete on-demand input set until its replacement is complete. A scalar history snapshot supplies one series sample at its recorded step.
 
 When you open a project or an instrument, Caliper App identifies the selection in the next frame. The loading surface covers the work area until the visible panels have a complete frame. The surface uses the same colors, type, and activity mark as the panel controls.
 
@@ -478,9 +478,9 @@ A scan piece calls `ui.scan_progress(completed, total)` until it has a complete 
 
 A piece can test `ctx.can_evaluate` before it starts a model scan. This field is false in a frozen replay. Its controls can still use the stored inputs.
 
-The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. Time alone adds no fill.
+The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. A counted stage also shows them when its ratio cannot advance the held fill. Time alone adds no fill.
 
-For each saved instrument, the app uses the stage durations from its last complete load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app stores durations in its local data folder. A canceled load keeps the previous record.
+For each saved instrument, the app uses the stage durations from its last complete cold load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app reads that record once per selection and stores new durations in its local data folder. A canceled load or a wait over retained content keeps the previous record.
 
 A paused run shows how to resume. A finished run offers its final data for inspection, and an ended run shows how to start again. Caliper App can show this state in a strip above a complete view. An unavailable source keeps its recovery instructions.
 

@@ -487,6 +487,60 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
     CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.48));
 }
 
+TEST_CASE("Morph Play keeps a flat live heap when evaluation replies stop") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+    host.set_piece("morph", "morph", read_file_text(path));
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    auto in = make_exemplar_input("morph_boundary_stage");
+    in.states["flip_alpha"] = -1.0;
+    in.states["flip_count"] = 0;
+    auto frame = [&] {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Morph Without Replies");
+        ++in.frame;
+        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        for (const auto& write : out.state_writes) in.states[write.id] = write.value;
+        return out;
+    };
+    for (int warmup = 0; warmup < 30 && in.states.value("flip_alpha", -1.0) < -0.25; ++warmup) {
+        service_synthetic_eval(frame(), in);
+    }
+    REQUIRE(in.states.value("flip_alpha", -1.0) >= -0.25);
+    const double before = in.states["morph_alpha"].get<double>();
+    const auto ready = frame();
+    const auto play = std::find_if(ready.widgets.begin(), ready.widgets.end(), [](const auto& widget) {
+        return widget.label == "Play";
+    });
+    REQUIRE(play != ready.widgets.end());
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(play->rect[0] + play->rect[2] * 0.5f, play->rect[1] + play->rect[3] * 0.5f);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+
+    int requests = 0;
+    for (int f = 0; f < 60; ++f) requests += static_cast<int>(frame().commands.size());
+    const std::size_t first_heap = host.collect_garbage();
+    for (int f = 0; f < 60; ++f) requests += static_cast<int>(frame().commands.size());
+    const std::size_t second_heap = host.collect_garbage();
+    CHECK(requests > 0);
+    CHECK(in.states["morph_alpha"].get<double>() != before);
+    // The existing 20,000-sample soak measured 1,360 B of Luau coroutine stack drift.
+    constexpr std::size_t kLiveHeapDriftBytes = 2u * 1024u;
+    CHECK(second_heap >= first_heap);
+    CHECK(second_heap - first_heap <= kLiveHeapDriftBytes);
+}
+
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {

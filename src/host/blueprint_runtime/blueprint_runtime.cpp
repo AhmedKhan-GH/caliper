@@ -119,7 +119,7 @@ void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const Blu
                         prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
         caliper::LoadStage stage{id, prog.stage == "starting" ? "Starting Python" : prog.label};
         if (prog.total > 0) stage.units = caliper::LoadUnits{prog.done, prog.total};
-        ViewLoading::observe(stage);
+        ViewLoading::observe(stage, prog.translucent);
         if (ViewLoading::project()) return;
     }
     ImGui::SetCursorScreenPos(c.Min);

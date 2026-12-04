@@ -1,8 +1,8 @@
 --!strict
 
--- ECCV 2014, Section 4.2: correct-class probability and top class.
--- JMLR 2019, Section 2: top-1 change under a one-pixel shift.
--- ICML 2019, Section 4.2: classification consistency over pairs of shifts.
+-- Zeiler and Fergus, ECCV 2014, Section 4.2: correct-class probability and top class.
+-- Azulay and Weiss, JMLR 2019, Section 2: top-1 change under a one-pixel shift.
+-- Zhang, ICML 2019, Section 4.2: classification consistency over pairs of shifts.
 local MEAN, STD = 0.1307, 0.3081
 -- Receptive fields of conv1, conv2, pool1, and the dense layer in this MNIST model.
 local COVERS = { 3, 5, 6, 28 }
@@ -258,7 +258,7 @@ return {
         local selected = (if shift then digit * 9 else 0) + (y - lo) * side + x - lo + 1
         publish(selected, count, shift, label, digit)
         ui.area("method", 0, 1 - method_h, 1, method_h, function()
-            ui.text_muted(if shift then "One-pixel shifts (JMLR 2019 and ICML 2019)" else "Occlusion sensitivity (ECCV 2014, Section 4.2)")
+            ui.text_muted(if shift then "Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)" else "Zeiler & Fergus (ECCV 2014), Section 4.2")
             ui.text_muted(string.format("%d positions", total))
             ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag the object, or select a map cell.")
         end)

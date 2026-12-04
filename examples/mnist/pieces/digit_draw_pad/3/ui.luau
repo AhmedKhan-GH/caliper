@@ -259,7 +259,10 @@ return {
         canvas.begin("pred_banner", w, banner_h)
         canvas.rect_filled(0, 0, w, banner_h, theme.plate)
         canvas.rect(0, 0, w, banner_h, theme.rule, 1.0)
-        if probs and top_digit >= 0 then
+        if awaiting_reply then
+            canvas.circle_filled(12, 23, 4.0, theme.status_wait)
+            canvas.text(24, 23, if ctx.can_evaluate then "Scoring" else "Run ended", theme.status_wait, { align_y = 0.5 })
+        elseif probs and top_digit >= 0 then
             canvas.circle_filled(12, 23, 4.0, theme.status_run)
             canvas.text(24, 14, "PREDICTION", theme.secondary, { size = theme.small_size, align_y = 0.5 })
             canvas.text(24, 33, string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0), theme.faint, { mono = true, size = theme.small_size, align_y = 0.5 })
@@ -384,7 +387,7 @@ return {
         local bars_h = math.max(32, math.floor(rem_h) - 2)
         if probs then
             canvas.begin("probs_bars", w, bars_h)
-            class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
+            class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical", retained = awaiting_reply })
             canvas.finish()
         else
             ui.text_muted(if eval_count == 0 then "Draw a digit or select a stamp." else "Scores pending.")

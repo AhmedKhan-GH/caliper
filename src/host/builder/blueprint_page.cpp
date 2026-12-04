@@ -1030,8 +1030,8 @@ struct BlueprintPage::Impl {
             bool holding = false;
             if (const auto stage = loading.stage()) {
                 const auto& blueprint = runtime->blueprint();
-                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status);
                 holding = loading.held();
+                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status, holding);
                 load.hold(surface, holding && !status);
                 if (!holding) {
                     load.cover(surface.stopped ? full_area : area, surface);

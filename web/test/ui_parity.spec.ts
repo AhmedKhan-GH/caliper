@@ -34,7 +34,7 @@ import {
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
-import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { appSideMissing, decodePng, recordParityMetrics, REPO, shotPath } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const APP = process.env.CALIPER_UI_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'ui_parity', 'out');
@@ -100,6 +100,7 @@ interface UiStats {
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
   errorCard: boolean;
+  partialFrame?: boolean;
   stateValues: Record<string, unknown>;
   pickValue?: Record<string, unknown> | null;
   selections?: Record<string, Record<string, unknown>>;
@@ -622,6 +623,103 @@ test.describe('standalone browser UI pieces', () => {
     });
   }
 
+  test('Draw recomputes retain complete real-model graphs and swap them together', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
+    test.skip(!fixtureDir, 'Requires the real MNIST acceptance fixture');
+    test.setTimeout(120_000);
+    const mock: MockApp = JSON.parse(fs.readFileSync(path.join(fixtureDir!, 'fix-pr9-draw-web.json'), 'utf8'));
+    const output = process.env.CALIPER_DRAW_RECOMPUTE_CAPTURES ?? info.outputPath('draw-recompute');
+    fs.mkdirSync(output, { recursive: true });
+    await mockApp(page, mock, WASM);
+    await installCaptureHook(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openBlueprint(page, 'draw');
+    await settled(page, 4);
+    const graphIds = ['conv_layers', 'pool_inspector', 'dense_layers'];
+    const originals = new Map(graphIds.map(id => [id, structuredClone(mock.data.draw[id])]));
+    const frames: { name: string; panels: Record<string, Buffer> }[] = [];
+    let minFrames = 1;
+    const capture = async (name: string) => {
+      const shot = await captureComposite(page, { minFrames, expectErrorCard: false, expectClicks: null }, []);
+      minFrames = Math.max(...Object.values(shot.uiStats).map(s => s.frames)) + 1;
+      const png = encodePng(shot.width, shot.height, Buffer.from(shot.rgba, 'base64'));
+      fs.writeFileSync(path.join(output, `${name}.png`), png);
+      const panels = await page.evaluate(() => {
+        const snaps = (window as any).__uiParity.snaps as Map<string, HTMLCanvasElement>;
+        return Object.fromEntries([...snaps].map(([id, canvas]) => [id, canvas.toDataURL('image/png')]));
+      });
+      frames.push({ name, panels: Object.fromEntries(Object.entries(panels).map(([id, url]) =>
+        [id, Buffer.from((url as string).split(',')[1], 'base64')])) });
+      for (const id of graphIds) {
+        expect(shot.uiStats[id].partialFrame).toBe(false);
+        expect(shot.uiStats[id].state).toBe('ready');
+      }
+    };
+    await capture('0000-ready');
+    for (let cycle = 0; cycle < 3; ++cycle) {
+      for (const id of graphIds) {
+        const current = structuredClone(originals.get(id)!);
+        current.version = `pending-${cycle}`;
+        for (const source of current.data.bound_sources) {
+          if (!source.on_demand) continue;
+          source.state = 'unavailable';
+          source.step = null;
+          delete current.data.tensors[source.slot];
+        }
+        mock.data.draw[id] = current;
+      }
+      await capture(`${cycle * 2 + 1}-pending`);
+      const pad = await page.evaluate(() => {
+        const r = (window as any).caliperBlueprint.uiPieces.canvasOf('draw_pad').getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      await page.mouse.move(pad.left + pad.width * .35, pad.top + pad.height * .30);
+      await page.mouse.down();
+      await page.mouse.move(pad.left + pad.width * .48, pad.top + pad.height * .36);
+      await page.mouse.up();
+      await capture(`${cycle * 2 + 2}-ink-pending`);
+      for (const id of graphIds) {
+        const current = structuredClone(originals.get(id)!);
+        current.version = `ready-${cycle}`;
+        for (const [key, tensor] of Object.entries<any>(current.data.tensors)) {
+          if (!key.startsWith('eval_')) continue;
+          tensor.generation = Number(tensor.generation ?? 0) + 1;
+          tensor.values = tensor.values.map((v: number) => v * (.65 + cycle * .1));
+        }
+        mock.data.draw[id] = current;
+        originals.set(id, current);
+      }
+      await capture(`${cycle * 2 + 2}-ready`);
+    }
+    let previous: Record<string, Buffer> | null = null;
+    let baselineInk: Record<string, number> = {};
+    let atomicSwaps = 0;
+    const changes: string[][] = [];
+    for (const frame of frames) {
+      for (const id of graphIds) {
+        const image = decodePng(frame.panels[id]);
+        let ink = 0;
+        for (let i = 0; i < image.data.length; i += 4) {
+          const r = image.data[i], g = image.data[i + 1], b = image.data[i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70) ++ink;
+        }
+        if (!baselineInk[id]) baselineInk[id] = ink;
+        // One tenth of baseline chroma admits darker valid activations with unchanged graph geometry.
+        expect(ink * 10, `${frame.name}: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
+      }
+      if (previous) {
+        const changed = graphIds.filter(id => !frame.panels[id].equals(previous[id]));
+        expect(changed.length === 0 || changed.length === graphIds.length, `${frame.name}: ${changed}`).toBe(true);
+        if (changed.length === graphIds.length) ++atomicSwaps;
+        changes.push(changed);
+      }
+      previous = frame.panels;
+    }
+    expect(atomicSwaps).toBeGreaterThan(0);
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
+  });
+
   test('source gate accepts mixed cadences and a cold evaluation binding', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
@@ -708,19 +806,31 @@ end }`;
     panel.version = 'live-30';
     const latest = await waitGate('ready', 3, 30);
     expect(latest.stateValues.left_value).toBe(30);
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
+    delete panel.data.tensors.probs;
+    panel.version = 'held-evaluation-30';
+    const heldEvaluation = await waitGate('ready', 3, 30);
+    expect(heldEvaluation.stateValues.has_evaluation).toBe(true);
+    expect(heldEvaluation.partialFrame).toBe(false);
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
+    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
+    panel.version = 'restored-evaluation-30';
+    await waitGate('ready', 3, 30);
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
-    const scrubbed = await waitGate('loading', 2, null);
-    expect(scrubbed.keptLastGoodFrame).toBe(false);
+    const scrubbed = await waitGate('loading', 1, 30);
+    expect(scrubbed.keptLastGoodFrame).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
     panel.data.bound_sources[0].step = 10;
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
+    delete panel.data.tensors.probs;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(false);
+    expect(retained.stateValues.has_evaluation).toBe(true);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {

@@ -269,7 +269,7 @@ local function remember_input(values: { number }, alpha: number): buffer
     local input = buffer.create(784 * 4)
     for i = 1, 784 do buffer.writef32(input, (i - 1) * 4, values[i]) end
     next_request_serial += 1
-    table.insert(live_requests, { serial = next_request_serial, alpha = alpha, input = input })
+    live_requests = { { serial = next_request_serial, alpha = alpha, input = input } }
     return input
 end
 

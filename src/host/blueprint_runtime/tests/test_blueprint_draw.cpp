@@ -95,6 +95,8 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     CHECK(scan.fill == 0.75);
     const auto resumed = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 5}}, now);
     CHECK(resumed.fill == scan.fill);
+    CHECK(resumed.activity);
+    CHECK(resumed.elapsed == 0);
     LoadProgress cold;
     cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
     const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);
@@ -604,6 +606,28 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
             ViewLoading project(true);
             draw_blueprint_panel(view, area, c->look(), c->textures());
             CHECK_FALSE(project.gate());
+        });
+    }
+    // A standalone held gate observes the stage without drawing another card.
+    {
+        BlueprintPanelView view;
+        view.data.id = "held";
+        view.data.primitive = blueprint::Primitive::scene;
+        view.scene = [](const ImRect& area) {
+            caliper::SourceGate gate;
+            gate.total = 1;
+            gate.missing = "next";
+            gate.sources["next"] = caliper::SourceState::pending;
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), nullptr, true);
+            return true;
+        };
+        render(640, 400, [&](const ImRect& area) {
+            ViewLoading loading(true);
+            auto* dl = ImGui::GetWindowDrawList();
+            const int vertices = dl->VtxBuffer.Size;
+            draw_blueprint_panel(view, area, c->look(), c->textures());
+            CHECK(loading.held());
+            CHECK(dl->VtxBuffer.Size == vertices);
         });
     }
     // Indeterminate bar animates a bronze segment even without counts.

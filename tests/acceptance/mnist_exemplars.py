@@ -34,11 +34,100 @@ def morph_replay(work: Path, timeout: int) -> None:
     rail = "drag panel:morph_stage .40 230 to panel:morph_stage .78 230 steps 4"
     plot = "click panel:morph_stage .29 .65"
     steps = [f"patience {timeout}"]
+    draw_strokes = ((.35, .30, .45, .34), (.42, .37, .52, .41), (.49, .27, .59, .31))
+    for index, (x, y, x2, y2) in enumerate(draw_strokes):
+        steps.extend((f"wait-file {work / f'draw-recompute-{index}-go'}",
+                      f"drag panel:draw_pad {x} {y} to panel:draw_pad {x2} {y2} steps 2",
+                      "leave", f"touch {work / f'draw-recompute-{index}-done'}"))
     gestures = (("rail", rail), ("plot", plot),
                 ("play", "click ui:morph_stage:Play"), ("pause", "click ui:morph_stage:Pause"))
     for name, gesture in gestures:
         steps.extend((f"wait-file {work / (name + '-go')}", gesture, "leave", f"touch {work / (name + '-done')}"))
     os.environ["CALIPER_TEST_BLUEPRINT_UI"] = "; ".join(steps)
+
+
+def review_draw_frames(files: list[Path]) -> dict:
+    boxes = {
+        "conv_layers": (266, 92, 1268, 426),
+        "pool_inspector": (266, 434, 606, 774),
+        "dense_layers": (616, 434, 1268, 774),
+    }
+    previous = None
+    baseline_ink = None
+    changes = []
+    for file in files:
+        with Image.open(file) as shot:
+            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST)).astype(int)
+        current = {name: pixels[y0:y1, x0:x1] for name, (x0, y0, x1, y1) in boxes.items()}
+        ink = {name: ((np.ptp(panel, axis=2) > 20) & (panel.max(axis=2) > 70)) for name, panel in current.items()}
+        if baseline_ink is None:
+            baseline_ink = {name: int(mask.sum()) for name, mask in ink.items()}
+            assert all(count > 0 for count in baseline_ink.values()), f"Draw graph is empty in {file}"
+        for name, mask in ink.items():
+            # The graphs keep their geometry. One tenth of baseline chroma admits darker valid activations.
+            assert int(mask.sum()) * 10 >= baseline_ink[name], f"Draw graph blanked or covered in {file}: {name}"
+        if previous is not None:
+            changed = [name for name, panel in current.items() if not np.array_equal(panel, previous[name])]
+            assert not changed or len(changed) == len(boxes), f"Draw panels swapped separately in {file}: {changed}"
+            changes.append(changed)
+        previous = current
+    return {"frames": len(files), "changes": changes, "atomic_swaps": sum(len(c) == len(boxes) for c in changes)}
+
+
+def check_draw_recompute(s: Session, ws: Path) -> None:
+    folder = s.capture_dir / "draw-recompute" / "native"
+    folder.mkdir(parents=True, exist_ok=True)
+    work = ws.parent
+    app_pid = json.loads((work / "data/api.json").read_text())["pid"]
+    pid, = (p for p in pids_of(ws / "mnist.py")
+            if subprocess.check_output(["ps", "-o", "ppid=", "-p", str(p)], text=True).strip() == str(app_pid))
+
+    def result_generation():
+        data = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+        result = data.get("tensors", {}).get("eval_result") or {}
+        return int(result.get("generation", 0)) if result.get("shape") == [1, 795] else None
+
+    initial_generation = s.until("Draw initial classification", result_generation, 30)
+    files = [Path(s.capture("draw-recompute/native/0000-ready"))]
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        s.until("Draw child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+        for index in range(3):
+            (work / f"draw-recompute-{index}-go").touch()
+            s.until(f"Draw recompute stroke {index}", (work / f"draw-recompute-{index}-done").is_file, 30)
+            files.append(Path(s.capture(f"draw-recompute/native/{index + 1:04d}-pending")))
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    s.until("Draw reply after rapid strokes", lambda: (g := result_generation()) is not None and g > initial_generation, 30)
+    for index in range(5):
+        s.pace(.05)
+        files.append(Path(s.capture(f"draw-recompute/native/{index + 4:04d}-settled")))
+    report = review_draw_frames(files)
+    assert report["atomic_swaps"] > 0, "Draw graphs never presented the completed recompute"
+    (folder / "report.json").write_text(json.dumps(report, indent=2))
+
+
+def check_draw_frames(s: Session, replay: list[dict]) -> dict:
+    response = s.mcp.call("blueprint_check", {"width": 960, "height": 600, "gestures": replay})
+    if response.get("isError"):
+        raise Fail(f"Draw recompute replay failed: {response['content'][0].get('text')}")
+    result = response["structuredContent"]
+    folder = s.capture_dir / "draw-recompute" / "build"
+    folder.mkdir(parents=True, exist_ok=True)
+    images = [block for block in response["content"] if block["type"] == "image"]
+    assert len(images) == len(replay)
+    files = []
+    for index, block in enumerate(images):
+        file = folder / f"{index:04d}-{replay[index]['op']}.png"
+        file.write_bytes(base64.b64decode(block["data"]))
+        files.append(file)
+    report = review_draw_frames(files)
+    (folder / "report.json").write_text(json.dumps(report, indent=2))
+    for panel in result["panels"]:
+        if panel["id"] in ("conv_layers", "pool_inspector", "dense_layers"):
+            assert not panel["loading"] and not panel["partial_frame"], f"Incomplete Draw build replay: {panel}"
+    return result
 
 
 def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
@@ -277,6 +366,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 s.call("state_set", {"id": "probe_digit", "value": 511})
                 s.pace(1)
                 s.until("last probe digit", scan_complete, 120)
+            if name == "draw":
+                check_draw_recompute(s, ws)
             if name == "morph":
                 def morph_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -311,6 +402,17 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                     replay[0].update(fy=.48, fy2=.54)
                 if name == "morph" and width == 960:
                     check = check_morph_frames(s, replay)
+                elif name == "draw" and width == 960:
+                    strokes = []
+                    for x, y, x2, y2 in ((.35, .30, .45, .34), (.42, .37, .52, .41), (.49, .27, .59, .31)):
+                        strokes.extend((
+                            {"op": "move", "panel": "draw_pad", "fx": x, "fy": y},
+                            {"op": "down", "panel": "draw_pad", "fx": x, "fy": y},
+                            {"op": "move", "panel": "draw_pad", "fx": (x + x2) * .5, "fy": (y + y2) * .5},
+                            {"op": "move", "panel": "draw_pad", "fx": x2, "fy": y2},
+                            {"op": "up"},
+                        ))
+                    check = check_draw_frames(s, strokes)
                 else:
                     check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
                 checks.append(check["ok"])

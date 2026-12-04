@@ -47,6 +47,7 @@ public:
             start_ = now;
         }
         const auto fraction = stage.fraction();
+        bool activity = !fraction || *fraction == 0;
         if (fraction) {
             fractions_[id] = std::max(fractions_[id], *fraction);
             const double total = std::accumulate(weights_.begin(), weights_.end(), 0.0);
@@ -54,10 +55,11 @@ public:
             const double measured = weights_[id] > 0
                 ? std::inner_product(weights_.begin(), weights_.end(), fractions_.begin(), 0.0) / total
                 : *fraction;
+            activity |= measured <= fill_;
             fill_ = std::max(fill_, measured);
         }
         return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
-                !fraction || *fraction == 0};
+                activity};
     }
 
     Durations finish(Clock::time_point now = Clock::now()) {
