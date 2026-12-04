@@ -42,6 +42,8 @@ SETTLE_NS = 150_000_000  # Allow several frames after a logged state change.
 GUARD_S = 90  # Grand Tour startup guard. An expired guard fails the pass.
 FINISH_GUARD_S = 180
 STEPS = 400
+# The default Mac Studio run finished in 2.29 s. Ten such intervals allow five live observations.
+LIVE_STEPS = 10 * STEPS
 REBUILD = ("instrument.open", "viewer.show", "viewer.draw")
 VIEW = ("view.loading", "view.unavailable", "view.ready", "view.error", "view.empty")
 STAGES = (
@@ -336,7 +338,7 @@ def check_state(state, entry, paused_step):
     )
 
 
-def finish_run(app, session, work, run):
+def finish_run(app, session, work, run, expected_steps=STEPS):
     exit_entry = wait_for(
         app, "natural MNIST exit",
         lambda: (entry if (entry := run_status(session, run)).get("state") in ("exited", "stopped", "failed")
@@ -348,8 +350,8 @@ def finish_run(app, session, work, run):
     summary = next((m for line in reversed(logs) if (m := re.fullmatch(
         r"done\s+steps=(\d+)\s+elapsed=([\d.]+)s\s+rate=([\d.]+) steps/s\s+.*", line.strip()
     ))), None)
-    if not check_state("ended", exit_entry, None) or not summary or int(summary[1]) != STEPS:
-        raise Fail(f"MNIST did not finish {STEPS} steps. See {work / 'run-tail.log'}")
+    if not check_state("ended", exit_entry, None) or not summary or int(summary[1]) != expected_steps:
+        raise Fail(f"MNIST did not finish {expected_steps} steps. See {work / 'run-tail.log'}")
     if not any(line.startswith("device mps,") for line in logs):
         raise Fail("The MNIST run did not report Metal training")
     return exit_entry, {"steps": int(summary[1]), "elapsed_s": float(summary[2]),
@@ -397,8 +399,26 @@ def switch_pass(args, work, state, repeat, programs, rows):
         (work / "launch.go").touch()
         wait_for(app, "the default tab and run approval", (work / "launch.selected").is_file)
         with session.approvals.open("a", encoding="utf-8") as approvals:
-            approvals.write("approve run.start ui\n")
-        run = wait_for(app, "the managed MNIST run", lambda: demo_id(session))
+            decision = "deny" if state == "live" else "approve"
+            approvals.write(f"{decision} run.start ui\n")
+        if state == "live":
+            # The Runs command uses the shipped arguments with a longer live observation interval.
+            config = tomllib.loads((EXAMPLE_DIR / "demo.toml").read_text(encoding="utf-8"))["run"]
+            run_args = list(config["args"])
+            run_args[run_args.index("--steps") + 1] = str(LIVE_STEPS)
+            run = session.call("run_start", {"script": config["script"], "args": run_args})["run"]["id"]
+        else:
+            run = wait_for(app, "the managed MNIST run", lambda: demo_id(session))
+        paused_step = None
+        if state == "paused":
+            wait_for(app, "a running MNIST checkpoint", lambda: check_state("live", run_status(session, run), None))
+            session.call("run_pause", {"run": run, "op": "pause"})
+            paused = wait_for(
+                app, "a paused MNIST checkpoint",
+                lambda: (entry if (entry := run_status(session, run)).get("state") == "paused"
+                         and entry.get("attached") and entry.get("step") else None),
+            )
+            paused_step = paused["step"]
         launch = observe(app, trace, "grand_tour", "launch", launch_start, programs["grand_tour"], ())
         first_entry = run_status(session, run)
         outcome, end, before, window, publication = launch
@@ -411,20 +431,10 @@ def switch_pass(args, work, state, repeat, programs, rows):
             "load_1m": [load_start, os.getloadavg()[0]],
         }, before, window, publication, args.blueprints["grand_tour"]))
 
-        paused_step = None
         if state == "ended":
             finish_run(app, session, work, run)
-        else:
-            wait_for(app, "a running MNIST checkpoint",
-                     lambda: check_state("live", run_status(session, run), None))
-            if state == "paused":
-                session.call("run_pause", {"run": run, "op": "pause"})
-                paused = wait_for(
-                    app, "a paused MNIST checkpoint",
-                    lambda: (entry if (entry := run_status(session, run)).get("state") == "paused"
-                             and entry.get("attached") and entry.get("step") else None),
-                )
-                paused_step = paused["step"]
+        elif state == "live":
+            wait_for(app, "a running MNIST checkpoint", lambda: check_state("live", run_status(session, run), None))
 
         previous = "grand_tour"
         for tab in TABS:
@@ -453,7 +463,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
         if state != "ended":
             if state == "paused":
                 session.call("run_pause", {"run": run, "op": "resume"})
-            finish_run(app, session, work, run)
+            finish_run(app, session, work, run, LIVE_STEPS if state == "live" else STEPS)
 
 
 def blueprint_path(tab):
@@ -510,15 +520,15 @@ def provenance(args):
         **({"rate_helper_sha256": sha256(Path(__file__).with_name("bench_load_rate.py"))}
            if args.mode == "rate" else {}),
         "passes_requested": args.passes, "states": args.states, "mode": args.mode,
-        "steps": STEPS, "observation_s": OBSERVE_S,
+        "steps": STEPS, "live_steps": LIVE_STEPS, "observation_s": OBSERVE_S,
     }
 
 
 def report(stream, mode, metadata, rows):
     print(f"# MNIST {'Tab Switches' if mode == 'switch' else 'Shared Program Training Rate'}", file=stream)
     if mode == "switch":
-        print("\nThe app runs hidden. Each pass starts a new default 400-step demo. "
-              "The return to Grand Tour follows its use at launch. "
+        print("\nThe app opens the MNIST demo from the landing page. Paused and ended runs use the default 400 steps. "
+              f"Live passes use the same training arguments with {LIVE_STEPS} steps. The return to Grand Tour follows its use at launch. "
               "A host frame records renderer submission after the gate clears. "
               "An unresolved state records only the bounded observation.", file=stream)
         print("\nView times and run wait start at instrument.open when the command has a trace. "
