@@ -86,9 +86,14 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     }
     if ((state.empty() || state == "none") && session.model_runner()) {
         const auto run = session.history().run();
-        for (const auto& entry : session.model_runner()->list())
-            if (entry.id == run || entry.attached) { state = entry.state; break; }
+        const auto entries = session.model_runner()->list();
+        for (const auto& entry : entries)
+            if (entry.id == run || entry.attached || (entries.size() == 1 && !attached && run.empty())) {
+                state = entry.state;
+                break;
+            }
     }
+    starting_ = state == "starting";
     if (state == "paused") return LoadSurface{"Run Paused", "Resume the run to advance to another step.", 0, 0, false, true};
     if (state == "finished") return LoadSurface{"Run Finished", "Inspect the final step, or start another run.", 0, 0, false, true};
     if (state == "exited" || state == "failed")
@@ -98,11 +103,13 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     return {};
 }
 
-LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* session, const cb::blueprint::Blueprint* blueprint) {
+LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* session,
+                                   const cb::blueprint::Blueprint* blueprint, const std::optional<LoadSurface>& status) {
     using Id = caliper::LoadStageId;
     if (!progress_) progress_.emplace(last_durations(file_));
     if (stage.id == Id::sources && session && blueprint) {
-        if (auto shaders = compiler_stage(*session, *blueprint)) stage = *shaders;
+        if (starting_) stage = {Id::python, "Starting Python"};
+        else if (auto shaders = compiler_stage(*session, *blueprint)) stage = *shaders;
         else if (session->run_control()) {
             const auto state = session->run_control()->state();
             if (state.state == "stepping" && state.step && *state.step >= 0 && state.steps_left &&
@@ -111,9 +118,15 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
                 stage = caliper::waiting_for_step(*wait_step_, *state.step, *state.step + *state.steps_left);
             } else if (state.step && stage.units && stage.units->done == 0) {
                 // The producer can change its cadence. An observed step alone does not supply a target.
-                stage = {Id::cadence, "Waiting for sources, now at step " + std::to_string(*state.step)};
+                stage.detail = stage.description() + ", now at step " + std::to_string(*state.step);
+                wait_step_.reset();
             }
         }
+    }
+    if (status && (stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
+        // A person's pause or an ended run supplies no duration for the next load.
+        progress_->suspend();
+        return *status;
     }
     return progress_->report(stage);
 }

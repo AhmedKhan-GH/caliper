@@ -48,7 +48,8 @@ public:
     }
     static void observe(const caliper::LoadStage& stage) {
         if (!current_) return;
-        if (!current_->stage_) current_->stage_ = stage;
+        if (!current_->stage_ || current_->stage_->id == caliper::LoadStageId::frame)
+            current_->stage_ = stage;
         if (!current_->gate_) current_->gate_.emplace();
     }
     const caliper::SourceGate* gate() const {

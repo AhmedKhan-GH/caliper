@@ -48,9 +48,13 @@ public:
     }
 
     Durations finish(Clock::time_point now = Clock::now()) {
+        suspend(now);
+        return durations_;
+    }
+
+    void suspend(Clock::time_point now = Clock::now()) {
         account(now);
         active_.reset();
-        return durations_;
     }
 
 private:

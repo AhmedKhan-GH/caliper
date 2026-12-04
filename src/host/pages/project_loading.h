@@ -17,7 +17,8 @@ public:
     void select(const std::string& workspace, const std::string& instrument);
     void finish(bool complete);
     LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
-                       const caliper_builder::blueprint::Blueprint* blueprint);
+                       const caliper_builder::blueprint::Blueprint* blueprint,
+                       const std::optional<LoadSurface>& status = {});
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
     static void cover(const ImRect& area, const LoadSurface& surface);
     static void strip(ImRect& area, const LoadSurface& status);
@@ -27,6 +28,7 @@ private:
     std::optional<LoadProgress> progress_;
     bool record_selection_ = false;
     bool had_attachment_ = false;
+    bool starting_ = false;
     std::optional<std::int64_t> wait_step_;
 };
 

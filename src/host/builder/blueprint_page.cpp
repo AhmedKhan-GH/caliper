@@ -1023,10 +1023,8 @@ struct BlueprintPage::Impl {
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
             if (const auto stage = loading.stage()) {
                 const auto& blueprint = runtime->blueprint();
-                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr);
-                const bool needs_run = stage->id == caliper::LoadStageId::sources || stage->id == caliper::LoadStageId::cadence;
-                if (status && needs_run) load.cover(full_area, *status);
-                else load.cover(area, surface);
+                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status);
+                load.cover(surface.stopped ? full_area : area, surface);
                 ImGui::End();
                 return;
             }

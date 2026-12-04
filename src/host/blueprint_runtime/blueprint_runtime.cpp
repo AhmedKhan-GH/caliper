@@ -1587,6 +1587,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
 
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
+        if (ViewLoading::project() && !view.source_gate.unavailable && view.progress && !view.progress->error)
+            draw_progress_overlay(*view.progress, f.content, L);
         return f;
     }
     const auto state = view.data.state.kind;
