@@ -1,8 +1,11 @@
 #if CALIPER_WITH_BUILDER
 #include "pages/project_tabs.h"
+#include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui/sternbild_theme.h"
+
+#include <algorithm>
 
 namespace caliper_host {
 
@@ -15,16 +18,25 @@ void draw_project_loading(const ImRect& area, const caliper::SourceGate& gate) {
     ImGui::EndChild();
 }
 
-void ProjectTabs::refresh(const InstrumentLoader& loader) {
-    tabs_.clear();
+void ProjectTabs::refresh(const InstrumentLoader& loader, const BuiltInDemo* demo) {
+    std::vector<Tab> next;
     sync_selection_ = true;
     for (int i = 0; i < loader.count(); ++i) {
         const auto& entry = loader.at(i);
         const auto id = loader.saved_id(entry);
         if (id.empty()) continue;
         const bool available = entry.status == InstrumentStatus::Ready || entry.status == InstrumentStatus::Active;
-        tabs_.push_back({id, entry.manifest.name, entry.status_text, available, entry.manifest.tag == "Demo"});
+        next.push_back({id, entry.manifest.name, entry.status_text, available, demo || entry.manifest.tag == "Demo"});
     }
+    if (demo) {
+        const auto& ids = demo->part_ids;
+        auto position = [&](const Tab& tab) { return std::find(ids.begin(), ids.end(), tab.id); };
+        std::stable_sort(next.begin(), next.end(), [&](const Tab& a, const Tab& b) { return position(a) < position(b); });
+    }
+    if (!std::equal(next.begin(), next.end(), tabs_.begin(), tabs_.end(),
+                    [](const Tab& a, const Tab& b) { return a.id == b.id; }))
+        order_changed_ = true;
+    tabs_ = std::move(next);
 }
 
 std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items) {
@@ -34,11 +46,14 @@ std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<st
     last_current_ = current;
     sternbild::control_bar_begin();
     if (ImGui::IsWindowAppearing()) sync_selection_ = true;
-    const bool keys = !busy && !ImGui::GetIO().WantTextInput &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     if (ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_TabListPopupButton)) {
-        for (size_t i = 0; i < tabs_.size(); ++i) {
-            const auto& tab = tabs_[i];
+        if (order_changed_) {
+            // ImGui retains the old layout when a title change moves an existing tab.
+            auto* bar = ImGui::GetCurrentContext()->CurrentTabBar;
+            while (!bar->Tabs.empty()) ImGui::TabBarRemoveTab(bar, bar->Tabs.back().ID);
+            order_changed_ = false;
+        }
+        for (const auto& tab : tabs_) {
             const bool selected = tab.id == current;
             const bool enabled = tab.available && !busy;
             const auto label = tab.name + "###project-tab-" + tab.id;
@@ -59,11 +74,8 @@ std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<st
             }
             if (!tab.available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", tab.refusal.c_str());
-            // The numbered shortcuts use the nine nonzero digit keys.
-            const bool shortcut = keys && i <= ImGuiKey_9 - ImGuiKey_1 &&
-                ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | (ImGuiKey_1 + static_cast<int>(i)));
             const bool picked_from_list = !sync_selection_ && visible == tab.id && !current.empty();
-            if (enabled && !selected && (clicked || shortcut || picked_from_list)) target = tab.id;
+            if (enabled && !selected && (clicked || picked_from_list)) target = tab.id;
         }
         ImGui::EndTabBar();
     }
@@ -71,6 +83,17 @@ std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<st
     sync_selection_ = !target.empty() || busy || (!current.empty() && visible != current);
     sternbild::control_bar_end();
     return target;
+}
+
+std::string ProjectTabs::shortcut(const std::string& current) const {
+    if (tabs_.size() < 2 || ImGui::GetInputTextState(ImGui::GetActiveID()) || ImGui::GetIO().WantTextInput ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return {};
+    for (size_t i = 0; i < tabs_.size() && i <= ImGuiKey_9 - ImGuiKey_1; ++i) {
+        if (tabs_[i].available && tabs_[i].id != current &&
+            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | (ImGuiKey_1 + static_cast<int>(i))))
+            return tabs_[i].id;
+    }
+    return {};
 }
 
 }  // namespace caliper_host

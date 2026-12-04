@@ -157,12 +157,11 @@ bool is_regular_non_symlink(const fs::path& p, std::uintmax_t max_bytes = 0) {
     return true;
 }
 
-std::vector<std::string> discover_part_names(const fs::path& demo_dir,
-                                             const std::string& default_instrument) {
+void discover_parts(const fs::path& demo_dir, BuiltInDemo& demo) {
     const fs::path instruments_dir = demo_dir / "instruments";
     std::error_code ec;
     const fs::file_status root_st = fs::symlink_status(instruments_dir, ec);
-    if (ec || fs::is_symlink(root_st) || !fs::is_directory(root_st)) return {};
+    if (ec || fs::is_symlink(root_st) || !fs::is_directory(root_st)) return;
 
     std::vector<fs::path> subfolders;
     fs::directory_iterator it(instruments_dir, ec);
@@ -215,8 +214,8 @@ std::vector<std::string> discover_part_names(const fs::path& demo_dir,
     }
 
     std::sort(parts.begin(), parts.end(), [&](const PartEntry& a, const PartEntry& b) {
-        const bool a_def = !default_instrument.empty() && a.folder == default_instrument;
-        const bool b_def = !default_instrument.empty() && b.folder == default_instrument;
+        const bool a_def = a.folder == demo.default_instrument;
+        const bool b_def = b.folder == demo.default_instrument;
         if (a_def != b_def) return a_def;
         const std::string la = ascii_lower(a.name);
         const std::string lb = ascii_lower(b.name);
@@ -224,12 +223,11 @@ std::vector<std::string> discover_part_names(const fs::path& demo_dir,
         return a.folder < b.folder;
     });
 
-    std::vector<std::string> out;
     std::set<std::string> seen;
     for (PartEntry& p : parts) {
-        if (seen.insert(p.name).second) out.push_back(std::move(p.name));
+        demo.part_ids.push_back(std::move(p.folder));
+        if (seen.insert(p.name).second) demo.part_names.push_back(std::move(p.name));
     }
-    return out;
 }
 
 bool collect_tree_files(const fs::path& source, const fs::path& tree, std::set<fs::path>& files,
@@ -418,7 +416,7 @@ std::vector<BuiltInDemo> discover_external_demos(const std::string& demos_root,
                 demo.environment.emplace_back("HF_XET_CACHE", (home / "xet").string());
             }
             demo.environment.emplace_back("VIRTUAL_ENV", (fs::path(demo.demo_dir) / "venv").string());
-            demo.part_names = discover_part_names(demo.source_dir, demo.default_instrument);
+            discover_parts(demo.source_dir, demo);
             const auto* installed = receipt.find("installed_commit");
             if (demo.update_required || !installed || installed->as_string() != spec.commit ||
                 !launch_files_present(demo.source_dir, spec)) {
@@ -526,7 +524,7 @@ std::vector<BuiltInDemo> discover_builtin_demos(const std::string& examples_root
         std::error_code can_ec;
         const fs::path canon = fs::weakly_canonical(sub, can_ec);
         demo.source_dir = (can_ec ? sub.lexically_normal() : canon).string();
-        demo.part_names = discover_part_names(sub, demo.default_instrument);
+        discover_parts(sub, demo);
         demos.push_back(std::move(demo));
     }
 

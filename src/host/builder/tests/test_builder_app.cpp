@@ -759,7 +759,9 @@ TEST_CASE("builder app: saved row actions preserve the original and save edited 
         "tab meter_copy; click tab:meter; tab meter; key cmd+2; tab meter_copy; "
         "key cmd+b; click prop:blueprint.description; type Tab edit; key enter; "
         "click tab:meter; save cancel; tab meter_copy; key cmd+1; save save; tab meter; key cmd+2; tab meter_copy; "
-        "key escape; key cmd+k; key cmd+a; type meter_copy; "
+        // Don't Save submits the tab open between frames. Home arrives before the queue drains.
+        "key cmd+b; click prop:blueprint.description; type Discard this; key enter; "
+        "click tab:meter; save dont-save; key escape; page landing; key cmd+k; key cmd+a; type meter_copy; "
         "landing status meter_copy READY; click instrument:meter_copy; landing selected local.meter-copy; click instrument-actions; "
         "click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy READY; "
         "key cmd+k; key cmd+a; type meter_copy_copy; click instrument:meter_copy_copy; landing selected local.meter-copy-copy; "

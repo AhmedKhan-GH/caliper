@@ -842,6 +842,9 @@ public:
             }
 #endif
 
+            if (page_ == AppPage::Blueprint && !pending_blueprint_home_)
+                blueprint_page_->finish_tab_input(*session_, save_prompt_);
+
             // Sampled after every window of the frame: next frame's Esc test
             // needs to know a popup was open before NewFrame() closed it.
             popup_open_prev_ = ImGui::IsPopupOpen(
@@ -1407,7 +1410,7 @@ private:
             log_scan(dir, loader_->scan(dir));
         for (int i = 0; i < loader_->count(); ++i)
             if (!demo_for_instrument(loader_->at(i)).empty()) loader_->at(i).manifest.tag = "Demo";
-        save_prompt_.instruments.set_catalog(*loader_);
+        save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
     }
 
@@ -1973,7 +1976,7 @@ private:
             const int listed = loader_->rescan_workspace(&active_instrument_);
             if (listed >= 0) {
 #if CALIPER_WITH_BUILDER
-                save_prompt_.instruments.set_catalog(*loader_);
+                save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
                 if (!selected.empty()) landing_.select(loader_->find(selected));
                 // The blueprint the page shows is ACTIVE and the landing's

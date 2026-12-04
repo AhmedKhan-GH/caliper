@@ -21,7 +21,12 @@ class SavePrompt;
 class InstrumentActions {
 public:
     void reset() { *this = {}; }
-    void set_catalog(const InstrumentLoader& loader) { loader_ = &loader; tabs.refresh(loader); journal_.reset(); scan_.reset(); }
+    void set_catalog(const InstrumentLoader& loader, const BuiltInDemo* demo) {
+        loader_ = &loader;
+        tabs.refresh(loader, demo);
+        journal_.reset();
+        scan_.reset();
+    }
     ProjectTabs tabs;
     void bind(LandingScreen::Context& ctx, AppSession& app, SavePrompt& prompt);
     std::optional<bool> original(AppSession& app, const std::string& id);
