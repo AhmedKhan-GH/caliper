@@ -94,8 +94,7 @@ bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& c
             if (!cancellation.cancelled()) {
                 arrow_stream::fill(std::move(result), connection.context->GetClientProperties(),
                                    &stream.c);
-                (*consume)(stream.c);
-                ok = true;
+                ok = (*consume)(stream.c, error);
             }
         } catch (const std::exception& e) {
             error = e.what();

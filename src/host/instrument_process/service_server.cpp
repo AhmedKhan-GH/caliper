@@ -3,7 +3,7 @@
 #include "feed_proxy.h"
 #include "remote_jobs.h"
 #include "host_services.h"
-#include "data_store.h"
+#include "data_session.h"
 #include "metrics_store.h"
 
 #include <caliper/services/artifacts_v1.h>
@@ -21,7 +21,8 @@ template<class Table> const Table& local(const char* id) {
 
 using caliper_host::RemoteQueryCancellation;
 
-Message dispatch(Message& q, RemoteQueryCancellation& cancellation) {
+Message dispatch(Message& q, RemoteQueryCancellation& cancellation,
+                 caliper_host::DataStore::RemoteSession& data) {
     auto& metrics = local<CaliperMetricsV1_1>(CALIPER_METRICS_V1_1);
     auto& artifacts = local<CaliperArtifactsV1>(CALIPER_ARTIFACTS_V1);
     const char* name = q.name.c_str();
@@ -64,21 +65,27 @@ Message dispatch(Message& q, RemoteQueryCancellation& cancellation) {
     case Op::metrics_query:
     case Op::data_query:
     case Op::open_dataset: {
-        auto& data = caliper_host::host_data_store();
         auto& runs = caliper_host::host_metrics_store();
-        auto encode = [&](ArrowArrayStream& stream) { result = encode_table(stream); };
+        auto encode = [&](ArrowArrayStream& stream, std::string& error) {
+            result = encode_table(stream);
+            if (result.op == Op::error) {
+                error = std::move(result.text);
+                return false;
+            }
+            return true;
+        };
         if (q.op == Op::metrics_query) {
             if (!runs.query_remote(q.name, cancellation, encode)) return failure(runs.last_error());
         } else if (q.op == Op::data_query) {
-            if (!data.query_remote(q.name, cancellation, encode)) return failure(data.last_error());
-        } else if (!data.open_dataset_remote(q.name, cancellation, encode)) {
-            return failure(data.last_error());
+            if (!data.query(q.name, encode)) return failure(caliper_host::host_data_store().last_error());
+        } else if (!data.open_dataset(q.name, encode)) {
+            return failure(caliper_host::host_data_store().last_error());
         }
         break;
     }
     case Op::register_dataset: {
-        auto& data = caliper_host::host_data_store();
-        if (!data.register_dataset_remote(q.name, q.text, cancellation)) return failure(data.last_error());
+        if (!data.register_dataset(q.name, q.text))
+            return failure(caliper_host::host_data_store().last_error());
         break;
     }
     case Op::put: {
@@ -115,6 +122,7 @@ struct Server::State {
         close_lane(fd);
     }
     void serve() {
+        caliper_host::DataStore::RemoteSession data(caliper_host::host_data_store(), query.cancellation);
         RemoteJobs jobs;
         std::set<uint64_t> open_runs;
         for (;;) {
@@ -130,7 +138,7 @@ struct Server::State {
                 if (!read_message(fd, q, std::chrono::steady_clock::now() + timeout)) break;
                 if (status != (q.op == Op::job || q.op == Op::feed_info || q.op == Op::feed_read)) break;
                 if (!status) query.deadline.store((std::chrono::steady_clock::now() + timeout).time_since_epoch().count());
-                auto r = q.op == Op::job ? jobs.job_update(q) : dispatch(q, query.cancellation);
+                auto r = q.op == Op::job ? jobs.job_update(q) : dispatch(q, query.cancellation, data);
                 if (!status) query.deadline.store(Deadline::max().time_since_epoch().count());
                 if (q.op == Op::begin_run && r.id) open_runs.insert(r.id);
                 if (q.op == Op::end_run) open_runs.erase(q.id);

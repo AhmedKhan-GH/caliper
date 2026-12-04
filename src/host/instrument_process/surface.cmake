@@ -16,6 +16,8 @@ set_target_properties(caliper-instrument-host PROPERTIES BUILD_RPATH "${_host_bu
     INSTALL_RPATH "${_host_install_rpath}")
 add_dependencies(caliper caliper-instrument-host)
 
+target_sources(caliper_host_lib PRIVATE ${_surface_dir}/data_session.cpp)
+
 add_library(caliper_process_services STATIC
     ${_surface_dir}/arrow_stream.cpp
     ${_surface_dir}/feed_proxy.cpp

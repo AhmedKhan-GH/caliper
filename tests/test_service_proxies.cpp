@@ -317,6 +317,60 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
     }).get();
 }
 
+TEST_CASE("service proxies: data transactions end with the instrument") {
+    AppStores stores;
+    const ServiceTables<CaliperDataV1> data(CALIPER_DATA_V1);
+    std::async(std::launch::async, [&] {
+        read_table(data.direct->query, "CREATE TABLE samples (value BIGINT)");
+    }).get();
+
+    {
+        ServiceSession session;
+        std::async(std::launch::async, [&] {
+            read_table(data.proxy->query, "CREATE TEMP TABLE local_sample AS SELECT 7 AS value");
+            REQUIRE(data.proxy->register_dataset("local_dataset", "local_sample"));
+            CHECK(read_table(data.proxy->open_dataset, "local_dataset")->num_rows() == 1);
+            read_table(data.proxy->query, "BEGIN");
+            read_table(data.proxy->query, "INSERT INTO samples VALUES (7)");
+            CHECK(read_table(data.proxy->query, "SELECT value FROM samples")->num_rows() == 1);
+            CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 0);
+        }).get();
+    }
+
+    {
+        ServiceSession session;
+        std::async(std::launch::async, [&] {
+            StreamOutput rejected;
+            REQUIRE_FALSE(data.proxy->query("COMMIT", &rejected.stream));
+            CHECK_FALSE(data.proxy->open_dataset("local_dataset", &rejected.stream));
+            CHECK(read_table(data.proxy->query, "SELECT value FROM samples")->num_rows() == 0);
+            read_table(data.proxy->query, "BEGIN");
+            read_table(data.proxy->query, "INSERT INTO samples VALUES (8)");
+            read_table(data.proxy->query, "COMMIT");
+            CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 1);
+        }).get();
+    }
+}
+
+TEST_CASE("service proxies: a rejected write result rolls back the write") {
+    AppStores stores;
+    ServiceSession session;
+    std::async(std::launch::async, [] {
+        const ServiceTables<CaliperDataV1> data(CALIPER_DATA_V1);
+        read_table(data.direct->query, "CREATE TABLE samples (value BIGINT)");
+        // The string alone fills the IPC reply before the schema and batch headers.
+        const auto oversized = "INSERT INTO samples VALUES (7) RETURNING repeat(value::VARCHAR, " +
+            std::to_string(ipc::kMessageBytes) + ")";
+        StreamOutput rejected;
+        REQUIRE_FALSE(data.proxy->query(oversized.c_str(), &rejected.stream));
+        CHECK(rejected.stream.release == nullptr);
+        CHECK(std::string(data.proxy->last_error()).find("limit") != std::string::npos);
+        CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 0);
+        CHECK(read_table(data.proxy->query, "INSERT INTO samples VALUES (8) RETURNING value")->num_rows() == 1);
+        CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 1);
+    }).get();
+}
+
 TEST_CASE("service proxies: artifacts keep embedded NUL bytes") {
     AppStores stores;
     ServiceSession session;

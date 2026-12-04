@@ -100,3 +100,5 @@ if (data.query("SELECT label, AVG(x), AVG(y), AVG(z) FROM embed_points GROUP BY 
 ## Instrument Process
 
 A job thread sends SQL or a dataset name to the app. The app owns the database and the dataset registry. It returns the schema and record batches in an Arrow IPC stream. A query fails if its result exceeds the message limit. The app interrupts an active query when the child disconnects or the call times out. The caller releases the Arrow C stream after use.
+
+Each instrument process uses its own connection to the app database. Committed tables and datasets are available to other connections. Temporary tables and their datasets stay on the connection that created them. If the process exits with an open transaction, the app rolls it back. If the app cannot encode the result of an insert, update, or delete, it rolls back the transaction. If the connection ends after commit, check the stored data before you retry a write.

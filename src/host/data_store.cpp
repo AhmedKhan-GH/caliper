@@ -1,16 +1,13 @@
-#include "data_store.h"
+#include "instrument_process/data_store_internal.h"
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also metrics.v1_1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
 #include "env_gen.h"
-#include "instrument_process/duckdb_remote_query.h"
-
-#include <duckdb.hpp>
 
 #include <cctype>
 #include <mutex>
 
 namespace caliper_host {
-namespace {
+namespace data_store_detail {
 
 // Each thread sees the error of ITS last failing DataStore call (the data.v1
 // last_error contract); a shared string would let one thread's failure
@@ -29,7 +26,7 @@ bool is_identifier(const std::string& s) {
     return true;
 }
 
-std::string sql_quote(const std::string& s) {
+static std::string sql_quote(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
         out += c;
@@ -39,7 +36,8 @@ std::string sql_quote(const std::string& s) {
     return out;
 }
 
-std::string dataset_registration_sql(const std::string& name, const std::string& uri) {
+std::string dataset_registration_sql(const std::string& name, const std::string& uri,
+                                     bool temporary) {
     if (!is_identifier(name)) {
         set_error("dataset name must be an identifier: " + name);
         return {};
@@ -55,23 +53,21 @@ std::string dataset_registration_sql(const std::string& name, const std::string&
         select = "SELECT * FROM read_parquet(" + sql_quote(uri) + ")";
     else if (ends_with(".csv"))
         select = "SELECT * FROM read_csv_auto(" + sql_quote(uri) + ")";
-    else if (is_identifier(uri))
+    else if (is_identifier(uri)) {
+        if (temporary)
+            return "CREATE OR REPLACE TEMP VIEW " + name + " AS SELECT * FROM temp.main." + uri;
         select = "SELECT * FROM " + uri;   // an existing table/view
-    else {
+    } else {
         set_error("unsupported dataset uri: " + uri);
         return {};
     }
     return "CREATE OR REPLACE VIEW " + name + " AS " + select;
 }
 
-}  // namespace
 
-struct DataStore::Impl {
-    std::unique_ptr<duckdb::DuckDB>     db;
-    std::unique_ptr<duckdb::Connection> con;
-    std::mutex mu;
-    bool opened = false;
-};
+}  // namespace data_store_detail
+
+using namespace data_store_detail;
 
 DataStore::DataStore() : impl_(std::make_unique<Impl>()) {}
 DataStore::~DataStore() = default;
@@ -134,55 +130,12 @@ bool DataStore::register_dataset(const std::string& name, const std::string& uri
     return !sql.empty() && exec(sql);
 }
 
-bool DataStore::query_remote(const std::string& sql, RemoteQueryCancellation& cancellation,
-                             const RemoteArrowConsumer& consume) {
-    auto lock = cancellation.lock_store(impl_->mu);
-    if (!lock) { set_error(kRemoteQueryCancelled); return false; }
-    if (!impl_->opened) { set_error("data store is not open"); return false; }
-    auto& con = *impl_->con;
-    return run_remote_query(con, cancellation, &consume, t_last_error,
-                            [&]() -> duckdb::unique_ptr<duckdb::QueryResult> {
-        auto statements = con.ExtractStatements(sql);
-        // The service accepts one statement. DuckDB forcibly materializes
-        // intermediate results when it executes a chain of statements.
-        if (statements.size() > 1) {
-            set_error("data.v1.query accepts a single SQL statement");
-            return {};
-        }
-        if (statements.empty()) return con.SendQuery(sql, remote_query_parameters());
-        return con.SendQuery(std::move(statements.front()), remote_query_parameters());
-    });
-}
-
-bool DataStore::register_dataset_remote(const std::string& name, const std::string& uri,
-                                        RemoteQueryCancellation& cancellation) {
-    const auto sql = dataset_registration_sql(name, uri);
-    if (sql.empty()) return false;
-    auto lock = cancellation.lock_store(impl_->mu);
-    if (!lock) { set_error(kRemoteQueryCancelled); return false; }
-    if (!impl_->opened) { set_error("data store is not open"); return false; }
-    auto& con = *impl_->con;
-    return run_remote_query(con, cancellation, nullptr, t_last_error, [&] {
-        return con.SendQuery(sql, remote_query_parameters());
-    });
-}
-
 bool DataStore::open_dataset(const std::string& name, ArrowArrayStream* out) {
     if (!is_identifier(name)) {
         set_error("dataset name must be an identifier: " + name);
         return false;
     }
     return query("SELECT * FROM " + name, out);
-}
-
-bool DataStore::open_dataset_remote(const std::string& name,
-                                    RemoteQueryCancellation& cancellation,
-                                    const RemoteArrowConsumer& consume) {
-    if (!is_identifier(name)) {
-        set_error("dataset name must be an identifier: " + name);
-        return false;
-    }
-    return query_remote("SELECT * FROM " + name, cancellation, consume);
 }
 
 std::string DataStore::last_error() const { return t_last_error; }
