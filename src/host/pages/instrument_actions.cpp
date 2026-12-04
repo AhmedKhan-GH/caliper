@@ -59,9 +59,12 @@ void InstrumentActions::bind(LandingScreen::Context& ctx, AppSession& app, SaveP
     }
     refresh(app);
     ctx.saved = &rows_;
-    ctx.file_action = [this, &prompt](Action action, const std::string& id) {
+    ctx.file_action = [this, &app, &prompt](Action action, const std::string& id) {
         if (action == Action::open_copy) {
-            prompt.ask("open a copy of " + id, [this, id] { begin(Action::open_copy, id); });
+            prompt.ask("open a copy of " + id, [this, &app, id] {
+                refresh(app);
+                begin(Action::open_copy, id);
+            });
         } else {
             begin(action, id);
         }
@@ -85,6 +88,7 @@ bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::
 void InstrumentActions::begin(Action action, const std::string& id) {
     action_ = action;
     source_ = id;
+    published_ = false;
     error_.clear();
     done_ = {};
     std::string name = id;
@@ -107,6 +111,7 @@ bool InstrumentActions::apply(AppSession& app) {
         if (!result.ok) error_ = result.error.message;
         return result.ok;
     };
+    if (published_) return run("instrument.open", {{"id", target}});
     switch (*action_) {
         case Action::rename: return run("instrument.rename", {{"id", source_}, {"to", target}});
         case Action::remove: return run("instrument.remove", {{"id", source_}});
@@ -126,6 +131,7 @@ bool InstrumentActions::apply(AppSession& app) {
     }
     // A save before another navigation already has its destination.
     if (*action_ == Action::duplicate || done_) return true;
+    published_ = true;
     return run("instrument.open", {{"id", target}});
 }
 
@@ -136,7 +142,9 @@ void InstrumentActions::draw(AppSession& app) {
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted(source_.c_str());
     bool enter = false;
-    if (*action_ != Action::remove) {
+    if (published_) {
+        ImGui::Text("Saved as %s", target_.data());
+    } else if (*action_ != Action::remove) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         enter = ImGui::InputText("New ID", target_.data(), target_.size(),
                                  ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
@@ -144,7 +152,7 @@ void InstrumentActions::draw(AppSession& app) {
     if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
     const bool ready = app.session() && !app.worker_busy();
     ImGui::BeginDisabled(!ready);
-    const bool submit = sternbild::primary_button(title) || enter ||
+    const bool submit = sternbild::primary_button(published_ ? "Open" : title) || enter ||
                         (*action_ == Action::remove && ImGui::IsKeyPressed(ImGuiKey_Enter, false));
     ImGui::EndDisabled();
     ImGui::SameLine();

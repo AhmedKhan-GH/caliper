@@ -31,6 +31,7 @@ private:
     LandingScreen::SavedRows rows_;
     std::optional<Action> action_;
     std::string source_, error_;
+    bool published_ = false;  // If Open fails, retry it without a second file change.
     std::array<char, caliper_builder::blueprint::limits::kIdChars + 1> target_{};
     std::function<void(bool)> done_;
 };

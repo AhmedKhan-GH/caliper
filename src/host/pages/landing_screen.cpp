@@ -2095,6 +2095,7 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
             const ImVec2 mx = ImGui::GetItemRectMax();
             item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
         }
+        if (ready) remember_item("demo-launch:" + d.id);
         ImGui::EndDisabled();
     }
 }

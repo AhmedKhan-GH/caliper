@@ -518,6 +518,12 @@ public:
             float x = 0, y = 0;
             if (!item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
             io.AddMousePosEvent(x, y);
+            // Landing rows use AllowOverlap. Move onto the row before the press,
+            // as the platform does when the pointer crosses into another pane.
+            if (page_ == "landing" && !click_hovered_) {
+                click_hovered_ = true;
+                return;
+            }
             io.AddMouseButtonEvent(0, true);
             mouse_down_ = true;
             next("clicked " + name);
@@ -940,6 +946,7 @@ private:
         idle_frames_ = 0;
         started_.reset();
         armed_ = false;
+        click_hovered_ = false;
         drag_frame_ = 0;
         step_start_ = std::chrono::steady_clock::now();
     }
@@ -1071,6 +1078,7 @@ private:
     AgentSettings* settings_ = nullptr;
 #endif
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
+    bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;
     std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
