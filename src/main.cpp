@@ -1396,7 +1396,7 @@ private:
         save_prompt_.instruments.set_catalog(*loader_);
         refresh_external_demos();
 #endif
-        caliper_surface::configure(*loader_, *renderer_, landing_, [this] {
+        caliper_surface::configure(*loader_, *renderer_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
         loader_->set_workspace(workspace_dir_);

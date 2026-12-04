@@ -783,10 +783,11 @@ copies = [
 ]
 
 [entries."app.instrument_process_service"]
-summary = "The library descriptor requires a service that the instrument process cannot supply."
+summary = "The library requires a service that the instrument process cannot supply."
 source = "src/host/instrument_process/session.mm"
 status = "active"
 copies = [
+    { file = "src/host/instrument_loader.cpp", pattern = 'caliper_codes::kAppInstrumentProcessService' },
     { file = "src/host/instrument_process/session.mm", pattern = 'caliper_codes::kAppInstrumentProcessService' },
 ]
 

@@ -99,4 +99,4 @@ if (data.query("SELECT label, AVG(x), AVG(y), AVG(z) FROM embed_points GROUP BY 
 
 ## Instrument Process
 
-A job thread sends SQL or a dataset name to the app. The app owns the database and the dataset registry. It returns the schema and record batches in an Arrow IPC stream. The caller releases the Arrow C stream after use. A failed call sets the error on the caller’s thread.
+A job thread sends SQL or a dataset name to the app. The app owns the database and the dataset registry. It returns the schema and record batches in an Arrow IPC stream. A query fails if its result exceeds the message limit. The app interrupts an active query when the child disconnects or the call times out. The caller releases the Arrow C stream after use.

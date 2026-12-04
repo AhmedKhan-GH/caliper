@@ -1,5 +1,6 @@
 #include "feed_store.h"
 
+#include <cstring>
 #include <cstdio>   // std::snprintf (bounded, null-terminating field copy)
 
 namespace caliper_host {
@@ -49,6 +50,25 @@ uint64_t FeedStore::push(const std::string& channel_id, int64_t t_ns,
     slot.value = value;
     slot.reserved0 = 0.0f;
     return seq;
+}
+
+void FeedStore::import_samples(const std::string& id, const uint8_t* bytes, size_t count) {
+    Channel* ch = find(id);
+    if (!ch || !bytes || count == 0 || count > ch->capacity) return;
+    std::lock_guard<std::mutex> lock(ch->mu);
+    CaliperFeedSample sample;
+    std::memcpy(&sample, bytes, sizeof(sample));
+    const uint64_t first = sample.seq;
+    // After an overrun the app sends its entire retained ring.
+    if (first < ch->next_seq || first > UINT64_MAX - count ||
+        (first != ch->next_seq && count != ch->capacity)) return;
+    for (size_t i = 0; i < count; ++i) {
+        std::memcpy(&sample, bytes + i * sizeof(sample), sizeof(sample));
+        if (sample.seq != first + i) return;
+    }
+    for (size_t i = 0; i < count; ++i)
+        std::memcpy(&ch->ring[(first + i - 1) % ch->capacity], bytes + i * sizeof(sample), sizeof(sample));
+    ch->next_seq = first + count;
 }
 
 bool FeedStore::ring_state(const std::string& id, uint32_t* capacity,

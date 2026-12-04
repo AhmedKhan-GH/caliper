@@ -91,6 +91,16 @@ int open_lane(int frame_fd) {
 
 int accept_lane(int frame_fd) { return pass_fd(frame_fd, -1); }
 
+int wait_for_request(int fd, int timeout_ms) {
+    pollfd p{fd, POLLIN, 0};
+    int ready;
+    do { ready = poll(&p, 1, timeout_ms); } while (ready < 0 && errno == EINTR);
+    return ready;
+}
+
+void disconnect(int fd) { shutdown(fd, SHUT_RDWR); }
+void close_lane(int fd) { close(fd); }
+
 Message failure(std::string reason) {
     Message result{Op::error};
     result.text = std::move(reason);

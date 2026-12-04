@@ -59,6 +59,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # macOS-only translation units of the macOS build (if(APPLE), if(NOT WIN32) and the
 # live-session filter of CMakeLists.txt; the live and socket tests of tests/CMakeLists.txt).
 MACOS_ONLY = {
+    # The Mac instrument session transfers a private socket over its inherited descriptor.
+    "src/host/instrument_process/service_channel.cpp",
+    "tests/test_service_proxies.cpp",
     "src/host/live/live_core.cpp",
     "src/host/live/live_attach.cpp",
     "tests/test_net_ws.cpp",

@@ -42,5 +42,8 @@ bool read_message(int fd, Message& message, Deadline until);
 // Transfer a service endpoint over the inherited frame socket before negotiation.
 int open_lane(int frame_fd);
 int accept_lane(int frame_fd);
+int wait_for_request(int fd, int timeout_ms); // Positive on input, zero on timeout, negative on error.
+void disconnect(int fd);
+void close_lane(int fd);
 
 } // namespace caliper_surface::service

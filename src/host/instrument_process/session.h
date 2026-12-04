@@ -10,7 +10,6 @@ struct InstrumentEntry;
 class InstrumentLoader;
 class HostRenderer;
 }
-class LandingScreen;
 
 namespace caliper_surface {
 
@@ -32,10 +31,10 @@ using Factory = std::function<std::unique_ptr<Session>(caliper_host::InstrumentE
 using StopCommand = std::function<void(const std::string&)>;
 
 #ifdef __APPLE__
-void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&, LandingScreen&,
+void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&,
                std::function<bool()> overlay_open, StopCommand stop_command);
 #else
-inline void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&, LandingScreen&,
+inline void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&,
                       std::function<bool()>, StopCommand) {}
 #endif
 

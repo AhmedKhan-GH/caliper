@@ -1,6 +1,7 @@
 #include "instrument_loader.h"
 #include "../builder/workspace_files.h"
 #include "crash_guard.h"
+#include "../caliper_codes.gen.h"
 #include "job_system.h"
 #include <toml++/toml.hpp>
 #include <algorithm>
@@ -895,6 +896,8 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
     } else if (auto n = negotiate(entry.manifest, caps_, stored); !n.ok) {
         entry.status = InstrumentStatus::Refused;
         entry.status_text = n.reason;
+        if (process_factory_ && n.missing_service)
+            entry.refusal_code = caliper_codes::kAppInstrumentProcessService;
     } else {
         entry.status = InstrumentStatus::Ready;
     }

@@ -61,7 +61,6 @@ bool decode_table(Message result, ArrowArrayStream* out, std::string& error) {
     auto status = arrow::ExportRecordBatchReader(*reader, &stream);
     if (!status.ok()) { error = status.ToString(); return false; }
     *out = stream;
-    error.clear();
     return true;
 }
 

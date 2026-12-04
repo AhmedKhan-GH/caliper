@@ -16,6 +16,7 @@ struct HostCaps {
 struct Negotiation {
     bool ok = false;
     std::string reason;               // friendly card text when !ok
+    bool missing_service = false;
 };
 
 // The checks made before dlopen (docs/development/compatibility-and-epochs.md), in this
