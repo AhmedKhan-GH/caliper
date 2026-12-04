@@ -272,6 +272,13 @@ TEST_CASE("pieces: piece.update writes a sample whose bytes match its shape") {
     p["sample"] = {{{"input", "w"}, {"shape", {2, 2}}, {"data", "AACAPwAAAEAAAEBAAACAQA=="}}};  // 1, 2, 3, 4
     ok(*s, "piece.update", {{"piece", p}});
     CHECK(fs::file_size(ws + "/pieces/rows/1/sample/w.bin") == 16);
+    ok(*s, "piece.copy", {{"from", "workspace"}, {"name", "rows"}, {"as", "fork_rows"}});
+    json next = p;
+    next["sample"][0].erase("data");
+    ok(*s, "piece.update", {{"base_version", 1}, {"piece", next}});
+    const auto sample = read_text(ws + "/pieces/rows/1/sample/w.bin");
+    CHECK(read_text(ws + "/pieces/fork_rows/1/sample/w.bin") == sample);
+    CHECK(read_text(ws + "/pieces/rows/2/sample/w.bin") == sample);
     p["sample"][0]["shape"] = {2, 3};
     CHECK(err(*s, "piece.update", {{"piece", p}}) == "piece.bad_manifest");
     p["sample"][0]["data"] = "not base64!";
@@ -362,6 +369,20 @@ TEST_CASE("pieces: a link anywhere in the pieces folder is refused, and nothing 
     CHECK(fs::exists(outside + "/secret.wgsl"));
     CHECK(err(*s, "piece.remove", {{"name", "linked"}, {"version", 1}}) == "piece.bad_path");
     CHECK(fs::exists(outside + "/copy/1/draw.wgsl"));
+    // A cleanup that cannot unlink a child must still remove the whole public version.
+    ok(*s, "piece.update", {{"piece", uv_field("retired")}});
+    fs::path locked = fs::path(ws) / "pieces/retired/1/locked";
+    fs::create_directory(locked);
+    write_text((locked / "child").string(), "retained");
+    fs::permissions(locked, fs::perms::owner_read | fs::perms::owner_exec);
+    ok(*s, "piece.remove", {{"name", "retired"}, {"version", 1}});
+    CHECK_FALSE(fs::exists(locked.parent_path()));
+    CHECK(err(*s, "piece.show", {{"name", "retired"}, {"version", 1}}) == "piece.not_found");
+    // Restore test-directory permissions if the operating system denied cleanup.
+    for (const auto& entry : fs::directory_iterator(fs::path(ws) / "pieces")) {
+        auto child = entry.path() / "removed/locked";
+        if (fs::is_directory(child)) fs::permissions(child, fs::perms::owner_all);
+    }
     // The pieces folder itself as a link.
     const std::string ws2 = fresh_dir("piece_links_root") + "/workspace";
     fs::create_directories(ws2);
@@ -408,6 +429,10 @@ TEST_CASE("pieces: the library is read-only; piece.copy forks it into the worksp
     CHECK(with_library("piece.copy", {{"name", "glow"}, {"as", "my_glow"}}, open, ws).error.code == "piece.exists");
     CHECK(with_library("piece.copy", {{"name", "dim"}}, open, ws).error.code == "piece.not_found");
     CHECK(with_library("piece.remove", {{"name", "glow"}, {"version", 1}}, open, ws).error.code == "piece.read_only");
+    ok(*s, "piece.update", {{"piece", uv_field("glow")}});
+    CHECK(with_library("piece.remove", {{"from", "library"}, {"name", "glow"}, {"version", 1}}, open, ws).error.code ==
+          "piece.read_only");
+    ok(*s, "piece.remove", {{"from", "workspace"}, {"name", "glow"}, {"version", 1}});
     r = with_library("piece.list", json::object(), open, ws);
     REQUIRE(r.error.ok());
     CHECK(r.result["pieces"].size() == 3);
@@ -491,9 +516,47 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     ok(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 2}, {"from", "workspace"}}}}}});
     CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash == hash2);
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
+    ok(*s, "instrument.save", {{"id", "field_view"}});
+    ok(*s, "blueprint.new");
+    const json listed = ok(*s, "piece.list", {{"from", "workspace"}, {"match", "uv_field"}});
+    CHECK(listed["pieces"][0]["instruments"] == json::array());
+    CHECK(listed["pieces"][1]["instruments"] == json::array({"field_view"}));
+    CHECK(listed["pieces"][1]["pinned_by"].empty());
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 2}}) == "piece.in_use");
+    const auto broken = fs::path(ws) / "instruments" / "broken";
+    fs::create_directories(broken);
+    write_text((broken / "broken.caliper.toml").string(), "[instrument");
+    const json partial = ok(*s, "piece.list", {{"from", "workspace"}, {"match", "uv_field"}});
+    CHECK(partial["pieces"] == listed["pieces"]);
+    CHECK(partial.at("usage_warning").get<std::string>().find("broken") != std::string::npos);
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "instrument.not_blueprint");
+    fs::remove_all(broken);
+    ok(*s, "instrument.open", {{"id", "field_view"}});
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "piece.in_use");
+    // A reopened session no longer holds the old blueprint in undo history.
+    s.reset();
+    s = open_session(ws);
+    ok(*s, "instrument.open", {{"id", "field_view"}});
     ok(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}});
     CHECK(err(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 1}, {"from", "workspace"}}}}}}) ==
           "piece.missing");
+}
+
+TEST_CASE("pieces: a version reachable only by undo or redo keeps its source") {
+    auto s = piece_session("piece_history_pins");
+    const json v1 = {{"name", "uv_field"}, {"version", 1}};
+    const json v2 = {{"name", "uv_field"}, {"version", 2}};
+    const auto hash1 = ok(*s, "piece.update", {{"piece", uv_field()}})["hash"];
+    ok(*s, "program.create", {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"}});
+    auto next = uv_field();
+    next["description"] = "Second version";
+    const auto hash2 = ok(*s, "piece.update", {{"base_version", 1}, {"piece", next}})["hash"];
+    CHECK(err(*s, "piece.remove", v1) == "piece.in_use");
+    ok(*s, "history.undo");
+    CHECK(ok(*s, "piece.show", v1)["piece"]["hash"] == hash1);
+    CHECK(err(*s, "piece.remove", v2) == "piece.in_use");
+    ok(*s, "history.redo");
+    CHECK(ok(*s, "piece.show", v2)["piece"]["hash"] == hash2);
 }
 
 TEST_CASE("pieces: two cameras in one panel are refused by the editor and named by blueprint.validate") {

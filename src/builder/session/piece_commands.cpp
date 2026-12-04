@@ -7,14 +7,15 @@
 // link, and a file is read only when its real path is inside
 // <workspace>/pieces/ and its size is inside its limit. Writes go to a fresh
 // hidden folder beside the version's folder and become the version with one
-// rename, so that a reader never sees half a piece; a mutex orders the
-// writes of this process.
+// rename. The workspace lock serializes publication with demo updates.
 #include "caliper_codes.gen.h"
 
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/format.h>
 #include "names_gen.h"
+#include "piece_usage.h"
+#include "../workspace_files.h"
 #if defined(CALIPER_HAVE_UI_VM)
 #include "ui_piece/ui_vm.h"
 #endif
@@ -25,7 +26,6 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <mutex>
 #include <random>
 #include <set>
 #include <system_error>
@@ -312,9 +312,24 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
     return f;
 }
 
-std::mutex& write_mutex() {
-    static std::mutex m;
-    return m;
+fs::path fresh_piece_staging(const fs::path& dir, std::uint32_t version) {
+    // A temporary folder that this call makes itself, under a random name: another process that writes
+    // to the same workspace has its own, and a folder that exists already is never reused or removed.
+    static std::atomic<std::uint64_t> counter{0};
+    std::error_code ec;
+    fs::path tmp;
+    {
+        std::random_device rd;
+        for (int attempt = 0; attempt < 8 && tmp.empty(); ++attempt) {
+            const std::uint64_t r = (std::uint64_t(rd()) << 32) ^ rd() ^ (++counter << 1);
+            char hex[17];
+            std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(r));
+            const fs::path candidate = dir / (".tmp-" + std::to_string(version) + "-" + hex);
+            if (fs::create_directory(candidate, ec)) tmp = candidate;   // false: it exists, or ec says why
+            else if (ec) break;
+        }
+    }
+    return tmp;
 }
 
 // Writes a new version of the workspace: piece.toml with the hash, the WGSL
@@ -331,10 +346,11 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     for (const auto& entry : samples)
         if (!cp::check_piece_name(entry.first, 1).ok())
             return fail(cp::kPieceBadPath, "A sample names no input " + quote(entry.first) + ".");
-    std::lock_guard<std::mutex> lock(write_mutex());
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock lock(fs::u8path(workspace), ec);
+    if (ec) return fail(cp::kPieceBadPath, "Cannot lock the workspace: " + ec.message());
     fs::path root;
     if (Error e = pieces_root(workspace, true, &root)) return e;
-    std::error_code ec;
     const fs::path dir = root / piece.name;
     if (is_link(dir))
         return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
@@ -346,24 +362,8 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     if (fs::exists(fs::symlink_status(final_folder, ec)))
         return fail(cp::kPieceExists, "The workspace already has " + piece.name + " version " +
                                           std::to_string(piece.version) + "; a saved version never changes.");
-    // A temporary folder that this call makes itself, under a random name: another process that writes
-    // to the same workspace has its own, and a folder that exists already is never reused or removed.
-    static std::atomic<std::uint64_t> counter{0};
-    fs::path tmp;
-    {
-        std::random_device rd;
-        for (int attempt = 0; attempt < 8 && tmp.empty(); ++attempt) {
-            const std::uint64_t r = (std::uint64_t(rd()) << 32) ^ rd() ^ (++counter << 1);
-            char hex[17];
-            std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(r));
-            const fs::path candidate = dir / (".tmp-" + std::to_string(piece.version) + "-" + hex);
-            if (fs::create_directory(candidate, ec)) tmp = candidate;   // false: it exists, or ec says why
-            else if (ec) break;
-        }
-    }
-    if (tmp.empty())
-        return fail(cp::kPieceBadPath, "A folder for the new version cannot be made" +
-                                           (ec ? ": " + ec.message() : std::string()) + ".");
+    const fs::path tmp = fresh_piece_staging(dir, piece.version);
+    if (tmp.empty()) return fail(cp::kPieceBadPath, "Cannot create a staging folder for the piece.");
     auto write = [&](const fs::path& file, const std::string& bytes) {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -390,7 +390,6 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
 
 Error remove_workspace_piece(const std::string& workspace, const std::string& name, std::uint32_t version) {
     if (cp::Verdict v = cp::check_piece_name(name, version); !v.ok()) return fail(v.code, v.message, v.where);
-    std::lock_guard<std::mutex> lock(write_mutex());
     fs::path root;
     if (Error e = pieces_root(workspace, false, &root)) return e;
     const fs::path dir = root / name;
@@ -402,8 +401,16 @@ Error remove_workspace_piece(const std::string& workspace, const std::string& na
                                            " refuses links in the pieces folder.");
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
         return fail(cp::kPieceNotFound, "The workspace has no piece " + name + " version " + std::to_string(version) + ".");
-    fs::remove_all(folder, ec);  // removes a link inside as a link, never what it names
-    if (ec) return fail(cp::kPieceBadPath, "The version's folder could not be removed: " + ec.message() + ".");
+    const fs::path staging = fresh_piece_staging(root, version);
+    if (staging.empty()) return fail(cp::kPieceBadPath, "Cannot create a staging folder for removal.");
+    fs::rename(folder, staging / "removed", ec);
+    if (ec) {
+        const auto message = ec.message();
+        fs::remove(staging, ec);
+        return fail(cp::kPieceBadPath, "Cannot detach the version folder: " + message + ".");
+    }
+    // The version is gone. A failed or interrupted cleanup leaves only a private staging folder.
+    fs::remove_all(staging, ec);
     if (fs::is_empty(dir, ec) && !ec) fs::remove(dir, ec);
     return {};
 }
@@ -565,17 +572,20 @@ Given given_piece(const json& args) {
                        "args.piece" + (m.contains("where") ? "." + m["where"].get<std::string>() : std::string()));
         return g;
     }
+    return g;
+}
+
+Error check_samples(const blueprint::Piece& piece, const std::map<std::string, std::string>& samples) {
     // Each sample's bytes match its shape: 4 bytes an element of a tensor
     // input, the layout's stride of a buffer input.
-    for (const auto& [input, bytes] : g.samples) {
-        auto it = g.piece.sample.find(input);
-        if (it == g.piece.sample.end()) {
-            g.error = fail(cp::kPieceBadManifest, "A sample names " + quote(input) + ", which is no input.",
-                           "args.piece.sample");
-            return g;
+    for (const auto& [input, bytes] : samples) {
+        auto it = piece.sample.find(input);
+        if (it == piece.sample.end()) {
+            return fail(cp::kPieceBadManifest, "A sample names " + quote(input) + ", which is no input.",
+                        "args.piece.sample");
         }
         std::uint64_t element = 4;
-        for (const auto& in : g.piece.inputs) {
+        for (const auto& in : piece.inputs) {
             cp::ElementLayout l;
             if (in.name == input && in.kind == blueprint::InputKind::buffer && cp::element_layout(in.layout, &l).ok())
                 element = l.stride;
@@ -583,14 +593,13 @@ Given given_piece(const json& args) {
         std::uint64_t want = element;
         for (std::uint32_t n : it->second.shape) want = std::min<std::uint64_t>(want * n, std::uint64_t(1) << 40);
         if (want != bytes.size()) {
-            g.error = fail(cp::kPieceBadManifest,
-                           "The sample of " + quote(input) + " holds " + std::to_string(bytes.size()) +
-                               " bytes, and its shape needs " + std::to_string(want) + ".",
-                           "args.piece.sample");
-            return g;
+            return fail(cp::kPieceBadManifest,
+                        "The sample of " + quote(input) + " holds " + std::to_string(bytes.size()) +
+                            " bytes, and its shape needs " + std::to_string(want) + ".",
+                        "args.piece.sample");
         }
     }
-    return g;
+    return {};
 }
 
 json warnings_of(const json& check) {
@@ -617,16 +626,22 @@ CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint
         return (!from || *from == f) && (match.empty() || name.find(match) != std::string::npos);
     };
     json list = json::array();
+    Error usage_warning;
     for (const blueprint::Piece& p : library.pieces())
         if (wanted(blueprint::PieceFrom::library, p.name)) list.push_back(summary(p, blueprint::PieceFrom::library, blueprint));
     fs::path root;
     if (!from || *from == blueprint::PieceFrom::workspace) {
         if (!pieces_root(workspace, false, &root)) {
+            PieceUsage usage;
+            usage_warning = saved_piece_usage(workspace, usage);
             for (const std::string& name : workspace_names(root)) {
                 if (!wanted(blueprint::PieceFrom::workspace, name)) continue;
                 for (std::uint32_t v : workspace_versions(root, name)) {
                     FoundPiece f = read_workspace_piece(root, name, v);
-                    if (!f.error) list.push_back(summary(f.piece, blueprint::PieceFrom::workspace, blueprint));
+                    if (f.error) continue;
+                    json row = summary(f.piece, blueprint::PieceFrom::workspace, blueprint);
+                    row["instruments"] = usage[{name, v}];
+                    list.push_back(std::move(row));
                 }
             }
         }
@@ -639,7 +654,9 @@ CommandOutput piece_list(const json& args, const blueprint::Blueprint& blueprint
     }
     json modules = json::array();
     for (std::string_view m : cp::lib_modules()) modules.push_back(std::string(m));
-    return CommandOutput::ok({{"pieces", std::move(list)}, {"modules", std::move(modules)}});
+    json result = {{"pieces", std::move(list)}, {"modules", std::move(modules)}};
+    if (usage_warning) result["usage_warning"] = usage_warning.message;
+    return CommandOutput::ok(std::move(result));
 }
 
 CommandOutput piece_show(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
@@ -661,17 +678,30 @@ CommandOutput piece_show(const json& args, const blueprint::Blueprint& blueprint
                               {"pinned_by", pinned_by(blueprint, found.piece.name, found.piece.version, found.from)}});
 }
 
-CommandOutput piece_copy(const json& args, const std::string& workspace, const PieceLibrary& library) {
+// A new workspace version inherits sample bytes only for matching sample declarations.
+Error inherit_samples(const fs::path& root, const blueprint::Piece& source, const blueprint::Piece& target,
+                      std::map<std::string, std::string>& samples) {
+    const fs::path folder = root / source.name / std::to_string(source.version);
+    for (const auto& [input, spec] : target.sample) {
+        if (samples.count(input)) continue;
+        const auto it = source.sample.find(input);
+        if (it == source.sample.end() || !(it->second == spec))
+            return fail(cp::kPieceBadManifest, "Supply the sample data for " + input + ".", "args.piece.sample");
+        if (Error e = read_inside(folder, folder / "sample" / (input + ".bin"),
+                                  blueprint::piece_limits::kSampleBytes, &samples[input])) return e;
+    }
+    return {};
+}
+
+CommandOutput piece_copy(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
+                         const PieceLibrary& library) {
     const std::string name = str_arg(args, "name");
     const std::string as = args.contains("as") ? str_arg(args, "as") : name;
     if (cp::Verdict v = cp::check_piece_name(name, 1); !v.ok()) return CommandOutput::fail(fail(v.code, v.message, "args.name"));
     if (cp::Verdict v = cp::check_piece_name(as, 1); !v.ok()) return CommandOutput::fail(fail(v.code, v.message, "args.as"));
-    const blueprint::Piece* source = library.find(name, version_arg(args));
-    if (!source)
-        return CommandOutput::fail(fail(cp::kPieceNotFound, "The library has no piece " + name +
-                                                                (version_arg(args) ? " version " + std::to_string(*version_arg(args)) : "") +
-                                                                "; piece.list lists the library.",
-                                        "args.name"));
+    const auto from = from_arg(args).value_or(blueprint::PieceFrom::library);
+    FoundPiece source = find_piece(library, workspace, blueprint, from, name, version_arg(args));
+    if (source.error) return CommandOutput::fail(source.error);
     fs::path root;
     if (Error e = pieces_root(workspace, false, &root)) return CommandOutput::fail(e);
     if (!workspace_versions(root, as).empty())
@@ -679,17 +709,28 @@ CommandOutput piece_copy(const json& args, const std::string& workspace, const P
                                         "The workspace already has the piece " + as +
                                             "; copy it as another name, or write its next version with piece.update.",
                                         "args.as"));
-    blueprint::Piece copy = *source;
+    blueprint::Piece copy = source.piece;
+    std::map<std::string, std::string> samples;
+    if (from == blueprint::PieceFrom::workspace) {
+        if (const auto v = cp::check_piece_manifest(copy); !v.ok())
+            return CommandOutput::fail(fail(v.code, v.message, v.where));
+        if (Error e = inherit_samples(root, source.piece, copy, samples)) return CommandOutput::fail(e);
+        if (Error e = check_samples(copy, samples)) return CommandOutput::fail(e);
+    } else {
+        copy.sample.clear();  // Library and inline pieces carry no binary sample files.
+    }
     copy.name = as;
     copy.version = 1;
-    copy.sample.clear();  // the library's samples are not embedded
     copy.hash = cp::piece_hash(copy);
     std::string path;
-    if (Error e = write_workspace_piece(workspace, copy, {}, &path)) return CommandOutput::fail(e);
+    if (Error e = write_workspace_piece(workspace, copy, samples, &path)) return CommandOutput::fail(e);
     return CommandOutput::ok({{"name", copy.name}, {"version", copy.version}, {"hash", copy.hash}, {"path", path}});
 }
 
-CommandOutput piece_update(const json& args, const std::string& workspace) {
+}  // namespace
+
+CommandOutput update_workspace_piece(const json& args, const std::string& workspace, const PieceLibrary& library,
+                                     blueprint::Blueprint& after, const blueprint::SourceResolver& resolver) {
     Given g = given_piece(args);
     if (g.error) return CommandOutput::fail(g.error);
     blueprint::Piece piece = std::move(g.piece);
@@ -713,6 +754,35 @@ CommandOutput piece_update(const json& args, const std::string& workspace) {
         return CommandOutput::fail(fail(cp::kPieceHashMismatch,
                                         "The given hash differs from the piece's hash " + hash + ".", "args.piece.hash"));
     piece.hash = hash;
+    if (const auto base = version_arg(args, "base_version")) {
+        const auto source = read_workspace_piece(root, piece.name, *base);
+        if (source.error) return CommandOutput::fail(source.error);
+        if (Error e = inherit_samples(root, source.piece, piece, g.samples)) return CommandOutput::fail(e);
+        std::set<std::string> changed;
+        for (auto& program : after.programs) {
+            auto& pin = program.piece;
+            if (!pin || pin->from != blueprint::PieceFrom::workspace || pin->name != piece.name || pin->version != *base)
+                continue;
+            if (!pin->hash.empty() && pin->hash != source.piece.hash)
+                return CommandOutput::fail(fail(cp::kPieceHashMismatch, "The starting version differs from the pin of " + program.id + "."));
+            pin->version = piece.version;
+            pin->hash = piece.hash;
+            changed.insert(program.id);
+        }
+        // Check each changed program and each consumer of its published resources before the write.
+        for (const auto& program : after.programs) {
+            bool affected = changed.count(program.id) != 0;
+            for (const auto& [input, target] : program.bind) {
+                const auto slash = target.find('/');
+                if (target.rfind("program:", 0) == 0 && slash != std::string::npos)
+                    affected |= changed.count(target.substr(8, slash - 8)) != 0;
+            }
+            if (!affected) continue;
+            if (Error e = complete_instance(library, workspace, after, program.id, resolver, nullptr, &piece))
+                return CommandOutput::fail(e);
+        }
+    }
+    if (Error e = check_samples(piece, g.samples)) return CommandOutput::fail(e);
     std::string path;
     if (Error e = write_workspace_piece(workspace, piece, g.samples, &path)) return CommandOutput::fail(e);
     return CommandOutput::ok({{"name", piece.name},
@@ -722,13 +792,29 @@ CommandOutput piece_update(const json& args, const std::string& workspace) {
                               {"messages", warnings_of(g.check)}});
 }
 
+namespace {
+
 CommandOutput piece_remove(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
-                           const PieceLibrary& library) {
+                           const PieceLibrary& library, bool retained_by_history) {
     const std::string name = str_arg(args, "name");
     const std::optional<std::uint32_t> version = version_arg(args);
     if (!version) return CommandOutput::fail(fail(cp::kPieceBadName, "piece.remove needs a version.", "args.version"));
     if (cp::Verdict v = cp::check_piece_name(name, *version); !v.ok())
         return CommandOutput::fail(fail(v.code, v.message, "args." + v.where));
+    if (from_arg(args).value_or(blueprint::PieceFrom::workspace) != blueprint::PieceFrom::workspace)
+        return CommandOutput::fail(fail(cp::kPieceReadOnly, "Only workspace piece versions permit removal.", "args.from"));
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock lock(fs::u8path(workspace), ec);
+    if (ec) return CommandOutput::fail(fail(cp::kPieceBadPath, "Cannot lock the workspace: " + ec.message()));
+    PieceUsage usage;
+    if (Error e = saved_piece_usage(workspace, usage)) return CommandOutput::fail(e);
+    const auto& instruments = usage[{name, *version}];
+    if (!instruments.empty()) {
+        std::string ids;
+        for (const auto& id : instruments) ids += (ids.empty() ? "" : ", ") + id;
+        return CommandOutput::fail(fail(cp::kPieceInUse, "Cannot remove " + name + " version " + std::to_string(*version) +
+                                       ". Saved instruments with this pin include " + ids + ".", "args.name"));
+    }
     const json users = pinned_by(blueprint, name, *version, blueprint::PieceFrom::workspace);
     if (!users.empty())
         return CommandOutput::fail(fail(cp::kPieceInUse,
@@ -736,6 +822,9 @@ CommandOutput piece_remove(const json& args, const blueprint::Blueprint& bluepri
                                             " version " + std::to_string(*version) +
                                             "; pin another version with program.patch first.",
                                         "args.name"));
+    if (retained_by_history)
+        return CommandOutput::fail(fail(cp::kPieceInUse, "Undo or Redo still needs " + name + " version " +
+                                       std::to_string(*version) + ".", "args.name"));
     Error e = remove_workspace_piece(workspace, name, *version);
     if (e.code == cp::kPieceNotFound && library.find(name, *version))
         return CommandOutput::fail(fail(cp::kPieceReadOnly,
@@ -889,8 +978,21 @@ FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string&
     return resolve_pin(library, workspace, blueprint, pin);
 }
 
+namespace {
+
+FoundPiece resolve_for_edit(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
+                            const blueprint::PieceRef& pin, const blueprint::Piece* candidate) {
+    if (candidate && pin.from == blueprint::PieceFrom::workspace && pin.name == candidate->name &&
+        pin.version == candidate->version && pin.hash == candidate->hash)
+        return {{}, *candidate, pin.from, {}};
+    return resolve_pin(library, workspace, blueprint, pin);
+}
+
+}  // namespace
+
 Error check_instance(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
-                     const blueprint::Program& program, const blueprint::Piece& piece, const blueprint::SourceResolver& resolver) {
+                     const blueprint::Program& program, const blueprint::Piece& piece, const blueprint::SourceResolver& resolver,
+                     const blueprint::Piece* candidate) {
     for (const auto& [name, target] : program.bind) {
         const blueprint::PieceInput* input = nullptr;
         for (const blueprint::PieceInput& in : piece.inputs)
@@ -931,7 +1033,7 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
             return fail(cp::kPieceBadBinding, "The binding names " + quote(other_id) +
                                                   ", which is no program of a piece in the open blueprint.",
                         where);
-        const FoundPiece op = resolve_pin(library, workspace, blueprint, *other->piece);
+        const FoundPiece op = resolve_for_edit(library, workspace, blueprint, *other->piece, candidate);
         if (op.error)
             return fail(cp::kPieceBadBinding, "The program " + other_id + " cannot be resolved: " + op.error.message,
                         where);
@@ -970,7 +1072,7 @@ Error check_instance(const PieceLibrary& library, const std::string& workspace, 
                     for (const blueprint::Program& existing : blueprint.programs) {
                         if (existing.id == program.id) continue;
                         if (!existing.panel || *existing.panel != *program.panel || !existing.piece) continue;
-                        const FoundPiece other = resolve_pin(library, workspace, blueprint, *existing.piece);
+                        const FoundPiece other = resolve_for_edit(library, workspace, blueprint, *existing.piece, candidate);
                         if (!other.error && other.piece.ui)
                             return fail(cp::kProgramBadTarget,
                                         "The ui panel " + *program.panel + " already has the UI program " +
@@ -999,12 +1101,13 @@ struct DrawnCamera {
     blueprint::CameraMode camera = blueprint::CameraMode::orbit;
 };
 std::map<std::string, std::vector<DrawnCamera>> panel_cameras(const PieceLibrary& library, const std::string& workspace,
-                                                              const blueprint::Blueprint& blueprint) {
+                                                              const blueprint::Blueprint& blueprint,
+                                                              const blueprint::Piece* candidate = nullptr) {
     std::map<std::string, std::vector<DrawnCamera>> out;
     for (std::size_t i = 0; i < blueprint.programs.size(); ++i) {
         const blueprint::Program& p = blueprint.programs[i];
         if (!p.piece || !p.panel || p.panel->empty()) continue;
-        const FoundPiece found = resolve_pin(library, workspace, blueprint, *p.piece);
+        const FoundPiece found = resolve_for_edit(library, workspace, blueprint, *p.piece, candidate);
         if (found.error || !found.piece.draw) continue;
         out[*p.panel].push_back({i, found.piece.draw->camera});
     }
@@ -1039,14 +1142,15 @@ std::vector<blueprint::Diagnostic> check_panel_cameras(const PieceLibrary& libra
 }
 
 Error complete_instance(const PieceLibrary& library, const std::string& workspace, blueprint::Blueprint& after,
-                        const std::string& id, const blueprint::SourceResolver& resolver, json* args) {
+                        const std::string& id, const blueprint::SourceResolver& resolver, json* args,
+                        const blueprint::Piece* candidate) {
     blueprint::Program* program = nullptr;
     for (blueprint::Program& p : after.programs)
         if (p.id == id) program = &p;
     if (!program || !program->piece) return {};
-    const FoundPiece found = resolve_pin(library, workspace, after, *program->piece);
+    const FoundPiece found = resolve_for_edit(library, workspace, after, *program->piece, candidate);
     if (found.error) return fail(found.error.code, found.error.message, "args." + found.error.where);
-    if (program->piece->hash.empty()) {
+    if (program->piece->hash.empty() && !candidate) {
         program->piece->hash = found.piece.hash;
         if (args && args->is_object()) {
             if (args->contains("patch") && (*args)["patch"].is_object()) {
@@ -1058,10 +1162,10 @@ Error complete_instance(const PieceLibrary& library, const std::string& workspac
             }
         }
     }
-    if (Error e = check_instance(library, workspace, after, *program, found.piece, resolver))
+    if (Error e = check_instance(library, workspace, after, *program, found.piece, resolver, candidate))
         return fail(e.code, e.message, "args." + e.where);
     if (found.piece.draw && program->panel) {
-        const auto cameras = panel_cameras(library, workspace, after);
+        const auto cameras = panel_cameras(library, workspace, after, candidate);
         const auto it = cameras.find(*program->panel);
         const blueprint::CameraMode mine = found.piece.draw->camera;
         if (it != cameras.end())
@@ -1197,16 +1301,19 @@ CommandOutput piece_command(const CommandContext& context, const blueprint::Blue
 }
 
 CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace,
-                            const PieceLibrary& library) {
+                            const PieceLibrary& library, bool retained_by_history) {
     const std::string& name = context.invocation.name;
     const json& args = context.invocation.args;
     try {
         if (name == "piece.check") return piece_check(args);
         if (name == "piece.list") return piece_list(args, blueprint, workspace, library);
         if (name == "piece.show") return piece_show(args, blueprint, workspace, library);
-        if (name == "piece.copy") return piece_copy(args, workspace, library);
-        if (name == "piece.update") return piece_update(args, workspace);
-        if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library);
+        if (name == "piece.copy") return piece_copy(args, blueprint, workspace, library);
+        if (name == "piece.update") {
+            auto after = args.contains("base_version") ? blueprint : blueprint::Blueprint{};
+            return update_workspace_piece(args, workspace, library, after, {});
+        }
+        if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library, retained_by_history);
     } catch (const std::exception& e) {
         return CommandOutput::fail(
             fail(caliper_codes::kPieceInternal, std::string("The piece command failed: ") + e.what()));

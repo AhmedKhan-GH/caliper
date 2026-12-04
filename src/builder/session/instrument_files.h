@@ -13,6 +13,7 @@
 
 namespace caliper_builder::session_detail {
 
+inline constexpr std::size_t kMaxInstrumentFolders = 4096;
 constexpr std::size_t kMaxManifestBytes = 64 * 1024;
 
 struct ManifestInfo {

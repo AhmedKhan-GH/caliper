@@ -51,7 +51,6 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 inline constexpr std::size_t kMaxQueryJson = std::size_t(8) << 20;  // data.query rows, as the table says
-inline constexpr std::size_t kMaxInstrumentFolders = 4096;
 
 inline CommandOutput fail(std::string code, std::string message, std::string where = {}) {
     return CommandOutput::fail(Error(std::move(code), std::move(message), std::move(where)));
@@ -190,6 +189,7 @@ struct Session::Impl {
 
     mutable std::mutex doc_mutex;
     std::optional<Document> doc;
+    bool history_pins_piece(const std::string& name, std::uint32_t version) const;
     std::uint64_t next_doc = 1;
     // The stacked previews, under doc_mutex, and the ids of the last ones that
     // expired, so that a late call learns why its preview is gone.

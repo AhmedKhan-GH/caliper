@@ -18549,7 +18549,7 @@
           "from": "library"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": false,
       "name": "piece.list",
       "result": {
@@ -18594,6 +18594,13 @@
                 },
                 "inputs": {
                   "description": "Its inputs' names.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "instruments": {
+                  "description": "Saved instrument IDs that pin this workspace version, in alphabetical order. Present for workspace pieces.",
                   "items": {
                     "type": "string"
                   },
@@ -18645,6 +18652,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "usage_warning": {
+            "description": "Why saved instrument usage is incomplete. Absent after a complete scan.",
+            "type": "string"
           }
         },
         "required": [
@@ -18653,7 +18664,7 @@
         ],
         "type": "object"
       },
-      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. It changes nothing."
+      "summary": "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of the open blueprint that pin it. Workspace rows list readable saved instruments. An incomplete scan returns usage_warning."
     },
     {
       "agents": true,
@@ -19713,17 +19724,26 @@
         "additionalProperties": false,
         "properties": {
           "as": {
-            "description": "The workspace name; the library name when absent.",
+            "description": "The workspace name; the source name when absent.",
             "pattern": "^[a-z][a-z0-9_]{0,31}$",
             "type": "string"
           },
+          "from": {
+            "description": "The source of the copy. The default is library.",
+            "enum": [
+              "library",
+              "workspace",
+              "inline"
+            ],
+            "type": "string"
+          },
           "name": {
-            "description": "The library piece's name.",
+            "description": "The source piece's name.",
             "pattern": "^[a-z][a-z0-9_]{0,31}$",
             "type": "string"
           },
           "version": {
-            "description": "The library version; the newest when absent.",
+            "description": "The source version, or the newest when absent.",
             "maximum": 1000000,
             "minimum": 1,
             "type": "integer"
@@ -19776,13 +19796,19 @@
         ],
         "type": "object"
       },
-      "summary": "Forks a library piece into the workspace as version 1 of a new name, or of its own name, so that the person or the agent can change it. A library piece never changes, and an instrument uses the workspace copy only when its program says from workspace."
+      "summary": "Copies a library, workspace or inline piece to version 1 under an unused workspace name."
     },
     {
       "agents": true,
       "args": {
         "additionalProperties": false,
         "properties": {
+          "base_version": {
+            "description": "Move open blueprint pins from this workspace version and inherit its matching samples. Omit to write the piece alone.",
+            "maximum": 1000000,
+            "minimum": 1,
+            "type": "integer"
+          },
           "piece": {
             "additionalProperties": false,
             "description": "The piece, with its manifest and files.",
@@ -20735,13 +20761,22 @@
         ],
         "type": "object"
       },
-      "summary": "Writes a new version of a workspace piece after it passes the checks: the version must be above every saved one, and the next one when absent. Saved versions never change, and the programs that pin them keep them until program.patch pins the new one."
+      "summary": "Writes a new version of a workspace piece after it passes the checks: the version must be above every saved one, and the next one when absent. With base_version, matching workspace pins in the open blueprint move to the new version in one undo step."
     },
     {
       "agents": true,
       "args": {
         "additionalProperties": false,
         "properties": {
+          "from": {
+            "description": "Only workspace versions permit removal. The default is workspace.",
+            "enum": [
+              "library",
+              "workspace",
+              "inline"
+            ],
+            "type": "string"
+          },
           "name": {
             "description": "The piece's name.",
             "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -20794,7 +20829,7 @@
         ],
         "type": "object"
       },
-      "summary": "Removes one version of a workspace piece and its folder. A version that a program of the open blueprint pins is piece.in_use, and a library piece is piece.read_only."
+      "summary": "Removes one version of a workspace piece and its folder. A version needed by the open blueprint, a saved instrument, or undo history is piece.in_use, and a library piece is piece.read_only."
     },
     {
       "agents": true,

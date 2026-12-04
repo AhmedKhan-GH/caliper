@@ -3225,7 +3225,7 @@ copies = [
 ]
 
 [entries."piece.in_use"]
-summary = "Caliper App refuses piece removal because a program in the open blueprint pins that piece."
+summary = "Caliper App refuses piece removal because the open blueprint, a saved instrument, or undo history needs that version."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
@@ -3258,7 +3258,7 @@ copies = [
 ]
 
 [entries."piece.read_only"]
-summary = "Caliper App refuses deletion of a read-only built-in library piece."
+summary = "Only workspace versions permit removal with `piece.remove`."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [

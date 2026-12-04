@@ -209,7 +209,7 @@ The hash identifies what runs. It is the SHA-256 of these bytes, in lowercase he
 
 The hash covers the text of the imported modules, because they run. It does not cover the samples. The canonical JSON and the LF line ends make the hash the same on every platform and in every language that computes it. The editor, the app, and Caliper Web compute it.
 
-A program pins its piece by name, version, hash, and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a blueprint file, written by hand or with `blueprint.set_text`, refuses its program with `blueprint.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pinned version until `program.patch` pins another one, and `piece.update` never changes a saved version.
+A program pins its piece by name, version, hash, and source. The pin is `piece = { name = "...", version = 1, hash = "sha256:...", from = "workspace" }`. `program.create` and `program.patch` write the hash when the pin has none. A pin without a hash in a blueprint file, written by hand or with `blueprint.set_text`, refuses its program with `blueprint.missing_key`, and `program.patch` with the same pin writes the hash. A program keeps its pin until an edit selects another version. Each saved version stays immutable.
 
 When the source of a pin lacks the piece, the state of the program is `refused` with `piece.missing`. When the piece has another hash than the pin, the state is `refused` with `piece.hash_mismatch`. In both cases the blueprint still opens, and the app never pins another version on its own. The person or the agent restores the folder, or pins an existing version with `program.patch`. The app computes the hash from the files that it sends, and it sends a program to the script only when that hash equals the pin. The script checks only the form of the pin hash, because the derive half arrives with imports resolved and without the manifest. Caliper Web computes the hash again from the sections that it receives, and a hash mismatch refuses the program.
 
@@ -428,17 +428,30 @@ Each command maps to one Caliper MCP tool, with the first dot of its name replac
 | Command | Arguments | Function |
 |---|---|---|
 | `piece.check` | `piece`, `headers` | Checks a piece without saving it. It returns `ok`, the messages with file, line and column, the hash, one item for each pass and the generated header of each half. |
-| `piece.list` | `from`, `match` | Lists the library, workspace, and inline pieces. Each entry has its inputs, params, outputs, hash, halves, and the programs that pin it. It also lists the shader modules. |
+| `piece.list` | `from`, `match` | Lists pieces, their inputs, parameters, outputs, hashes, halves, and program pins. Workspace rows also list saved instrument IDs. |
 | `piece.show` | `name`, `version`, `from` | Returns one piece with its manifest, its files, its folder and its pins. The newest version of the first source that has the name is the default. |
 | `piece.save` | `name`, `version`, `dry_run` | Moves an inline piece into the workspace and pins its programs to it, in one undo step of the blueprint. |
-| `piece.copy` | `name`, `version`, `as` | Forks a library piece into the workspace as version 1, under its own name or under `as`. |
-| `piece.update` | `piece` | Writes a new version of a workspace piece after the checks. The version must be above every saved version, and it is the next one when absent. |
-| `piece.remove` | `name`, `version` | Removes one workspace version and its folder. |
+| `piece.copy` | `name`, `from`, `version`, `as` | Copies a library, workspace, or inline piece to version 1 under an unused workspace name. The default source is the library. |
+| `piece.update` | `piece`, `base_version` | Writes a new workspace version. Omit the version in `piece` to use the next version. Supply `base_version` to move matching workspace pins in the open blueprint. |
+| `piece.remove` | `name`, `version`, `from` | Removes one workspace version and its folder. |
 | `program.read` | `id`, `resource`, `step`, `first`, `count` | Reads elements of a published resource at a step from the step history. |
 
 `piece.check` composes each pass with the prelude and the generated header, and it compiles it as the script and the viewer compile it. The messages of the compiler name the file and the line in that file. `piece.update` and `piece.save` run the same checks first. `piece.update` returns `name`, `version`, `hash`, `path` and `messages`, and `piece.save` also returns the programs that now pin the piece.
 
-`piece.remove` is destructive and asks for the card of the person when an agent sends it. A version that a program of the open blueprint pins gives `piece.in_use`. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
+Each workspace row in `piece.list` has two usage fields. The `instruments` array lists each saved instrument ID once, in alphabetical order.
+If Caliper cannot read an instrument, `piece.list` keeps the readable rows and returns a `usage_warning`.
+The `instruments` arrays then contain only the known pins. Remove refuses until Caliper can check all saved instruments.
+Undo and Redo also protect the workspace versions they can restore.
+
+The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
+
+For example, open a copy of Grand Tour and request `mnist_class_axes` version 1 with `piece.show`.
+Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 1.
+The command checks the new piece and its program bindings before it writes the version.
+All matching programs in the open copy take the new version and hash in one undo step.
+Undo restores their previous pins. The new version stays in the workspace.
+
+`piece.remove` is destructive and asks for the card of the person when an agent sends it. A pin in the open blueprint, a saved instrument, or undo history gives `piece.in_use`. The refusal names the saved instruments that pin the version. A library piece gives `piece.read_only`. `piece.save` and `piece.update` on a version that exists give `piece.exists`. A command that names a piece that the source lacks gives `piece.not_found`.
 
 `program.create` takes the keys of Program Instances. With `inline`, it adds a whole piece to the inline pieces of the blueprint in the same undo step. `program.patch` changes `piece`, `bind`, `params`, `panel` and `title`. `program.remove` removes an instance as it removes any program.
 
@@ -592,7 +605,7 @@ The editor, the script and the viewer refuse a piece with a stable code before a
 | `piece.hash_mismatch` | A pinned or given hash differs from the hash of the piece |
 | `piece.exists` | That name and version exist in the workspace |
 | `piece.read_only` | A command would change a library piece |
-| `piece.in_use` | A program of the open blueprint pins that version |
+| `piece.in_use` | The open blueprint, a saved instrument, or undo history needs that workspace version |
 | `piece.bad_binding` | An input that is unbound and not optional, or bound to another dtype, rank or layout |
 | `piece.cycle` | A piece depends on itself, or a program binds a resource of its own |
 | `program.form_mixed` | A program has keys of the one-pass form and a pin |
@@ -627,6 +640,10 @@ Caliper JS has no compiler of its own, because WebGPU keeps each draw inside its
 ## Builder Pane
 
 The palette of the builder pane has a group Pieces. It lists one row for each entry of `piece.list`, named `<name>@<version>`, with the source of the piece and its description. The pane refreshes the list when a piece command changes the workspace.
+
+The row menu has Show Source and Fork. A workspace row also permits New Version and Remove.
+Show Source displays each file as read-only text. Fork asks for the new workspace name.
+New Version accepts source text from the clipboard and moves the matching pins in the open instrument.
 
 A person drags a piece row onto the middle of a scene panel, or focuses a scene panel and uses Add. The pane then sends `program.create` with the pin of the piece and that panel. The pane binds no input. A piece with inputs is refused with `piece.bad_binding`, and the message says that the program must be written in the blueprint text or by the agent. A drop that would make a new panel is refused with `program.bad_target`, because a piece makes no panel. A piece that only publishes needs no panel.
 

@@ -10,6 +10,8 @@
 
 #include <caliper_builder/session/blueprint_edit.h>
 
+#include "ui_piece/ui_imgui.h"
+
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -137,6 +139,10 @@ BuilderPane::BuilderPane(std::unique_ptr<BuilderPort> port, Options options)
 }
 
 BuilderPane::~BuilderPane() = default;
+
+void BuilderPane::piece_item(const std::string& name) {
+    draw_->item(name, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
+}
 
 bool BuilderPane::item_rect(const std::string& name, BlueprintRect* out) const {
     if (!draw_) return false;
@@ -772,9 +778,17 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
 // ---- Sources ------------------------------------------------------------------------------
 
 void BuilderPane::draw_sources(const BlueprintRect& rect) {
+    if (piece_list_ || piece_removal_) {
+        const auto gate = caliper::source_gate({{"Workspace pieces", "", caliper::SourceState::pending, {}}});
+        const ImRect area = rr(rect);
+        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+        draw_piece_actions();
+        return;
+    }
     Draw& d = *draw_;
     const BlueprintLook& L = d.look;
     const float s = L.text_scale;
+    bool open_piece_menu = false;
     ImGui::SetCursorScreenPos(v2(rect.x, rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, v2(0, 0));
@@ -829,6 +843,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
             bool want_add = false;   // run after the rows: an add rebuilds them
             std::string want_toggle;  // a run opened or closed, after the rows
             bool want_more = false;   // Show all or Show fewer, after the rows
+            if (pieces_.contains("usage_warning"))
+                ImGui::TextWrapped("%s", pieces_.at("usage_warning").get_ref<const std::string&>().c_str());
             // The files the last drop refused: the file's name and the loader
             // store's code, its reason in the tooltip, until the next drop.
             if (!refused_.empty()) {
@@ -942,8 +958,14 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                     ImGui::SetCursorScreenPos(p);
                 }
                 ImGui::PushID(r->key.c_str());
-                ImGui::InvisibleButton("##row", rowr.GetSize());
+                const bool piece = group == PaneSource::Group::piece;
+                const float actions_x = rowr.Max.x - row;
+                ImGui::InvisibleButton("##row", v2(piece ? std::max(1.0f, w - row) : w, row));
                 const bool hovered = ImGui::IsItemHovered();
+                if (piece && hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                    piece_menu_pin_ = r->piece;
+                    open_piece_menu = true;
+                }
                 if (ImGui::IsItemActivated()) {
                     // A press on the disclosure opens the columns; on the row, it selects and may drag.
                     const float arrow_w = std::round(18.0f * s) + pad + (item.nested ? std::round(12.0f * s) : 0.0f);
@@ -986,6 +1008,19 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                         select(r->key);
                         open_file_prompt();
                     }
+                }
+                if (piece) {
+                    const ImVec2 back = ImGui::GetCursorScreenPos();
+                    const ImRect button(v2(actions_x, rowr.Min.y), rowr.Max);
+                    ImGui::PushID(r->key.c_str());
+                    if (key_button_at(L, "##actions", button, "", "…", true, false, "Piece actions")) {
+                        piece_menu_pin_ = r->piece;
+                        open_piece_menu = true;
+                    }
+                    ImGui::PopID();
+                    d.item("actions:" + r->key, button);
+                    ImGui::SetCursorScreenPos(back);
+                    right_end = actions_x - pad;
                 }
                 const std::string shape = r->shape_text;
                 const float shape_w = std::min(extent(L.mono, L.mono_size, shape).x, w * 0.55f);
@@ -1047,6 +1082,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
     ImGui::EndChild();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+    if (open_piece_menu) ImGui::OpenPopup("Piece Actions");
+    draw_piece_actions();
 }
 
 // ---- Primitives ---------------------------------------------------------------------------

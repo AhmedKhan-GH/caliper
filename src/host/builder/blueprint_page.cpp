@@ -670,7 +670,9 @@ struct BlueprintPage::Impl {
             port->set_dim_names([this](const std::string& id) {
                 return dim_names ? dim_names(id) : std::vector<std::string>();
             });
-            builder = std::make_unique<BuilderPane>(std::move(port));
+            BuilderPane::Options options;
+            options.piece_files_revision = [a] { return a->piece_files_revision(); };
+            builder = std::make_unique<BuilderPane>(std::move(port), std::move(options));
             builder->set_layout_rule(blueprint_page_layout_rule);
             // ⌘K in the builder: a dropped file's row and a property's row, a
             // panel's or a blueprint source's, open the inline prompt there, and it

@@ -316,19 +316,44 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     }
     CHECK(piece_files >= 20);
 
-    // Modify a bundled file and add an extra user file, then re-materialize:
-    // bundled files update cleanly while user files remain intact.
-    const std::string original_manifest = read_text_file(ws / "demo.toml");
-    write_text_file(ws / "demo.toml", "# stale bundled copy\n");
+    write_text_file(ws / "demo.toml", "# local manifest\n");
     write_text_file(ws / "user_notes.txt", "keep my notes\n");
 
     std::string workspace_str_2;
-    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err));
+    std::vector<std::string> skipped;
+    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err,
+                                       [&](const std::string& path) { skipped.push_back(path); }));
     CHECK(workspace_str_2 == workspace_str);
-    CHECK(read_text_file(ws / "demo.toml") == original_manifest);
+    CHECK(skipped == std::vector<std::string>{"demo.toml"});
+    CHECK(read_text_file(ws / "demo.toml") == "# local manifest\n");
     check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
     check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
+}
+
+TEST_CASE("demo workspace: an update replaces bundled files and records their digests in a legacy workspace") {
+    TempDir tmp("legacy_workspace");
+    const fs::path src = tmp.path / "bundle";
+    const fs::path demos_root = tmp.path / "demos";
+    BuiltInDemo demo;
+    demo.id = "legacy";
+    demo.source_dir = src.string();
+    const fs::path ws = demos_root / demo.id / "workspace";
+    const char* instrument = "instruments/view/view.caliper.toml";
+    write_text_file(src / "demo.toml", "caliper_demo = 1\nid = \"legacy\"\n");
+    write_text_file(src / instrument, "[instrument]\nname = \"New View\"\n");
+    write_text_file(src / "run.py", "print('new')\n");
+    write_text_file(ws / "demo.toml", "# old demo\n");
+    write_text_file(ws / instrument, "[instrument]\nname = \"Old View\"\n");
+    write_text_file(ws / "user_notes.txt", "my notes\n");
+
+    std::string err;
+    REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos_root.string(), nullptr, &err), err);
+    for (const char* rel : {"demo.toml", instrument, "run.py"}) {
+        CHECK(read_text_file(ws / rel) == read_text_file(src / rel));
+        check_bundled_digest(ws, rel);
+    }
+    CHECK(read_text_file(ws / "user_notes.txt") == "my notes\n");
 }
 
 TEST_CASE("demo workspace: materialize_demo_workspace skips symbolic links inside demo source") {

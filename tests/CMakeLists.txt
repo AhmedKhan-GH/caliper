@@ -181,7 +181,8 @@ add_test(NAME caliper_loader_noblueprint COMMAND caliper_loader_noblueprint_test
 # an instrument and the loader lists and validates it (test_blueprint_instrument_session.cpp).
 if(CALIPER_WITH_BUILDER AND NOT WIN32)
     add_executable(caliper_blueprint_instrument_session_tests test_main.cpp test_blueprint_instrument_session.cpp)
-    target_link_libraries(caliper_blueprint_instrument_session_tests PRIVATE doctest::doctest caliper_host_lib
+    target_compile_definitions(caliper_blueprint_instrument_session_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(caliper_blueprint_instrument_session_tests PRIVATE doctest::doctest caliper_host_lib caliper_net
         caliper_builder_session caliper_builder_duckdb caliper_test_run_marker)
     set_target_properties(caliper_blueprint_instrument_session_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_blueprint_instrument_session COMMAND caliper_blueprint_instrument_session_tests)

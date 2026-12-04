@@ -254,7 +254,10 @@ int main(int argc, char** argv) {
     if (!parsed.ok()) return fail("cannot read the blueprint " + instrument_from);
     const cb::blueprint::Instrument instrument = parsed.blueprint.instrument;
 
-    auto opened = cb::Session::open(workspace);
+    std::uint64_t version = 0;
+    cb::SessionOptions options;
+    options.journal.on_append = [&](const cb::JournalEvent& e) { version = e.seq; };
+    auto opened = cb::Session::open(workspace, options);
     if (opened.error) return fail("cannot open the workspace " + workspace + ": " + opened.error.message);
     std::unique_ptr<cb::Session> session = std::move(opened.session);
     {
@@ -271,7 +274,7 @@ int main(int argc, char** argv) {
 
     BuilderPane::Options po;
     po.group_prefix = "builder-shot";
-    BuilderPane pane(std::make_unique<SessionBuilderPort>(*session), po);
+    BuilderPane pane(std::make_unique<SessionBuilderPort>(*session, nullptr, [&] { return version; }), po);
     pane.set_build_mode(true);
     // The files dropped on the window: the import goes through the queue,
     // which the app's frame loop drains; here, at once.
@@ -298,6 +301,7 @@ int main(int argc, char** argv) {
     // One frame of a page in build mode: the page bar with Home, the blueprint's
     // title and the pane's items, the status bar, then the work area.
     auto frame = [&](const ImRect&) {
+        session->queue().drain();
         // The canvas's own window goes behind the page's windows, which, like
         // the app's, do not come to the front on focus and so open at the back.
         ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());

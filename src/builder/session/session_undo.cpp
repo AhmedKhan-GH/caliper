@@ -99,6 +99,45 @@ bool valid_blueprint_change(const json& fields) {
 
 }  // namespace
 
+bool Session::Impl::history_pins_piece(const std::string& name, std::uint32_t version) const {
+    auto pins = [&](const blueprint::Blueprint& bp) {
+        for (const auto& program : bp.programs) {
+            const auto& pin = program.piece;
+            if (pin && pin->from == blueprint::PieceFrom::workspace && pin->name == name && pin->version == version)
+                return true;
+        }
+        return false;
+    };
+    auto snapshot_pins = [&](const json& text) { return !text.is_null() && pins(read_blueprint(text)); };
+    auto endpoint_pins = [&](const std::string& kind, const json& fields, bool undo) {
+        if (kind == kBlueprintChange)
+            return snapshot_pins(fields.at(undo ? "before" : "after")) ||
+                   snapshot_pins(fields.at(undo ? "before_stage" : "after_stage").at("displayed_blueprint"));
+        if (kind == kDocumentReplace) {
+            const auto& document = fields.at(undo ? "previous" : "redo");
+            return !document.is_null() && (snapshot_pins(document.at("blueprint")) ||
+                                           snapshot_pins(document.at("stage").at("displayed_blueprint")));
+        }
+        if (kind == "instrument_files") {
+            const auto& files = fields.at(undo ? "before" : "after");
+            if (!files.is_null()) {
+                auto parsed = blueprint::parse_toml(files.at("blueprint").get_ref<const std::string&>());
+                return !parsed.ok() || pins(parsed.blueprint);
+            }
+        }
+        return false;
+    };
+    const auto history = registry->history_snapshot();
+    for (const auto* stack : {&history.undo_stack(), &history.redo_stack()})
+        for (const auto& step : *stack)
+            for (const auto& record : step.records) {
+                const auto& r = record.undo;
+                if (endpoint_pins(r.kind, r.fields, true) ||
+                    endpoint_pins(r.kind, r.merged_redo.is_null() ? r.fields : r.merged_redo, false)) return true;
+            }
+    return false;
+}
+
 void Session::Impl::bind_document_undo() {
     registry->bind_undo(kDocumentReplace, valid_document_replace, [this](json& fields, bool undo) -> Error {
         std::lock_guard<std::mutex> lock(doc_mutex);

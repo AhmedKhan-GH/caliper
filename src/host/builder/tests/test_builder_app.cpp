@@ -442,10 +442,27 @@ TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite
           "name = \"rings\"\nversion = 1\ndescription = \"Rings around the selected item\"\n\n"
           "[draw]\ncamera = \"orbit\"\npasses = [{ kind = \"render\", fragment = \"ring\" }]\n",
           "@fragment fn ring() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.8, 0.2, 1.0); }\n");
+    {
+        std::ofstream f(root + "/build.jsonl");
+        f << R"({"name":"blueprint.new","args":{"title":"Glow"}})" << "\n"
+          << R"({"name":"panel.create","args":{"id":"world","primitive":"scene","bind":{"scene":"live:model"}}})" << "\n"
+          << R"({"name":"program.create","args":{"id":"field","piece":{"name":"glow","from":"workspace"},"panel":"world"}})" << "\n"
+          << R"({"name":"instrument.save","args":{"id":"original"}})" << "\n"
+          << R"({"name":"instrument.open","args":{"id":"original"}})" << "\n";
+    }
     const std::string key = "piece:workspace/glow@1";
-    const std::string script = "wait 60; page landing; key f3; page blueprint; pane source " + key + "; click source:" +
-                               key + " 0.3 0.5; wait 10; leave; wait 5; shot pieces-" + window + "; quit";
-    const auto result = run_app(exe, root, script, {{caliper_env::kWindowSize, window}, {caliper_env::kTestBlueprintUiShots, shots}});
+    const std::string script =
+        "wait 60; page blueprint; key cmd+b; pane source " + key +
+        "; click filter; type glow; click source:" + key + " 0.3 0.5; leave; shot pieces-" + window +
+        "; click actions:" + key + "; click piece:show; click piece:file:draw.wgsl; click piece:close; "
+        "menu source:" + key + "; click piece:fork; click piece:name; key cmd+a; type glow_local; click piece:confirm-fork; "
+        "pane source piece:workspace/glow_local@1; click actions:piece:workspace/glow_local@1; "
+        "click piece:remove; click piece:confirm-remove; click actions:" + key +
+        "; click piece:new; click piece:file:draw.wgsl; click piece:confirm-version; pane source piece:workspace/glow@2; "
+        "click actions:" + key + "; click piece:remove; click piece:confirm-remove; click piece:refusal; click piece:close; quit";
+    const auto result = run_app(exe, root, script,
+                                {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kWindowSize, window},
+                                 {caliper_env::kTestBlueprintUiShots, shots}});
     INFO("stderr tail: " << result.err.substr(result.err.size() > 4000 ? result.err.size() - 4000 : 0));
     REQUIRE(result.error.ok());
     if (result.err.find("[renderer] metal") == std::string::npos) {
@@ -455,6 +472,15 @@ TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite
     CHECK(result.status.success());
     CHECK(result.err.find("[ui] done") != std::string::npos);
     CHECK(std::filesystem::is_regular_file(shots + "/pieces-" + window + ".png"));
+    CHECK(std::filesystem::is_regular_file(root + "/ws/pieces/glow/1/draw.wgsl"));
+    CHECK(std::filesystem::is_regular_file(root + "/ws/pieces/glow/2/draw.wgsl"));
+    CHECK_FALSE(std::filesystem::exists(root + "/ws/pieces/glow_local/1"));
+    std::vector<std::string> actions;
+    for (const auto& e : caliper_builder::read_journal(root + "/ws/journal/commands.jsonl").events) {
+        if (e.origin != caliper_builder::CommandOrigin::builder || e.name.rfind("piece.", 0) != 0) continue;
+        actions.push_back(e.ok ? e.name : e.error);
+    }
+    CHECK(actions == std::vector<std::string>{"piece.copy", "piece.remove", "piece.update", "piece.in_use"});
 }
 
 // Removing a panel from the dashboard page, outside build mode: the × on its

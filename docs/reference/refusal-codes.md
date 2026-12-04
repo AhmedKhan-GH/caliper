@@ -629,11 +629,11 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece dependencies or program buffer-input links form a cycle. |
 | `piece.exists` | `src/builder/include/caliper_builder/programs/pieces.h` | The workspace already stores a piece with that name and version. |
 | `piece.hash_mismatch` | `src/builder/include/caliper_builder/programs/pieces.h` | The pinned SHA-256 hash disagrees with the resolved piece manifest and WGSL files. |
-| `piece.in_use` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses piece removal because a program in the open blueprint pins that piece. |
+| `piece.in_use` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses piece removal because the open blueprint, a saved instrument, or undo history needs that version. |
 | `piece.internal` | `src/builder/session/piece_commands.cpp` | The piece command dispatcher catches an unexpected C++ exception. |
 | `piece.missing` | `src/builder/include/caliper_builder/programs/pieces.h` | A blueprint program pins a piece name and version absent from the library and workspace. |
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
-| `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Caliper App refuses deletion of a read-only built-in library piece. |
+| `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Only workspace versions permit removal with `piece.remove`. |
 | `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
 | `piece.ui_lint_baked_data` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval. |
 | `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |

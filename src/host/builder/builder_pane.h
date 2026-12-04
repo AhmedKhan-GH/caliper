@@ -106,8 +106,7 @@ public:
     virtual bool ready() const { return true; }
     // Runs one invocation on the calling thread (the frame thread).
     virtual caliper_builder::CommandResult run(caliper_builder::CommandInvocation inv) = 0;
-    // Submits a long command (data.import) through the session's queue, which
-    // the app drains and runs on its worker.
+    // The app drains the session queue and runs imports and piece usage scans on its worker.
     virtual std::future<caliper_builder::CommandResult> submit(caliper_builder::CommandInvocation inv) = 0;
     virtual std::optional<caliper_builder::OpenBlueprint> open_blueprint() const = 0;
     virtual caliper_builder::blueprint::SourceResolver resolver() const = 0;
@@ -266,6 +265,8 @@ public:
         // The prefix of the pane's groups; "builder-<hex>" by default. Groups
         // match [A-Za-z0-9._:/-]{1,128}.
         std::string group_prefix;
+        // Without a file revision, refresh pieces when the port version changes.
+        std::function<uint64_t()> piece_files_revision;
     };
     explicit BuilderPane(std::unique_ptr<BuilderPort> port, Options options = {});
     ~BuilderPane();
@@ -316,6 +317,10 @@ public:
     const std::string& selected() const { return selected_; }
     const std::string& selected_column() const { return selected_column_; }
     void select(const std::string& key, const std::string& column = {});
+    bool show_piece_source(const nlohmann::json& pin, nlohmann::json& piece);
+    bool fork_piece(nlohmann::json pin, const std::string& name);
+    bool new_piece_version(const nlohmann::json& pin, nlohmann::json piece);
+    bool remove_piece(const nlohmann::json& pin);
     // The rows the last file drop made.
     const std::vector<std::string>& fresh() const { return fresh_; }
     // The loader that made a row of the last drop ("" for none).
@@ -521,6 +526,13 @@ private:
     friend struct Draw;
     void draw_body(const ImRect& area, BlueprintRuntime& runtime, const BlueprintLook& look);
     void draw_sources(const BlueprintRect& rect);
+    void draw_piece_actions();
+    bool run_piece_command(const char* name, nlohmann::json args, nlohmann::json* result = nullptr);
+    enum class PieceAction { source, fork, version, remove };
+    PieceAction piece_action_ = PieceAction::source;
+    nlohmann::json piece_menu_pin_, piece_dialog_source_;
+    std::string piece_dialog_manifest_;
+    char piece_fork_name_[caliper_builder::blueprint::piece_limits::kNameMax + 1]{};
     void draw_primitives(const BlueprintRect& rect);
     void draw_properties(const BlueprintRect& rect, BlueprintRuntime& runtime);
     void draw_panel_properties(Rows& rows, const caliper_builder::blueprint::Panel& panel, BlueprintRuntime& runtime);
@@ -538,6 +550,7 @@ private:
     PanePlan simulate(std::vector<caliper_builder::CommandInvocation> commands) const;
     caliper_builder::CommandResult send(caliper_builder::CommandInvocation inv, const std::string& group,
                                         const std::string& merge);
+    void record_sent(const caliper_builder::CommandInvocation& inv);
     bool refuse(caliper_builder::Error e);
     bool blocked();
     void reread();
@@ -545,8 +558,10 @@ private:
     // catalog.list of one kind into catalog_; for metrics, a list that is cut
     // at the limit is listed again by the next digit of the name.
     void list_kind(const std::string& kind, const std::string& prefix, int depth);
-    // piece.list into pieces_; true when its answer changed.
-    bool list_pieces();
+    // Poll the workspace worker without blocking the frame.
+    void update_piece_list();
+    bool finish_piece_removal();
+    void piece_item(const std::string& name);
     void rebuild_rows();
     void invalidate_caches();
     std::string next_group();
@@ -583,8 +598,11 @@ private:
     std::optional<caliper_builder::OpenBlueprint> open_;
     uint64_t seen_version_ = ~uint64_t(0);
     uint64_t seen_catalog_ = ~uint64_t(0);
+    uint64_t seen_piece_files_ = ~uint64_t(0);
     nlohmann::json catalog_ = nlohmann::json::array();   // catalog.list's entries
-    nlohmann::json pieces_;                              // piece.list's result; null when it failed
+    bool pieces_dirty_ = true, piece_removed_ = false;
+    std::optional<std::future<caliper_builder::CommandResult>> piece_list_, piece_removal_;
+    nlohmann::json pieces_;                              // Last successful piece.list result.
     std::vector<PaneSource> rows_;
     std::string filter_;
     std::set<std::string> expanded_;

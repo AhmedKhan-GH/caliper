@@ -13,6 +13,7 @@ namespace caliper_workspace {
 inline constexpr char kBundledFiles[] = ".caliper-bundled-files.json";
 // Estimate for the compact path/digest map of a demo with thousands of files.
 inline constexpr std::size_t kBundledFilesBytes = 2 * 1024 * 1024;
+bool valid_bundled_file(const std::string& name, const std::string& digest);
 
 // Serializes workspace file changes across processes. The system releases
 // the lock when the process closes the handle or exits.
@@ -44,6 +45,9 @@ std::error_code discard_stage(const std::filesystem::path& root, const std::file
 std::error_code clean_instrument_staging(const std::filesystem::path& root);
 
 // Opens only regular files under root. Each directory stays pinned while its child opens.
+using StreamRead = std::function<std::error_code(std::FILE*, std::uintmax_t)>;
+std::error_code read_regular(const std::filesystem::path& root, const std::filesystem::path& relative,
+                             const StreamRead& read);
 std::error_code read_regular(const std::filesystem::path& root, const std::filesystem::path& relative,
                              std::size_t limit, std::string& text);
 
