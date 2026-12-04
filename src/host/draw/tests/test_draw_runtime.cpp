@@ -235,15 +235,25 @@ TEST_CASE("a pass whose instance count is zero is skipped, and its target is sti
     Host h;
     cd::DrawRuntime rt(h.gfx, true, checks());
     REQUIRE(rt.install(ex::ring_arcs(), {}, 1).ok());
-    ex::ArcResources res = ex::arc_resources();
-    res.arcs.clear();
-    give_arcs(rt, res, 5);
+    const auto res = std::make_shared<const ex::ArcResources>(ex::arc_resources());
+    auto arcs = version("arcs", res->arcs, 4);
+    arcs.owner = res;
+    REQUIRE(rt.set_resource(version("heads", res->heads, 4)).ok());
+    REQUIRE(rt.set_resource(version("labels", res->labels, 4)).ok());
+    REQUIRE(rt.set_resource(arcs).ok());
+    REQUIRE(rt.set_resource(version("arcs", std::vector<ex::Arc>{}, 5)).ok());
     const std::vector<gfx::Frame> frames = frame(h, rt);
+    INFO(rt.status().error.message);
     REQUIRE(frames.size() == 1);
     REQUIRE(frames[0].passes().size == 2);
     CHECK(list_of(frames[0], 0).records().size == 0);   // the glow target's clear
     CHECK(list_of(frames[0], 0).target().clear);
     CHECK(list_of(frames[0], 1).records().size == 1);   // the bloom
+    REQUIRE(rt.set_resource(arcs).ok());
+    const auto restored = frame(h, rt);
+    REQUIRE(restored.size() == 1);
+    REQUIRE(list_of(restored[0], 0).records().size == 1);
+    CHECK(list_of(restored[0], 0).records()[0].instance_count == res->arcs.size());
 }
 
 TEST_CASE("the draw counts are the records of the last encode, offscreen passes too, and 0 after an early return") {
@@ -1093,9 +1103,11 @@ TEST_CASE("an index version with no elements is an empty draw, and the next vers
     CHECK(rt.status().frames == 1);
     CHECK(rt.status().draws == 1);
     CHECK(rt.status().instances == recorded(drawn).second);
-    // Empty again in a running program, then elements again; the empty encode draws nothing.
+    // Empty again in a running program, then elements again; the empty encode draws nothing, and
+    // the status names the empty version's step as the shown one.
     REQUIRE(rt.set_resource(version("idx", std::vector<std::uint32_t>{}, 3)).ok());
     CHECK(frame(h, rt).empty());
+    CHECK(rt.status().resource_step == 3);
     CHECK(rt.status().state == cd::DrawState::running);
     CHECK(rt.status().frames == 1);
     CHECK(rt.status().draws == 0);
