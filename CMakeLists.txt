@@ -1083,7 +1083,7 @@ if(TARGET caliper_builder_session)
     if(BUILD_TESTS)
         add_executable(caliper_app_session_tests tests/test_app_session.cpp src/host/builder/app_session.cpp)
         target_link_libraries(caliper_app_session_tests PRIVATE caliper_builder_test_main doctest::doctest
-            caliper_builder_session caliper_api_session caliper_host_lib)
+            caliper_builder_session caliper_api_session caliper_host_lib caliper_builder_mcp)
         target_include_directories(caliper_app_session_tests PRIVATE
             ${CMAKE_SOURCE_DIR}/src/host ${CMAKE_SOURCE_DIR}/tests ${CMAKE_SOURCE_DIR}/third_party/stb)
         set_target_properties(caliper_app_session_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

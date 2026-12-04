@@ -1,19 +1,20 @@
 # Instrument Debugging
 
-By default, Caliper App loads each instrument library into the `caliper` process. Attach the debugger to that process. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
+Caliper App on macOS loads each instrument library into a separate `caliper-instrument-host` process. To debug initialization, start LLDB in wait mode before you open the instrument. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
 
 ```mermaid
 flowchart LR
-    build["Debug build"] -->|"caliper dev"| host["Running host"]
+    build["Debug build"] -->|"caliper dev"| app["Caliper App"]
+    app --> host["Instrument host process"]
     host -->|"attach"| dbg["Debugger"]
-    dbg -->|"open instrument"| bp["Breakpoints bind"]
+    dbg --> bp["Breakpoints bind"]
 ```
 
-Breakpoints in the instrument bind only after you open the instrument, because Caliper App loads it after startup.
+Breakpoints in the instrument bind after the instrument host loads the library. `caliper shot`, Windows, and embed hosts load the library into their own process.
 
 ## Instrument Host Process
 
-On macOS, set `CALIPER_INSTRUMENT_PROCESS=1` before you start Caliper App. Open the instrument, then attach the debugger to `caliper-instrument-host`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page.
+On macOS, Caliper App always starts `caliper-instrument-host` for a library instrument. This rule also applies to `caliper dev`. Each child loads one library and owns its UI contexts, jobs, and Metal device. The child sends complete frames to the page. No environment switch selects the old in-process path.
 
 The child serves all IDs in the [service catalog](services/service-catalog.md). If the manifest or library descriptor requires an unknown service, the app refuses the launch with `app.instrument_process_service`. Blueprint instruments, Windows, and embed hosts use their usual execution paths.
 
@@ -29,17 +30,17 @@ The `app.stop_instrument` command stops the process for the specified manifest I
 
 Build both Caliper App and your instrument with debug info. The app builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start Caliper App with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
 
-Attach to the active process and do not launch Caliper App under the debugger. Then you skip the startup of the app.
+On macOS, start LLDB in wait mode before you open the instrument. The `-w` option waits for a future process, and `-n` gives its exact executable name. Do not launch Caliper App under the debugger. Then you skip the startup of the app.
 
 **LLDB (command line)**
 
 ```bash
 cmake --preset debug && cmake --build --preset debug      # in the Caliper checkout
 ./cmake-build-debug/caliper dev <instrument folder>/build/instruments &
-lldb -p "$(pgrep -f 'cmake-build-debug/caliper')"
+lldb -w -n caliper-instrument-host
 ```
 
-At the `(lldb)` prompt, set a breakpoint by symbol or by file and line, then continue.
+At the `(lldb)` prompt, set a breakpoint by symbol or by file and line, then continue. Open the instrument after LLDB starts waiting. This order catches `on_init`.
 
 ```
 (lldb) breakpoint set --name HelloWorldInstrument::on_frame
@@ -49,7 +50,7 @@ At the `(lldb)` prompt, set a breakpoint by symbol or by file and line, then con
 
 **CLion**
 
-Use **Run ▸ Attach to Process…**, filter for `caliper`, and pick the running host. Set breakpoints in your instrument source as usual. A breakpoint in `on_frame` does not bind until you open the instrument from the landing screen. CLion then resolves it when the dylib is mapped in. Breakpoints in `on_init` bind at open time. To catch very early setup, break in `on_init` and step from there.
+On macOS, use **Run ▸ Attach to Process…**, filter for `caliper-instrument-host`, and pick the process for the open instrument. On Windows, attach to `caliper` instead. Set breakpoints in your instrument source as usual. CLion resolves them when the dylib is mapped in.
 
 ## Host Logging
 
@@ -63,7 +64,7 @@ bool on_init(caliper::Host& host) override {
 }
 ```
 
-Host logging goes to the same sink as the diagnostics of Caliper App, which are the launch console and the dev-mode tail. Each message carries the instrument's identity. Logging keeps working when the dylib's stdio has no terminal, as in a bundled app. Declare `caliper.log.v1` in the `required` list of your manifest, as the Hello World instrument does.
+Host logging goes to the same sink as the diagnostics of Caliper App, which are the launch console and the dev-mode tail. On macOS, the log proxy sends each line from the instrument host to the app. Each message carries the instrument's identity. Logging keeps working when the dylib's stdio has no terminal, as in a bundled app. Declare `caliper.log.v1` in the `required` list of your manifest, as the Hello World instrument does.
 
 When the loader turns an instrument away, the diagnostic is on the **landing screen** and not in the console. The instrument's row in the Instruments pane shows its status: `REFUSED`, `FAILED` or `QUARANTINED`. When you select the row, the Inspector shows the reason under Status and beside the disabled `⏎ Launch` button (see [Refusal Messages](../reference/refusal-messages.md)). The reason is one of these:
 
@@ -74,11 +75,11 @@ When the loader turns an instrument away, the diagnostic is on the **landing scr
 
 The same rows name the fault for instruments that crashed and were quarantined. The Activity pane logs each `launch failed` and `quarantined` event with the instrument's name. If an instrument does not appear at all, run `caliper check` on its folder. It lists every manifest there, with the status and reason that Caliper App gives, and opens no window ([Instrument Commands](../reference/instrument-commands.md#caliper-check)).
 
-A background job that faults or throws prints one line on the stderr of the app, for example `[jobs] job #3 "train" failed: SIGSEGV (invalid memory access)`. The jobs tray marks the job `FAILED` with the reason until you press `clear finished`. Activity logs a `job failed` row. If an entry point of the instrument submitted the job, the app also quarantines the instrument. The status then reads `crashed in background job "train": <reason>` (see [`caliper.jobs.v1`](services/caliper-jobs-v1.md)).
+A background job that faults or throws prints one line on the stderr of its host, for example `[jobs] job #3 "train" failed: SIGSEGV (invalid memory access)`. The instrument host inherits the app's stderr on macOS. The jobs tray marks the job `FAILED` with the reason until you press `clear finished`. Activity logs a `job failed` row. If an entry point of the instrument submitted the job, the loader also quarantines the instrument. The status then reads `crashed in background job "train": <reason>` (see [`caliper.jobs.v1`](services/caliper-jobs-v1.md)).
 
-When a fault interrupts the UI code of the instrument, Caliper App unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. That line shows how far the frame got before the fault.
+When a fault interrupts UI code in an in-process host, the instrument host unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. On macOS, host exit instead destroys the instrument UI contexts.
 
-**In-process restart.** A C++ exception permits an in-process restart. Select the instrument and press `⌘R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. Use it to check that the instrument recovers. To run a rebuilt dylib, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`.
+**In-process restart.** On Windows, a C++ exception permits an in-process restart. Select the instrument and press `Ctrl R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. To run a rebuilt library, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`. On macOS, Restart always starts a new process and loads the current library from disk.
 
 ## Data Location
 
@@ -98,7 +99,7 @@ The stored files are plain files and not a database. When one looks wrong, inspe
 
 A window that runs at 2 fps while the instrument does nothing has a frame-thread stall. Start with what Caliper App tells you. Then narrow the cause with timers, from the outside in.
 
-**The frame watchdog.** Caliper App times the `on_frame` call of the instrument. When it exceeds about 250 ms for three consecutive frames, the menu bar shows `slow: long work belongs in background jobs`. The flag stays until you relaunch the instrument (see [Trust Model](trust-model.md#frame-watchdog)). The watchdog times only `on_frame`. A stall in rendering, in presenting, or in contention with another thread does not raise it. Thus a slow frame with no flag points away from your frame function.
+**The frame watchdog.** An in-process host times the `on_frame` call of the instrument. When it exceeds about 250 ms for three consecutive frames, the menu bar shows `slow: long work belongs in background jobs`. The flag stays until you relaunch the instrument (see [Trust Model](trust-model.md#frame-watchdog)). The watchdog times only `on_frame`. A stall in rendering, in presenting, or in contention with another thread does not raise it. On macOS, use the instrument host debugger and the app's Stop control instead.
 
 **The probe ladder.** Add temporary timers and log the result through `caliper.log.v1`. Go down one rung at a time, because a timer on a lower rung cannot see time spent on a higher one:
 
@@ -126,5 +127,5 @@ Follow five core rules in every external C++ instrument:
 - **No raw graphics calls:** Never call OpenGL, Metal, or Vulkan directly from an instrument ([Architecture](../introduction/architecture.md#design-decisions)). Draw through ImGui, ImPlot, and ImPlot3D, and upload tensors through `tensor_bridge.v1` so the instrument runs identically on every backend.
 - **Frame thread vs worker thread:** Call `tensor_bridge.v1` only on the frame thread. Run LibTorch operations and `data.v1` queries only on worker threads ([MNIST Example](mnist-example.md#background-training)).
 - **Cancel within 100 ms:** Honor cancellation within 100 ms in every job loop by checking cancel status once per batch and once per download chunk.
-- **Exception boundary:** Do not catch exceptions across the Instrument ABI boundary. The exception walls in C++ sugar already stop throws before they reach Caliper App. Handle errors normally inside your instrument code.
+- **Exception boundary:** Do not catch exceptions across the Instrument ABI boundary. The exception walls in C++ sugar already stop throws before they reach the instrument host. Handle errors normally inside your instrument code.
 - **Visible optional service degradation:** Degrade visibly when an optional service is absent. Show a disabled panel such as `metrics: absent (ok)` instead of silent failure.

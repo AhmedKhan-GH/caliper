@@ -32,6 +32,6 @@ The services pass data in two interchange types instead of framework types. Thes
 
 ## Instrument Process
 
-With the Mac process switch on, a library instrument can use all services in this catalog. The app owns the log, metrics, artifacts, data, and feed. The instrument host owns jobs, device information, UI contexts, and the tensor bridge.
+On macOS, Caliper App runs every library instrument in a separate process. A library instrument can use all services in this catalog. The app owns the log, metrics, artifacts, data, and feed. The instrument host owns jobs, device information, UI contexts, and the tensor bridge.
 
 A worker handles store requests over a private socket. It passes query results as Arrow IPC streams. A socket timeout shows a fault card. Select **Restart** to connect a new instrument process. The instrument process queues log lines and keeps a local copy of feed samples for frame calls. Message, text, queue, and wait limits appear in the [limits reference](../../reference/limits.md).

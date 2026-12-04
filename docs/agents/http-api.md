@@ -148,7 +148,7 @@ For an [instrument written as a blueprint](../instruments/manifest.md#blueprint-
 {"already_open":false,"id":"local.attention-entropy","note":"Accepted, not open yet: opening it would replace the open blueprint's unsaved changes, so it waits for the person's approval in the app. blueprint.get names the open blueprint once it has opened; if the person denies it, the open blueprint stays as it is.","status":"PENDING_APPROVAL","version":"0.1.0"}
 ```
 
-During an `instrument.list` or `piece.list` scan, the app can check the open blueprint for unsaved changes. If a long command blocks blueprint reads, the status is `PENDING`. The open then waits for that command and, if needed, for approval. Every other launch answers `ACTIVE`. A launch with your session token opens at once, and ⌘Z restores the unsaved blueprint.
+During an `instrument.list` or `piece.list` scan, the app can check the open blueprint for unsaved changes. If a long command blocks blueprint reads, the status is `PENDING`. The open then waits for that command and, if needed, for approval. On macOS, a library launch also answers `PENDING` until its host supplies the first complete frame. `GET /v0/instruments` then reports `ACTIVE`. Other completed launches answer `ACTIVE`. A launch with your session token opens a blueprint at once, and ⌘Z restores the unsaved blueprint.
 
 ```json
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}
@@ -156,7 +156,7 @@ During an `instrument.list` or `piece.list` scan, the app can check the open blu
 
 | Status | Condition |
 |---|---|
-| 200 | The instrument page is open. `already_open` is true when it was already open before the request. |
+| 200 | The app accepted the launch. `ACTIVE` means the page is open. On macOS, `PENDING` means the library host has not supplied its first complete frame. `already_open` is true when the page was already open. |
 | 400 | The id is not 1 to 128 characters of lowercase `a-z`, `0-9`, and `-` in non-empty dot-separated segments. |
 | 404 | No folder in the search order holds an instrument with that id (`app.instrument_not_found`). |
 | 409 | The instrument cannot launch, with the `caliper list` status and reason, or launch failed with the loader reason. |

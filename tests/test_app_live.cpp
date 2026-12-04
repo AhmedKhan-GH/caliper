@@ -1368,7 +1368,14 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     // Launching another instrument keeps the stream attached: only Detach on the
     // live page ends it. The catalog keeps the live sources, which keep
     // arriving, and the blueprint opened again draws live data.
-    CHECK(ok(port, token, "app.launch", {{"id", "ai.caliperapp.hello-world"}})["status"] == "ACTIVE");
+    const auto launched = ok(port, token, "app.launch", {{"id", "ai.caliperapp.hello-world"}});
+    CHECK((launched["status"] == "ACTIVE" || launched["status"] == "PENDING"));
+    CHECK(eventually(app, [&] {
+        const auto instruments = ok(port, token, "app.instruments")["instruments"];
+        return std::any_of(instruments.begin(), instruments.end(), [](const auto& entry) {
+            return entry["id"] == "ai.caliperapp.hello-world" && entry["status"] == "ACTIVE";
+        });
+    }));
     CHECK(eventually(app, [&] {
         const auto e = live_entries(port, token);
         return e.count("live:attn.entropy") && e.at("live:attn.entropy").value("updated_at", std::string()) != updated_b;

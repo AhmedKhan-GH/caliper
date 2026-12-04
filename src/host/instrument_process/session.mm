@@ -4,7 +4,6 @@
 #include "shared_surface.h"
 #include "app_paths.h"
 #include "caliper_codes.gen.h"
-#include "env_gen.h"
 #include "instrument_loader.h"
 #include "renderer/host_renderer.h"
 #include "runner/child_process.h"
@@ -294,8 +293,6 @@ private:
 
 void configure(InstrumentLoader& loader, HostRenderer& renderer,
                std::function<bool()> overlay_open, StopCommand stop_command) {
-    const char* flag = std::getenv(caliper_env::kInstrumentProcess);
-    if (!flag || strcmp(flag, "1")) return;
     loader.set_process_factory([&renderer, overlay_open = std::move(overlay_open),
                                 stop_command = std::move(stop_command)]
                                (InstrumentEntry& entry) -> std::unique_ptr<Session> {

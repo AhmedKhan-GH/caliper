@@ -175,7 +175,7 @@ Then start the app with the build folder searched first:
 "$CALIPER" dev build/instruments
 ```
 
-On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, Caliper App loads the first copy and marks duplicates `SHADOWED`. The app keeps a library mapped until exit. Quit the app and run `caliper dev` again after each rebuild.
+On Windows the executable is `cmake-build-release\caliper.exe`. `caliper dev` searches the given folder before every other instrument folder, ahead of `--instruments <dir>` and `CALIPER_INSTRUMENT_PATH`. At equal versions, Caliper App loads the first copy and marks duplicates `SHADOWED`. On macOS, return Home and launch again after each rebuild. The new instrument host loads the rebuilt library. On Windows, the app keeps a library mapped until exit, so quit and run `caliper dev` again.
 
 To install the instrument for regular use, run `"$CALIPER" install build/instruments`. That command checks and copies the library and manifest into the user instruments folder ([Caliper CLI](../reference/cli.md)).
 

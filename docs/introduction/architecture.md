@@ -60,9 +60,9 @@ An external program embeds the core through the `caliper-embed` package. [Calipe
 
 Four rules hold across Caliper App, Caliper SDK, and every instrument.
 
-### Instrument ABI in Process
+### Instrument ABI
 
-Instruments written in C++ operate in the Caliper App process and call the app through Instrument ABI. They invoke plain C functions with optional [C++ Sugar](../instruments/cpp-sugar.md) and pass no C++ types across the boundary. An in-process instrument hands over a tensor without a copy, while the contract stays stable across compilers and standard libraries. The cost is that a native crash stops the app, and [Trust Model](../instruments/trust-model.md) shows how far the app contains faults. Users who want custom visuals without native binaries author instruments as TOML blueprints and WGSL [Pieces](../agents/pieces.md).
+Instruments written in C++ call Caliper through Instrument ABI. They invoke plain C functions with optional [C++ Sugar](../instruments/cpp-sugar.md) and pass no C++ types across the boundary. On macOS, Caliper App loads each library in a separate instrument host. `caliper shot`, Windows, and embed hosts keep in-process loading. The contract stays stable across compilers and standard libraries. The Mac process boundary keeps a native instrument crash from stopping the app. [Trust Model](../instruments/trust-model.md) describes the fault rules. Users who want custom visuals without native binaries author instruments as TOML blueprints and WGSL [Pieces](../agents/pieces.md).
 
 ### No ML Framework in Caliper App
 
