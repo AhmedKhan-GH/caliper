@@ -72,10 +72,16 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
 
 // What the registry keeps with a parked invocation: the review the policy
 // just computed for it.
-json Session::Impl::parked_review(const CommandInvocation& inv) {
+ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
     std::lock_guard<std::mutex> lock(review_mutex);
-    if (last_review.first != invocation_key(inv)) return nullptr;
-    json out = std::move(last_review.second);
+    if (last_review.first != invocation_key(inv)) {
+        const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
+                                   inv.name == "instrument.remove" || inv.name == "instrument.save" ||
+                                   replaces_document(inv.name);
+        if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
+        return {};
+    }
+    ApprovalContent out = std::move(last_review.second);
     last_review = {};
     return out;
 }

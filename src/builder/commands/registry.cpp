@@ -298,7 +298,7 @@ void CommandRegistry::observe(const Parked& parked, std::string_view state) {
     try {
         observer_(PendingApproval{parked.approval, parked.invocation,
                                   it != commands_.end() ? it->second.descriptor.summary : std::string(),
-                                  parked.requested_at, parked.review},
+                                  parked.requested_at, parked.content.review},
                   state);
     } catch (...) {
         // An observer that throws loses its own news only.
@@ -327,7 +327,7 @@ std::vector<PendingApproval> CommandRegistry::pending_approvals() const {
         const auto it = commands_.find(p.invocation.name);
         out.push_back(PendingApproval{p.approval, p.invocation,
                                       it != commands_.end() ? it->second.descriptor.summary : std::string(),
-                                      p.requested_at, p.review});
+                                      p.requested_at, p.content.review});
     }
     return out;
 }
@@ -536,13 +536,13 @@ CommandResult CommandRegistry::park(const CommandInvocation& inv, const Entry& e
     parked.steps = std::move(steps);
     if (review_) {
         try {
-            parked.review = review_(entry.descriptor, inv);
+            parked.content = review_(entry.descriptor, inv);
         } catch (...) {
-            parked.review = nullptr;  // the card shows no review rather than nothing at all
+            parked.content = ApprovalContent(nullptr, [] { return false; });
         }
     }
     const std::string why =
-        parked.review.is_null()
+        parked.content.review.is_null()
             ? " needs the person's approval in Caliper, because it deletes or overwrites saved data or runs a Python "
               "loader. It runs once they approve it."
         : inv.name == "instrument.save"
@@ -586,9 +586,10 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
     pending_.erase(it);
     observe(parked, "approved");
     bool holds = true;
-    if (check_) {
+    if (parked.content.validate || check_) {
         try {
-            holds = check_(cmd->second.descriptor, parked.invocation);
+            holds = (!parked.content.validate || parked.content.validate()) &&
+                    (!check_ || check_(cmd->second.descriptor, parked.invocation));
         } catch (...) {
             holds = false;
         }

@@ -192,7 +192,7 @@ private:
         CommandInvocation invocation;
         std::string requested_at;
         std::vector<std::uint64_t> steps;  // for history.undo and history.redo: the steps it would touch
-        nlohmann::json review;             // what the ApprovalReview gave
+        ApprovalContent content;
     };
 
     CommandResult run(const CommandInvocation& inv, const Entry& entry, const std::vector<std::uint64_t>& steps,

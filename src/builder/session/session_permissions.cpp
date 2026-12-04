@@ -113,26 +113,11 @@ json Session::Impl::bind_content(const CommandInvocation& inv) {
     if (!c.applies) return nullptr;
     const std::string key = invocation_key(inv);
     std::lock_guard<std::mutex> lock(review_mutex);
-    bound.push_back(Bound{key, c.doc, c.digest});
-    while (bound.size() > 256) bound.pop_front();
-    last_review = {key, c.review};
+    last_review = {key, ApprovalContent(c.review, [this, inv, doc_id = c.doc, digest = std::move(c.digest)] {
+        const Content current = content_of(inv);
+        return current.applies && current.doc == doc_id && current.digest == digest;
+    })};
     return c.review;
-}
-
-// The approval check: an approval bound to content holds only while the
-// document and what it would write or open are what the card showed.
-bool Session::Impl::approval_holds(const CommandInvocation& inv) {
-    const std::string key = invocation_key(inv);
-    std::optional<Bound> b;
-    {
-        std::lock_guard<std::mutex> lock(review_mutex);
-        const auto it = std::find_if(bound.begin(), bound.end(), [&](const Bound& x) { return x.key == key; });
-        if (it == bound.end()) return true;
-        b = *it;
-        bound.erase(it);
-    }
-    const Content now = content_of(inv);
-    return now.applies && now.doc == b->doc && now.digest == b->digest;
 }
 
 // ---- Python and managed-run approval tracking ------------------------------
@@ -192,7 +177,7 @@ bool Session::Impl::run_approved(const CommandInvocation& inv) {
 
 bool Session::Impl::is_bound(const std::string& key) {
     std::lock_guard<std::mutex> lock(review_mutex);
-    return std::any_of(bound.begin(), bound.end(), [&](const Bound& b) { return b.key == key; });
+    return last_review.first == key && static_cast<bool>(last_review.second.validate);
 }
 
 bool Session::Impl::python_pending(const std::string& key) {
@@ -325,6 +310,10 @@ Error Session::Impl::save_perms() {
 // The session's policy with the agent's mode and rules applied, and the
 // note the registry asks for next.
 ApprovalDecision Session::Impl::policy(const CommandDescriptor& d, const CommandInvocation& inv) {
+    {
+        std::lock_guard<std::mutex> lock(review_mutex);
+        last_review = {};
+    }
     const ApprovalDecision base = base_policy(d, inv);
     const AgentPrincipal who = agent_principal(inv);
     if (who == AgentPrincipal::none) return base;
@@ -478,7 +467,8 @@ bool Session::approval_offers_rules(const CommandInvocation& parked) const {
     const AgentPrincipal who = agent_principal(parked);
     if (who == AgentPrincipal::none || !rule_command_allowed(permission_rule_key(parked))) return false;
     const std::string key = Impl::invocation_key(parked);
-    if (impl_->is_bound(key) || impl_->python_pending(key) || Impl::starts_run(parked.name)) return false;
+    if (manages_instrument(parked.name) || parked.name == "instrument.save" || Impl::replaces_document(parked.name) ||
+        impl_->python_pending(key) || Impl::starts_run(parked.name)) return false;
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     return who == AgentPrincipal::mcp || !impl_->rule_agent(who).empty();
 }

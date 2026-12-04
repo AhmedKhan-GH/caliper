@@ -28,7 +28,15 @@ using ApprovalPolicy = std::function<ApprovalDecision(const CommandDescriptor&, 
 
 ApprovalDecision default_approval_policy(const CommandDescriptor& descriptor, const CommandInvocation& invocation);
 
-using ApprovalReview = std::function<nlohmann::json(const CommandDescriptor&, const CommandInvocation&)>;
+struct ApprovalContent {
+    nlohmann::json review;
+    std::function<bool()> validate;
+
+    ApprovalContent(nlohmann::json value = nullptr, std::function<bool()> check = {})
+        : review(std::move(value)), validate(std::move(check)) {}
+};
+
+using ApprovalReview = std::function<ApprovalContent(const CommandDescriptor&, const CommandInvocation&)>;
 
 // An ApprovalCheck, when the registry has one, is asked before an approved
 // invocation runs: false when what the person approved no longer holds,

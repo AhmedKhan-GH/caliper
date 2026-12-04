@@ -623,8 +623,6 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             [raw](const CommandDescriptor& d, const CommandInvocation& inv) { return raw->policy(d, inv); });
         im.registry->set_approval_review(
             [raw](const CommandDescriptor&, const CommandInvocation& inv) { return raw->parked_review(inv); });
-        im.registry->set_approval_check(
-            [raw](const CommandDescriptor&, const CommandInvocation& inv) { return raw->approval_holds(inv); });
         im.registry->set_approval_notes(
             [raw](const CommandDescriptor&, const CommandInvocation& inv) { return raw->note_of(inv); });
         im.registry->set_approval_observer(

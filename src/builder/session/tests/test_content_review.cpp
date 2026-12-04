@@ -115,6 +115,25 @@ TEST_CASE("an overwrite approved after the open blueprint changed writes nothing
     CHECK(f.saved_file().find("title = \"Second\"") != std::string::npos);
 }
 
+TEST_CASE("each pending approval keeps the content of its own card") {
+    Fixture f("content-review-cards");
+    CommandInvocation save;
+    save.name = "instrument.save";
+    save.origin = kAgent;
+    save.args = {{"overwrite", true}};
+    save.id = "save";
+
+    f.retitle("First");
+    const auto first = f.s->invoke(save);
+    f.retitle("Second");
+    const auto second = f.s->invoke(save);
+    REQUIRE(first.error.code == "command.needs_approval");
+    REQUIRE(second.error.code == "command.needs_approval");
+    REQUIRE(f.s->registry().approve(second.approval).ok);
+    CHECK(f.s->registry().approve(first.approval).error.code == "history.conflict");
+    CHECK(f.saved_file() == f.open_text());
+}
+
 TEST_CASE("an agent's blueprint.new or instrument.open over a blueprint with unsaved changes waits for review") {
     Fixture f("content-review-replace");
     f.retitle("Unsaved");
