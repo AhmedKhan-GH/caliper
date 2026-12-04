@@ -763,7 +763,7 @@ int InstrumentLoader::scan(const std::string& dir) {
 
 bool InstrumentLoader::scan_selected(const fs::path& manifest) {
     if (!entries_.empty() || !is_manifest_name(manifest.filename().string())) return false;
-    add_manifest(manifest, next_rank_++, false, false, true);
+    add_manifest(fs::absolute(manifest).lexically_normal(), next_rank_++, false, false, true);
     return !entries_.empty();
 }
 
@@ -918,8 +918,12 @@ void InstrumentLoader::resolve_duplicates() {
     auto location = [](const InstrumentEntry& a) -> const std::string& {
         return a.manifest.kind == InstrumentKind::Blueprint ? a.blueprint_path : a.dylib_path;
     };
+    // Keep the ID with a running library until teardown or child exit.
+    auto in_use = [](const InstrumentEntry& entry) {
+        return entry.status == InstrumentStatus::Active || entry.process != nullptr;
+    };
     auto better = [&](const InstrumentEntry& a, const InstrumentEntry& b) {
-        if (a.status != b.status) return a.status == InstrumentStatus::Active;
+        if (in_use(a) != in_use(b)) return in_use(a);
         if (int c = semver_cmp(a.manifest.version, b.manifest.version)) return c > 0;
         if (a.search_rank != b.search_rank) return a.search_rank < b.search_rank;
         return location(a) < location(b);
@@ -927,7 +931,7 @@ void InstrumentLoader::resolve_duplicates() {
     std::map<std::string, const InstrumentEntry*> chosen;
     for (const auto& entry : entries_) {
         const auto& a = *entry;
-        if (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Active) continue;
+        if (a.status != InstrumentStatus::Ready && !in_use(a)) continue;
         auto [it, inserted] = chosen.emplace(a.manifest.id, &a);
         if (!inserted && better(a, *it->second)) it->second = &a;
     }
@@ -954,8 +958,7 @@ int InstrumentLoader::find(const std::string& id) const {
     for (int i = 0; i < count(); i++) {
         const InstrumentEntry& a = at(i);
         if (a.manifest.id != id) continue;
-        if (a.status == InstrumentStatus::Ready || a.status == InstrumentStatus::Active ||
-            a.status == InstrumentStatus::Closing) return i;
+        if (a.status == InstrumentStatus::Ready || a.status == InstrumentStatus::Active || a.process) return i;
         if (fallback < 0 && a.status != InstrumentStatus::Shadowed) fallback = i;
     }
     return fallback;
@@ -1196,15 +1199,20 @@ void InstrumentLoader::poll_processes() {
     closing_catalog_entries_.erase(std::remove_if(closing_catalog_entries_.begin(), closing_catalog_entries_.end(),
         [](const auto& entry) { return entry->process->reaped(); }), closing_catalog_entries_.end());
     if (!process_factory_) return;
+    bool released = false;
     for (const auto& item : entries_) {
         auto& entry = *item;
         if (!entry.process) continue;
         entry.process->poll(entry);
         if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing) {
             entry.process->close_page();
-            if (entry.process->reaped()) entry.process.reset();
+            if (entry.process->reaped()) {
+                entry.process.reset();
+                released = true;
+            }
         }
     }
+    if (released) resolve_duplicates();
 }
 
 bool InstrumentLoader::close_processes_for_quit() {
@@ -1251,7 +1259,6 @@ void InstrumentLoader::teardown(int idx) {
             a.status_text = "Waiting for instrument cleanup.";
         } else if (a.status != InstrumentStatus::Closing) {
             a.process->close_page();
-            if (a.process->reaped()) a.process.reset();
         }
         return;
     }
