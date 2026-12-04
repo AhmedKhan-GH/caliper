@@ -71,7 +71,7 @@ class _LinkSet:
 class _Program:
     __slots__ = ("id", "decl", "wgsl", "sha256", "scene", "kind", "inputs", "output", "every_min",
                  "time_ms", "memory_mb", "handle", "state", "error", "warning", "runs", "last_step",
-                 "last_pass_ms", "memory_bytes", "warm", "every", "t0", "bound", "pass_times",
+                 "last_pass_ms", "memory_bytes", "every", "t0", "bound", "pass_times",
                  "params", "builtin", "shape", "piece", "manifest", "bind", "panel", "segments",
                  "common", "draw", "types", "resources", "passes", "param_types", "written",
                  "sent_static", "static_frames", "static_relayed", "relayed", "skipped", "behind",
@@ -109,7 +109,6 @@ class _Program:
         self.memory_bytes = 0
         if _mod._load_log.enabled:
             self.trace_first_ns = self.trace_warm_ns = _mod._load_log.monotonic_ns()
-        self.warm = _mod.WARMUP_STEPS
         self.every = None
         self.t0 = _mod._clock()
         self.bound = {}         # var -> the _Import it was compiled with

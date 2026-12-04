@@ -266,7 +266,7 @@ def test_views_and_programs_share_one_pass_and_one_wait(loop):
     s.train(6000)
     steps = set(s.ring.steps)
     p = P._PROGS["sim"]
-    assert p.runs == 52                              # exact on the fake clock
+    assert p.runs == 54                              # exact on the fake clock
     # Each program pass ran at a step whose view calls also took their snapshots.
     passes = sorted(s.ring.steps)
     assert p.last_step in steps
@@ -284,7 +284,7 @@ def test_the_floor_keeps_cheap_views_updating_beside_a_costly_program(loop):
     s = loop(cpu=0.5e-3, gpu=1.0e-3, snap_s=0.2e-3, program=True, pass_s=50e-3)
     s.train(20000)
     st = P.views_stats()
-    assert st["floor_passes"] == 36                  # exact on the fake clock
+    assert st["floor_passes"] == 37                  # exact on the fake clock
     floors = [x for x in s.ring.steps if x not in P._CAD.passes]
     assert floors
     n, b = P._CAD.n, P._CAD.step_s()

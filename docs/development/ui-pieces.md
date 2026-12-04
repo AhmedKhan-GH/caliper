@@ -68,7 +68,7 @@ params = { smoothing = { state = "ema_alpha", default = 0.25 } }
 ### Capture History
 
 The diffusion capture calls the internal `caliper._programs.at_step(step, capture=True)` after it publishes each evaluation.
-This option bypasses scheduler warmup and cadence to retain a resource version at each new step.
+This option bypasses the program cadence to retain a resource version at each new step.
 A repeated step does not duplicate its version, and program memory and time limits still apply.
 Training uses the default adaptive cadence.
 

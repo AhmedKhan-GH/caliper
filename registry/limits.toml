@@ -6608,16 +6608,6 @@ copies = [
     { file = "python/caliper/_programs.py", pattern = '^VIEWS_SHARE = (?P<value>[0-9.]+)\b' },
 ]
 
-[limit.py_cadence_warmup_steps]
-summary = "Steps skipped after program installation before the first cadence pass runs."
-source = "Warm-up count documented in `docs/agents/gpu-programs.md` and `python/caliper/_programs.py`."
-status = "active"
-class = "tuning"
-value = 8
-copies = [
-    { file = "python/caliper/_programs.py", pattern = '^WARMUP_STEPS = (?P<value>\d+)\b' },
-]
-
 [limit.py_cadence_n_min]
 summary = "Minimum training steps between two cadence passes in Caliper Py."
 source = "Keeps two non-pass steps per cycle so `python/caliper/_programs_cadence.py` measures base step time."

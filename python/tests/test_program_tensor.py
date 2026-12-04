@@ -52,9 +52,8 @@ def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_p
     item = P.install("t", DECL, AFFINE, sha256="ab")
     assert item["state"] == "compiled", item["error"]
     assert item["kind"] == "tensor"
-    _train(net, opt, P.WARMUP_STEPS)
     w = net.fc.weight.detach().cpu().flatten()[:4]   # the weight the pass reads: before the update
-    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    _train(net, opt, 1)
     name, out = shown[-1]
     assert name == "program.t" and out.shape == (2, 2) and out.dtype == torch.float32
     torch.testing.assert_close(out.cpu().flatten(), w * 2.0 + 0.5, atol=1e-5, rtol=1e-5)
@@ -63,7 +62,7 @@ def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_p
     P.set_params("t", {"scale": -1.0})               # no compile: the same program and hash
     assert P.status()[0]["sha256"] == sha == "ab"
     w = net.fc.weight.detach().cpu().flatten()[:4]
-    _train(net, opt, 1, first=P.WARMUP_STEPS + 1)
+    _train(net, opt, 1, first=1)
     out = shown[-1][1]
     torch.testing.assert_close(out.cpu().flatten(), w * -1.0 + 0.5, atol=1e-5, rtol=1e-5)
     P.remove("t")
@@ -77,9 +76,8 @@ def test_a_tensor_program_supports_more_than_four_axes(run):
             "params": {"scale": 2.0, "bias": 0.5}, "workgroups": [1, 1, 1]}
     item = P.install("t5", decl, AFFINE, sha256="r5")
     assert item["state"] == "compiled", item["error"]
-    _train(net, opt, P.WARMUP_STEPS)
     w = net.fc.weight.detach().cpu().flatten()[:4]
-    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    _train(net, opt, 1)
     name, out = shown[-1]
     assert name == "program.t5" and out.shape == (2, 1, 2, 1, 1) and out.dtype == torch.float32
     torch.testing.assert_close(out.cpu().flatten(), w * 2.0 + 0.5, atol=1e-5, rtol=1e-5)
@@ -95,9 +93,8 @@ def test_a_tensor_program_supports_more_than_one_million_elements(run):
             "limits": {"time_ms": 50.0, "memory_mb": 64}}
     item = P.install("tbig", decl, LARGE_TENSOR, sha256="big")
     assert item["state"] == "compiled", item["error"]
-    _train(net, opt, P.WARMUP_STEPS)
     w = net.fc.weight.detach().cpu().flatten()[:4]
-    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    _train(net, opt, 1)
     name, out = shown[-1]
     assert name == "program.tbig" and out.shape == (1024, 1024) and out.dtype == torch.float32
     flat = out.cpu().flatten()
