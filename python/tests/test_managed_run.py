@@ -32,7 +32,7 @@ from caliper import _managed as M
 from caliper import _wire as w
 
 pytest.importorskip("websockets")
-from test_net_controls import MODES, Viewer, run  # noqa: E402
+from test_net_controls import CAPS, MODES, Viewer, run  # noqa: E402
 
 PYTHONPATH = str(pathlib.Path(caliper.__file__).parent.parent)
 
@@ -176,7 +176,7 @@ def _act(link: str, name: str, run_state="running"):
     the action returned), also for ``caliper.stop``: the script closes its server after the reply
     went out and before it exits."""
     async def go():
-        async with Viewer(_stream(link)) as v:
+        async with Viewer(_stream(link), CAPS + [w.CAP_FINISHED_RUNS]) as v:
             state = await v.state(lambda m: m.run["state"] == run_state and {
                 a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP}, timeout=30)  # hang guard
             r = await v.control("run", name=name)

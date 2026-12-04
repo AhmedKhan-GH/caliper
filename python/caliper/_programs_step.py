@@ -302,7 +302,7 @@ def _run_programs(due, step, now, immediate, changed):
 
 
 class PausedPrograms:
-    """Program runs and deliveries for one entry into the paused checkpoint."""
+    """Program runs and deliveries for one entry into a held checkpoint."""
 
     def __init__(self, step, *, preserve_published=False):
         self.step = step
@@ -321,7 +321,6 @@ class PausedPrograms:
 
     def _service(self, controls):
         from . import _programs as _mod, _routes
-
 
         _mod._pump()
         rings = [r.ring for r in _routes if hasattr(r.ring, "immediate_publish")]
@@ -395,7 +394,6 @@ class PausedPrograms:
             # existing resource outbox retains encoded chunks after an offer succeeds.
             _mod._send_resources(p, outs, self.delivered.setdefault(p, set()))
         else:
-
             with ExitStack() as stack:
                 for ring in rings:
                     stack.enter_context(ring.immediate_publish(step=self.step))

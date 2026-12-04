@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+import caliper
 from caliper import _programs as P
 from test_programs import MPS, _train, run  # noqa: F401
 
@@ -82,13 +83,13 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
     P.set_params("t", {"scale": -1.0})
 
     called = threading.Event()
-    service = P.service_paused
+    service = P.PausedPrograms.service
     def serviced(*args, **kwargs):
         try:
             return service(*args, **kwargs)
         finally:
             called.set()
-    monkeypatch.setattr(P, "service_paused", serviced)
+    monkeypatch.setattr(P.PausedPrograms, "service", serviced)
     finished = types.SimpleNamespace(stopping=False)
     ctl = caliper._CTL
     ctl.n = 0
