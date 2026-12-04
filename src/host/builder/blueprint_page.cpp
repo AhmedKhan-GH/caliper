@@ -29,6 +29,7 @@
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
@@ -80,8 +81,28 @@ public:
             return d;
         }
         const auto displayed = session_.displayed_open_blueprint();
-        if (displayed && displayed->blueprint == blueprint) return session_.resolve_displayed(panel_id);
-        return inner_.resolve(blueprint, panel_id);
+        auto data = displayed && displayed->blueprint == blueprint ? session_.resolve_displayed(panel_id)
+                                                                  : inner_.resolve(blueprint, panel_id);
+        if (restore_gates) (*restore_gates)[std::string(panel_id)] = caliper::source_gate(data.sources);
+        return data;
+    }
+
+    // Keep the visible panels behind the host status bar until their first complete frame.
+    // Each panel aligns its own sources. Different panels can show different steps.
+    std::optional<std::map<std::string, caliper::SourceGate>> restore_gates;
+
+    std::optional<caliper::SourceGate> waiting_for_restore(BlueprintRuntime& runtime) {
+        if (!restore_gates) return {};
+        if (app_.worker_busy())
+            return caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
+        for (const auto& panel : runtime.layout().panels) {
+            if (auto ui = runtime.ui_panel_output(panel.id); ui && (ui->loading || ui->empty_state))
+                return ui->source_gate;
+            auto it = restore_gates->find(panel.id);
+            if (it != restore_gates->end() && !it->second.complete()) return it->second;
+        }
+        restore_gates.reset();
+        return {};
     }
 
     // A panel's served generation (live views, feed channels, metrics), the
@@ -715,6 +736,7 @@ struct BlueprintPage::Impl {
             panels = sources = 0;
             return;
         }
+        if (app.activate_restored_document(open->blueprint)) source->restore_gates.emplace();
         show(open->blueprint, open->id);
         dirty = open->dirty;
         saved_id = open->id.value_or("");
@@ -905,6 +927,12 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar(3);
         for (auto it = items.begin(); it != items.end();)
             it = it->first == "menu:remove" ? std::next(it) : items.erase(it);
+        if (open && !from_file && app && app->restored_document()) {
+            const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            return;
+        }
         if (open) {
             const BlueprintLook look = house_blueprint_look();
             // Instruments (design/instruments.md): the session's event ring and
@@ -919,6 +947,8 @@ struct BlueprintPage::Impl {
             }
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
+            const bool recovering = source && source->restore_gates.has_value();
+            ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
@@ -932,6 +962,18 @@ struct BlueprintPage::Impl {
                 runtime->set_empty_hint({});
                 runtime->draw(area, look);
                 focus_and_frame();
+            }
+            ImGui::EndDisabled();
+            if (recovering) {
+                if (const auto gate = source->waiting_for_restore(*runtime)) {
+                    ImGui::SetCursorScreenPos(area.Min);
+                    ImGui::BeginChild("##restore_status", area.GetSize(), ImGuiChildFlags_None,
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                    caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
+                    ImGui::EndChild();
+                    ImGui::End();
+                    return;
+                }
             }
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
@@ -1160,6 +1202,7 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     Impl& im = *impl_;
     im.bind(session);
     im.from_file = true;
+    if (im.source) im.source->restore_gates.reset();
     im.dirty = false;
     im.show(file.blueprint, std::nullopt);
     return true;

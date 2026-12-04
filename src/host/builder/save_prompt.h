@@ -73,13 +73,13 @@ public:
     static Unsaved state(AppSession& app, std::string* id = nullptr, std::string* name = nullptr) {
 #if CALIPER_WITH_BUILDER
         caliper_builder::Session* s = app.session();
-        if (!s) return Unsaved::no;
+        if (!s) return app.opening() ? Unsaved::unknown : Unsaved::no;
         if (app.worker_busy()) return Unsaved::unknown;
         const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
-        if (!open || !open->dirty) return Unsaved::no;
+        if (!open) return Unsaved::no;
         if (id) *id = open->id.value_or("");
         if (name) *name = open->blueprint.instrument.title.value_or(open->id.value_or("Untitled"));
-        return Unsaved::yes;
+        return open->dirty ? Unsaved::yes : Unsaved::no;
 #else
         (void)app, (void)id, (void)name;
         return Unsaved::no;
@@ -95,12 +95,13 @@ public:
     // `keep` runs instead of the question (opening the open blueprint's own
     // dashboard shows it, changes and all). False, and `go` dropped, while
     // another question is open.
-    bool ask(std::string what, std::function<void()> go, std::string keep_id = {}, std::function<void()> keep = nullptr) {
+    bool ask(std::string what, std::function<void()> go, std::string keep_id = {}, std::function<void()> keep = nullptr, bool resume_workspace = false) {
         if (state_ != State::idle) return false;
         what_ = std::move(what);
         go_ = std::move(go);
         keep_id_ = std::move(keep_id);
         keep_ = std::move(keep);
+        resume_workspace_ = resume_workspace;
         error_.clear();
         waited_ = 0;
         state_ = State::checking;
@@ -166,16 +167,18 @@ public:
                     say("wait", "Waiting for the running command before " + what_ + ", then asks about unsaved changes");
                 return;
             }
-            if (u == Unsaved::no) {
-                finish();
-                return;
-            }
-            if (keep_ && !keep_id_.empty() && id == keep_id_) {
+            const bool same = !keep_id_.empty() && id == keep_id_;
+            const bool resume = app.restored_document() && (same || resume_workspace_);
+            if (keep_ && ((same && u == Unsaved::yes) || resume)) {
                 state_ = State::idle;
                 std::function<void()> keep = std::move(keep_);
                 go_ = nullptr;
                 keep_ = nullptr;
                 keep();
+                return;
+            }
+            if (u == Unsaved::no) {
+                finish();
                 return;
             }
 #if CALIPER_WITH_BUILDER
@@ -327,6 +330,7 @@ private:
     Answer pending_ = Answer::none;
     std::string what_, name_, error_, keep_id_, original_id_;
     std::function<void()> go_, keep_;
+    bool resume_workspace_ = false;
     int waited_ = 0;                             // frames the check has waited for the worker
     Log log_;
 #if CALIPER_WITH_BUILDER

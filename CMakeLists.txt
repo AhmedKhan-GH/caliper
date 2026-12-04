@@ -719,6 +719,7 @@ add_executable(caliper
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp
+    src/host/pages/workspace_restore.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
     # the instrument's frame, the jobs tray), drawn by the app and by
     # `caliper shot`, which renders it into an offscreen canvas and writes a PNG.
@@ -1149,6 +1150,7 @@ if(TARGET caliper_builder_session)
                     "live_scene_slow|app live: a slow orbit and pan of a scene panel*"
                     "save_new|app save: F3 New dashboard over unsaved changes*"
                     "save_open|app save: opening another dashboard*"
+                    "restore|app restore: a landing row*"
                     "save_close|app save: closing the window*"
                     "launch_mcp|app launch: an outside agent's launch*"
                     "launch_agent|app launch: an in-app agent's launch*"

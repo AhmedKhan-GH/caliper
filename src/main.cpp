@@ -9,6 +9,7 @@
 #include "pages/instrument_page.h"
 #include "ui/dock_layout.h"
 #include "pages/landing_screen.h"
+#include "pages/workspace_restore.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/ui_recovery.h"
@@ -996,6 +997,7 @@ public:
         save_prompt_.set_log([this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); });
         std::string refused;   // a command script, which only a hidden app runs
         caliper_host::AppSession::Options so = caliper_host::app_session_options(cl, hidden_, &refused);
+        so.workspace = workspace_dir_;
         if (!refused.empty()) {
             std::cerr << "[session] " << refused << std::endl;
             landing_.log("command script refused", caliper_env::kCommandScript, "needs --hidden");
@@ -1655,14 +1657,10 @@ private:
             }
             if (item.checking || !item.installing_feature.empty() || item.demo.status == "Installing") return;
         }
-        const std::string part = instrument.empty() ? demo->default_instrument : instrument;
-        const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo->id / "workspace";
-        std::error_code ec;
-        const bool same = !workspace_dir_.empty() && std::filesystem::equivalent(workspace_dir_, target, ec) && !ec;
-        save_prompt_.ask("open " + demo->title,
-            [this, demo_id, part] { pending_demo_launch_id_ = demo_id; pending_demo_instrument_ = part; },
-            same ? part : std::string(),
-            [this, part] { open_blueprint_page(); pending_demo_run_ = part; });
+        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, [this, demo_id, instrument] {
+            pending_demo_launch_id_ = demo_id;
+            pending_demo_instrument_ = instrument;
+        });
     }
 
     void start_demo_run_if_idle(const caliper_host::BuiltInDemo& demo, const std::string& instrument = {}) {
@@ -1697,11 +1695,16 @@ private:
         } else {
             session_->ensure_open();
         }
-        const std::string part = instrument.empty() ? active_demo_->default_instrument : instrument;
-        pending_blueprint_open_ = part;
-        pending_blueprint_source_ = {"ui"};
-        demo_open_inflight_ = true;
-        start_demo_run_if_idle(*active_demo_, part);
+        caliper_host::remember_demo_workspace(active_demo_->id);
+        caliper_host::open_demo_document(save_prompt_, *active_demo_, instrument, [this](const std::string& part) {
+            pending_blueprint_open_ = part;
+            pending_blueprint_source_ = {"ui"};
+            demo_open_inflight_ = true;
+            start_demo_run_if_idle(*active_demo_, part);
+        }, [this] {
+            open_blueprint_page();
+            start_demo_run_if_idle(*active_demo_, blueprint_page_->instrument_id());
+        });
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
     }
 
@@ -1713,6 +1716,7 @@ private:
             return folder.parent_path() == installed || folder.parent_path() == workspace;
         };
         if (active_demo_ && matches(*active_demo_)) return active_demo_->id;
+        for (const auto& demo : builtin_demos_) if (matches(demo)) return demo.id;
         for (const auto& demo : external_demos_) if (matches(demo)) return demo.id;
         return {};
     }
@@ -1999,7 +2003,7 @@ private:
     // moved and no long command holds the session; "" when none is open.
     const std::string& open_blueprint_title() {
         const uint64_t j = session_->journaled();
-        if (j != open_blueprint_read_ && !session_->worker_busy()) {
+        if (session_->session() && j != open_blueprint_read_ && !session_->worker_busy()) {
             open_blueprint_title_ = caliper_host::BlueprintPage::open_title(*session_);
             open_blueprint_read_ = j;
         }
@@ -3129,7 +3133,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "caliper: login shell environment skipped (%s)\n", shell_env.error.c_str());
     }
     CaliperApp app(cl.instrument_dirs, hidden);
-    app.set_workspace(caliper_host::app_session_options(cl).workspace);
+    app.set_workspace(caliper_host::landing_workspace(cl));
     // initialize() prints its own refusal, such as the renderer's.
     if (!app.initialize()) return 1;
     void (*old_int)(int) = SIG_DFL;
