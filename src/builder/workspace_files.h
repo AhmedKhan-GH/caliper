@@ -38,7 +38,8 @@ std::error_code copy_regular(const std::filesystem::path& source_root, const std
                              const StreamCopy& copy);
 std::error_code move_directory(const std::filesystem::path& root, const std::filesystem::path& from,
                                const std::filesystem::path& to);
-std::error_code make_stage(const std::filesystem::path& root, std::filesystem::path& stage, bool create);
+inline constexpr char kStageFiles[] = "files";
+std::error_code make_stage(const std::filesystem::path& root, std::filesystem::path& stage);
 std::error_code discard_stage(const std::filesystem::path& root, const std::filesystem::path& stage);
 std::error_code clean_instrument_staging(const std::filesystem::path& root);
 

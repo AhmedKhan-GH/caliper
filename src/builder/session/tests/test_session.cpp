@@ -691,7 +691,14 @@ TEST_CASE("restart after rename publication preserves both readable instruments"
     write_text((root / "first/first.blueprint.toml").string(), blueprint);
 #endif
     write_text((root / ".staging/other/note").string(), "user file");
+    const auto user_stage = root / ".staging/caliper-0123456789abcdef0123456789abcdef";
+    write_text((user_stage / "note").string(), "user file");
+    const auto owned_stage = root / ".staging/caliper-abcdef0123456789abcdef0123456789";
+    write_text((owned_stage / ".caliper-owner").string(), "Caliper instrument staging\n");
+    write_text((owned_stage / "files/first.blueprint.toml").string(), blueprint);
     f.reopen();
+    CHECK(read_text((user_stage / "note").string()) == "user file");
+    CHECK_FALSE(fs::exists(owned_stage));
     for (const std::string id : {"first", "second"}) {
         ok(*f.s, "instrument.open", {{"id", id}});
         CHECK(f.s->open_blueprint()->text == blueprint);

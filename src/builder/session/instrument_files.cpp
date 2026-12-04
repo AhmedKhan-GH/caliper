@@ -278,12 +278,13 @@ static Error file_error(const std::error_code& ec) {
 
 static Error publish_instrument(const fs::path& workspace, const SavedInstrument& files, bool history) {
     fs::path stage;
-    if (auto ec = caliper_workspace::make_stage(workspace, stage, true)) return file_error(ec);
-    auto ec = caliper_workspace::write_regular(workspace, stage / (files.id + ".caliper.toml"), files.manifest);
-    if (!ec) ec = caliper_workspace::write_regular(workspace, stage / fs::u8path(files.blueprint_name), files.blueprint);
-    if (!ec) ec = caliper_workspace::move_directory(workspace, stage, fs::path("instruments") / files.id);
-    if (!ec) return {};
+    if (auto ec = caliper_workspace::make_stage(workspace, stage)) return file_error(ec);
+    const auto payload = stage / caliper_workspace::kStageFiles;
+    auto ec = caliper_workspace::write_regular(workspace, payload / (files.id + ".caliper.toml"), files.manifest);
+    if (!ec) ec = caliper_workspace::write_regular(workspace, payload / fs::u8path(files.blueprint_name), files.blueprint);
+    if (!ec) ec = caliper_workspace::move_directory(workspace, payload, fs::path("instruments") / files.id);
     caliper_workspace::discard_stage(workspace, stage);
+    if (!ec) return {};
     if (ec == std::errc::file_exists)
         return Error(history ? caliper_codes::kHistoryConflict : caliper_codes::kInstrumentExists, "The destination ID is already in use.", files.id);
     return file_error(ec);
@@ -310,11 +311,12 @@ Error change_instrument_files(const fs::path& workspace, const SavedInstrument* 
     }
     if (before) {
         fs::path retired;
-        if (auto ec = caliper_workspace::make_stage(workspace, retired, false)) return file_error(ec);
-        if (auto ec = caliper_workspace::move_directory(workspace, fs::path("instruments") / before->id, retired))
-            return file_error(ec);
+        if (auto ec = caliper_workspace::make_stage(workspace, retired)) return file_error(ec);
+        auto ec = caliper_workspace::move_directory(workspace, fs::path("instruments") / before->id,
+                                                   retired / caliper_workspace::kStageFiles);
         // The live operation is complete. Startup can finish cleanup after a process exit.
         caliper_workspace::discard_stage(workspace, retired);
+        if (ec) return file_error(ec);
     }
     return {};
 }

@@ -308,6 +308,8 @@ std::error_code directory_names(const ParentDirectory& parent, std::vector<fs::p
 #endif
 }
 
+constexpr char marker_name[] = ".caliper-owner";
+constexpr char marker_text[] = "Caliper instrument staging\n";
 constexpr char stage_prefix[] = "caliper-";
 bool stage_name(const fs::path& path) {
     const auto name = path.filename().u8string();
@@ -319,7 +321,7 @@ bool stage_name(const fs::path& path) {
 }
 } // namespace
 
-std::error_code make_stage(const fs::path& root, fs::path& stage, bool create) {
+std::error_code make_stage(const fs::path& root, fs::path& stage) {
     std::random_device random;
     std::string name = stage_prefix;
     for (int i = 0; i < 4; ++i) {
@@ -330,14 +332,12 @@ std::error_code make_stage(const fs::path& root, fs::path& stage, bool create) {
     stage = fs::path("instruments") / ".staging" / name;
     ParentDirectory parent;
     if (auto ec = parent.open(root, stage, true)) return ec;
-    if (create) {
 #ifdef _WIN32
-        if (!CreateDirectoryW((parent.path / name).c_str(), nullptr)) return last_error();
+    if (!CreateDirectoryW((parent.path / name).c_str(), nullptr)) return last_error();
 #else
-        if (::mkdirat(parent.dir.value, name.c_str(), 0700)) return last_error();
+    if (::mkdirat(parent.dir.value, name.c_str(), 0700)) return last_error();
 #endif
-    }
-    return {};
+    return write_regular(root, stage / marker_name, marker_text);
 }
 
 std::error_code move_directory(const fs::path& root, const fs::path& from, const fs::path& to) {
@@ -367,9 +367,7 @@ std::error_code move_directory(const fs::path& root, const fs::path& from, const
     return {};
 }
 
-std::error_code discard_stage(const fs::path& root, const fs::path& stage) {
-    if (stage.parent_path() != fs::path("instruments") / ".staging" || !stage_name(stage))
-        return std::make_error_code(std::errc::invalid_argument);
+static std::error_code discard_directory(const fs::path& root, const fs::path& stage, bool marker_only) {
     ParentDirectory parent;
     if (auto ec = parent.open(root, stage, false)) return ec;
     {
@@ -378,7 +376,7 @@ std::error_code discard_stage(const fs::path& root, const fs::path& stage) {
         std::vector<fs::path> names;
         if (auto ec = directory_names(dir, names)) return ec;
         // Each private folder contains at most the saved pair, including any incomplete temporary write.
-        if (names.size() > 2) return std::make_error_code(std::errc::directory_not_empty);
+        if ((marker_only && names != std::vector<fs::path>{marker_name}) || names.size() > 2) return std::make_error_code(std::errc::directory_not_empty);
         for (const auto& name : names) {
 #ifdef _WIN32
             const auto path = dir.path / name;
@@ -410,6 +408,17 @@ std::error_code discard_stage(const fs::path& root, const fs::path& stage) {
     if (::unlinkat(parent.dir.value, stage.filename().c_str(), AT_REMOVEDIR)) return last_error();
 #endif
     return {};
+}
+
+std::error_code discard_stage(const fs::path& root, const fs::path& stage) {
+    if (stage.parent_path() != fs::path("instruments") / ".staging" || !stage_name(stage))
+        return std::make_error_code(std::errc::invalid_argument);
+    std::string marker;
+    if (read_regular(root, stage / marker_name, sizeof(marker_text) - 1, marker) || marker != marker_text)
+        return {};  // An entry without our regular marker belongs to the user.
+    auto ec = discard_directory(root, stage / kStageFiles, false);
+    if (ec && ec != std::errc::no_such_file_or_directory) return ec;
+    return discard_directory(root, stage, true);
 }
 
 std::error_code clean_instrument_staging(const fs::path& root) {
