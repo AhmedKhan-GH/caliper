@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
+import signal
+import subprocess
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from agent_instrument import CARDS, ROOT, Fail, Session, build_parser, pids_of, run_all
 
@@ -22,6 +27,109 @@ def prepare_workspace(ws: Path) -> None:
     shutil.copytree(demo / "pieces", ws / "pieces", dirs_exist_ok=True)
     shutil.copytree(demo / "instruments", ws / "instruments", dirs_exist_ok=True)
     shutil.copy2(demo / "mnist.py", ws / "mnist.py")
+
+
+def morph_replay(work: Path, timeout: int) -> None:
+    # Logical panel coordinates from the recorded 1280 x 800 acceptance layout.
+    rail = "drag panel:morph_stage .40 230 to panel:morph_stage .78 230 steps 4"
+    plot = "click panel:morph_stage .29 .65"
+    steps = [f"patience {timeout}"]
+    for name, gesture in (("rail", rail), ("plot", plot)):
+        steps.extend((f"wait-file {work / (name + '-go')}", gesture, "leave", f"touch {work / (name + '-done')}"))
+    os.environ["CALIPER_TEST_BLUEPRINT_UI"] = "; ".join(steps)
+
+
+def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
+    def panel():
+        return s.call("panel_data", {"panel": "morph_stage"})["data"]
+
+    work = ws.parent
+    app_pid = json.loads((work / "data/api.json").read_text())["pid"]
+    # Only suspend the managed child of this hidden app.
+    pid, = (p for p in pids_of(ws / "mnist.py")
+            if subprocess.check_output(["ps", "-o", "ppid=", "-p", str(p)], text=True).strip() == str(app_pid))
+    data = panel()
+    state = data["states"]
+    assert state["morph_mode"] == "linear"
+    # The MNIST atlas holds eight 28 x 28 images in each class row.
+    atlas = decode_values(data["tensors"]["bank"]["values"]).reshape(10, 28, 8, 28)
+    left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+
+    def matching_scores(alpha):
+        result = panel()["tensors"].get("eval_result")
+        if not result or result["truncated"] or result["shape"] != [1, 795]:
+            return None
+        row = decode_values(result["values"])
+        # The classification row echoes the normalized float32 image before its ten scores.
+        expected = ((1 - alpha) * left + alpha * right - .1307) / .3081
+        if np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
+            return row[0], row[785:]
+
+    def capture(name, alpha):
+        file = s.capture(name)
+        with Image.open(file) as shot:
+            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
+        # Sample the 28 texel centers and ten bar centers measured in the acceptance layout.
+        centers = (np.arange(28) + .5) * 86 / 28
+        digit = pixels[(139 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
+        # Two 8-bit levels cover greyscale quantization and raster rounding.
+        np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * right) * 255, atol=2, rtol=0)
+        columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
+        return pixels[686:736, columns]
+
+    alpha = state["morph_alpha"]
+    s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    for name in ("rail", "plot"):
+        previous_alpha = alpha
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            s.until("MNIST child stopped", lambda: subprocess.check_output(
+                ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+            (work / (name + "-go")).touch()
+            s.until(f"Morph {name} gesture", (work / (name + "-done")).is_file, 30)
+            alpha = panel()["states"]["morph_alpha"]
+            assert alpha != previous_alpha and matching_scores(alpha) is None
+            bars = capture(f"morph-{name}-pending", alpha)
+            assert np.all(bars == bars[0, 0]), f"Stale scores after the {name} gesture"
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
+        assert reply_step == paused_step
+        bars = capture(f"morph-{name}-settled", alpha)
+        background = bars[0, scores.argmin()]
+        heights = np.any(bars != background, axis=2).sum(axis=0)
+        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
+        np.testing.assert_allclose(heights, scores * len(bars), atol=2, rtol=0)
+
+
+def check_morph_frames(s: Session, replay: list[dict]) -> dict:
+    # Coordinates of the rail and plot in the 960 x 600 offscreen gallery.
+    rail, plot = {"x": 830, "y": 230}, {"x": 540, "y": 410}
+    steps = [{"op": "move", **rail}, {"op": "down", **rail}, {"op": "wait"}, {"op": "up"},
+             {"op": "move", **plot}, {"op": "down", **plot}, {"op": "up"}, {"op": "wait"}]
+    response = s.mcp.call("blueprint_check", {"width": 960, "height": 600, "gestures": replay + steps})
+    if response.get("isError"):
+        raise Fail(f"Morph frame replay failed: {response['content'][0].get('text')}")
+    frames = [block for block in response["content"] if block["type"] == "image"][-len(steps):]
+
+    def view(index):
+        with Image.open(BytesIO(base64.b64decode(frames[index]["data"]))) as shot:
+            pixels = np.asarray(shot.convert("RGB"))
+        # Read the blend interior and the bright vertical cursor in the probability plot.
+        region = pixels[400:426, 470:930]
+        cursor = ((region.min(axis=2) > 180) & (np.ptp(region, axis=2) < 25)).sum(axis=0)
+        assert cursor.max() >= len(region) / 2, "Morph plot cursor missing"
+        return pixels[114:178, 411:476], np.argmax(cursor)
+
+    for before, gesture, after in ((0, 1, 2), (5, 6, 7)):
+        old_image, old_cursor = view(before)
+        image, cursor = view(gesture)
+        new_image, new_cursor = view(after)
+        assert old_cursor != new_cursor and not np.array_equal(old_image, new_image)
+        # On the input frame the blend and cursor must both show the same selection.
+        assert ((cursor == old_cursor and np.array_equal(image, old_image))
+                or (cursor == new_cursor and np.array_equal(image, new_image)))
+    return response["structuredContent"]
 
 
 def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
@@ -117,14 +225,15 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "morph":
                 def morph_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
-                    tensor = data.get("tensors", {}).get("eval_probs")
+                    tensor = data.get("tensors", {}).get("eval_result")
                     return (data.get("states", {}).get("flip_alpha", -1) >= -.25
-                            and tensor is not None and decode_values(tensor["values"]).size == 10)
+                            and tensor is not None and tensor["shape"] == [1, 795])
                 try:
                     s.until("Morph sweep and live scores", morph_ready, 90)
                 except Fail as error:
                     ready_error = str(error)
-                s.pace(1)
+                if ready_error is None:
+                    check_morph_scores(s, ws, s.run_step(run))
             gestures = [{"op": "drag", "panel": panel, "fx": x, "fy": y,
                          "fx2": x2, "fy2": y2, "frames": 4, "expect_linked_change": True}]
             if name == "grand_tour":
@@ -145,7 +254,10 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                     replay[0].update(x=width * (.28 + .72 * .35), x2=width * (.28 + .72 * .65))
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
-                check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
+                if name == "morph" and width == 960:
+                    check = check_morph_frames(s, replay)
+                else:
+                    check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
                 checks.append(check["ok"])
                 suffix = "" if width == 1440 else "-960x600"
                 (s.capture_dir / f"fix-pr9-{name}{suffix}-check.json").write_text(json.dumps(check, indent=2))
@@ -171,6 +283,7 @@ if __name__ == "__main__":
     args = build_parser().parse_args()
     args.work = args.work or str(Path(args.capture_dir) / "work")
     Path(args.capture_dir).mkdir(parents=True, exist_ok=True)
+    morph_replay(Path(args.work).resolve(), args.limit_s)
     result = run_all(args, driver=drive, prepare_workspace=prepare_workspace)
     (Path(args.capture_dir) / "fix-pr9-results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2))
