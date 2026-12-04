@@ -637,10 +637,14 @@ test.describe('standalone browser UI pieces', () => {
     await openBlueprint(page, 'draw');
     await settled(page, 4);
     const graphIds = ['conv_layers', 'pool_inspector', 'dense_layers'];
+    for (const id of ['draw_pad', ...graphIds])
+      await waitUiStats(page, id, { minFrames: 3, expectErrorCard: false }, []);
     const originals = new Map(graphIds.map(id => [id, structuredClone(mock.data.draw[id])]));
     const frames: { name: string; panels: Record<string, Buffer> }[] = [];
     let minFrames = 1;
     const capture = async (name: string) => {
+      for (const id of ['draw_pad', ...graphIds])
+        await waitUiStats(page, id, { minFrames, expectErrorCard: false }, []);
       const shot = await captureComposite(page, { minFrames, expectErrorCard: false, expectClicks: null }, []);
       minFrames = Math.max(...Object.values(shot.uiStats).map(s => s.frames)) + 1;
       const png = encodePng(shot.width, shot.height, Buffer.from(shot.rgba, 'base64'));
@@ -657,6 +661,12 @@ test.describe('standalone browser UI pieces', () => {
       }
     };
     await capture('0000-ready');
+    const publish = async (id: string, current: any) => {
+      mock.data.draw[id] = current;
+      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+      expect(mock.requests.some(r =>
+        r.name === 'panel.data' && r.args.panel === id && r.responseVersion === current.version)).toBe(true);
+    };
     for (let cycle = 0; cycle < 3; ++cycle) {
       for (const id of graphIds) {
         const current = structuredClone(originals.get(id)!);
@@ -667,7 +677,7 @@ test.describe('standalone browser UI pieces', () => {
           source.step = null;
           delete current.data.tensors[source.slot];
         }
-        mock.data.draw[id] = current;
+        await publish(id, current);
       }
       await capture(`${cycle * 2 + 1}-pending`);
       const pad = await page.evaluate(() => {
@@ -685,9 +695,24 @@ test.describe('standalone browser UI pieces', () => {
         for (const [key, tensor] of Object.entries<any>(current.data.tensors)) {
           if (!key.startsWith('eval_')) continue;
           tensor.generation = Number(tensor.generation ?? 0) + 1;
-          tensor.values = tensor.values.map((v: number) => v * (.65 + cycle * .1));
+          const scale = .65 + cycle * .1;
+          if (Array.isArray(tensor.values)) {
+            tensor.values = tensor.values.map((v: number) => v * scale);
+          } else {
+            const bytes = Buffer.from(tensor.values.base64, 'base64');
+            const values = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+            for (let i = 0; i < values.length; ++i) values[i] *= scale;
+            tensor.values.base64 = Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64');
+          }
+          const raw = current.data.raw_sources?.[key];
+          if (raw) {
+            const bytes = Buffer.from(raw.base64, 'base64');
+            const values = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+            for (let i = 0; i < values.length; ++i) values[i] *= scale;
+            raw.base64 = Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64');
+          }
         }
-        mock.data.draw[id] = current;
+        await publish(id, current);
         originals.set(id, current);
       }
       await capture(`${cycle * 2 + 2}-ready`);
