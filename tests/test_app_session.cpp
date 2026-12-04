@@ -1541,9 +1541,10 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     CHECK(results[7]["result"]["services"].size() > 0);
     CHECK(results[8]["ok"] == true);
     // app.launch opens the fixture's page, as POST /v0/instruments/{id}/launch does.
+    // A library host reports PENDING until its first complete frame arrives.
     REQUIRE_MESSAGE(results[9]["ok"] == true, results[9].dump());
     CHECK(results[9]["result"]["id"] == "ai.caliperapp.hello-world");
-    CHECK(results[9]["result"]["status"] == "ACTIVE");
+    CHECK((results[9]["result"]["status"] == "ACTIVE" || results[9]["result"]["status"] == "PENDING"));
     if (metal) {
         REQUIRE_MESSAGE(results[10]["ok"] == true, results[10].dump());
         const std::string png = unb64(results[10]["result"]["png_base64"].get<std::string>());
