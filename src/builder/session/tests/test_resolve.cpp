@@ -546,6 +546,15 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     CHECK(eval_gate.complete());
     CHECK_FALSE(eval_gate.unavailable);
 
+    // The piece can request an evaluation while the only result is in the cursor's future.
+    live->values["live:eval.probs"] = live->values["live:b"];
+    const ChainContext held{nullptr, &history, 20, false};
+    const auto before_eval = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &held);
+    REQUIRE(before_eval.error.ok());
+    REQUIRE(before_eval.slots.size() == 1);
+    CHECK(before_eval.slots.front().slot == "a");
+    CHECK(caliper::source_gate(before_eval.sources).complete());
+
     // A pending live source keeps complete() false without marking unavailable.
     ServedData waiting_value;
     waiting_value.error = Error("resolve.waiting", "waiting for first snapshot");

@@ -366,7 +366,7 @@ public:
             if (err && slot_served) data.generation = sources_->generation(c.catalog);
             const bool absent = err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting;
             const bool on_demand = optional_unavailable && !c.error && caliper::is_on_demand_catalog(c.catalog) &&
-                                   (!err || (absent && data.generation == 0));
+                                   (!err || absent);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,

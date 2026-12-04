@@ -464,7 +464,7 @@ return {
 
 ### Host Loading Gate
 
-Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. On-demand evaluation sources (`live:eval.*`) do not block UI pieces before the first evaluation.
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor. The source returns nil.
 
 A scalar history snapshot supplies one series sample at its recorded step.
 

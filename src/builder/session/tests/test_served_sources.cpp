@@ -440,7 +440,7 @@ TEST_CASE("a ui panel skips unavailable live sources while keeping other errors 
     CHECK(mixed_evicted.slots[0].slot == "available");
     CHECK(mixed_evicted.generation == panel_generation(bp, "mixed_ui", sources));
     CHECK(mixed_evicted.generation != mixed_ready.generation);
-    CHECK(caliper::source_gate(mixed_evicted.sources).unavailable);
+    CHECK(caliper::source_gate(mixed_evicted.sources).complete());
 
     const PanelData cold_evicted = f.s->resolve("cold_ui");
     REQUIRE_MESSAGE(cold_evicted.error.ok(), cold_evicted.error.message);
