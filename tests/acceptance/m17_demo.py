@@ -260,7 +260,7 @@ def drive(a):
             raise Skip(f"{exe} is not built")
     base_env = {k: v for k, v in os.environ.items()
                 if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH",
-                             "CALIPER_COMMAND_SCRIPT", "CALIPER_COMMAND_RESULTS", "CALIPER_INSTRUMENT_PROCESS")
+                             "CALIPER_COMMAND_SCRIPT", "CALIPER_COMMAND_RESULTS")
                 and not k.startswith("CALIPER_RUN_")}
     base_env["PYTHONPATH"] = str(root / "python") + os.pathsep + base_env.get("PYTHONPATH", "")
     pre = subprocess.run([a.python, "-c", "import torch, torchvision, caliper, caliper._netio, caliper._producer"],
@@ -334,9 +334,9 @@ def drive(a):
         if not (ws / "session" / "state.json").is_file():
             raise Fail("no session checkpoint after SIGTERM")
 
-        # 2. The restart on the same workspace, with the C++ instrument in its own process.
+        # 2. The restart on the same workspace. The Mac app runs the C++ instrument in its own process.
         extra = ["--instruments", a.instruments] if a.instruments else []
-        second = App(a, work, dict(env, CALIPER_INSTRUMENT_PROCESS="1"), extra, "second")
+        second = App(a, work, env, extra, "second")
         apps.append(second)
         history = until("the restored history",
                         lambda: (lambda h: h if undo_steps(h) else None)(second.command("history.list", {"limit": 20})),
