@@ -47,9 +47,11 @@ Caliper writes an ownership marker in each staging folder it creates. Before the
 
 The builder writes the open document, undo and redo stacks, and stacked previews to `session/state.json` under the workspace. The document includes its ID, path, saved text, and working text. The files in `session/blobs/` hold large texts. Each filename is the SHA-256 digest of its contents. Steps that use the same text share one file.
 
-One session owns the workspace checkpoint. A second session receives `session.state_owned`. After a change, the command writes the blobs and replaces the state file with an atomic rename before it reports success. The frame can draw while the command writes. The builder removes unused blobs after the rename. If the write fails, Activity reports `session.state_write` and the history remains in memory.
+One session owns the workspace checkpoint. A second session receives `session.state_owned`. Commands return as soon as their edits apply. One background writer saves the blobs, then replaces the manifest with an atomic rename. If more edits arrive during a write, the next checkpoint includes them all. The writer removes unused blobs after it commits the manifest.
 
-The hidden app and the development host handle `SIGTERM`. They cancel queued commands and finish checkpoints for commands that already ran. An unhandled `SIGTERM` or a `SIGKILL` can interrupt the current command. The next session reads the last complete checkpoint, including every change for which a command reported success.
+A normal quit, workspace close, or `SIGTERM` drains pending changes before exit. A workspace switch finishes the old checkpoint on the worker before it opens the next workspace. If `SIGKILL` or a power loss interrupts a write, recovery uses the last complete checkpoint. Edits after that checkpoint can be lost, even if their commands returned success.
+
+If a write fails, Activity reports `session.state_write` and the history stays in memory. The next change, an identical edit, or a close retries the write.
 
 A loader file can reach disk before its checkpoint. The loader checks for `history.conflict` before undo changes the file. If the file differs, the command returns `history.undo_failed` and keeps the file.
 
