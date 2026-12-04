@@ -473,11 +473,13 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
         s.set_host(host);
 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
-        // Seed 4 step snapshots for Grand Tour's trajectory window transform.
+        // Seed the trajectory and accuracy windows from the fixture.
         if (std::string(c.name) == "grand_tour") {
             const auto logits_served = live->read("live:program.probe_logits", {});
+            const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
                 s.history().append("live:program.probe_logits", step, logits_served.tensor);
+                s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
             }
         }
 

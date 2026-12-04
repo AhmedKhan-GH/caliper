@@ -12,8 +12,7 @@ import numpy as np
 from agent_instrument import CARDS, ROOT, Fail, Session, build_parser, pids_of, run_all
 
 
-def tensor_values(tensor: dict) -> np.ndarray:
-    values = tensor["values"]
+def decode_values(values: dict) -> np.ndarray:
     dtype = {"f32": "<f4", "f64": "<f8"}[values["dtype"]]
     return np.frombuffer(base64.b64decode(values["base64"]), dtype=dtype)
 
@@ -76,7 +75,18 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             s.call("run_pause", {"op": "pause", "run": run})
             s.until("paused model", lambda: s.runs()[run]["state"] == "paused")
             if name == "grand_tour":
-                s.call("cursor_set", {"step": s.run_step(run) - 12})
+                def accuracy_curve():
+                    data = s.call("panel_data", {"panel": "digit_inspector"})["data"]
+                    series = data["series"]["accuracy"]
+                    return decode_values(series["x"]), decode_values(series["y"])
+
+                steps, accuracy = accuracy_curve()
+                held = s.call("cursor_set", {"step": s.run_step(run) - 12})["cursor"]["step"]
+                held_steps, held_accuracy = accuracy_curve()
+                # A line needs at least two samples. It ends at the last sample through the cursor.
+                assert held_steps.size >= 2
+                np.testing.assert_array_equal(held_steps, steps[steps <= held])
+                np.testing.assert_array_equal(held_accuracy, accuracy[steps <= held])
             if panel == "probe_stage":
                 def data_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -85,9 +95,9 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 data = s.until("real probe catalog data", data_ready, 60)
                 tensors = data["tensors"]
                 labels = (data_dir / "MNIST/raw/t10k-labels-idx1-ubyte").read_bytes()[8:520]
-                np.testing.assert_array_equal(tensor_values(tensors["labels"]), list(labels))
+                np.testing.assert_array_equal(decode_values(tensors["labels"]["values"]), list(labels))
                 pages = [v for k, v in sorted(tensors.items()) if k.startswith("images")]
-                pixels = np.concatenate([tensor_values(p) for p in pages])
+                pixels = np.concatenate([decode_values(p["values"]) for p in pages])
                 assert pixels.size == 512 * 784
                 assert all(not v["truncated"] for v in pages)
                 raw = (data_dir / "MNIST/raw/t10k-images-idx3-ubyte").read_bytes()[16:16 + 512 * 784]
@@ -109,7 +119,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
                     tensor = data.get("tensors", {}).get("eval_probs")
                     return (data.get("states", {}).get("flip_alpha", -1) >= -.25
-                            and tensor is not None and tensor_values(tensor).size == 10)
+                            and tensor is not None and decode_values(tensor["values"]).size == 10)
                 try:
                     s.until("Morph sweep and live scores", morph_ready, 90)
                 except Fail as error:
