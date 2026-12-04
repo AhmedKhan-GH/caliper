@@ -481,6 +481,12 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
                 s.history().append("live:program.probe_logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
             }
+            // Accuracy updates every optimizer step, including between the 1,024 kept projections.
+            for (int step = 41; step <= 40 + 1024; ++step)
+                s.history().append_series("live:accuracy", step, 1.0);
+            const auto early = s.history().window("accuracy", 10, 20);
+            REQUIRE(early.size() == 2);
+            CHECK(early.front().second.element(0) == accuracy.tensor.element(0));
         }
 
         const json res = ok(s, "blueprint.check", {{"width", 1440}, {"height", 900}});

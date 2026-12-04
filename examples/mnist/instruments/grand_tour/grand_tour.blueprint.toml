@@ -20,8 +20,9 @@ catalog = "live:loss"
 [[source]]
 id = "accuracy"
 catalog = "live:accuracy"
-# Match the history of the projection so both panels cover the same steps.
-history = 1024
+# Accuracy publishes each training step. Keep the full blueprint_max_history_steps
+# allowance from registry/limits.toml for the less frequent projection snapshots.
+history = 65536
 
 [[source]]
 id = "accuracy_history"
