@@ -34,7 +34,7 @@ In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused 
 
 ## Session Recovery
 
-Caliper App starts on the landing screen. If you last used a demo, its workspace opens again. An explicit workspace selection takes precedence. Each workspace keeps its own document and history.
+Caliper App starts on the landing screen. If you last used a demo and its checkpoint is readable, the app opens that workspace again. Otherwise, the app opens the default workspace. An explicit workspace selection takes precedence. Each workspace keeps its own document and history.
 
 The **unsaved** mark identifies the instrument with recovered edits. Select its row and choose **Open**. The page uses the working copy and shows the source status until its data is ready. In Build mode, use **Undo** and **Redo** to move through the recovered edits. For a dashboard without a saved row, press F6 to open it.
 
