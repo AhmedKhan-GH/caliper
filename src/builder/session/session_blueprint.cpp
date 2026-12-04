@@ -569,9 +569,11 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             panel_frame_caps[*prog.panel] = std::min(16.0, *fp.piece.ui->frame_ms);
         }
     }
+    bool panels_ready = true;
     bool frame_budget_ok = true;
     for (const auto& p : panels) {
         if (!p.is_object()) continue;
+        if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
         const std::string pid = p.value("id", std::string());
         const double fms = p.value("frame_ms", 0.0);
         const auto cap_it = panel_frame_caps.find(pid);
@@ -615,7 +617,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         return false;
     };
 
-    const bool ok = schema_valid && !panels.empty() && runtime_errors.empty() && nan_values.empty() &&
+    const bool ok = schema_valid && !panels.empty() && panels_ready && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
                     !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && lint.empty();
 

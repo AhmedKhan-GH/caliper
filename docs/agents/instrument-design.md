@@ -66,9 +66,11 @@ Include each dependent area in gesture replay, and check browser behavior separa
 
 ### Complete Source Frames
 
-Bind every required source and give related snapshots the same step. The loading gate waits for all sources and GPU uploads before it shows the first complete frame. A later request keeps the last complete frame and its controls visible until the next complete step arrives. A confirmed missing source shows an empty state with the source name.
+Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
 
-Retained steps reuse resident GPU data within the history and memory guards. A UI panel with step-stamped sources commits cursor writes after its complete frame. Its labels and scene then change together on the next frame. Check `shown_step`, `loading`, and `partial_frame` in `blueprint.check` results. Resolve `blueprint.lint_partial_frame` before reveal.
+The loading gate waits for all required sources and GPU uploads before it shows the first complete frame. On later requests, the last complete frame and its controls stay visible until the next frame is ready. If a required source is unavailable, the empty state shows its name.
+
+Retained steps reuse resident GPU data within the history and memory guards. A UI panel with step-stamped sources commits cursor writes after its complete frame. Its labels and scene then change together on the next frame. `blueprint.check` returns `ok` as `false` while any panel has `loading` or `partial_frame` set to `true`. Check `shown_step`, `loading`, and `partial_frame` in `blueprint.check` results. Resolve `blueprint.lint_partial_frame` before reveal.
 
 ## Reference Examples
 

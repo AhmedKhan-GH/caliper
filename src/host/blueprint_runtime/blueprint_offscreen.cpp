@@ -1147,6 +1147,10 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint(
                 for (const auto& source : check.missing_sources) out.missing_sources.push_back(prefix + source);
                 for (const auto& source : check.empty_sources) out.empty_sources.push_back(prefix + source);
                 for (const auto& source : check.nan_values) out.nan_values.push_back(prefix + source);
+                for (const auto& p : check.panels) {
+                    if (p.loading) push_unique_str(out.missing_sources, prefix + p.id + ": loading");
+                    if (p.partial_frame) push_unique_str(out.missing_sources, prefix + p.id + ": partial_frame");
+                }
             }
             out.peak_heap_bytes = std::max(out.peak_heap_bytes, check.peak_heap_bytes);
             out.heap_growth_bytes = std::max(out.heap_growth_bytes, check.heap_growth_bytes);
@@ -1251,7 +1255,8 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             const std::string& ec = pd.error.code;
             const bool is_missing_err = (ec == caliper_codes::kResolveUnknownSource ||
                                          ec == caliper_codes::kResolveUnknownColumn ||
-                                         ec == caliper_codes::kResolveUnavailable);
+                                         ec == caliper_codes::kResolveUnavailable ||
+                                         ec == caliper_codes::kResolveWaiting);
             if (is_missing_err) {
                 const std::string eval_src =
                     ec == caliper_codes::kResolveUnavailable ? eval_error_source(s, panel, pd.error) : std::string();
@@ -1273,7 +1278,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             if (ent.error) {
                 const std::string& ec = ent.error.code;
                 if (ec == caliper_codes::kResolveUnknownSource || ec == caliper_codes::kResolveUnknownColumn ||
-                    ec == caliper_codes::kResolveUnavailable) {
+                    ec == caliper_codes::kResolveUnavailable || ec == caliper_codes::kResolveWaiting) {
                     const std::string eval_src =
                         ec == caliper_codes::kResolveUnavailable ? eval_error_source(s, panel, ent.error)
                                                                  : std::string();
@@ -1492,6 +1497,16 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         const auto origin = check_source_origin(s, ui_out.source_gate.missing);
                         if (is_eval_origin(origin)) push_unique_str(pr.empty_sources, origin);
                         else push_unique_str(pr.missing_sources, ui_out.source_gate.missing);
+                    }
+                    for (const auto& bs : pd.sources) {
+                        if (bs.on_demand || bs.state == caliper::SourceState::ready) continue;
+                        const std::string key = bs.source.empty() ? bs.slot : bs.source;
+                        std::string origin = !bs.source.empty()
+                            ? check_source_origin(s, binding_root_source(bs.source))
+                            : std::string();
+                        if (origin.empty() && !bs.slot.empty()) origin = slot_origin(s, panel, bs.slot);
+                        if (is_eval_origin(origin)) push_unique_str(pr.empty_sources, origin);
+                        else push_unique_str(pr.missing_sources, key);
                     }
                     if (!ui_out.error.ok() && pr.runtime_error.empty()) {
                         pr.runtime_error = ui_out.error.code + ": " + ui_out.error.message;
