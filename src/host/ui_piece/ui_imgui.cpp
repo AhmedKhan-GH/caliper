@@ -2218,6 +2218,7 @@ struct UiPanelHost::Impl {
     std::uint64_t shown_revision = 0;
     std::uint64_t pending_revision = 0;
     bool holding_last_good_frame = false;
+    nlohmann::json scan_writes = nlohmann::json::object();
     std::string program_id;
     std::string piece_hash;
     std::string source;
@@ -2270,6 +2271,7 @@ void UiPanelHost::set_piece(
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
 }
 
@@ -2288,6 +2290,7 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->refusal = std::move(refusal);
     if (impl_->refusal.code.empty())
         impl_->refusal.code = caliper_codes::kProgramUiError;
@@ -2307,6 +2310,7 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->refusal = UiDiagnostic{};
     impl_->refusal.code = caliper_codes::kProgramNeedsReview;
     impl_->refusal.message = info.piece_pin.empty()
@@ -2461,6 +2465,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->shown_input.reset();
         impl_->shown_scene_sources.reset();
         impl_->shown_step.reset();
+        impl_->scan_writes.clear();
     }
     auto bound_sources = input.bound_sources;
     bool has_external_sources = false;
@@ -2484,6 +2489,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max);
         out.loading = !out.source_gate.unavailable;
         out.empty_state = out.source_gate.unavailable;
+        if (out.source_gate.unavailable) impl_->scan_writes.clear();
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();
@@ -2554,6 +2560,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
+    if (!impl_->scan_writes.empty()) {
+        for (const auto& [id, value] : impl_->scan_writes.items())
+            adjusted_input->states[id] = value;
+        active_input = &*adjusted_input;
+    }
     if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
     std::map<std::string, UiRawSource> retained_sources;
     bool retainable = true;
@@ -2750,6 +2761,8 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     if (res.scan) {
+        for (const auto& write : res.state_writes)
+            impl_->scan_writes[write.id] = write.value;
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
@@ -2777,6 +2790,15 @@ UiPanelDrawOutput UiPanelHost::draw(
         retained->source_read = {};
         return retained;
     };
+    auto flush_scan_writes = [&]() {
+        for (const auto& [id, value] : impl_->scan_writes.items()) {
+            const std::string write_id = id;
+            auto current = std::find_if(out.state_writes.begin(), out.state_writes.end(),
+                                        [&](const auto& write) { return write.id == write_id; });
+            if (current == out.state_writes.end()) out.state_writes.push_back({write_id, value});
+        }
+        impl_->scan_writes.clear();
+    };
     // GPU queue order is the barrier for source textures and scene buffers.
     // ImGui textures also wait for the renderer to acknowledge their upload.
     if (out.source_gate.total > 0 && (!impl_->last_good_frame.valid ||
@@ -2792,6 +2814,7 @@ UiPanelDrawOutput UiPanelHost::draw(
                 if (caliper_load::file) impl_->upload_start = caliper_load::now();
                 impl_->uploads_done = std::move(done);
                 out.state_writes = std::move(res.state_writes);
+                flush_scan_writes();
                 out.pick_write = std::move(res.pick_write);
                 out.pick_writes = std::move(res.pick_writes);
                 out.hover_pick = std::move(res.hover_pick);
@@ -2838,6 +2861,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     ++impl_->frames;
     out.frames = impl_->frames;
     out.state_writes = std::move(res.state_writes);
+    flush_scan_writes();
     out.pick_write = std::move(res.pick_write);
     out.pick_writes = std::move(res.pick_writes);
     out.hover_pick = std::move(res.hover_pick);
