@@ -9,6 +9,7 @@
 #include <duckdb/parser/statement/copy_statement.hpp>
 #include <duckdb/parser/statement/execute_statement.hpp>
 #include <duckdb/parser/statement/explain_statement.hpp>
+#include <duckdb/parser/statement/multi_statement.hpp>
 
 namespace caliper_host {
 using namespace data_store_detail;
@@ -29,6 +30,10 @@ bool temporary_source(duckdb::Connection& connection, const std::string& uri) {
 bool writes_session_data(duckdb::Connection& con, const duckdb::SQLStatement& sql) {
     using duckdb::StatementType;
     switch (sql.type) {
+    case StatementType::MULTI_STATEMENT:
+        // PIVOT adds enum definitions before the original statement. Expanded
+        // ALTER also ends with its user-visible operation.
+        return writes_session_data(con, *sql.Cast<duckdb::MultiStatement>().statements.back());
     case StatementType::INSERT_STATEMENT:
     case StatementType::UPDATE_STATEMENT:
     case StatementType::DELETE_STATEMENT:
@@ -42,7 +47,8 @@ bool writes_session_data(duckdb::Connection& con, const duckdb::SQLStatement& sq
     case StatementType::EXECUTE_STATEMENT: {
         const auto& prepared = duckdb::ClientData::Get(*con.context).prepared_statements;
         const auto it = prepared.find(sql.Cast<duckdb::ExecuteStatement>().name);
-        return it != prepared.end() && writes_session_data(con, *it->second->unbound_statement);
+        // A preceding PREPARE in this batch can still supply the statement.
+        return it == prepared.end() || writes_session_data(con, *it->second->unbound_statement);
     }
     case StatementType::EXPLAIN_STATEMENT: {
         const auto& explain = sql.Cast<duckdb::ExplainStatement>();
@@ -89,20 +95,24 @@ bool DataStore::RemoteSession::query(const std::string& sql, const RemoteArrowCo
                                     [&]() -> duckdb::unique_ptr<duckdb::QueryResult> {
         auto statements = con.ExtractStatements(sql);
         if (statements.size() > 1) {
-            // DuckDB expands some single statements, including PIVOT and ALTER,
-            // into several operations. Check the input before that expansion.
             duckdb::Parser parser(con.context->GetParserOptions());
             parser.ParseQuery(sql);
-            if (parser.statements.size() != 1) {
-                set_error("data.v1.query accepts a single SQL statement");
-                return {};
+            bool writes = false;
+            for (const auto& original : parser.statements) {
+                if (parser.statements.size() > 1 &&
+                    original->type == duckdb::StatementType::TRANSACTION_STATEMENT) {
+                    set_error("Send transaction control as a separate data.v1.query call.");
+                    return {};
+                }
+                writes |= writes_session_data(con, *original);
             }
-            if (con.IsAutoCommit()) {
+            if ((writes || parser.statements.size() > 1) && con.IsAutoCommit()) {
                 con.BeginTransaction();
                 implicit_write = true;
             }
-            write_executed = true;
-            return con.SendQuery(sql, remote_query_parameters());
+            auto result = con.SendQuery(sql, remote_query_parameters());
+            write_executed = writes && !result->HasError();
+            return result;
         }
         if (statements.empty()) return con.SendQuery(sql, remote_query_parameters());
 

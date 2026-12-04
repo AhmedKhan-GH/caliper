@@ -319,6 +319,11 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         const auto pivot = read_table(data.direct->query, pivot_sql);
         CHECK(pivot->Equals(*read_table(data.proxy->query, pivot_sql), true));
 
+        const char* batch = "CREATE TEMP TABLE batch_values (n INTEGER); SELECT 3 AS first; "
+                            "INSERT INTO batch_values VALUES (4); SELECT n FROM batch_values";
+        CHECK(read_table(data.direct->query, batch)->Equals(*read_table(data.proxy->query, batch)));
+        CHECK(read_table(data.proxy->query, "SELECT * FROM batch_values")->num_rows() == 1);
+
         const auto enum_sql = "SELECT 'second'::ENUM('first', 'second') AS category";
         const auto dictionary = read_table(data.direct->query, enum_sql);
         CHECK(dictionary->Equals(*read_table(data.proxy->query, enum_sql), true));
@@ -436,6 +441,8 @@ TEST_CASE("service proxies: data transactions end with the instrument") {
             CHECK(read_table(data.proxy->query, "SELECT value FROM samples")->num_rows() == 0);
             read_table(data.proxy->query, "BEGIN");
             read_table(data.proxy->query, "INSERT INTO samples VALUES (8)");
+            CHECK_FALSE(data.proxy->query("PIVOT samples ON value USING sum(missing)", &rejected.stream));
+            CHECK(read_table(data.proxy->query, "SELECT value FROM samples")->num_rows() == 1);
             read_table(data.proxy->query, "COMMIT");
             CHECK(read_table(data.direct->query, "SELECT value FROM samples")->num_rows() == 1);
         }).get();
