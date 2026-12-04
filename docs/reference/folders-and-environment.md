@@ -37,6 +37,12 @@ The folder holds these items:
 | `workspace/` | The builder's default workspace: its loaders, blueprints, saved blueprint-based instruments, the command journal `journal/commands.jsonl` and `workspace.duckdb`. The app creates it when the builder first needs it. `--workspace` or `CALIPER_WORKSPACE` names another folder in its place. See [Workspace](cli.md#workspace). |
 | `bin/`, `python/`, `venv/`, `wheels/` | The private Python 3.12 runtime of a packaged macOS install (`uv`, the managed interpreter, the virtual environment, and the bundled `caliper` wheel). `install.sh --uninstall` removes these four folders and keeps the user items above, while `install.sh --uninstall --purge` removes the whole app-data folder ([Uninstall](../introduction/installation.md#uninstall)). |
 
+## Workspace Staging Folder
+
+Caliper uses `instruments/.staging/` inside the workspace for temporary instrument folders. A copy enters the catalog after Caliper publishes both files with one rename. When Caliper renames an instrument, it publishes the new folder before it moves the old folder into staging. An interruption between those moves leaves both instruments readable. To remove an instrument, Caliper moves its folder into staging and deletes it there.
+
+Before the first workspace catalog scan, Caliper cleans up staging folders with its generated names. Other entries stay in place.
+
 ## Host Variables
 
 The `caliper` executable reads these. The first six are development hooks.
