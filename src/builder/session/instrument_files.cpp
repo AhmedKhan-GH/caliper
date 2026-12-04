@@ -410,7 +410,16 @@ Error change_instrument_files(const fs::path& workspace, const SavedInstrument* 
         if (Error recovery = recover_instrument_change(workspace)) return recovery;
         return error;
     }
-    return commit_change(txn);
+    // Publication commits a copy or rename. A remove commits at the marker.
+    // Once committed, a cleanup failure leaves a journal for the next open.
+    caliper_workspace::rename_exclusive(txn / "intent.json", txn / "committed", ec);
+    if (ec && !after) {
+        const Error mark_error = transaction_error(ec);
+        if (Error recovery = recover_instrument_change(workspace)) return recovery;
+        return mark_error;
+    }
+    if (!ec) finish_change(txn);
+    return {};
 }
 
 }  // namespace caliper_builder::session_detail

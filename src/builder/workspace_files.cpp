@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <vector>
 
 #ifdef _WIN32
@@ -261,6 +262,9 @@ void recover_demo_refresh(const fs::path& workspace, std::error_code& ec) {
             if (!ec) ec = std::make_error_code(std::errc::not_a_directory);
             return;
         }
+        // Finish enumeration before moving any backups out of the directory.
+        std::vector<fs::path> files;
+        std::size_t path_bytes = 0;
         for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
             const auto status = it->symlink_status(ec);
             if (ec) return;
@@ -271,10 +275,18 @@ void recover_demo_refresh(const fs::path& workspace, std::error_code& ec) {
                 return;
             }
             if (rel == kBundledFiles) { index = it->path(); had_index = existed; }
-            else restore(it->path(), rel, existed);
-            if (ec) return;
+            else {
+                const auto bytes = rel.generic_u8string().size();
+                if (bytes > kBundledFilesBytes - path_bytes) { ec = std::make_error_code(std::errc::file_too_large); return; }
+                path_bytes += bytes;
+                files.push_back(rel);
+            }
         }
         if (ec) return;
+        for (const auto& rel : files) {
+            restore(base / rel, rel, existed);
+            if (ec) return;
+        }
     }
     if (!index.empty()) restore(index, kBundledFiles, had_index);
     if (ec) return;
