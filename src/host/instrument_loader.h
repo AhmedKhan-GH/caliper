@@ -44,6 +44,7 @@ struct InstrumentEntry {
     void* handle = nullptr;
     const CaliperInstrumentDescriptor* desc = nullptr;
     void* instance = nullptr;
+    CaliperHost host{};  // retained by a library instance at its stable entry address
     // Owner of the guarded jobs this instance submits (fresh per launch): a
     // fault in one of them quarantines the instance like a fault in frame().
     std::shared_ptr<JobOwner> jobs;
@@ -213,27 +214,20 @@ public:
     int scan(const std::string& dir);
     // Scans each folder in order (instrument_search_dirs gives the host's order).
     int scan(const std::vector<std::string>& dirs);
-    // Lists the workspace's instruments/ folder again, so that a blueprint-based instrument
-    // saved since the last scan (instrument.save) appears and one deleted goes: the
-    // entries found there are replaced by what the folder holds now, at the
-    // folder's position in the search order, or at the next position when
-    // it was not scanned before. Entries move, so indices taken before are
-    // stale. Like scan(), it reallocates what a running library instrument
-    // holds, so it does nothing and returns -1 while one is Active; a kind = "blueprint"
-    // instrument marked Active by the app is listed again as Ready. Returns the
-    // entries listed from the folder.
-    int rescan_workspace();
+    // Replace the workspace rows and keep the storage of running libraries. Update the
+    // caller's library index when sort order changes. Other old indices are stale.
+    int rescan_workspace(int* library_index = nullptr);
     int count() const { return (int)entries_.size(); }
     // The entry to launch for `id`: the chosen copy when one is Ready (or
     // running), otherwise the first copy that is not Shadowed; -1 when the
     // id is unknown.
     int find(const std::string& id) const;
-    InstrumentEntry&       at(int i)       { return entries_[i]; }
-    const InstrumentEntry& at(int i) const { return entries_[i]; }
+    InstrumentEntry&       at(int i)       { return *entries_[i]; }
+    const InstrumentEntry& at(int i) const { return *entries_[i]; }
     // The entry was found in the open workspace's instruments/ folder: one of the
     // person's dashboards when it is a kind = "blueprint" instrument.
     bool in_workspace(int i) const {
-        return workspace_rank_ >= 0 && i >= 0 && i < (int)entries_.size() && entries_[i].search_rank == workspace_rank_;
+        return workspace_rank_ >= 0 && i >= 0 && i < (int)entries_.size() && entries_[i]->search_rank == workspace_rank_;
     }
 
     // host_proto: filled CaliperHost except instrument_data_dir, which the loader
@@ -301,8 +295,7 @@ private:
     std::string data_root_;
     std::string workspace_dir_;           // set_workspace(); "" for none
     std::string workspace_key_;           // its instruments/ folder, made comparable
-    std::vector<InstrumentEntry> entries_;
-    std::vector<CaliperHost> host_blocks_;  // stable storage per entry
+    std::vector<std::unique_ptr<InstrumentEntry>> entries_;
     int next_rank_ = 0;                      // search position of the next scan
     int workspace_rank_ = -1;                // the workspace folder's position, once scanned
     int scan_at(const std::string& dir, int rank);

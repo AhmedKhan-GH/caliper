@@ -752,28 +752,29 @@ int InstrumentLoader::scan(const std::vector<std::string>& dirs) {
 
 int InstrumentLoader::scan(const std::string& dir) {
     const int rank = next_rank_++;
-    if (is_workspace_folder(dir)) workspace_rank_ = rank;
+    if (is_workspace_folder(dir)) {
+        workspace_rank_ = rank;
+        if (caliper_workspace::clean_instrument_staging(workspace_dir_)) return 0;
+    }
     return scan_at(dir, rank);
 }
 
-int InstrumentLoader::rescan_workspace() {
+int InstrumentLoader::rescan_workspace(int* library_index) {
     if (workspace_key_.empty()) return 0;
-    for (const InstrumentEntry& a : entries_)
-        if (a.status == InstrumentStatus::Active && a.manifest.kind != InstrumentKind::Blueprint) return -1;
-    // What the workspace's folder gave: a manifest in it, or in one of its
-    // subfolders.
+    const InstrumentEntry* library = nullptr;
+    if (library_index && *library_index >= 0 && *library_index < count() && !in_workspace(*library_index))
+        library = &at(*library_index);
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [&](const InstrumentEntry& a) {
-                                      const fs::path folder(a.folder);
-                                      return is_workspace_folder(folder.string()) ||
-                                             is_workspace_folder(folder.parent_path().string());
-                                  }),
+                                  [&](const auto& entry) { return entry->search_rank == workspace_rank_; }),
                    entries_.end());
     if (workspace_rank_ < 0) workspace_rank_ = next_rank_++;
     const int added = scan_at(workspace_instruments_dir(workspace_dir_), workspace_rank_);
     // scan_at() chooses copies again only when the folder exists.
     resolve_duplicates();
-    host_blocks_.assign(entries_.size(), CaliperHost{});
+    if (library_index && library) {
+        const auto it = std::find_if(entries_.begin(), entries_.end(), [&](const auto& entry) { return entry.get() == library; });
+        *library_index = static_cast<int>(it - entries_.begin());
+    }
     return added;
 }
 
@@ -810,17 +811,13 @@ int InstrumentLoader::scan_at(const std::string& dir, int rank) {
     resolve_duplicates();
     // By name; copies of one instrument newest first, then in search order.
     std::sort(entries_.begin(), entries_.end(),
-              [](const InstrumentEntry& a, const InstrumentEntry& b) {
-                  if (a.manifest.name != b.manifest.name)
-                      return a.manifest.name < b.manifest.name;
-                  if (int c = semver_cmp(a.manifest.version, b.manifest.version))
+              [](const auto& a, const auto& b) {
+                  if (a->manifest.name != b->manifest.name)
+                      return a->manifest.name < b->manifest.name;
+                  if (int c = semver_cmp(a->manifest.version, b->manifest.version))
                       return c > 0;
-                  return a.search_rank < b.search_rank;
+                  return a->search_rank < b->search_rank;
               });
-    // Rescanning reallocates host_blocks_, which active instruments hold pointers
-    // into — scan() must only run before any launch (true for both the app
-    // and the tests; enforce it if a rescan feature ever appears).
-    host_blocks_.assign(entries_.size(), CaliperHost{});
     return added;
 }
 
@@ -846,7 +843,7 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
         entry.manifest.kind = parsed.manifest.kind;
         entry.status = InstrumentStatus::Failed;
         entry.status_text = parsed.error;
-        entries_.push_back(std::move(entry));
+        entries_.push_back(std::make_unique<InstrumentEntry>(std::move(entry)));
         return 1;
     }
     entry.manifest = parsed.manifest;
@@ -857,19 +854,19 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
         entry.manifest.name = fname;
         entry.status = InstrumentStatus::Failed;
         entry.status_text = "instrument id is not path-safe: " + entry.manifest.id;
-        entries_.push_back(std::move(entry));
+        entries_.push_back(std::make_unique<InstrumentEntry>(std::move(entry)));
         return 1;
     }
     if (entry.manifest.kind == InstrumentKind::Blueprint) {
         // No library, no data folder: nothing of it is ever mapped or called.
         blueprint_listing_checks(entry);
-        entries_.push_back(std::move(entry));
+        entries_.push_back(std::make_unique<InstrumentEntry>(std::move(entry)));
         return 1;
     }
     if (in_workspace) {
         entry.status = InstrumentStatus::Refused;
         entry.status_text = workspace_library_reason();
-        entries_.push_back(std::move(entry));
+        entries_.push_back(std::make_unique<InstrumentEntry>(std::move(entry)));
         return 1;
     }
     entry.data_dir = data_root_ + "/" + entry.manifest.id;
@@ -889,17 +886,17 @@ int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfo
     } else {
         entry.status = InstrumentStatus::Ready;
     }
-    entries_.push_back(std::move(entry));
+    entries_.push_back(std::make_unique<InstrumentEntry>(std::move(entry)));
     return 1;
 }
 
 // Recomputed from scratch after every scan: a Shadowed copy passed every
 // check, so it is a candidate again until the comparison says otherwise.
 void InstrumentLoader::resolve_duplicates() {
-    for (auto& a : entries_)
-        if (a.status == InstrumentStatus::Shadowed) {
-            a.status = InstrumentStatus::Ready;
-            a.status_text.clear();
+    for (const auto& a : entries_)
+        if (a->status == InstrumentStatus::Shadowed) {
+            a->status = InstrumentStatus::Ready;
+            a->status_text.clear();
         }
     // The chosen copy of each id: the highest version among the Ready
     // copies; among equal versions the one found first (then, within one
@@ -910,17 +907,20 @@ void InstrumentLoader::resolve_duplicates() {
         return a.manifest.kind == InstrumentKind::Blueprint ? a.blueprint_path : a.dylib_path;
     };
     auto better = [&](const InstrumentEntry& a, const InstrumentEntry& b) {
+        if (a.status != b.status) return a.status == InstrumentStatus::Active;
         if (int c = semver_cmp(a.manifest.version, b.manifest.version)) return c > 0;
         if (a.search_rank != b.search_rank) return a.search_rank < b.search_rank;
         return location(a) < location(b);
     };
     std::map<std::string, const InstrumentEntry*> chosen;
-    for (const auto& a : entries_) {
-        if (a.status != InstrumentStatus::Ready) continue;
+    for (const auto& entry : entries_) {
+        const auto& a = *entry;
+        if (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Active) continue;
         auto [it, inserted] = chosen.emplace(a.manifest.id, &a);
         if (!inserted && better(a, *it->second)) it->second = &a;
     }
-    for (auto& a : entries_) {
+    for (const auto& entry : entries_) {
+        auto& a = *entry;
         if (a.status != InstrumentStatus::Ready) continue;
         const InstrumentEntry* best = chosen[a.manifest.id];
         if (best == &a) continue;
@@ -932,7 +932,7 @@ void InstrumentLoader::resolve_duplicates() {
 int InstrumentLoader::find(const std::string& id) const {
     int fallback = -1;
     for (int i = 0; i < count(); i++) {
-        const InstrumentEntry& a = entries_[i];
+        const InstrumentEntry& a = at(i);
         if (a.manifest.id != id) continue;
         if (a.status == InstrumentStatus::Ready || a.status == InstrumentStatus::Active)
             return i;
@@ -1003,7 +1003,7 @@ bool InstrumentLoader::open_and_check(InstrumentEntry& a) {
 bool InstrumentLoader::check_blueprint(int idx, std::vector<BlueprintDiagnostic>* diagnostics) {
     if (diagnostics) diagnostics->clear();
     if (idx < 0 || idx >= count()) return false;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
     if (a.manifest.kind != InstrumentKind::Blueprint || a.blueprint_path.empty() ||
         (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Shadowed))
         return false;
@@ -1023,7 +1023,7 @@ bool InstrumentLoader::check_blueprint(int idx, std::vector<BlueprintDiagnostic>
 
 bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (idx < 0 || idx >= count()) return false;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
     if (a.manifest.kind == InstrumentKind::Blueprint) {
         // Data, not code: nothing is opened or called. The app opens the
         // page of a valid blueprint itself; this call only says it did not.
@@ -1050,8 +1050,8 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (!raise_data_schema_stamp(a.data_dir, a.manifest.data_schema))
         return fail("could not record the data schema in " +
                     (fs::path(a.data_dir) / kDataStampName).string());
-    host_blocks_[idx] = host_proto;
-    host_blocks_[idx].instrument_data_dir = a.data_dir.c_str();
+    a.host = host_proto;
+    a.host.instrument_data_dir = a.data_dir.c_str();
 
     // Jobs submitted from here on (initialize() may start one) are this
     // instance's: a fault in one quarantines it (quarantine_if_job_faulted).
@@ -1068,7 +1068,7 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
 
     bool init_ok = false;
     auto ir = guarded_call([&] {
-        init_ok = d->api.initialize(instance, &host_blocks_[idx]);
+        init_ok = d->api.initialize(instance, &a.host);
     });
     if (!ir.ok) {
         quarantine(a, "crashed in initialize(): " + ir.fault, ir.kind, instance,
@@ -1088,7 +1088,7 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
 
 bool InstrumentLoader::probe(int idx) {
     if (idx < 0 || idx >= count()) return false;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
     if (a.manifest.kind == InstrumentKind::Blueprint) return check_blueprint(idx);
     if (a.status != InstrumentStatus::Ready && a.status != InstrumentStatus::Shadowed)
         return false;
@@ -1143,7 +1143,7 @@ bool InstrumentLoader::quarantine_if_job_faulted(InstrumentEntry& a) {
 
 bool InstrumentLoader::frame(int idx, const CaliperFrameInfo& info) {
     if (idx < 0 || idx >= count()) return false;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
     if (a.status != InstrumentStatus::Active || !a.instance) return false;
     if (quarantine_if_job_faulted(a)) return false;
 
@@ -1161,7 +1161,7 @@ bool InstrumentLoader::frame(int idx, const CaliperFrameInfo& info) {
 
 void InstrumentLoader::teardown(int idx) {
     if (idx < 0 || idx >= count()) return;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
     if (a.status != InstrumentStatus::Active || !a.instance) return;
     if (quarantine_if_job_faulted(a)) return;
 
@@ -1187,14 +1187,14 @@ void InstrumentLoader::teardown(int idx) {
 
 bool InstrumentLoader::restartable(int idx) const {
     if (idx < 0 || idx >= count()) return false;
-    const InstrumentEntry& a = entries_[idx];
+    const InstrumentEntry& a = at(idx);
     return a.status == InstrumentStatus::Quarantined &&
            a.fault_kind == FaultKind::Exception;
 }
 
 bool InstrumentLoader::restart(int idx, CaliperHost host_proto) {
     if (!restartable(idx)) return false;
-    InstrumentEntry& a = entries_[idx];
+    InstrumentEntry& a = at(idx);
 
     // Unload: release the old instance as teardown() would have, had the
     // exception not stopped it — cleanup() only if initialize() had
@@ -1231,7 +1231,8 @@ bool InstrumentLoader::restart(int idx, CaliperHost host_proto) {
 
 void InstrumentLoader::close_all() {
     for (int i = 0; i < count(); i++) teardown(i);
-    for (auto& a : entries_) {
+    for (const auto& entry : entries_) {
+        auto& a = *entry;
         // ALL dylibs are deliberately left mapped at shutdown — never
         // dlclosed. close_all() only runs when the process is exiting, where
         // unloading buys nothing (the OS reclaims every page anyway) and
@@ -1246,7 +1247,6 @@ void InstrumentLoader::close_all() {
         a.desc = nullptr;
     }
     entries_.clear();
-    host_blocks_.clear();
 }
 
 } // namespace caliper_host
