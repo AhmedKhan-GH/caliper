@@ -295,6 +295,10 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         REQUIRE(multi->num_rows() == 5000);
         CHECK(multi->Equals(*read_table(data.proxy->query, multi_sql), /*check_metadata=*/true));
 
+        const auto pivot_sql = "PIVOT points ON label USING sum(sample)";
+        const auto pivot = read_table(data.direct->query, pivot_sql);
+        CHECK(pivot->Equals(*read_table(data.proxy->query, pivot_sql), true));
+
         const auto enum_sql = "SELECT 'second'::ENUM('first', 'second') AS category";
         const auto dictionary = read_table(data.direct->query, enum_sql);
         CHECK(dictionary->Equals(*read_table(data.proxy->query, enum_sql), true));

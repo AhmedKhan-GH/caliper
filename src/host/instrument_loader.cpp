@@ -1187,17 +1187,12 @@ bool InstrumentLoader::quarantine_if_job_faulted(InstrumentEntry& a) {
 
 bool InstrumentLoader::stop_process(const std::string& id) {
     for (auto& closing : closing_catalog_entries_) {
-        if (closing->manifest.id == id && !closing->process->reaped()) {
-            closing->process->stop(*closing);
-            return true;
-        }
+        if (closing->manifest.id == id && closing->process->stop(*closing)) return true;
     }
     const int index = find(id);
     if (index < 0) return false;
     auto& entry = at(index);
-    if (!entry.process || entry.process->reaped()) return false;
-    entry.process->stop(entry);
-    return true;
+    return entry.process && entry.process->stop(entry);
 }
 
 void InstrumentLoader::poll_processes() {

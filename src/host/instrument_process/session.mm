@@ -91,9 +91,12 @@ public:
         shutdown(socket_, SHUT_WR);
     }
 
-    void stop(InstrumentEntry& entry) override {
+    bool stop(InstrumentEntry& entry) override {
+        int64_t status;
+        if (!child_ || child_->poll(&status)) return false;
         child_->kill();
         fail(entry, "The instrument process was stopped.");
+        return true;
     }
 
     void poll(InstrumentEntry& entry) override {

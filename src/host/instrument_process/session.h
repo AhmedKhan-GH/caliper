@@ -22,7 +22,7 @@ public:
     virtual void draw(caliper_host::InstrumentEntry& entry, const CaliperFrameInfo& frame) = 0;
     virtual bool reaped() = 0;
     virtual void close_page() = 0;
-    virtual void stop(caliper_host::InstrumentEntry& entry) = 0;
+    virtual bool stop(caliper_host::InstrumentEntry& entry) = 0;
     virtual bool waiting() const = 0;
     virtual bool captures_escape() const = 0;
 };

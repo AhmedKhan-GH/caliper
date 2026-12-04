@@ -5,6 +5,7 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/main/client_data.hpp>
 #include <duckdb/main/prepared_statement_data.hpp>
+#include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/statement/copy_statement.hpp>
 #include <duckdb/parser/statement/execute_statement.hpp>
 #include <duckdb/parser/statement/explain_statement.hpp>
@@ -88,8 +89,20 @@ bool DataStore::RemoteSession::query(const std::string& sql, const RemoteArrowCo
                                     [&]() -> duckdb::unique_ptr<duckdb::QueryResult> {
         auto statements = con.ExtractStatements(sql);
         if (statements.size() > 1) {
-            set_error("data.v1.query accepts a single SQL statement");
-            return {};
+            // DuckDB expands some single statements, including PIVOT and ALTER,
+            // into several operations. Check the input before that expansion.
+            duckdb::Parser parser(con.context->GetParserOptions());
+            parser.ParseQuery(sql);
+            if (parser.statements.size() != 1) {
+                set_error("data.v1.query accepts a single SQL statement");
+                return {};
+            }
+            if (con.IsAutoCommit()) {
+                con.BeginTransaction();
+                implicit_write = true;
+            }
+            write_executed = true;
+            return con.SendQuery(sql, remote_query_parameters());
         }
         if (statements.empty()) return con.SendQuery(sql, remote_query_parameters());
 
