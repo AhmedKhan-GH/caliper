@@ -231,11 +231,7 @@ void Session::Impl::restore_preview(const json& item) {
     // A merged edit can replace only some of the fields its predecessor set.
     p.shadow = std::move(shadow);
     if (auto e = refresh_preview(p)) throw std::runtime_error(e.message);
-    for (const auto& d : blueprint::validate(p.shadow, resolver()).diagnostics)
-        if (d.severity == blueprint::Severity::error || d.code == caliper_codes::kBlueprintUnresolvedSource)
-            throw std::runtime_error(d.message);
-    if (auto error = resolve_preview_sources(p.shadow, *store, options.resolve, sources, chain_context()))
-        throw std::runtime_error(error.message);
+    // Resolve the shadow through the current providers when a panel requests its data.
     p.used = preview_now();
     const auto id = p.id;
     previews.emplace(id, std::make_shared<Preview>(std::move(p)));

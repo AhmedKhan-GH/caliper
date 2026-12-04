@@ -299,22 +299,6 @@ public:
         : blueprint_(s), store_(store), limits_(limits), sources_(sources), chain_(chain ? *chain : ChainContext{}),
           chain_given_(chain != nullptr) {}
 
-    Error check_sources() {
-        for (const auto& source : blueprint_.sources) {
-            const auto chain = chain_of(source.id);
-            if (chain.error) return chain.error;
-            if (chain.kind == RootKind::tensor || chain.kind == RootKind::served_tensor) {
-                ChainValue value;
-                std::uint64_t generation = 0;
-                if (auto error = value_of(chain, &value, &generation)) return error;
-            } else {
-                const QueryResult* table = nullptr;
-                if (auto error = table_of(chain, &table)) return error;
-            }
-        }
-        return {};
-    }
-
     PanelData run(std::string_view panel_id) {
         PanelData out;
         out.panel = std::string(panel_id);
@@ -1134,11 +1118,6 @@ const char* slot_kind_name(SlotData::Kind kind) {
         case SlotData::Kind::table: return "table";
     }
     return "tensor";
-}
-
-Error resolve_preview_sources(const blueprint::Blueprint& s, LoaderStore& store, const ResolveLimits& limits,
-                              DataSources& sources, const ChainContext& chain) {
-    return PanelResolver(s, store, limits, &sources, &chain).check_sources();
 }
 
 PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id, LoaderStore& store,

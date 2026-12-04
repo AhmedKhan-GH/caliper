@@ -4547,7 +4547,7 @@ copies = [
 ]
 
 [entries."session.state_preview"]
-summary = "A saved preview cannot resolve its sources or edits."
+summary = "The session cannot restore a saved preview or apply its edits."
 source = "src/builder/session/session_state.cpp"
 status = "active"
 copies = [
