@@ -7261,7 +7261,7 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
 
 TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/2/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
     const std::string source = read_text_file(path);
     REQUIRE_FALSE(source.empty());
     const auto checked = caliper_ui::check_and_compile_ui_piece(source);

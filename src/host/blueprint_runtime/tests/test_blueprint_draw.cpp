@@ -6,7 +6,6 @@
 #include "pages/load_progress.h"
 #include "pages/view_loading.h"
 #include "../../env_gen.h"
-#include "pages/view_loading.h"
 #include "ui_piece/ui_imgui.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
