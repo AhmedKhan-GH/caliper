@@ -22,7 +22,7 @@ Each command that changes the workspace adds a line to the Activity pane. The ev
 
 ## Saved Instruments
 
-Open a demo from Projects to use its instruments. Built-in and installed demos use the same actions. Each saved row shows its workspace ID. Use the command line to find a row by title or ID.
+Open a demo from Projects to use its instruments. Built-in and installed demos use the same actions. When a project opens, its run installs the GPU programs for all its instruments. Each program continues to publish at its cadence while its instrument is hidden. Each saved row shows its workspace ID. Use the command line to find a row by title or ID.
 
 **Original** marks a bundled instrument. **unsaved** marks an open instrument with edits. Select a row and choose **Open** in the Inspector. To give a saved instrument a new ID, choose **Actions**, then **Rename**. **Remove** asks for confirmation. Undo can restore a removed instrument or its previous ID.
 

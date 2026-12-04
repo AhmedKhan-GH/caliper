@@ -387,13 +387,13 @@ title = "Probe Labels Bridge"
 entry = "copy_labels"
 inputs = [{ source = "live:probe.labels", var = "src" }]
 output = { kind = "tensor", shape = [512] }
-limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
-workgroups = [2, 1, 1]
+limits = { every = 10, memory_mb = 16, time_ms = 4.0 }
+workgroups = [8, 1, 1]
 wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<i32>;
+@group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(64, 1, 1)
 fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i < 512u) {
