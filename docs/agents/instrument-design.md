@@ -2,7 +2,7 @@
 
 A Caliper instrument answers one question about a live model through direct visual control. Start with the question and its tensors. Choose geometry that makes the answer visible, then place the control on that geometry. Use the interface layer for gestures, motion, layout, and linked views.
 
-If a question asks to see, compare, or explore something in a model or run, build a native instrument that answers it. Check it and leave it in the blueprint. Treat “how does the model separate 4s from 9s?” and “show me what conv2 reacts to” as requests for an instrument.
+A question can ask to see, compare, or explore something in a model or run. For such a question, build a native instrument that answers it. Check it and leave it in the blueprint. Treat “how does the model separate 4s from 9s?” and “show me what conv2 reacts to” as requests for an instrument.
 
 Give a direct answer to a quick factual question such as “what's the loss right now?” You can offer to build an instrument to watch the value over time.
 
