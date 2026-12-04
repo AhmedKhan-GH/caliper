@@ -306,23 +306,6 @@ def steps(r):
     for pid, title in (("digits", "Digit Accuracy Ring"), ("matrix", "Confusion Matrix")):
         r.call("panel_create", {"id": pid, "primitive": "scene", "title": title, "bind": {"scene": "live:model"},
                                 "options": {"exclude": ["**"]}})
-    binds = {"logits": "live:probe.logits", "targets": "live:probe.labels"}
-    r.call("program_create", {
-        "id": "digit_bars", "title": "Digit Accuracy Ring",
-        "piece": {"name": "digit_ring", "version": 1, "from": "workspace"},
-        "panel": "digits", "bind": binds, "params": {"scale": 1.0},
-    })
-    r.call("program_create", {
-        "id": "confusion_view", "title": "Confusion Matrix",
-        "piece": {"name": "confusion_grid", "version": 1, "from": "workspace"},
-        "panel": "matrix", "bind": binds,
-        "params": {"digit": {"state": "digit"}, "picked": {"selection": "digits", "field": "digit", "default": 0},
-                   "gain": 1.0},
-    })
-    r.call("panel_patch", {"id": "digits", "patch": {"bind": {"scene": None}, "options": {
-        "exclude": None, "axes": False, "up": "+y", "select": {"state": "digit", "field": "digit"}}}})
-    r.call("panel_patch", {"id": "matrix", "patch": {"bind": {"scene": None}, "options": {"exclude": None}}})
-
     r.call("source_add", {"id": "loss", "catalog": "live:loss", "history": 4096})
     r.call("source_add", {"id": "loss_window", "from": "loss", "transform": [{"op": "window", "steps": 4096}]})
     r.call("source_add", {"id": "acc", "catalog": "live:accuracy", "history": 4096})
@@ -354,11 +337,28 @@ def steps(r):
     ]}})
     if "[[panel.entity]]" in r.call("blueprint_get", {}).get("text", ""):
         raise Fail("the blueprint holds an entity: a primitive of the scene is in the frame")
+    # A paused run can draw a new program at its current checkpoint. Capture the empty layout first.
     cap("empty")
 
-    # 7. Both halves of both programs compile; the run resumes.
+    binds = {"logits": "live:probe.logits", "targets": "live:probe.labels"}
+    r.call("program_create", {
+        "id": "digit_bars", "title": "Digit Accuracy Ring",
+        "piece": {"name": "digit_ring", "version": 1, "from": "workspace"},
+        "panel": "digits", "bind": binds, "params": {"scale": 1.0},
+    })
+    r.call("program_create", {
+        "id": "confusion_view", "title": "Confusion Matrix",
+        "piece": {"name": "confusion_grid", "version": 1, "from": "workspace"},
+        "panel": "matrix", "bind": binds,
+        "params": {"digit": {"state": "digit"}, "picked": {"selection": "digits", "field": "digit", "default": 0},
+                   "gain": 1.0},
+    })
+    r.call("panel_patch", {"id": "digits", "patch": {"bind": {"scene": None}, "options": {
+        "exclude": None, "axes": False, "up": "+y", "select": {"state": "digit", "field": "digit"}}}})
+    r.call("panel_patch", {"id": "matrix", "patch": {"bind": {"scene": None}, "options": {"exclude": None}}})
+
+    # 7. Both halves of both programs compile at the paused checkpoint.
     r.step("both halves of both programs compile")
-    r.call("run_pause", {"op": "resume", "run": c.run})
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
             try:
@@ -385,6 +385,7 @@ def steps(r):
 
     # 9. Training improves probe accuracy and drops loss; cursor_set scrubs between early and trained steps.
     r.step("training improves accuracy and cursor_set scrubs between early and trained steps")
+    r.call("run_pause", {"op": "resume", "run": c.run})
     def trained():
         b, els, accs = r.metrics()
         log = r.logs(c.run)
