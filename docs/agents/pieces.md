@@ -445,8 +445,8 @@ Undo and Redo also protect the workspace versions they can restore.
 
 The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
 
-For example, open a copy of Grand Tour and request `mnist_class_axes` version 1 with `piece.show`.
-Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 1.
+For example, open a copy of Grand Tour and request `mnist_class_axes` version 2 with `piece.show`.
+Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 2.
 The command checks the new piece and its program bindings before it writes the version.
 All matching programs in the open copy take the new version and hash in one undo step.
 Undo restores their previous pins. The new version stays in the workspace.
