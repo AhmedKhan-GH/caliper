@@ -83,11 +83,9 @@
 #include <io.h>
 #endif
 
-// The hidden window (--hidden, CALIPER_HIDDEN=1): SIGINT and SIGTERM ask for
-// the normal close of the window, which nobody can click, so the teardown runs
-// and the API file is removed.
-static volatile std::sig_atomic_t g_hidden_stop = 0;
-extern "C" void caliper_hidden_on_signal(int) { g_hidden_stop = 1; }
+// SIGTERM requests normal teardown and a checkpoint flush. The hidden app also handles SIGINT.
+static volatile std::sig_atomic_t g_app_stop = 0;
+extern "C" void caliper_app_on_signal(int) { g_app_stop = 1; }
 
 enum class AppPage {
     Landing,
@@ -566,8 +564,8 @@ public:
         while (!glfwWindowShouldClose(window_)) {
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (hidden_) {
-                if (g_hidden_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
                 // A safety net: nothing in the app shows the window, but a
                 // window that became visible is hidden again at once.
                 if (glfwGetWindowAttrib(window_, GLFW_VISIBLE)) {
@@ -1443,7 +1441,7 @@ private:
         // Detach the previous command gateway under Server::Impl::mu and drain
         // any queued layer requests (answering 404) while keeping the listening
         // socket bound so ephemeral --api-port 0 ports and api.json stay valid.
-        // session_->close() then nulls GatewayCore::im under its mutex so any
+        // Detaching the old session clears GatewayCore::im under its mutex so any
         // already-held PendingCommand answers command.shutdown without touching
         // the closed session.
         api_.set_command_gateway(nullptr);
@@ -1461,7 +1459,7 @@ private:
         session_->set_program_host(nullptr);
         session_->set_draw_host(nullptr);
 #endif
-        session_->close();
+        session_ = std::make_unique<caliper_host::AppSession>(std::move(session_));
 
         // Join all host jobs before closing instruments so no worker thread can
         // touch freed instrument state (matching cleanup()).
@@ -1474,7 +1472,6 @@ private:
             caliper_host::host_caps(), caliper::app_data_path("data"));
         scan_instruments();
 
-        session_ = std::make_unique<caliper_host::AppSession>();
         blueprint_page_ = std::make_unique<caliper_host::BlueprintPage>();
         approvals_ = std::make_unique<caliper_host::ApprovalTray>();
         chat_ = std::make_unique<caliper_host::ChatPane>();
@@ -3140,21 +3137,16 @@ int main(int argc, char** argv) {
     app.set_workspace(caliper_host::app_session_options(cl).workspace);
     // initialize() prints its own refusal, such as the renderer's.
     if (!app.initialize()) return 1;
+    void (*old_int)(int) = SIG_DFL;
+    if (hidden) old_int = std::signal(SIGINT, caliper_app_on_signal);
+    const auto old_term = std::signal(SIGTERM, caliper_app_on_signal);
     app.start_session(cl);
     if (caliper_host::api_wanted(cl)) app.start_api(cl);
     if (!cl.url.empty()) app.attach_at_start(cl.url);
 
-    void (*old_int)(int) = SIG_DFL;
-    void (*old_term)(int) = SIG_DFL;
-    if (hidden) {
-        old_int = std::signal(SIGINT, caliper_hidden_on_signal);
-        old_term = std::signal(SIGTERM, caliper_hidden_on_signal);
-    }
     app.run();
-    if (hidden) {
-        std::signal(SIGINT, old_int);
-        std::signal(SIGTERM, old_term);
-    }
     app.cleanup();
+    std::signal(SIGTERM, old_term);
+    if (hidden) std::signal(SIGINT, old_int);
     return 0;
 }

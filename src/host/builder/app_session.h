@@ -272,7 +272,8 @@ public:
     // capture, beside the API's own tickets.
     static constexpr uint64_t kCaptureTicket = ~uint64_t(0);
 
-    AppSession();
+    // Detach a previous workspace on the frame and flush it on the next open worker.
+    explicit AppSession(std::unique_ptr<AppSession> previous = {});
     ~AppSession();   // close()
     AppSession(const AppSession&) = delete;
     AppSession& operator=(const AppSession&) = delete;
