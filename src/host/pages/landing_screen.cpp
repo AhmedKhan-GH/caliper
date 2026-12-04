@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -248,6 +249,16 @@ bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus:
 bool dashboard(const InstrumentLoader& loader, int i) {
     return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i) &&
            loader.at(i).manifest.tag != "Demo";
+}
+
+std::string folder_id(const InstrumentEntry& entry) {
+    return std::filesystem::path(entry.folder).filename().string();
+}
+
+const LandingScreen::SavedRow* saved_row(const LandingScreen::Context& ctx, int index) {
+    if (!ctx.saved || !ctx.loader->in_workspace(index)) return nullptr;
+    const auto it = ctx.saved->find(folder_id(ctx.loader->at(index)));
+    return it == ctx.saved->end() ? nullptr : &it->second;
 }
 
 bool any_popup_open() {
@@ -477,6 +488,7 @@ void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
 
 void LandingScreen::draw(const Context& ctx) {
     item_rects_.clear();
+    row_status_.clear();
     inspector_requires_text_.clear();
     // The landing (re)appears on the first frame and after every Home. Its
     // panes "just appeared", so ImGui would hand focus to whichever was begun
@@ -937,7 +949,8 @@ void LandingScreen::rebuild_rows(const InstrumentLoader& loader) {
         if (m.tag == "Demo" && loader.at(i).status == InstrumentStatus::Shadowed) continue;
         if (!terms.empty()) {
             const std::string hay =
-                lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag);
+                lower(m.name) + '\n' + lower(m.id) + '\n' + lower(m.tag) + '\n' +
+                (loader.in_workspace(i) ? folder_id(loader.at(i)) : std::string());
             bool all = true;
             for (const auto& t : terms) all = all && hay.find(t) != std::string::npos;
             if (!all) continue;
@@ -1301,6 +1314,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
     sternbild::table_header_row();
     for (const int idx : project_rows_) {
         const InstrumentEntry& e = loader.at(idx);
+        const auto* saved = saved_row(ctx, idx);
         const bool selected = selected_demo_.empty() && idx == selected_;
         ImGui::PushID(idx);
         ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
@@ -1311,6 +1325,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
             selected_ = idx;
             selected_demo_.clear();
         }
+        if (saved) remember_item("instrument:" + saved->id);
         if (double_clicked && launchable(e)) pending_launch_ = idx;
         if (selected && scroll_to_selected_) {
             const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
@@ -1323,9 +1338,9 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
         ImGui::SetCursorPosX(cell_x);
         cell_text(e.manifest.name.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
         ImGui::TableNextColumn();
-        cell_text(e.manifest.id.c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
+        cell_text(saved ? saved->id.c_str() : e.manifest.id.c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
         ImGui::TableNextColumn();
-        cell_text(status_word(e.status), ui, font_size::ui, sternbild::row_text(selected, status_colour(e.status)));
+        draw_row_status(e, saved, selected);
         ImGui::PopID();
     }
     if (project_rows_.empty()) empty_row(("No dashboards match \"" + command_ + "\".").c_str());
@@ -1656,6 +1671,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 
         for (const int idx : shown) {
             const InstrumentEntry& e = loader->at(idx);
+            const auto* saved = saved_row(ctx, idx);
             const bool selected = selected_demo_.empty() && idx == selected_;
             ImGui::PushID(idx);
             ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
@@ -1667,6 +1683,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                 selected_ = idx;
                 selected_demo_.clear();
             }
+            if (saved) remember_item("instrument:" + saved->id);
             if (double_clicked && launchable(e)) pending_launch_ = idx;
 
             // Keep a keyboard-moved selection in view. The cell clip rect of an
@@ -1688,7 +1705,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.name.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::parchment));
             ImGui::TableNextColumn();
-            cell_text(e.manifest.id.c_str(), mono, font_size::mono,
+            cell_text(saved ? saved->id.c_str() : e.manifest.id.c_str(), mono, font_size::mono,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
             cell_text(e.manifest.version.c_str(), mono, font_size::mono,
@@ -1697,8 +1714,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             cell_text(e.manifest.tag.c_str(), ui, font_size::ui,
                       sternbild::row_text(selected, col::secondary));
             ImGui::TableNextColumn();
-            cell_text(status_word(e.status), ui, font_size::ui,
-                      sternbild::row_text(selected, status_colour(e.status)));
+            draw_row_status(e, saved, selected);
             ImGui::PopID();
         }
         if (shown.empty())
@@ -1709,6 +1725,40 @@ void LandingScreen::draw_instruments(const Context& ctx) {
     if (selected_demo_.empty() &&
         std::find(project_rows_.begin(), project_rows_.end(), selected_) == project_rows_.end())
         scroll_to_selected_ = false;
+}
+
+void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected) {
+    std::string status = status_word(entry.status);
+    if (saved && saved->original) status += " · Original";
+    if (saved && saved->dirty) status += " · unsaved";
+    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui,
+              sternbild::row_text(selected, status_colour(entry.status)));
+    if (saved) row_status_[saved->id] = std::move(status);
+}
+
+void LandingScreen::remember_item(const std::string& name) {
+    if (!ImGui::IsItemVisible()) return;
+    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+    item_rects_[name] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+}
+
+void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
+    ImGui::SameLine(0.0f, metric::gap);
+    if (sternbild::word_button("Actions")) ImGui::OpenPopup("##instrument_actions");
+    remember_item("instrument-actions");
+    if (ImGui::BeginPopup("##instrument_actions")) {
+        auto item = [&](const char* label, const char* name, FileAction action) {
+            if (ImGui::MenuItem(label)) ctx.file_action(action, row.id);
+            remember_item(name);
+        };
+        item("Open as Copy", "action:open-copy", FileAction::open_copy);
+        item("Duplicate", "action:duplicate", FileAction::duplicate);
+        if (!row.read_only) {
+            item("Rename", "action:rename", FileAction::rename);
+            item("Remove", "action:remove", FileAction::remove);
+        }
+        ImGui::EndPopup();
+    }
 }
 
 // Inspector: details on demand (Shneiderman) for the selected row, as a
@@ -1730,6 +1780,9 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         return;
     }
     const InstrumentEntry& e = loader->at(selected_);
+
+    const auto* saved = saved_row(ctx, selected_);
+    if (saved && saved->read_only) faint_line("Original. Make a copy to rename or remove it.");
 
     // The footer is the plate and a padding above and below it; the list
     // takes the rest of the pane.
@@ -1756,7 +1809,7 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     const bool ready = launchable(e);
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!ready);
-    if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
+    if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
         pending_launch_ = selected_;
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
@@ -1764,6 +1817,7 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
     }
     ImGui::EndDisabled();
+    if (saved && ctx.file_action) draw_file_actions(*saved, ctx);
     if (!ready && loader->restartable(selected_)) {
         // key_button sits on the plate's text baseline, so the two share a
         // line without any offset here.

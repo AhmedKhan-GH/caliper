@@ -94,10 +94,21 @@ public:
         std::string install_note;                   // optional diagnostic from the last install
     };
 
+    struct SavedRow {
+        std::string id;
+        bool original = false;
+        bool read_only = false;
+        bool dirty = false;
+    };
+    using SavedRows = std::map<std::string, SavedRow>;
+    enum class FileAction { open_copy, duplicate, rename, remove, save_copy };
+
     // Everything the screen reads each frame. The loader is read live so
     // statuses are always fresh; `launch` reproduces a row activation.
     struct Context {
         caliper_host::InstrumentLoader* loader = nullptr;
+        const SavedRows* saved = nullptr;
+        std::function<void(FileAction, const std::string&)> file_action;
         const char* renderer_name = "";          // "metal" / "vulkan"
         std::function<void(int)> launch;         // launch instrument by loader index
         // Unload and relaunch a quarantined instrument (loader index); offered
@@ -191,6 +202,10 @@ public:
     const std::vector<int>& project_rows() const { return project_rows_; }
     // The built-in demos Projects listed in the last frame, by demo id.
     const std::vector<std::string>& demo_rows() const { return demo_row_ids_; }
+    std::string row_status_text(const std::string& id) const {
+        const auto it = row_status_.find(id);
+        return it == row_status_.end() ? "" : it->second;
+    }
     // Named screen rectangles recorded on the last frame ("demo:<id>", "inspector:primary").
     bool item_rect(const std::string& name, float rect[4]) const;
     // The most recent Activity entry's detail text, or "" when Activity is empty.
@@ -222,6 +237,9 @@ private:
     bool attached(const caliper_live::SessionEntry& e) const;
     void draw_instruments(const Context& ctx);
     void draw_inspector(const Context& ctx);
+    void draw_row_status(const caliper_host::InstrumentEntry& entry, const SavedRow* saved, bool selected);
+    void remember_item(const std::string& name);
+    void draw_file_actions(const SavedRow& row, const Context& ctx);
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);
     void draw_demo_inspector(const DemoEntry& entry, const Context& ctx);
     void draw_activity();
@@ -272,6 +290,7 @@ private:
     std::string inspector_requires_text_;
     struct Rect4 { float v[4] = {0, 0, 0, 0}; };
     std::map<std::string, Rect4> item_rects_;
+    std::map<std::string, std::string> row_status_;
     // F4 Attach to process: Projects lists the live sessions instead of the
     // ways in. The selection is the session token, so a relist keeps it.
     bool attach_mode_ = false;

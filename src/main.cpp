@@ -712,6 +712,7 @@ public:
                         save_prompt_.ask("new dashboard", [this, title] { new_blueprint(title); });
                     };
 #if CALIPER_WITH_BUILDER
+                save_prompt_.instruments.bind(ctx, *session_, save_prompt_);
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
                 if (!builtin_demos_.empty() || !external_demos_.empty()) {
                     ctx.demos = build_landing_demos();
@@ -794,6 +795,9 @@ public:
 
             // "Save changes to <name>?" over whatever page is shown, while open.
             save_prompt_.draw();
+#if CALIPER_WITH_BUILDER
+            save_prompt_.instruments.draw(*session_);
+#endif
 
 #if CALIPER_WITH_BUILDER
             // The widget agent's settings, over whatever page is shown, in the
@@ -1230,6 +1234,7 @@ public:
         af.revoke = [this](const std::string& file) { api_.revoke_agent_file(file); };
         blueprint_page_->set_api_files(std::move(af));
 #if CALIPER_WITH_BUILDER
+        blueprint_page_->set_save_copy([this](const std::string& id) { return save_prompt_.instruments.offer_save(*session_, id); });
         blueprint_page_->set_agent_settings(&agent_settings_);
 #endif
         if (api_.running()) api_.set_command_gateway(session_->command_gateway());
@@ -1407,6 +1412,7 @@ private:
     // rescans instruments for the new workspace, and opens the new session.
     void switch_workspace(const std::string& new_workspace, const std::string& from) {
 #if CALIPER_WITH_BUILDER
+        save_prompt_.instruments = {};
         pending_demo_run_.clear();
         pending_history_run_.clear();
         if (from != "demo") {
@@ -2509,7 +2515,7 @@ private:
             std::vector<std::string> projects;
             for (const int i : landing_.project_rows())
                 if (i >= 0 && i < loader_->count()) projects.push_back(loader_->at(i).manifest.id);
-            blueprint_ui_->set_landing(sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string(),
+            blueprint_ui_->set_landing(landing_, sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string(),
                                   std::move(projects));
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);

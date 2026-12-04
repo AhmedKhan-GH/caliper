@@ -112,6 +112,7 @@
 //   command-line <text>|none
 //                        wait until the landing's command line holds that
 //                        text, or nothing
+//   landing status <workspace id> <status text>   wait for the marks on a saved row
 //   landing selected <instrument id>
 //                        wait until the landing's selected row is the instrument
 //                        with that manifest id
@@ -187,6 +188,7 @@
 #include "builder/app_session.h"
 #include "builder/chat_pane.h"
 #include "builder/save_prompt.h"
+#include "pages/landing_screen.h"
 #include "builder/blueprint_page.h"
 #include "export_service.h"
 
@@ -273,7 +275,8 @@ public:
     void set_command_line(std::string text) { command_line_ = std::move(text); }
     // The landing's selected row (its manifest id, "" for none) and the
     // dashboards Projects lists, for the `landing` steps; the app sets them.
-    void set_landing(std::string selected, std::vector<std::string> projects) {
+    void set_landing(const LandingScreen& landing, std::string selected, std::vector<std::string> projects) {
+        landing_ = &landing;
         landing_selected_ = std::move(selected);
         landing_projects_ = std::move(projects);
     }
@@ -707,13 +710,20 @@ public:
             if (what == "selected") {
                 if (landing_selected_ != want) return patience("the landing's selection is " + shown(landing_selected_));
                 next("the landing's selection is " + want);
+            } else if (what == "status") {
+                std::string expected;
+                std::getline(words >> std::ws, expected);
+                const auto status = landing_ ? landing_->row_status_text(want) : "";
+                if (page_ != "landing" || status != expected)
+                    return patience(want + " shows " + shown(status));
+                next(want + " shows " + status);
             } else if (what == "projects") {
                 std::string listed;
                 for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
                 if (shown(listed) != want) return patience("Projects lists " + shown(listed));
                 next("Projects lists " + want);
             } else {
-                error_ = "landing takes selected <instrument id> or projects <instrument id>,...|none";
+                error_ = "landing takes selected, projects or status";
             }
             return;
         }
@@ -1021,12 +1031,12 @@ private:
 
     // A point of a builder item: fractions of it, or pixels from its far
     // edge for a negative value.
-    static bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
+    bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
 #if CALIPER_WITH_BUILDER
         BuilderPane* b = page.builder();
         BlueprintRect r;
         float pr[4];
-        if (page.item_rect(name, pr)) r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
+        if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr)) r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
         else if (!b || !b->item_rect(name, &r)) return false;
         *x = std::round(fx < 0.0f ? r.right() + fx : fx > 1.0f ? r.x + fx : r.x + r.w * fx);
         *y = std::round(fy < 0.0f ? r.bottom() + fy : fy > 1.0f ? r.y + fy : r.y + r.h * fy);
@@ -1061,6 +1071,7 @@ private:
     AgentSettings* settings_ = nullptr;
 #endif
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
+    const LandingScreen* landing_ = nullptr;
     std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
     std::function<void(int, bool, float, float)> platform_button_;

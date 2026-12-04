@@ -1466,6 +1466,7 @@ bool BuilderPane::can_redo() const { return port_->ready() && port_->can_redo();
 
 bool BuilderPane::save() {
     if (blocked()) return false;
+    if (open_->id && save_copy_ && save_copy_(*open_->id)) return true;
     json args = json::object();
     // The open blueprint's own instrument is saved over; a new one is written new.
     if (open_->path) args["overwrite"] = true;
