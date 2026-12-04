@@ -61,3 +61,5 @@ The app then continues to tear down the instrument. A job that ignores `cancelle
 ## Instrument Process
 
 The instrument host starts each job on a local worker thread. The job reports progress and checks for cancellation on that thread. The app shows its label, progress, and state in the Jobs tray. A cancel request from the tray reaches the worker on its next status update.
+
+The app evicts the oldest finished remote job when the tray reaches its remote job limit. If all entries are active, the child retries new active jobs when space becomes available.

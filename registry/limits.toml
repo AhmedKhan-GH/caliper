@@ -7459,3 +7459,13 @@ value = 256
 copies = [
     { file = "src/host/instrument_process/service_channel.h", pattern = 'kLogEntries = (?P<value>\d+);' },
 ]
+
+[limit.instrument_remote_job_entries]
+summary = "Maximum number of remote job entries in the app tray across all instruments."
+source = "Estimate for concurrent jobs and recent job history in the app."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "src/host/job_system.cpp", pattern = 'kRemoteJobEntries = (?P<value>\d+);' },
+]

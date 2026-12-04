@@ -59,7 +59,10 @@ Message RemoteJobs::job_update(const Message& request) {
     view.failed = (request.flags & kFailed) != 0;
     if (active == active_.end()) {
         const uint64_t app_id = jobs_.add_remote_view(std::move(view));
-        if (request.flags & kRunning) active_.emplace(request.id, app_id);
+        if (request.flags & kRunning) {
+            if (!app_id) return failure("The remote job limit is full.");
+            active_.emplace(request.id, app_id);
+        }
         newest_ = request.id;
     } else {
         if (jobs_.update_remote_view(active->second, std::move(view))) reply.flags = kCancel;

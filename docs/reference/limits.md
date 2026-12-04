@@ -559,6 +559,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `instrument_service_message_bytes` | `67108864` | None | Maximum combined bytes of text and data in a service message. | Estimate for a bounded Arrow table, checkpoint, image, or histogram. |
 | `instrument_service_string_bytes` | `65536` | None | Maximum bytes in a service name, SQL statement, or log line. | Estimate for diagnostic text and SQL in a local service request. |
 | `instrument_service_log_entries` | `256` | None | Maximum log lines in the instrument host queue. | Estimate for a burst while the worker waits for the app. |
+| `instrument_remote_job_entries` | `256` | None | Maximum number of remote job entries in the app tray across all instruments. | Estimate for concurrent jobs and recent job history in the app. |
 
 ## Tuning Constants
 

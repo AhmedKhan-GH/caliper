@@ -22,6 +22,7 @@ std::string JobOwner::fault() const {
 
 namespace {
 thread_local const std::shared_ptr<JobOwner>* t_owner = nullptr;
+constexpr std::size_t kRemoteJobEntries = 256;
 constexpr char kPressureStopped[] = "refused: stopped due to critical system memory pressure";
 } // namespace
 
@@ -237,6 +238,13 @@ std::optional<JobSystem::JobView> JobSystem::next_local_view(uint64_t after,
 
 uint64_t JobSystem::add_remote_view(JobView view) {
     std::lock_guard<std::mutex> lk(mutex_);
+    if (remote_jobs_.size() >= kRemoteJobEntries) {
+        // IDs are ordered by submission. Preserve every live cancellation target.
+        const auto finished = std::find_if(remote_jobs_.begin(), remote_jobs_.end(),
+            [](const auto& entry) { return !entry.second.view.running; });
+        if (finished == remote_jobs_.end()) return 0;
+        remote_jobs_.erase(finished);
+    }
     const uint64_t id = next_id_++;
     view.id = id;
     RemoteJob remote{std::move(view)};
