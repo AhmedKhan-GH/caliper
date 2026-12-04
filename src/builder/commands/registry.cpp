@@ -797,9 +797,7 @@ Error CommandRegistry::apply_record(HistoryRecord& record, bool undo) {
     HandlerScope scope;
     try {
         json& fields = !undo && !record.undo.merged_redo.is_null() ? record.undo.merged_redo : record.undo.fields;
-        Error error = handler->second(fields, undo);
-        if (!error) record.cost = CommandHistory::record_cost(record);
-        return error;
+        return handler->second(fields, undo);
     } catch (const std::exception& e) {
         return Error(caliper_codes::kCommandHandlerFailed, e.what(), record.invocation.name);
     } catch (...) {

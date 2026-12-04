@@ -17,7 +17,7 @@
 // mutating command that cannot be undone, and also closes merging. seal()
 // makes the next record() begin a new step, whatever its group or merge key. The undo
 // stack holds at most max_steps steps, and both stacks at most max_bytes,
-// dropping the oldest undo steps first and keeping the step just recorded or moved.
+// dropping the oldest undo steps first and always keeping the newest step.
 //
 // Not thread-safe: the registry guards it with its lock. No function throws.
 #include <caliper_builder/commands/command.h>
@@ -118,11 +118,11 @@ public:
     std::vector<HistoryStepSummary> redo_summaries(std::size_t limit) const;
     static HistoryStepSummary summarize(const HistoryStep& step);
 
-    // Estimate from the retained fields and invocation arguments.
+    // Estimate when a step is recorded or merged. A history move keeps its reservation.
     static std::size_t record_cost(const HistoryRecord& record);
 
 private:
-    void enforce(bool keep_top_redo = false);
+    void enforce();
 
     HistoryLimits limits_;
     std::vector<HistoryStep> undo_;

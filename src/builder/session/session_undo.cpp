@@ -107,7 +107,7 @@ void Session::Impl::bind_document_undo() {
 
 UndoRecord Session::Impl::replace_document(Document next) {
     UndoRecord record{kDocumentReplace, {{"previous", doc ? document_fields(*doc) : json(nullptr)},
-                                        {"current_id", next.id}, {"redo", nullptr}}};
+                                        {"current_id", next.id}, {"redo", document_fields(next)}}};
     doc = std::move(next);
     refuse_unresolved_pins(doc->blueprint);
     return record;

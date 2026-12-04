@@ -140,7 +140,7 @@ void CommandHistory::undone() {
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     open_step_ = 0;
-    enforce(true);
+    enforce();
 }
 
 void CommandHistory::redone() {
@@ -170,7 +170,7 @@ void CommandHistory::clear() {
     bytes_ = 0;
 }
 
-void CommandHistory::enforce(bool keep_top_redo) {
+void CommandHistory::enforce() {
     auto step_cost = [](HistoryStep& s) {
         s.cost = 0;
         for (const auto& r : s.records) s.cost += r.cost;
@@ -180,16 +180,10 @@ void CommandHistory::enforce(bool keep_top_redo) {
     std::size_t total = 0;
     for (auto& s : undo_) total += step_cost(s);
     for (auto& s : redo_) total += step_cost(s);
-    // A document undo can capture a larger redo snapshot. Drop the oldest undo
-    // steps first, then the most distant redos. Always retain the step just moved.
-    auto trim = [&](std::vector<HistoryStep>& stack, bool keep_top) {
-        std::size_t drop = 0;
-        while (total > limits_.max_bytes && drop + (keep_top ? 1 : 0) < stack.size())
-            total -= stack[drop++].cost;
-        stack.erase(stack.begin(), stack.begin() + static_cast<std::ptrdiff_t>(drop));
-    };
-    trim(undo_, !keep_top_redo);
-    trim(redo_, keep_top_redo || undo_.empty());
+    // Drop the oldest undo steps, never the newest, until the total fits.
+    std::size_t drop = 0;
+    while (total > limits_.max_bytes && drop + 1 < undo_.size()) total -= undo_[drop++].cost;
+    if (drop > 0) undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(drop));
     bytes_ = total;
 }
 

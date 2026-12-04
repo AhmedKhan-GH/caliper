@@ -475,6 +475,39 @@ ui = "return { draw = function(ctx) end }"
     ok(*f.s, "history.undo");
 }
 
+TEST_CASE("a document replacement reserves redo space before undo and restores a later save") {
+    const std::string ws = fresh_dir("document-undo-budget");
+    const std::string text = read_text(fixture_path("ui-piece.blueprint.toml"));
+    write_text(ws + "/next.blueprint.toml", text);
+    auto open_pair = [](Session& s) {
+        ok(s, "blueprint.new", {{"title", "First"}});
+        ok(s, "blueprint.open", {{"path", "next.blueprint.toml"}});
+    };
+    auto sample = open_session(ws);
+    open_pair(*sample);
+    // Use the measured cost of these two records as the exact budget for the replay.
+    SessionOptions options;
+    options.registry.history.max_bytes = sample->registry().history_state().bytes;
+    REQUIRE(options.registry.history.max_bytes >= text.size());
+    sample.reset();
+    auto opened = Session::open(ws, options);
+    REQUIRE(opened.error.ok());
+    Session& s = *opened.session;
+    open_pair(s);
+    REQUIRE(s.registry().history_state().undo.size() == 2);
+    ok(s, "instrument.save", {{"id", "saved_later"}});
+    ok(s, "history.undo");
+    CHECK(ok(s, "blueprint.get")["json"]["instrument"]["title"] == "First");
+    ok(s, "history.undo");
+    CHECK(ok(s, "blueprint.get")["open"] == false);
+    ok(s, "history.redo");
+    ok(s, "history.redo");
+    const json restored = ok(s, "blueprint.get");
+    CHECK(restored["id"] == "saved_later");
+    CHECK(restored["dirty"] == false);
+    CHECK(s.registry().history_state().bytes == options.registry.history.max_bytes);
+}
+
 TEST_CASE("instruments are saved atomically, listed, opened, and overwritten only with approval for an agent") {
     Fixture f("instruments");
     ok(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}});
