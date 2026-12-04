@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+namespace caliper_host { struct LoadSurface; }
+
 namespace caliper_ui {
 
 struct UiLookColors {
@@ -38,6 +40,10 @@ struct UiLookColors {
 };
 
 UiLookColors sternbild_ui_look();
+
+void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
+                       const caliper_host::LoadSurface& surface, const UiLookColors& look);
+void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, float scale);
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,

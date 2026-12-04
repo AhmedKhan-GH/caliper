@@ -44,7 +44,7 @@ public:
             }
         }
         return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
-                !fraction || (stage.id == caliper::LoadStageId::sources && stage.units->done == 0)};
+                !fraction || *fraction == 0};
     }
 
     Durations finish(Clock::time_point now = Clock::now()) {

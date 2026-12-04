@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -9,6 +10,13 @@ namespace caliper {
 
 // These keys identify stages across producers and in the machine's duration cache.
 enum class LoadStageId { open, ui_compile, shaders, python, model, data, cadence, sources, upload, scan, frame, count };
+
+// Shared interval names match the load measurement records. A producer can
+// report several completed units within one interval.
+inline constexpr std::array<const char*, static_cast<std::size_t>(LoadStageId::count)> load_stage_keys{
+    "instrument.open", "luau.compile", "run.compile", "starting", "weights", "data",
+    "run.warmup", "source.transfer", "gpu.upload", "scan", "first.frame"
+};
 
 struct LoadUnits {
     std::int64_t done;

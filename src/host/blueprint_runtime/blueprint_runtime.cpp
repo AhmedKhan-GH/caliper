@@ -112,7 +112,16 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
-    if (!prog.error && !prog.translucent) ViewLoading::observe({});
+    if (!prog.error && (ViewLoading::project() || !prog.translucent)) {
+        const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
+                        prog.stage == "weights" ? caliper::LoadStageId::model :
+                        prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
+                        prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
+        caliper::LoadStage stage{id, prog.stage == "starting" ? "Starting Python" : prog.label};
+        if (prog.total > 0) stage.units = caliper::LoadUnits{prog.done, prog.total};
+        ViewLoading::observe(stage);
+        if (ViewLoading::project()) return;
+    }
     ImGui::SetCursorScreenPos(c.Min);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("##panel_progress", c.GetSize(), ImGuiChildFlags_None,
@@ -194,11 +203,7 @@ void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const Blu
                 const float fill_w = std::round(bar_w * frac);
                 if (fill_w > 0.0f) dl->AddRectFilled(b0, ImVec2(b0.x + fill_w, b1.y), L.accent);
             } else {
-                const double t = std::max(0.0, ImGui::GetTime());
-                const float phase = static_cast<float>(0.5 - 0.5 * std::cos(t * 2.4));
-                const float seg = std::max(28.0f * s, std::round(bar_w * 0.30f));
-                const float sx0 = b0.x + phase * std::max(0.0f, bar_w - seg);
-                dl->AddRectFilled(ImVec2(sx0, b0.y), ImVec2(std::min(b1.x, sx0 + seg), b1.y), L.accent);
+                caliper_ui::draw_activity_mark(dl, b0, b1, L.accent, s);
             }
             dl->AddRect(b0, b1, L.rule);
         }
@@ -3202,6 +3207,19 @@ const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) con
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
 }
 
+void BlueprintRuntime::collect_loading_sources() const {
+    for (const auto& panel : layout_.panels) {
+        const auto entry = entries_.find(panel.id);
+        if (entry == entries_.end()) continue;
+        if (entry->second.panel.primitive == blueprint::Primitive::ui) {
+            const auto ui = ui_states_->outputs.find(panel.id);
+            if (ui != ui_states_->outputs.end()) ViewLoading::sources(ui->second.source_gate);
+        } else {
+            ViewLoading::sources(entry->second.view.source_gate);
+        }
+    }
+}
+
 std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(const std::string& panel_id) const {
     auto it = ui_states_->outputs.find(panel_id);
     if (it == ui_states_->outputs.end()) return std::nullopt;
@@ -3637,6 +3655,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ce.key = cache_key;
                     }
                     std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
+                    if (!ce.resolved.foreign_review && ce.resolved.refusal.ok() && !ViewLoading::prepare_piece(!host))
+                        return true;
                     if (!host) host = std::make_unique<caliper_ui::UiPanelHost>();
                     const float fb_scale =
                         ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;

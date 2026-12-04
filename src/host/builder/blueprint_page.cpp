@@ -28,6 +28,7 @@
 #include "pages/load_frame.h"
 #include "pages/loading_run.h"
 #include "pages/view_loading.h"
+#include "pages/project_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
 #include "pages/landing_screen.h"   // draw_host_status_items
 #include "ui/sternbild_fonts.h"
@@ -233,6 +234,10 @@ struct BlueprintPage::Impl {
     bool has_blueprint = false;
     bool dirty = false;
     bool restore_loading = false;
+    bool live_sources = false;
+    ProjectLoading load;
+    bool opening_instrument = false;
+    std::optional<LoadProgress> opening_progress;
     bool layout_locked = false;
     std::string clicked_tab, tab_target;
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
@@ -668,6 +673,11 @@ struct BlueprintPage::Impl {
             drop_widget();
             install_overlay();
         }
+        load = ProjectLoading{};
+        if (has_blueprint) {
+            runtime->clear_blueprint();
+            has_blueprint = false;
+        }
         bound = s;
         source = s ? std::make_unique<PageSource>(*s, app) : nullptr;
         runtime->set_source(source.get());
@@ -765,6 +775,13 @@ struct BlueprintPage::Impl {
 
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
         caliper_load::Span span{"viewer.show", open_id ? std::string_view(*open_id) : std::string_view{}};
+        if (!has_blueprint || open_id.value_or("") != instrument_id) {
+            if (has_blueprint) runtime->clear_blueprint();
+            load.select(app ? app->workspace() : "", open_id.value_or(""));
+        }
+        live_sources = std::any_of(blueprint.sources.begin(), blueprint.sources.end(), [](const auto& source) {
+            return source.catalog && source.catalog->rfind("live:", 0) == 0;
+        });
         if (!open_id || *open_id != instrument_id) group_panel_loading = false;
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
@@ -916,7 +933,7 @@ struct BlueprintPage::Impl {
 
     // The blueprint over the work area the strips leave this frame.
     void draw_blueprint() {
-        const ImRect area = work_area();
+        ImRect area = work_area();
         if (area.GetWidth() < 1.0f || area.GetHeight() < 1.0f) return;
         ImGui::SetNextWindowPos(area.Min);
         ImGui::SetNextWindowSize(area.GetSize());
@@ -931,8 +948,7 @@ struct BlueprintPage::Impl {
         const bool open = ImGui::Begin("##caliper_blueprint_page", nullptr, flags);
         ImGui::PopStyleVar(3);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
-            const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
-            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), false);
+            load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
             ImGui::End();
             return;
         }
@@ -953,7 +969,11 @@ struct BlueprintPage::Impl {
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
-            ViewLoading loading(recovering || caliper_load::file || (group_panel_loading && !building()));
+            cb::Session* session = app && !app->worker_busy() ? app->session() : nullptr;
+            const auto status = session && live_sources && !building() ? load.run_status(*session) : std::nullopt;
+            const auto full_area = area;
+            if (status) load.strip(area, *status);
+            ViewLoading loading(!building(), true);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
@@ -973,7 +993,7 @@ struct BlueprintPage::Impl {
             }
             ImGui::EndDisabled();
             if (recovering && app->worker_busy())
-                ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+                ViewLoading::observe(caliper::LoadStage{caliper::LoadStageId::open, "Opening the project"});
             if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status(), ImGui::GetFrameCount());
             if (recovering && !loading.gate()) restore_loading = false;
             if (ses) {
@@ -1000,6 +1020,18 @@ struct BlueprintPage::Impl {
                     (void)runtime->take_foreign_piece_approvals();
                 }
             }
+            if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
+            if (const auto stage = loading.stage()) {
+                const auto& blueprint = runtime->blueprint();
+                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr);
+                const bool needs_run = stage->id == caliper::LoadStageId::sources || stage->id == caliper::LoadStageId::cadence;
+                if (status && needs_run) load.cover(full_area, *status);
+                else load.cover(area, surface);
+                ImGui::End();
+                return;
+            }
+            restore_loading = false;
+            load.finish(!loading.has_status() && !building());
             for (const auto& lp : runtime->layout().panels) {
                 items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
                 if (const auto uo = runtime->ui_panel_output(lp.id)) {
@@ -1092,6 +1124,23 @@ BlueprintPage::~BlueprintPage() = default;
 
 bool BlueprintPage::built() { return true; }
 
+void BlueprintPage::draw_opening(bool project, bool instrument) {
+    if (!project && !instrument && !impl_->opening_instrument) {
+        impl_->opening_progress.reset();
+        return;
+    }
+    if (!impl_->opening_progress) impl_->opening_progress.emplace();
+    const auto surface = impl_->opening_progress->report({caliper::LoadStageId::open,
+        project ? "Opening the project" : "Opening the instrument"});
+    const ImRect area = work_area();
+    ImGui::SetNextWindowPos(area.Min);
+    ImGui::SetNextWindowSize(area.GetSize());
+    ImGui::Begin("##opening-document", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+    caliper_ui::draw_load_surface(area.Min, area.Max, surface, caliper_ui::sternbild_ui_look());
+    ImGui::End();
+}
+
 bool BlueprintPage::take_open(const AppSession& session) {
     if (session.worker_busy()) return false;
     if (impl_->tab_navigation.valid()) {
@@ -1143,6 +1192,7 @@ bool BlueprintPage::request_open(AppSession& session, const std::string& id, con
     if (!s) return false;
     impl_->request = s->queue().submit(instrument_open(id, source)).share();
     impl_->request_error.clear();
+    impl_->opening_instrument = source.origin == "ui";
     return true;
 }
 
@@ -1194,6 +1244,7 @@ bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
         if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
         const cb::CommandResult r = f.get();
         f = {};
+        if (!is_new) im.opening_instrument = false;
         if (is_new && r.ok) im.new_done = true;
         if (!is_new && !r.ok) im.tab_target.clear();
         if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
@@ -1223,6 +1274,7 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     im.restore_loading = false;
     im.dirty = false;
     im.show(file.blueprint, std::nullopt);
+    im.load.select({}, blueprint_path);
     return true;
 }
 
@@ -1605,6 +1657,7 @@ struct BlueprintPage::Impl {
 BlueprintPage::BlueprintPage() : impl_(std::make_unique<Impl>()) {}
 BlueprintPage::~BlueprintPage() = default;
 bool BlueprintPage::built() { return false; }
+void BlueprintPage::draw_opening(bool, bool) {}
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }

@@ -1,0 +1,33 @@
+#pragma once
+
+#include "pages/load_progress.h"
+#include <filesystem>
+
+struct ImRect;
+namespace caliper_builder {
+class Session;
+namespace blueprint { struct Blueprint; }
+}
+
+namespace caliper_host {
+
+// The page owns one load. A canceled selection never replaces a completed load's durations.
+class ProjectLoading {
+public:
+    void select(const std::string& workspace, const std::string& instrument);
+    void finish(bool complete);
+    LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
+                       const caliper_builder::blueprint::Blueprint* blueprint);
+    std::optional<LoadSurface> run_status(caliper_builder::Session& session);
+    static void cover(const ImRect& area, const LoadSurface& surface);
+    static void strip(ImRect& area, const LoadSurface& status);
+
+private:
+    std::filesystem::path file_;
+    std::optional<LoadProgress> progress_;
+    bool record_selection_ = false;
+    bool had_attachment_ = false;
+    std::optional<std::int64_t> wait_step_;
+};
+
+}  // namespace caliper_host

@@ -74,6 +74,7 @@ inline LoadStage source_load_stage(const SourceGate& gate) {
 inline std::string source_gate_detail(const SourceGate& gate) {
     if (gate.unavailable)
         return "No data for the source " + gate.missing + ".\nStart the run, or publish this source.";
+    if (gate.complete()) return std::to_string(gate.ready) + " of " + std::to_string(gate.total) + " sources are ready.";
     return source_load_stage(gate).description();
 }
 

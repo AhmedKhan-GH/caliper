@@ -1430,12 +1430,47 @@ UiLookColors sternbild_ui_look() {
     return l;
 }
 
+void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, float scale) {
+    const float width = end.x - start.x;
+    const float phase = static_cast<float>(0.5 - 0.5 * std::cos(ImGui::GetTime() * 2.4));
+    const float segment = std::min(width, std::max(28.0f * scale, std::round(width * 0.30f)));
+    const float x = start.x + phase * (width - segment);
+    dl->AddRectFilled(ImVec2(x, start.y), ImVec2(x + segment, end.y), color);
+}
+
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
-                           const caliper::SourceGate& gate, const UiLookColors& look,
-                           bool include_run_state) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (!dl) return;
+                           const caliper::SourceGate& gate, const UiLookColors& look) {
     caliper_host::ViewLoading::observe(gate);
+    if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
+    if (gate.unavailable) {
+        draw_load_surface(rect_min, rect_max,
+                          {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);
+        return;
+    }
+    // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
+    ImGuiStorage* store = ImGui::GetStateStorage();
+    const auto frame_id = ImGui::GetID("##loading-frame");
+    const auto stage_id = ImGui::GetID("##loading-stage");
+    const auto since_id = ImGui::GetID("##loading-since");
+    const auto fill_id = ImGui::GetID("##loading-fill");
+    const int frame = ImGui::GetFrameCount();
+    const auto stage = caliper::source_load_stage(gate);
+    const int previous = store->GetInt(frame_id, -1);
+    const bool fresh = previous < frame - 1;
+    if (fresh || store->GetInt(stage_id, -1) != static_cast<int>(stage.id))
+        store->SetFloat(since_id, static_cast<float>(ImGui::GetTime()));
+    store->SetInt(frame_id, frame);
+    store->SetInt(stage_id, static_cast<int>(stage.id));
+    const auto fraction = stage.fraction();
+    const float fill = std::max(fresh ? 0.f : store->GetFloat(fill_id), static_cast<float>(fraction.value_or(0)));
+    store->SetFloat(fill_id, fill);
+    draw_load_surface(rect_min, rect_max, {caliper::source_gate_title(gate), stage.description(), fill,
+                      ImGui::GetTime() - store->GetFloat(since_id), !fraction || *fraction == 0}, look);
+}
+
+void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
+                       const caliper_host::LoadSurface& surface, const UiLookColors& look) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float width = std::max(1.0f, std::min(360.0f, rect_max.x - rect_min.x - 32.0f));
     const float x = rect_min.x + (rect_max.x - rect_min.x - width) * 0.5f;
     const float y = rect_min.y + (rect_max.y - rect_min.y) * 0.5f - 36.0f;
@@ -1446,24 +1481,23 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const std::string_view state = include_run_state ? caliper_host::LoadingRun::state() : "";
-    const bool paused = state == "paused", finished = state == "finished";
-    const bool held = !gate.unavailable && (paused || finished);
-    const char* state_title = paused ? "Run Paused" : "Run Finished";
-    const char* title = held ? state_title : caliper::source_gate_title(gate);
-    dl->AddText(font, size, ImVec2(x, y), text, title);
-    if (gate.unavailable && (paused || finished))
-        dl->AddText(font, look.small_size, ImVec2(x, y + 30), secondary, state_title);
-    const std::string detail = paused && held ? "Resume the run for more steps." :
-                               finished && held ? "Scrub the retained steps, start a new run, or fork this run." :
-                               gate.complete() && gate.total == 0 ? "Waiting for the first frame." :
-                               caliper::source_gate_detail(gate);
-    if (!held && !gate.unavailable) {
-        const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
-        dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
-                          look.rule ? look.rule : sternbild::col::rule);
-        dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width * ratio, y + 36),
-                          look.accent ? look.accent : sternbild::col::bronze);
+    dl->AddText(font, size, ImVec2(x, y), text, surface.title.c_str());
+    std::string detail = surface.detail;
+    if (!surface.stopped) {
+        const ImVec2 start{x, y + 30}, end{x + width, y + 36};
+        const ImU32 accent = look.accent ? look.accent : sternbild::col::bronze;
+        dl->AddRectFilled(start, end, look.rule ? look.rule : sternbild::col::rule);
+        const float filled = x + width * static_cast<float>(surface.fill);
+        if (filled > x) dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
+        if (surface.activity) {
+            // Keep the measured fill visible while the activity mark travels on its own track.
+            const float offset = filled > x ? end.y - start.y : 0.0f;
+            draw_activity_mark(dl, ImVec2(x, start.y + offset), ImVec2(end.x, end.y + offset),
+                               accent, look.text_scale);
+            char elapsed[48];
+            std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
+            detail += elapsed;
+        }
     }
     dl->AddText(font, look.small_size, ImVec2(x, y + 48), secondary, detail.c_str(), nullptr, width);
     dl->PopClipRect();
