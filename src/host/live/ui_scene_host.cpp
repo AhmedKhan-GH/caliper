@@ -4045,7 +4045,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
         const auto uploads_before = view->resource_uploads();
         if (!view->render(pw, ph, scale, clear, &why) && !why.empty())
             view->note(why);
-        impl_->panel_gpu_work |= view->resource_uploads() != uploads_before;
+        impl_->panel_gpu_work |= view->resource_uploads() != uploads_before && view->backend().uploads_pending();
 
         impl_->viewport_texture_lease = view->retain_color_target();
 

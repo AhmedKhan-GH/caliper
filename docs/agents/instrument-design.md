@@ -70,7 +70,9 @@ Bind every required source. Each timed source supplies its latest complete publi
 
 The loading gate waits for all required sources and GPU uploads before it shows the first complete frame. On later requests, the last complete frame and its controls stay visible until the next frame is ready. If a required source is unavailable, the empty state shows its name.
 
-Retained steps reuse resident GPU data within the history and memory guards. A UI panel with step-stamped sources commits cursor writes after its complete frame. Its labels and scene then change together on the next frame. `blueprint.check` returns `ok` as `false` while any panel has `loading` or `partial_frame` set to `true`. Check `shown_step`, `loading`, and `partial_frame` in `blueprint.check` results. Resolve `blueprint.lint_partial_frame` before reveal.
+Retained steps reuse resident GPU data within the history and memory guards. A UI panel with step-stamped sources commits cursor writes after its complete frame. Its labels and scene then change together on the next frame.
+
+`blueprint.check` returns `ok` as `false` while any panel has `loading` or `partial_frame` set to `true`. This check includes frames from gesture replay. Check `shown_step`, `loading`, and `partial_frame` in the results. Resolve `blueprint.lint_partial_frame` before reveal.
 
 ## Reference Examples
 

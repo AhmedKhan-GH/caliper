@@ -1990,6 +1990,12 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                         for (auto& panel_res : out.panels) {
                             if (panel_res.id != p.id) continue;
+                            if (uo->loading) {
+                                panel_res.loading = true;
+                                panel_res.source_gate = uo->source_gate;
+                                panel_res.shown_step = uo->shown_step;
+                            }
+                            panel_res.partial_frame |= uo->partial_frame;
                             merge_guards(panel_res.guard_usage, uo->guard_usage);
                             const auto old_peak = panel_res.peak_heap_bytes;
                             panel_res.peak_heap_bytes = std::max<std::uint64_t>(old_peak, uo->peak_memory_bytes);
