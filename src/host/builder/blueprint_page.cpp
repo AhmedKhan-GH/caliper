@@ -971,7 +971,7 @@ struct BlueprintPage::Impl {
             ImGui::EndDisabled();
             if (recovering && app->worker_busy())
                 ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
-            if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status());
+            if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status(), ImGui::GetFrameCount());
             if (recovering && !loading.gate()) restore_loading = false;
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly

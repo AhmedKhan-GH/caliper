@@ -226,6 +226,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         else:
             changed.extend(_mod._clear_over_budget_warnings())
         _mod._set_active()
+        if _mod._load_log.enabled:
+            _mod._load_log.checkpoint(_mod._PROGS, step)
         items = [p.item() for p in dict.fromkeys(changed)]
     _mod._notify(items)
 

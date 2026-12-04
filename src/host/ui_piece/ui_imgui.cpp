@@ -1,4 +1,4 @@
-#include "../../builder/load_log.h"
+#include "../pages/load_frame.h"
 #include "ui_piece/ui_clock.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
@@ -1464,6 +1464,7 @@ void draw_ui_error_card(
     const UiDiagnostic& diag,
     const UiLookColors& look,
     std::string_view heading) {
+    if (caliper_load::file) caliper_host::load_frame().error_card();
     const float w = rect_max.x - rect_min.x;
     const float h = rect_max.y - rect_min.y;
     if (w <= 1.0f || h <= 1.0f)
@@ -1607,6 +1608,7 @@ bool draw_ui_foreign_review_card(
     const UiForeignReviewInfo& info,
     const UiLookColors& look,
     std::vector<UiWidgetRect>* widgets_out) {
+    if (caliper_load::file) caliper_host::load_frame().error_card();
     const float w = rect_max.x - rect_min.x;
     const float h = rect_max.y - rect_min.y;
     if (w <= 1.0f || h <= 1.0f)

@@ -14,6 +14,7 @@
 #include "blueprint_runtime/blueprint_entities.h"
 #include "scene/label_layout.h"   // fit_with_ellipsis
 #include "draw/draw_host.h"
+#include "pages/load_frame.h"
 #include "pages/view_loading.h"
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
@@ -80,6 +81,7 @@ void text_at(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, const std
 }
 
 void draw_state(const PanelState& st, const ImRect& c, const BlueprintLook& L) {
+    if (caliper_load::file) load_frame().error_card();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string label = fit_text(L.ui, L.ui_size, st.label, c.GetWidth());
     const std::string detail = fit_text(L.mono, L.mono_size - 1.0f, st.detail, c.GetWidth());
@@ -1520,6 +1522,7 @@ void draw_panel_component(
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& L, BlueprintTextures& textures,
                                float band) {
     BlueprintPanelFrame f;
+    if (caliper_load::file) load_frame().panel();
     f.id = view.data.id;
     f.rect = rect;
     f.preview = view.preview;

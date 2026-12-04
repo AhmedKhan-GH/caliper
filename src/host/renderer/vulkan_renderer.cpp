@@ -44,6 +44,7 @@
 // helpers); the CLEAR lives in the render pass load-op with the same color as
 // the GL backend's top-of-frame clear (C1 contract).
 
+#include "../pages/load_frame.h"
 #include <volk.h>                 // also provides <vulkan/vulkan.h> types
                                   // (implementation: volk::volk static lib)
 
@@ -1389,6 +1390,7 @@ private:
         si.signalSemaphoreCount = sig_count;
         si.pSignalSemaphores = sig_sems;
         if (vkQueueSubmit(queue_, 1, &si, fd->Fence) == VK_SUCCESS) {
+            if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
             pending_frame_waits_.clear();
             if (frame_timeline_) ++frame_value_;
         }

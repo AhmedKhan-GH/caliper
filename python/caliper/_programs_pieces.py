@@ -523,6 +523,8 @@ def _send_resources(p: _Program, frames: list, delivered=None) -> None:
                     p.skipped += 1
                     p.behind.add(ln)
                     continue
+                if _load_log.enabled:
+                    _load_log.published(p)
                 if statics:
                     p.static_relayed.add(ln)
                 p.behind.discard(ln)

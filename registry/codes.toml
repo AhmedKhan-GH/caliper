@@ -378,6 +378,7 @@ copies = [
 "run.first_publish" = "Stage name in the load log."
 "run.install" = "Stage name in the load log."
 "run.inventory" = "Stage name in the load log."
+"run.step" = "Stage name in the load log."
 "run.warmup" = "Stage name in the load log."
 "source.transfer" = "Stage name in the load log."
 "blueprint.description" = "UI gesture identifier for blueprint description edits in src/host/builder/builder_pane.cpp."

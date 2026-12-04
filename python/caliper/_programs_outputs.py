@@ -180,19 +180,17 @@ def _publish_output(p: _Program, outs: dict) -> None:
 
     if p.kind == "piece":
         _mod._send_resources(p, outs)
-        if _mod._load_log.enabled and outs:
-            _mod._load_log.published(p)
         return
     pkg = sys.modules[__package__]
     try:
         if p.kind == "pixels":
-            pkg.show(outs["pixels"], f"program.{p.id}")
-            if _mod._load_log.enabled:
+            taken = pkg.show(outs["pixels"], f"program.{p.id}")
+            if _mod._load_log.enabled and taken:
                 _mod._load_log.published(p)
             return
         if p.kind == "tensor":
-            pkg.show(outs["out"].reshape([int(n) for n in p.shape]), f"program.{p.id}")
-            if _mod._load_log.enabled:
+            taken = pkg.show(outs["out"].reshape([int(n) for n in p.shape]), f"program.{p.id}")
+            if _mod._load_log.enabled and taken:
                 _mod._load_log.published(p)
             return
         sc = pkg.scene(p.scene)
@@ -213,12 +211,12 @@ def _publish_output(p: _Program, outs: dict) -> None:
         if part == "lines":
             if "colors" in kw or "values" in kw:
                 kw["color_per"] = "vertex"
-            sc.lines(_mod._entity(p), pos, **kw)
+            taken = sc.lines(_mod._entity(p), pos, **kw)
         else:
             if "radii" in outs:
                 kw["radii"] = outs["radii"][:count]
-            sc.points(_mod._entity(p), pos, **kw)
-        if _mod._load_log.enabled:
+            taken = sc.points(_mod._entity(p), pos, **kw)
+        if _mod._load_log.enabled and taken:
             _mod._load_log.published(p)
     except Exception as e:  # the publish path never stops the step
         _mod._warn_once(("publish", p.id), f"caliper: publishing the output of program {p.id} failed: {e!r}")

@@ -9,6 +9,13 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <functional>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <time.h>
 #endif
@@ -40,10 +47,17 @@ inline std::int64_t now() {
 
 inline void record(std::string_view stage, std::string_view item, std::int64_t start,
                    std::int64_t end, std::int64_t step = -1) {
+#ifdef _WIN32
+    const auto pid = _getpid();
+#else
+    const auto pid = getpid();
+#endif
+    static thread_local const auto thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
     std::string row(stage);
     row += '\t';
     for (char c : item) row += c == '\t' || c == '\n' || c == '\r' ? ' ' : c;
-    row += '\t' + std::to_string(start) + '\t' + std::to_string(end) + '\t' + std::to_string(step) + '\n';
+    row += '\t' + std::to_string(start) + '\t' + std::to_string(end) + '\t' + std::to_string(step);
+    row += '\t' + std::to_string(pid) + '\t' + std::to_string(thread) + '\n';
     std::fwrite(row.data(), 1, row.size(), file);
 }
 

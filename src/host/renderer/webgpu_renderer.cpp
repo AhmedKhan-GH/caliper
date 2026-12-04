@@ -17,6 +17,7 @@
 //                      (release_retired).
 // The points and scene views draw through the scene core on the same backend
 // (src/host/live/live_points.h, live_scene.h).
+#include "../pages/load_frame.h"
 #include "webgpu_renderer.h"
 #include "webgpu_programs.h"
 
@@ -176,6 +177,7 @@ void WebGpuRenderer::render(int fb_w, int fb_h) {
     wgpuRenderPassEncoderEnd(pass);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     wgpuQueueSubmit(queue_, 1, &cmd);
+    if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
 
     // Submit -> done latency of this frame's work (instrumentation).
     // No present call: the browser presents the canvas when this callback

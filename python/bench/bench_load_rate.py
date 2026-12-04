@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import re
-import time
 import tomllib
 
 from grand_tour_instrument import Fail
@@ -43,40 +41,23 @@ def aggregate_programs(blueprints):
     return text, selected, origins
 
 
-def rate_interval(app, session, run, programs, read_inventory, seconds, samples_path):
+def rate_interval(events, programs):
     first = last = None
-    samples = []
-    deadline = time.monotonic() + seconds
-    try:
-        while app.poll() is None and time.monotonic() < deadline:
-            start = time.monotonic_ns()
-            entry = session.runs().get(run, {})
-            end = time.monotonic_ns()
-            if entry.get("state") in ("exited", "failed"):
-                break
-            if entry.get("state") == "running" and entry.get("attached") and entry.get("step"):
-                status = session.call("program_status").get("programs", [])
-                held = read_inventory()
-                counts = {p["id"]: p.get("runs") or 0 for p in status
-                          if p.get("host") == "script" and p.get("state") == "running" and not p.get("error")}
-                active = set(held or ()) == programs.keys() == counts.keys() and all(counts.values())
-                point = {"start_ns": start, "end_ns": end, "step": entry["step"], "counts": counts,
-                         "inventory": held, "active": active}
-                samples.append(point)
-                if active:
-                    first = first or point
-                    last = point
-                elif first:
-                    raise Fail("The run lost a program during the all-program rate interval")
-            # The producer publishes run state about once per second.
-            time.sleep(1)
-        else:
-            raise Fail("The all-program run did not exit within its guard")
-    finally:
-        samples_path.write_text(json.dumps(samples, indent=2) + "\n", encoding="utf-8")
-    if (first is None or last is None or last["step"] <= first["step"]
-            or any(last["counts"][key] <= first["counts"][key] for key in programs)):
-        raise Fail("No rate interval contains an advancing step and pass count for all 15 programs")
-    elapsed = (last["end_ns"] + last["start_ns"] - first["end_ns"] - first["start_ns"]) / 2e9
+    for event in events:
+        if event.stage != "run.step":
+            continue
+        counts = {name: int(count) for name, count in (
+            pair.split("=") for pair in event.item.split(",") if pair)}
+        if counts.keys() != programs.keys() or not all(counts.values()):
+            if first:
+                raise Fail("The producer lost an active project program before the final checkpoint")
+            continue
+        point = {"step": event.step, "time_ns": event.start_ns, "counts": counts}
+        first = first or point
+        last = point
+    if (first is None or last["step"] <= first["step"]
+            or any(last["counts"][name] <= first["counts"][name] for name in programs)):
+        raise Fail("No producer interval contains an advancing step and pass count for every program")
+    elapsed = (last["time_ns"] - first["time_ns"]) / 1e9
     return {"steps_per_s": (last["step"] - first["step"]) / elapsed,
             "interval_s": elapsed, "first": first, "last": last}

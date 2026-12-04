@@ -11,6 +11,7 @@
 // Compiled with ARC (-fobjc-arc, set in CMakeLists): ObjC strong references
 // live as members / in an internal id table; the uint64 texture ids handed to
 // callers are sequential handles, never raw retained pointers (§5.4).
+#include "../pages/load_frame.h"
 #include "host_renderer.h"
 #include "../env_gen.h"
 #include "gfx/gfx.h"
@@ -407,6 +408,7 @@ public:
                 [frame_cmd_ presentDrawable:drawable_];
                 stats_gpu_time(frame_cmd_, kGpuFrame);
                 [frame_cmd_ commit];
+                if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
             } else if (frame_cmd_) {
                 [frame_cmd_ commit];               // nothing to draw; flush
             }

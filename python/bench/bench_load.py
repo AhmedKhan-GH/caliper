@@ -43,7 +43,7 @@ GUARD_S = 90  # Grand Tour startup guard. An expired guard fails the pass.
 FINISH_GUARD_S = 180
 STEPS = 400
 REBUILD = ("instrument.open", "viewer.show", "viewer.draw")
-VIEW = ("view.loading", "view.unavailable", "view.ready")
+VIEW = ("view.loading", "view.unavailable", "view.ready", "view.error", "view.empty")
 STAGES = (
     "instrument.open", "instrument.read", "instrument.parse", "instrument.validate",
     "viewer.show", "viewer.draw", "viewer.rebuild", "luau.check", "luau.compile",
@@ -60,6 +60,8 @@ class Event:
     start_ns: int
     end_ns: int
     step: int
+    pid: int
+    thread: int
 
     @property
     def ns(self):
@@ -80,11 +82,11 @@ class Trace:
                     if not line.endswith(b"\n"):
                         break  # An append may still be in progress.
                     try:
-                        name, item, start, end, step = line.decode().rstrip("\n").split("\t")
-                        event = Event(name, item, int(start), int(end), int(step))
+                        name, item, *numbers = line.decode().rstrip("\n").split("\t")
+                        event = Event(name, item, *map(int, numbers))
                         if event.start_ns <= 0 or event.ns < 0:
                             raise ValueError("invalid time span")
-                    except ValueError as exc:
+                    except (TypeError, ValueError) as exc:
                         raise Fail(f"Invalid load trace at byte {self.offset} in {self.path}") from exc
                     self.events.append(event)
                     self.offset += len(line)
@@ -230,6 +232,8 @@ def observe(app, trace, tab, state, start, programs, changed):
                 return "host_frame", now, before, window, publication
         if now >= deadline:
             status = {
+                "view.error": "error_card",
+                "view.empty": "empty_view",
                 "view.loading": "bounded_loading",
                 "view.unavailable": "unavailable",
                 "view.ready": "host_frame" if first else "ready_without_frame",
@@ -252,7 +256,7 @@ def describe(sample, before, window, publication):
     tab, start = sample["tab"], sample["start_ns"]
     by_stage = {stage: [] for stage in STAGES}
     for event in window:
-        if event.stage not in by_stage:
+        if event.stage not in by_stage or (not event.stage.startswith("run.") and event.pid != sample["viewer_pid"]):
             continue
         if event.stage in (*REBUILD, *VIEW, "first.frame") and event.item != tab:
             continue
@@ -389,7 +393,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
         rows.extend(describe({
             "state": "launch", "pass_state": state, "pass": repeat, "from": "landing", "tab": "grand_tour",
             "start_ns": launch_start, "end_ns": end, "view": outcome, "valid_state": True,
-            "run_id": run, "run_after": first_entry, "work": work.name,
+            "viewer_pid": app.pid, "run_id": run, "run_after": first_entry, "work": work.name,
             "load_1m": [load_start, os.getloadavg()[0]],
         }, before, window, publication))
 
@@ -425,7 +429,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
             rows.extend(describe({
                 "state": state, "pass_state": state, "pass": repeat, "from": previous, "tab": tab,
                 "start_ns": start, "end_ns": end, "view": outcome, "valid_state": valid,
-                "run_id": run, "run_before": prior, "run_after": after, "work": work.name, **scan,
+                "viewer_pid": app.pid, "run_id": run, "run_before": prior, "run_after": after, "work": work.name, **scan,
                 "load_1m": [load_start, os.getloadavg()[0]],
             }, before, window, publication))
             if not valid:
@@ -464,11 +468,8 @@ def rate_pass(args, work, repeat, rows):
             "args": ["--mode", "app", "--device", "mps", "--lr", "0.1", "--probe-every", "2",
                      "--seed", "1", "--steps", str(STEPS)],
         })["run"]["id"]
-        interval = rate_interval(
-            app, session, run, programs, lambda: inventory(trace.read()),
-            FINISH_GUARD_S, work / "rate-samples.json",
-        )
         _, summary = finish_run(app, session, work, run)
+        interval = rate_interval(trace.read(), programs)
         rows.append({
             "pass": repeat, "run_id": run, **interval, **summary, "programs": origins,
             "blueprint_sha256": sha256(blueprint), "work": work.name,
@@ -520,7 +521,7 @@ def report(stream, mode, metadata, rows):
                   f"{row['stage']} | {ms} | {row['count']} | {status} | {row['detail']} |", file=stream)
     else:
         print("\nThe shared blueprint runs all 15 distinct script programs. "
-              "The interval uses host observations after all programs run. "
+              "The interval uses producer checkpoints after all programs run. "
               "The synchronized MNIST loop rate includes initial program warm-up.", file=stream)
         print("\n| Pass | Start Step | End Step | Interval s | Interval steps/s | MNIST Loop steps/s |", file=stream)
         print("|---|---:|---:|---:|---:|---:|", file=stream)

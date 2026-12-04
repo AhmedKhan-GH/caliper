@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import threading
 from time import monotonic_ns
 
 from ._env_gen import CALIPER_LOAD_LOG
@@ -26,7 +27,7 @@ enabled = _fd is not None
 def record(stage, item, start, step=None):
     end = monotonic_ns()
     item = str(item).replace("\t", " ").replace("\n", " ").replace("\r", " ")
-    row = f"{stage}\t{item}\t{start}\t{end}\t{step if step is not None else -1}\n"
+    row = f"{stage}\t{item}\t{start}\t{end}\t{step if step is not None else -1}\t{os.getpid()}\t{threading.get_ident()}\n"
     try:
         os.write(_fd, row.encode())
     except OSError:
@@ -54,6 +55,11 @@ def timed(stage):
 
 def inventory(programs, drawn):
     record("run.inventory", ",".join(sorted((*programs, *drawn))), monotonic_ns())
+
+
+def checkpoint(programs, step):
+    counts = ",".join(f"{p.id}={p.runs}" for p in programs.values() if p.state == "running" and not p.error)
+    record("run.step", counts, monotonic_ns(), step)
 
 
 def published(program):
